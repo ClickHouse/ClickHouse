@@ -67,6 +67,28 @@ void appendJSONKeyPathComponents(std::string_view key, bool escape_dots_in_keys,
     }
 }
 
+namespace
+{
+
+/// The paths under a typed path of another type are paths of the same column.
+bool isJSONFunctionPathPrefixEnd(const IDataType & type)
+{
+    switch (removeNullable(removeLowCardinality(type.getPtr()))->getTypeId())
+    {
+        case TypeIndex::Object:
+        case TypeIndex::Map:
+        case TypeIndex::Tuple:
+        case TypeIndex::Array:
+        case TypeIndex::Variant:
+        case TypeIndex::Dynamic:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}
+
 size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components)
 {
     const auto & typed_paths = type.getTypedPaths();
@@ -80,22 +102,8 @@ size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<cons
             path += '.';
         path += components[i];
         auto it = typed_paths.find(path);
-        if (it == typed_paths.end())
-            continue;
-
-        /// The paths under a typed path of another type are paths of the same column.
-        switch (removeNullable(removeLowCardinality(it->second))->getTypeId())
-        {
-            case TypeIndex::Object:
-            case TypeIndex::Map:
-            case TypeIndex::Tuple:
-            case TypeIndex::Array:
-            case TypeIndex::Variant:
-            case TypeIndex::Dynamic:
-                return i + 1;
-            default:
-                break;
-        }
+        if (it != typed_paths.end() && isJSONFunctionPathPrefixEnd(*it->second))
+            return i + 1;
     }
     return components.size();
 }
@@ -1284,26 +1292,74 @@ bool ColumnJSONParser::Object::findCaseInsensitive(std::string_view key, Element
         return findMemberCaseInsensitive(key, result);
 
     /// A dotted key is a path in a `ColumnObject`, as for `find`, and one key in a `Map` or a `Tuple`.
-    VectorWithMemoryTracking<String> components;
-    appendJSONKeyPathComponents(key, /*escape_dots_in_keys=*/ false, components);
-    Object object = *this;
-    for (size_t i = 0; i != components.size(); ++i)
+    return findPathCaseInsensitive(key, result);
+}
+
+bool ColumnJSONParser::Object::findPathCaseInsensitive(std::string_view key, Element & result) const
+{
+    const auto & [view_ptr, row, prefix_data, prefix_size] = element.value.paths;
+    const auto & view = *view_ptr;
+    auto * parser = element.parser;
+    const auto & object_range = getRange();
+
+    auto suffix = [&](std::string_view path) { return path.substr(prefix_size); };
+    auto starts_with_components = [](std::string_view path, std::string_view prefix)
     {
-        Element value;
-        if (!object.findMemberCaseInsensitive(components[i], value))
-            return false;
-        if (i + 1 == components.size())
+        return path.size() > prefix.size() && path[prefix.size()] == '.' && equalsCaseInsensitive(path.substr(0, prefix.size()), prefix);
+    };
+
+    std::optional<size_t> typed_prefix;
+    for (size_t i = object_range.begin; i != object_range.end; ++i)
+    {
+        const auto & path = view.paths[i];
+        if (path.is_typed && starts_with_components(key, suffix(path.path)) && isJSONFunctionPathPrefixEnd(*path.type)
+            && (!typed_prefix || path.path.size() < view.paths[*typed_prefix].path.size()))
+            typed_prefix = i;
+    }
+    if (typed_prefix && view.isPresent(view.paths[*typed_prefix], row))
+    {
+        auto value = parser->makePathValue(view, *typed_prefix, row);
+        auto rest = key.substr(suffix(view.paths[*typed_prefix].path).size() + 1);
+        return value.isObject() && value.getObject().findCaseInsensitive(rest, result);
+    }
+
+    for (size_t i = object_range.begin; i != object_range.end; ++i)
+    {
+        if (equalsCaseInsensitive(suffix(view.paths[i].path), key) && view.isPresent(view.paths[i], row))
         {
-            result = value;
+            result = parser->makePathValue(view, i, row);
             return true;
         }
-        if (!value.isObject())
-            return false;
-        object = value.getObject();
-        if (object.element.kind != Element::Kind::Paths)
-            return object.findMemberCaseInsensitive(joinPathComponents(std::span(components).subspan(i + 1)), result);
     }
-    UNREACHABLE();
+    for (size_t i = object_range.shared_data_begin; i != object_range.shared_data_end; ++i)
+    {
+        if (equalsCaseInsensitive(suffix(view.getSharedDataPath(i)), key))
+        {
+            result = parser->makeSharedDataValue(view, i);
+            return true;
+        }
+    }
+
+    for (size_t i = object_range.begin; i != object_range.end; ++i)
+    {
+        auto path = view.paths[i].path;
+        if (starts_with_components(suffix(path), key) && view.isPresent(view.paths[i], row))
+        {
+            result = parser->makePaths(view, row, path.substr(0, prefix_size + key.size() + 1));
+            return true;
+        }
+    }
+    for (size_t i = object_range.shared_data_begin; i != object_range.shared_data_end; ++i)
+    {
+        auto path = view.getSharedDataPath(i);
+        if (starts_with_components(suffix(path), key))
+        {
+            result = parser->makePaths(view, row, path.substr(0, prefix_size + key.size() + 1));
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool ColumnJSONParser::Object::findMemberCaseInsensitive(std::string_view key, Element & result) const

@@ -308,6 +308,8 @@ public:
 
         const Range & getRange() const;
         bool findMemberCaseInsensitive(std::string_view key, Element & result) const;
+        /// `findMember` with case-insensitive path components.
+        bool findPathCaseInsensitive(std::string_view key, Element & result) const;
 
         Element element;
         mutable Range range;
