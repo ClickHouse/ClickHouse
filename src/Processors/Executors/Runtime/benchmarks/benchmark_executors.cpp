@@ -1,5 +1,7 @@
 #include <Processors/Executors/Runtime/benchmarks/Shapes.h>
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/V2/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
 #include <Functions/registerFunctions.h>
 #include <Interpreters/Context.h>
 #include <Common/Stopwatch.h>
@@ -24,6 +26,7 @@ namespace
 enum class ExecutorVersion
 {
     V1,
+    V2,
 };
 
 using Build = std::shared_ptr<Processors> (*)(ContextPtr context, size_t threads);
@@ -53,18 +56,14 @@ Usage currentUsage()
     };
 }
 
-ExecutorPtr makeExecutor(ExecutorVersion executor_version, std::shared_ptr<Processors> processors)
+benchmark::Counter average(double value)
 {
-    switch (executor_version)
-    {
-        case ExecutorVersion::V1:
-            return std::make_shared<Runtime::V1::PipelineExecutor>(std::move(processors), nullptr);
-    }
+    return benchmark::Counter(value, benchmark::Counter::kAvgIterations);
 }
 
 ContextMutablePtr global_context;
 
-void runShape(benchmark::State & state, ExecutorVersion executor_version, Build build)
+void runShapeV1(benchmark::State & state, Build build)
 {
     const size_t threads = state.range(0);
     UInt64 time_ns = 0;
@@ -74,9 +73,10 @@ void runShape(benchmark::State & state, ExecutorVersion executor_version, Build 
     for ([[maybe_unused]] auto _ : state)
     {
         auto processors = build(global_context, threads);
+        Runtime::V1::PipelineExecutor executor(processors, nullptr);
 
         const Usage before = currentUsage();
-        makeExecutor(executor_version, processors)->execute(threads, false);
+        executor.execute(threads, false);
         const Usage after = currentUsage();
 
         state.SetIterationTime(double(after.time_ns - before.time_ns) / 1e9);
@@ -85,9 +85,69 @@ void runShape(benchmark::State & state, ExecutorVersion executor_version, Build 
         switches += after.switches - before.switches;
     }
 
-    state.counters["executor_real_ms"] = benchmark::Counter(double(time_ns) / 1e6, benchmark::Counter::kAvgIterations);
-    state.counters["executor_cpu_ms"] = benchmark::Counter(double(cpu_ns) / 1e6, benchmark::Counter::kAvgIterations);
-    state.counters["switches"] = benchmark::Counter(double(switches), benchmark::Counter::kAvgIterations);
+    state.counters["executor_real_ms"] = average(double(time_ns) / 1e6);
+    state.counters["executor_cpu_ms"] = average(double(cpu_ns) / 1e6);
+    state.counters["switches"] = average(double(switches));
+}
+
+void runShapeV2(benchmark::State & state, Build build)
+{
+    const size_t threads = state.range(0);
+    UInt64 time_ns = 0;
+    UInt64 cpu_ns = 0;
+    UInt64 switches = 0;
+    Runtime::V2::PoolMetrics metrics;
+
+    for ([[maybe_unused]] auto _ : state)
+    {
+        auto processors = build(global_context, threads);
+        Runtime::V2::PipelineExecutor executor(processors, nullptr);
+
+        const Usage before = currentUsage();
+        executor.execute(threads, false);
+        const Usage after = currentUsage();
+
+        state.SetIterationTime(double(after.time_ns - before.time_ns) / 1e9);
+        time_ns += after.time_ns - before.time_ns;
+        cpu_ns += after.cpu_ns - before.cpu_ns;
+        switches += after.switches - before.switches;
+
+        const auto run = executor.getMetrics();
+        addCounters(metrics, run.workers);
+        addCounters(metrics, run.poller);
+    }
+
+    state.counters["executor_real_ms"] = average(double(time_ns) / 1e6);
+    state.counters["executor_cpu_ms"] = average(double(cpu_ns) / 1e6);
+    state.counters["switches"] = average(double(switches));
+    state.counters["async_picks"] = average(double(metrics.workers.async_picks));
+    state.counters["local_picks"] = average(double(metrics.workers.local_picks));
+    state.counters["global_picks"] = average(double(metrics.workers.global_picks));
+    state.counters["steal_picks"] = average(double(metrics.workers.steal_picks));
+    state.counters["stolen_records"] = average(double(metrics.workers.stolen_records));
+    state.counters["steal_misses"] = average(double(metrics.workers.steal_misses));
+    state.counters["offloads"] = average(double(metrics.workers.offloads));
+    state.counters["parks"] = average(double(metrics.workers.parks));
+    state.counters["wakes"] = average(double(metrics.workers.wakes));
+    state.counters["wake_skips"] = average(double(metrics.workers.wake_skips));
+    state.counters["spawns"] = average(double(metrics.workers.spawns));
+    state.counters["no_op_wakes"] = average(double(metrics.workers.no_op_wakes));
+    state.counters["polls"] = average(double(metrics.poller.polls));
+    state.counters["fired"] = average(double(metrics.poller.fired));
+    state.counters["poller_wakes"] = average(double(metrics.poller.wakes));
+}
+
+void runShape(benchmark::State & state, ExecutorVersion executor_version, Build build)
+{
+    switch (executor_version)
+    {
+        case ExecutorVersion::V1:
+            runShapeV1(state, build);
+            break;
+        case ExecutorVersion::V2:
+            runShapeV2(state, build);
+            break;
+    }
 }
 
 const VectorWithMemoryTracking<Shape> shapes
@@ -115,6 +175,7 @@ const VectorWithMemoryTracking<Shape> shapes
 const VectorWithMemoryTracking<std::pair<std::string, ExecutorVersion>> executors
 {
     {"v1", ExecutorVersion::V1},
+    {"v2", ExecutorVersion::V2},
 };
 
 void registerAll()
