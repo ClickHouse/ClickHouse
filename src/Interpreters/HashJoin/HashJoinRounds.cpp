@@ -87,10 +87,12 @@ enum class SpillAcquireResult : uint8_t
     Acquired,
     /// `smallest` does not fit within the query and workload hard memory limits.
     NoMemoryRoom,
+    /// `budget` has no room for `bytes` and `bytes_to_keep_free`.
     NoBudgetRoom,
 };
 
-/// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits.
+/// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits. Returns
+/// which of them refused, if any.
 SpillAcquireResult tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t bytes_to_keep_free, size_t smallest)
 {
     if (smallest > getQueryHardRoom())
@@ -781,12 +783,10 @@ bool HashJoin::tryAddWaitingBlock(
             if (acquired == SpillAcquireResult::NoMemoryRoom)
                 LOG_TRACE(
                     log,
-                    "{}The hard memory limit has no room for the next round after a block of {} rows: {} bytes for the next round, "
-                    "{} left",
+                    "{}The hard memory limits have no room for the next round after a block of {} rows: {} bytes for the next round",
                     instance_log_id,
                     rows,
-                    next_round_min,
-                    getQueryHardRoom());
+                    next_round_min);
             else
                 LOG_TRACE(
                     log,
