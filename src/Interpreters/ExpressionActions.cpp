@@ -1039,6 +1039,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
 
 static thread_local bool query_cancellation_check_enabled = false;
 
+void ExpressionActions::checkQueryCancellationIfRequested()
+{
+    if (query_cancellation_check_enabled)
+        CurrentThread::checkIfNotCancelled();
+}
+
 void ExpressionActions::execute(
     Block & block,
     size_t & num_rows,
@@ -1094,8 +1100,7 @@ void ExpressionActions::execute(
             throw;
         }
 
-        if (query_cancellation_check_enabled)
-            CurrentThread::checkIfNotCancelled();
+        checkQueryCancellationIfRequested();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {

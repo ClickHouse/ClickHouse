@@ -55,3 +55,29 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '04927_key_condition_transform_cancellation_lambda' AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing');
 
 DROP TABLE t_key_transform_cancellation_lambda;
+
+CREATE TABLE t_key_transform_cancellation_lazy (s String)
+ENGINE = MergeTree
+ORDER BY arraySum(arrayMap(x -> if(length(x) > 0,
+    editDistance(x, repeat('b', 20000))
+    + editDistance(x, repeat('c', 20000))
+    + editDistance(x, repeat('d', 20000))
+    + editDistance(x, repeat('e', 20000))
+    + editDistance(x, repeat('f', 20000))
+    + editDistance(x, repeat('g', 20000))
+    + editDistance(x, repeat('h', 20000))
+    + editDistance(x, repeat('i', 20000)), 0), [s]));
+
+INSERT INTO t_key_transform_cancellation_lazy VALUES ('z');
+
+SELECT count() FROM t_key_transform_cancellation_lazy WHERE s = repeat('a', 20000)
+SETTINGS max_execution_time = 0.1, timeout_overflow_mode = 'throw', optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
+    short_circuit_function_evaluation = 'enable', log_comment = '04927_key_condition_transform_cancellation_lazy'; -- { serverError TIMEOUT_EXCEEDED }
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT ProfileEvents['FunctionExecute'] < 15
+FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '04927_key_condition_transform_cancellation_lazy' AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing');
+
+DROP TABLE t_key_transform_cancellation_lazy;
