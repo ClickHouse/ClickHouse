@@ -63,7 +63,7 @@ class WindowTransform final : public IProcessor
     void addInputBlock(Chunk chunk);
     void computeReadyRows();
     void recordCurrentRowBounds();
-    /// Records the current row and the next rows of its block up to the partition end, when rows need no frame or peer group bounds.
+    /// Only valid when rows need no frame or peer group bounds.
     void recordRowsToBlockOrPartitionEnd();
     void evaluateRowsBatch();
     void startNextPartition();

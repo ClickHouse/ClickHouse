@@ -239,7 +239,6 @@ void WindowTransform::recordRowsToBlockOrPartitionEnd()
     const RowPoint & current = peers.current();
     const RowNumber & partition_end = partition.bounds().end;
 
-    /// The rows run to the partition end if it is in this block, otherwise to the end of the block.
     const bool partition_ends_in_block = partition_end.block == current.location.block;
     const int64_t rows_end = partition_ends_in_block ? partition_end.row : blocks.blockAt(current.location.block).rows_count;
     const int64_t rows = rows_end - current.location.row;
