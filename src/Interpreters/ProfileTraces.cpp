@@ -76,7 +76,9 @@ struct ProfileTracesRegistry
         size_t current = buffered_bytes.load(std::memory_order_relaxed);
         do
         {
-            if (bytes > max_buffered_bytes - current)
+            /// `forceReserve` can push `current` above the bound; check it first so that the
+            /// unsigned subtraction below does not wrap around and accept the reservation.
+            if (current > max_buffered_bytes || bytes > max_buffered_bytes - current)
                 return false;
         } while (!buffered_bytes.compare_exchange_weak(current, current + bytes, std::memory_order_relaxed));
         return true;
