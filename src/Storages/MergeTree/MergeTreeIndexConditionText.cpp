@@ -255,6 +255,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     const ActionsDAG::Node * predicate,
     ContextPtr context_,
     const Block & index_sample_block,
+    const ActionsDAG & index_dag,
     const std::optional<String> & normalized_index_column_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
@@ -319,7 +320,9 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
         context_,
         [&](const RPNBuilderTreeNode & node, RPNElement & out)
         {
-            return this->traverseAtomNode(node, out);
+            /// the condition finds the column of the index by name
+            return !hasKeyNameCollision(*node.getDAGNode(), index_dag, context_, /*derived_names=*/ true)
+                && this->traverseAtomNode(node, out);
         }).extractRPN());
 
     NameSet all_search_tokens_set;

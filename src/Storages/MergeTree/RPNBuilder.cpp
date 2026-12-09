@@ -201,7 +201,7 @@ String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr
 
 }
 
-/// all nodes of the expression; the arguments of `indexHint` are in the function, not in the DAG
+/// all nodes of the expression; the arguments of `indexHint` and the body of a lambda are in the function, not in the DAG
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const ActionsDAG::Node & expression)
 {
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes;
@@ -217,6 +217,8 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const A
         if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node->function_base.get()))
             if (const auto * index_hint = typeid_cast<const FunctionIndexHint *>(adaptor->getFunction().get()))
                 stack.append_range(index_hint->getActions().getOutputs());
+        if (const auto * lambda = typeid_cast<const ExecutableFunctionCapture *>(node->function.get()))
+            stack.append_range(lambda->getActions()->getActionsDAG().getOutputs());
     }
     return nodes;
 }
@@ -247,7 +249,7 @@ static bool hasNameOfOtherKeyNode(const ActionsDAG::Node & node, const ActionsDA
     return false;
 }
 
-bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context)
+bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context, bool derived_names)
 {
     const auto nodes = getNodes(expression);
 
@@ -259,6 +261,15 @@ bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG &
     if (std::ranges::none_of(key_dag.getInputs(), is_column_named_like_expression)
         && std::ranges::none_of(nodes, is_column_named_like_expression))
         return false;
+
+    /// a derived name is the name of an expression of the columns that the node reads
+    if (derived_names)
+    {
+        const auto columns = getInputNames(expression);
+        auto is_read = [&](const ActionsDAG::Node * column) { return columns.contains(column->result_name); };
+        if (!columns.empty() && !std::ranges::all_of(key_dag.getInputs(), is_read))
+            return true;
+    }
 
     return std::ranges::any_of(nodes, [&](const auto * node) { return hasNameOfOtherKeyNode(*node, key_dag, context); });
 }

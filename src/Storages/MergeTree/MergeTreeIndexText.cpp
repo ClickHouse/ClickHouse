@@ -2649,12 +2649,8 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
-    /// the condition finds the column of the index by name
-    if (predicate && hasKeyNameCollision(*predicate, index.expression->getActionsDAG(), context))
-        predicate = nullptr;
-
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
+        predicate, context, index.sample_block, index.expression->getActionsDAG(), normalized_index_column_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
         automaton_budget);
 }

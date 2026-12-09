@@ -21,3 +21,11 @@ ARRAY JOIN, tokenbf_v1	1
 ARRAY JOIN, text	1
 ARRAY JOIN, text, IN	2
 the column, text	1
+lambda, the same columns	1
+map element, tokenbf_v1	1
+map element, text	1
+map element and the column	1
+hasTokenCaseInsensitive	1
+hasTokenCaseInsensitive and the column	1
+normalized name	1
+normalized name, the expression	1

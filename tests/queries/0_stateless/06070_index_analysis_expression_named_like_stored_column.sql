@@ -84,3 +84,55 @@ SELECT 'ARRAY JOIN, text', count() FROM t_named_array_join_index ARRAY JOIN ids 
 SELECT 'ARRAY JOIN, text, IN', count() FROM t_named_array_join_index ARRAY JOIN ids AS x WHERE x IN ('hit5', 'hit7') SETTINGS ignore_data_skipping_indices = 'i_token';
 SELECT 'the column, text', count() FROM t_named_array_join_index WHERE `arrayJoin(ids)` = 'miss5';
 DROP TABLE t_named_array_join_index;
+
+-- a lambda that reads the column and computes the expression
+DROP TABLE IF EXISTS t_named_lambda_same_columns;
+CREATE TABLE t_named_lambda_same_columns (arr Array(UInt64), `plus(x, 1)` UInt64)
+ENGINE = MergeTree PARTITION BY arraySum(arrayMap(x -> `plus(x, 1)` + `plus(x, 1)`, arr)) ORDER BY tuple();
+INSERT INTO t_named_lambda_same_columns VALUES ([1], 99);
+SELECT 'lambda, the same columns', count() FROM t_named_lambda_same_columns WHERE arraySum(arrayMap(x -> (x + 1) + `plus(x, 1)`, arr)) = 101;
+DROP TABLE t_named_lambda_same_columns;
+
+-- a name that the condition of a token or text index makes from a node of the filter
+DROP TABLE IF EXISTS t_named_map_keys;
+CREATE TABLE t_named_map_keys
+(
+    m Map(String, String),
+    `mapKeys(m)` Array(String),
+    INDEX i_token `mapKeys(m)` TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1,
+    INDEX i_text `mapKeys(m)` TYPE text(tokenizer = 'array') GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_named_map_keys VALUES (map('key', 'value'), ['wrong']);
+SELECT 'map element, tokenbf_v1', count() FROM t_named_map_keys WHERE m['key'] = 'value' SETTINGS ignore_data_skipping_indices = 'i_text';
+SELECT 'map element, text', count() FROM t_named_map_keys WHERE m['key'] = 'value' SETTINGS ignore_data_skipping_indices = 'i_token';
+SELECT 'map element and the column', count() FROM t_named_map_keys WHERE m['key'] = 'value' AND `mapKeys(m)` = ['wrong'];
+DROP TABLE t_named_map_keys;
+
+DROP TABLE IF EXISTS t_named_lower;
+CREATE TABLE t_named_lower
+(
+    s String,
+    `lower(s)` String,
+    INDEX i_token `lower(s)` TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1,
+    INDEX i_both (s, `lower(s)`) TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_named_lower VALUES ('HELLO', 'wrong');
+SELECT 'hasTokenCaseInsensitive', count() FROM t_named_lower WHERE hasTokenCaseInsensitive(s, 'hello');
+SELECT 'hasTokenCaseInsensitive and the column', count() FROM t_named_lower WHERE hasTokenCaseInsensitive(s, 'hello') AND `lower(s)` != '';
+DROP TABLE t_named_lower;
+
+-- a column with the normalized name of the index expression
+DROP TABLE IF EXISTS t_named_normalized;
+CREATE TABLE t_named_normalized
+(
+    arr Array(String),
+    `arrayFilter(lambda(tuple(x), notEmpty(x)), arr)` Array(String),
+    INDEX i arrayFilter(x -> x != '', arr) TYPE text(tokenizer = 'array') GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_named_normalized VALUES (['miss'], ['hit']);
+SELECT 'normalized name', count() FROM t_named_normalized WHERE has(`arrayFilter(lambda(tuple(x), notEmpty(x)), arr)`, 'hit');
+SELECT 'normalized name, the expression', count() FROM t_named_normalized WHERE has(arrayFilter(x -> x != '', arr), 'miss');
+DROP TABLE t_named_normalized;
