@@ -21,6 +21,8 @@ SELECT aiSimilarity('x', 'y', 'm'); -- { serverError SUPPORT_IS_DISABLED }
 
 -- A lambda named like an AI function is not the function.
 WITH (x -> x + 1) AS aiGenerate SELECT arrayMap(aiGenerate, [1]);
+WITH (x -> x + 1) AS aiEmbed SELECT arrayMap(aiEmbed, [1]);
+WITH (x -> x + 1) AS aiSimilarity SELECT arrayMap(aiSimilarity, [1]);
 SELECT arrayMap(aiGenerate, [x]) FROM (SELECT '' AS x WHERE 0); -- { serverError SUPPORT_IS_DISABLED }
 
 -- Enabled: the function is created and fails later, on the missing credentials.
