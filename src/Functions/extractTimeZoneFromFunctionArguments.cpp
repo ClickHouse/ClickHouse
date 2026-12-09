@@ -227,8 +227,8 @@ bool isWrittenWithFormatSettings(const IDataType & type)
 
 /// The dependency of a conversion on the settings that `FunctionConvertSettings` takes from the session and that change
 /// the result for a valid value: `cast_string_to_date_time_mode` chooses the parser of a text into a point in time,
-/// `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands` changes the text of a `DateTime64`,
-/// and the `FormatSettings` change the text of the types written by their serialization.
+/// `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands` changes the text of a `DateTime64`
+/// and of a `Time64`, and the `FormatSettings` change the text of the types written by their serialization.
 /// Only `CAST` and the conversion functions such as `toDateTime` and `toString` use them: `parseDateTimeBestEffort`,
 /// `toDateTimeOrNull` and the like have a fixed parser.
 FunctionStability getSettingsDependencyOfConversion(const IDataType & from, ConversionTarget target)
@@ -240,8 +240,8 @@ FunctionStability getSettingsDependencyOfConversion(const IDataType & from, Conv
             return isStringOrFixedString(from) ? FunctionStability::DependsOnConfiguration : FunctionStability::Stable;
 
         case ConversionTarget::Text:
-            return isDateTime64(from) || isWrittenWithFormatSettings(from) ? FunctionStability::DependsOnConfiguration
-                                                                           : FunctionStability::Stable;
+            return isDateTime64(from) || isTime64(from) || isWrittenWithFormatSettings(from) ? FunctionStability::DependsOnConfiguration
+                                                                                             : FunctionStability::Stable;
 
         case ConversionTarget::Date:
         case ConversionTarget::Time:
@@ -267,6 +267,10 @@ FunctionStability getStabilityOfTimeZoneOfConversion(
             /// A point in time and a number of seconds are the same in every time zone,
             /// and a date, a time of day or a text is taken in the time zone of the conversion.
             if (from_is_date_time || isNumber(from))
+                return FunctionStability::Stable;
+            /// Except that the number of seconds of a date is the number of days multiplied by 86400,
+            /// as `toUnixTimestamp` calculates it, without a time zone.
+            if (target == ConversionTarget::UnixTimestamp && isDateOrDate32(from))
                 return FunctionStability::Stable;
             return time_zone_for_others;
 
@@ -427,14 +431,41 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     }
 
     if (const auto * to_array = typeid_cast<const DataTypeArray *>(to.get()))
+    {
         if (const auto * from_array = typeid_cast<const DataTypeArray *>(from.get()))
             return getStabilityOfConversion(from_array->getNestedType(), to_array->getNestedType());
 
-    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
+        /// A `Map` is converted to an `Array` as its nested `Array(Tuple(keys, values))` (see `FunctionCast::createArrayWrapper`).
         if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
+            return getStabilityOfConversion(from_map->getNestedType(), to);
+    }
+
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
+    {
+        /// The keys and the values are converted pairwise, also from an `Array(Tuple(K, V))` and a `Tuple(Array(K), Array(V))`
+        /// (see `FunctionCast::createMapWrapper`).
+        auto get_stability_of_keys_and_values = [&](const DataTypePtr & from_key, const DataTypePtr & from_value)
+        {
             return std::max(
-                getStabilityOfConversion(from_map->getKeyType(), to_map->getKeyType()),
-                getStabilityOfConversion(from_map->getValueType(), to_map->getValueType()));
+                getStabilityOfConversion(from_key, to_map->getKeyType()), getStabilityOfConversion(from_value, to_map->getValueType()));
+        };
+
+        if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
+            return get_stability_of_keys_and_values(from_map->getKeyType(), from_map->getValueType());
+
+        if (const auto * from_array = typeid_cast<const DataTypeArray *>(from.get()))
+            if (const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_array->getNestedType().get());
+                from_tuple && from_tuple->getElements().size() == 2)
+                return get_stability_of_keys_and_values(from_tuple->getElement(0), from_tuple->getElement(1));
+
+        if (const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get()); from_tuple && from_tuple->getElements().size() == 2)
+        {
+            const auto * from_keys = typeid_cast<const DataTypeArray *>(from_tuple->getElement(0).get());
+            const auto * from_values = typeid_cast<const DataTypeArray *>(from_tuple->getElement(1).get());
+            if (from_keys && from_values)
+                return get_stability_of_keys_and_values(from_keys->getNestedType(), from_values->getNestedType());
+        }
+    }
 
     if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
     {

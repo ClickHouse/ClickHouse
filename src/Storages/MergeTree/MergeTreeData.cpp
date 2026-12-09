@@ -2542,7 +2542,10 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
     analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
 
     using Violations = VectorWithMemoryTracking<std::pair<String, UnstableFunction>>;
-    auto get_violations = [&](const StorageInMemoryMetadata & metadata, const StorageInMemoryMetadata * other_metadata)
+    /// With `only_common`, only a key or an index that `other_metadata` has as well is analyzed: the violations of the old
+    /// metadata only excuse the same ones in the new metadata, and a key or an index that an `ALTER` removes cannot be
+    /// analyzed at all if a dictionary it uses no longer exists.
+    auto get_violations = [&](const StorageInMemoryMetadata & metadata, const StorageInMemoryMetadata * other_metadata, bool only_common)
     {
         Violations violations;
         auto add_function = [&](const String & owner, UnstableFunction function)
@@ -2562,6 +2565,8 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
                        const ASTPtr & other_expression_list_ast)
         {
             if (!expression)
+                return;
+            if (only_common && !other_expression_list_ast)
                 return;
 
             const auto & actions_dag = expression->getActionsDAG();
@@ -2601,9 +2606,13 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
 
         add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast,
             other_metadata ? other_metadata->partition_key.expression_list_ast : nullptr);
-        /// The primary key is a prefix of the sorting key, and the sampling key is one of its elements.
+        /// The primary key is a prefix of the sorting key.
         add("sorting key", metadata.sorting_key.expression, metadata.sorting_key.expression_list_ast,
             other_metadata ? other_metadata->sorting_key.expression_list_ast : nullptr);
+        /// The sampling key is one of the elements of the sorting key, unless `compatibility_allow_sampling_expression_not_in_primary_key`
+        /// allows another expression.
+        add("sampling key", metadata.sampling_key.expression, metadata.sampling_key.expression_list_ast,
+            other_metadata ? other_metadata->sampling_key.expression_list_ast : nullptr);
         add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast,
             other_metadata ? other_metadata->unique_key.expression_list_ast : nullptr);
         for (const auto & index : metadata.secondary_indices)
@@ -2612,8 +2621,8 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
         return violations;
     };
 
-    const Violations old_violations = old_metadata ? get_violations(*old_metadata, &new_metadata) : Violations{};
-    for (const auto & violation : get_violations(new_metadata, old_metadata))
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata, &new_metadata, /*only_common=*/ true) : Violations{};
+    for (const auto & violation : get_violations(new_metadata, old_metadata, /*only_common=*/ false))
     {
         if (std::ranges::contains(old_violations, violation))
             continue;

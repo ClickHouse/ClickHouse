@@ -20,6 +20,8 @@
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromMemory.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -569,6 +571,14 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
 {
     /// Empty arguments stand for any arguments.
     if (arguments_.size() != arguments.size())
+        return function_overload_resolver->getStability({});
+
+    /// The types of every `Dynamic` argument are tried below together with the types of the others, which is
+    /// exponential in their number. With many of them, answer for any arguments instead.
+    static constexpr size_t max_dynamic_arguments_to_analyze = 2;
+    const size_t num_dynamic_arguments = std::ranges::count_if(
+        arguments_, [](const ColumnWithTypeAndName & argument) { return isDynamic(argument.type); });
+    if (num_dynamic_arguments > max_dynamic_arguments_to_analyze)
         return function_overload_resolver->getStability({});
 
     /// The `Dynamic` type itself is not a type of a known kind, so it is the least stable case for the functions

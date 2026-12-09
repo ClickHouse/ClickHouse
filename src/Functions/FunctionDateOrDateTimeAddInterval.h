@@ -1249,8 +1249,8 @@ public:
     }
 
     /// A unit of days or larger is added to the calendar date, which a point in time has only in a time zone,
-    /// and which a date is by itself. A smaller unit is added to a point in time as a number of seconds, and it turns a date
-    /// into a point in time: the midnight of the date in the time zone. A string is parsed in the time zone.
+    /// and which a date is by itself. A smaller unit is added to a point in time or a time of day as a number of seconds,
+    /// and it turns a date into a point in time: the midnight of the date in the time zone. A string is parsed in the time zone.
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
         static constexpr bool is_calendar_unit = requires { Transform::is_calendar_unit; };
@@ -1258,7 +1258,7 @@ public:
         if (!arguments.empty())
         {
             const auto type = removeLowCardinalityAndNullable(arguments[0].type);
-            if (is_calendar_unit ? isDateOrDate32(type) : isDateTimeOrDateTime64(type))
+            if (is_calendar_unit ? isDateOrDate32(type) : (isDateTimeOrDateTime64(type) || isTime(type) || isTime64(type)))
                 return FunctionStability::Stable;
         }
 

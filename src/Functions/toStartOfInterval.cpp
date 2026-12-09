@@ -270,6 +270,10 @@ public:
     /// and a date rounded to a date is the same in every time zone.
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
+        /// A time zone argument is only validated then.
+        if (!result_is_date_time && !arguments.empty() && isDateOrDate32(removeLowCardinalityAndNullable(arguments[0].type)))
+            return FunctionStability::Stable;
+
         const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
         return getStabilityOfDateTimeFunction(arguments, time_zone_arg_num, /*datetime_arg_num=*/ 0, /*uses_time_zone_for_dates=*/ result_is_date_time);
     }

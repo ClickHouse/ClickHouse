@@ -3,7 +3,10 @@
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NumberTraits.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 
@@ -23,6 +26,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <Common/Concepts.h>
+#include <Common/assert_cast.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/TypeList.h>
@@ -1046,10 +1050,56 @@ public:
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    /// For a date as well, to be on the safe side: the time zone is available to every formatter.
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
-        return getStabilityOfDateTimeFunction(arguments, 2, 0, /*uses_time_zone_for_dates=*/true);
+        /// `fromUnixTimestamp` of a number only casts it to `DateTime`, see `executeImpl`.
+        if (arguments.size() == 1)
+            return FunctionStability::Stable;
+
+        /// For a date as well, to be on the safe side: the time zone is available to every formatter.
+        /// A date is formatted in the default time zone even if a time zone is specified, see `executeType`.
+        FunctionStability res = !arguments.empty() && isDateOrDate32(removeNullable(removeLowCardinality(arguments[0].type)))
+            ? FunctionStability::DependsOnDefaultTimeZone
+            : getStabilityOfDateTimeFunction(arguments, 2, 0, /*uses_time_zone_for_dates=*/true);
+
+        if constexpr (format_syntax == FormatSyntax::MySQL)
+            if (isMySQLFormatDependentOnSettings(arguments))
+                res = std::max(res, FunctionStability::DependsOnConfiguration);
+
+        return res;
+    }
+
+    /// Whether the format uses a formatter whose output depends on the settings `formatdatetime_*` (see the constructor):
+    /// `%M`, `%c`, `%k`, `%l`, `%e` and `%f`. A format that is not known is counted as dependent.
+    static bool isMySQLFormatDependentOnSettings(const ColumnsWithTypeAndName & arguments)
+    {
+        if (arguments.size() < 2 || !arguments[1].column || !isColumnConst(*arguments[1].column))
+            return true;
+
+        const Field format_field = assert_cast<const ColumnConst &>(*arguments[1].column).getField();
+        if (format_field.getType() != Field::Types::String)
+            return true;
+
+        const String & format = format_field.safeGet<String>();
+        for (size_t i = 0; i + 1 < format.size(); ++i)
+        {
+            if (format[i] != '%')
+                continue;
+            ++i;
+            switch (format[i])
+            {
+                case 'M':
+                case 'c':
+                case 'k':
+                case 'l':
+                case 'e':
+                case 'f':
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }

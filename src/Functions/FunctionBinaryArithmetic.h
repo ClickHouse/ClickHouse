@@ -1259,6 +1259,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// array.
     FunctionPtr array_element_function;
 
+    /// Whether the function adds a `Time` or a `Time64` to a `Date` or a `Date32`, which turns the date into the midnight
+    /// in the default time zone (see `executeDateAndTimeAddition`). Set when the function is built for concrete arguments.
+    bool is_date_and_time_addition = false;
+
     static bool isTimeAndDateTimeOperation(const DataTypePtr & left, const DataTypePtr & right)
     {
         return ((WhichDataType(left).isTimeOrTime64() && WhichDataType(right).isDateTimeOrDateTime64()) ||
@@ -2615,6 +2619,7 @@ public:
             prepared_merge_intervals_function = getFunctionForMergeIntervalsArithmetic(type0, type1, context_);
             prepared_tuple_function = getFunctionForTupleArithmetic(type0, type1, context_);
             prepared_tuple_and_number_function = getFunctionForTupleAndNumberArithmetic(type0, type1, context_);
+            is_date_and_time_addition = isDateAndTimeAddition(type0, type1);
 
             /// Array operands are handled element-wise by re-evaluating the operation on the element
             /// types (see executeArraysImpl/executeArrayWithNumericImpl). Build that sub-function here so
@@ -2651,6 +2656,13 @@ public:
     /// `t + INTERVAL 1 DAY` is `addDays(t, 1)`, whose result can depend on a time zone.
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
+        if (is_date_and_time_addition)
+            return FunctionStability::DependsOnDefaultTimeZone;
+
+        /// The elements of arrays are calculated by another function, which is built for the types of the elements.
+        if (array_element_function)
+            return array_element_function->getStability({});
+
         if (!prepared_interval_function && !prepared_date_tuple_of_intervals_function)
             return FunctionStability::Stable;
 

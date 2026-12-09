@@ -1262,9 +1262,9 @@ public:
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
-    /// Throws if the partition key, the sorting key, the unique key or a skip index uses a function whose result for the same
-    /// arguments can change with the configuration of the server, with its version, or with a redefinition of an object
-    /// defined by a user (see `FunctionStability`), unless the settings `allow_unstable_functions_in_keys` and
+    /// Throws if the partition key, the sorting key, the sampling key, the unique key or a skip index uses a function whose
+    /// result for the same arguments can change with the configuration of the server, with its version, or with a redefinition
+    /// of an object defined by a user (see `FunctionStability`), unless the settings `allow_unstable_functions_in_keys` and
     /// `allow_time_zone_dependent_functions_in_keys` allow it.
     /// Only for a definition written now: an existing table with such a function must still load and replicate.
     /// With `old_metadata`, only a function that the same key or index of it does not use already is refused.
