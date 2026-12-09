@@ -1,0 +1,166 @@
+---
+title: 'Como resolver o erro TOO_MANY_MUTATIONS'
+sidebarTitle: 'Resolver TOO_MANY_MUTATIONS'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error
+description: 'Uma tabela rejeita novas mutações com TOO_MANY_MUTATIONS quando sua fila de mutações não concluídas está cheia. Encontre a mutação que está bloqueando a fila, encerre-a e desfaça a alteração de esquema correspondente.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['TOO_MANY_MUTATIONS', 'Too many unfinished mutations', 'number_of_mutations_to_throw', 'KILL MUTATION', 'system.mutations', 'MODIFY COLUMN']
+---
+
+Uma tabela só aceita novas mutações enquanto tiver menos de `number_of_mutations_to_throw` mutações não concluídas (1000 por padrão). Acima desse limite, todo `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, `DELETE FROM` e qualquer outro `ALTER` que gere mutação falha com `TOO_MANY_MUTATIONS` (código 692). Como as mutações são aplicadas na ordem em que foram criadas, normalmente há uma mutação que nunca será concluída no início da fila, e todas as demais ficam esperando por ela. Encontre essa mutação em `system.mutations` e remova-a com `KILL MUTATION`; o restante da fila será então processado.
+
+## Exemplo {#example}
+
+Para manter o exemplo curto, o limite foi reduzido para 5 nesta tabela:
+
+```sql
+CREATE TABLE readings
+(
+    id UInt32,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS number_of_mutations_to_throw = 5;
+
+INSERT INTO readings VALUES (1, '10'), (2, 'n/a'), (100, '7');
+
+ALTER TABLE readings MODIFY COLUMN value UInt32;
+```
+
+Alterar o tipo de `String` para `UInt32` reescreve a coluna por meio de uma mutação. A mutação falha no valor `'n/a'`, e o `ALTER` informa o erro (resumido aqui):
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutation 'mutation_2.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT) ...'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query ... (UNFINISHED)
+```
+
+A instrução falhou, mas duas coisas já aconteceram: o tipo da coluna na definição da tabela agora é `UInt32`, e a mutação permanece na fila, sendo tentada novamente sem parar. Com `alter_sync = 0`, o `ALTER` não aguarda a mutação e retorna sem nenhum erro, o que torna o problema mais difícil de perceber.
+
+Agora, a leitura da coluna falha, porque as strings armazenadas são convertidas dinamicamente:
+
+```sql
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+```
+
+Todas as mutações seguintes entram na fila atrás da que está falhando, até que o limite seja atingido:
+
+```sql
+ALTER TABLE readings DELETE WHERE id = 100;
+ALTER TABLE readings DELETE WHERE id = 101;
+ALTER TABLE readings DELETE WHERE id = 102;
+ALTER TABLE readings DELETE WHERE id = 103;
+ALTER TABLE readings DELETE WHERE id = 104;
+```
+
+```text
+Code: 692. DB::Exception: Too many unfinished mutations (5) in table default.readings (e6bb1afb-43c1-4c99-b4f2-fca52d33aade). (TOO_MANY_MUTATIONS)
+```
+
+A última instrução é rejeitada. O mesmo ocorre com um `DELETE FROM readings WHERE id = 105` leve e com um `ALTER TABLE readings MODIFY COLUMN value String` que tenta reverter a alteração de tipo.
+
+## Encontre a mutação que está bloqueando a fila {#find-the-mutation-that-blocks-the-queue}
+
+Verifique a mutação não concluída mais antiga que tenha um motivo de falha:
+
+```sql
+SELECT
+    mutation_id,
+    command,
+    latest_failed_part,
+    latest_fail_error_code_name,
+    substring(latest_fail_reason, 1, 200) AS latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'readings' AND NOT is_done AND latest_fail_reason != ''
+ORDER BY create_time, length(mutation_id), mutation_id
+LIMIT 1
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+mutation_id:                 mutation_2.txt
+command:                     (MODIFY COLUMN `value` UInt32)
+latest_failed_part:          all_1_1_0
+latest_fail_error_code_name: CANNOT_PARSE_TEXT
+latest_fail_reason:          Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing e
+```
+
+As mutações enfileiradas atrás dela podem exibir o mesmo `latest_fail_reason`, porque uma parte precisa passar primeiro pela mutação anterior. A mais antiga é a causa.
+
+Se nenhuma mutação não concluída tiver um motivo de falha, a fila não está bloqueada por um erro: as mutações estão sendo enviadas mais rápido do que a tabela consegue aplicá-las. Consulte [Outras causas](#other-causes).
+
+## Como corrigir {#fix-it}
+
+Encerre apenas a mutação que está causando o bloqueio:
+
+```sql
+KILL MUTATION WHERE database = currentDatabase() AND table = 'readings' AND mutation_id = 'mutation_2.txt';
+```
+
+`KILL MUTATION` remove a mutação da fila, mas não desfaz uma alteração de esquema. Após um `MODIFY COLUMN` que falhou, a definição da tabela continua com o novo tipo e o `SELECT` continua falhando; portanto, reverta a coluna para o tipo real dos dados:
+
+```sql
+ALTER TABLE readings MODIFY COLUMN value String;
+```
+
+Agora, as mutações restantes são executadas sem nenhuma ação adicional. No exemplo, o `DELETE WHERE id = 100` que estava na fila foi aplicado:
+
+```sql
+SELECT count() AS unfinished
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'readings' AND NOT is_done;
+
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+   ┌─unfinished─┐
+1. │          0 │
+   └────────────┘
+   ┌─id─┬─value─┐
+1. │  1 │ 10    │
+2. │  2 │ n/a   │
+   └────┴───────┘
+```
+
+Se a mutação que está causando o bloqueio for um `UPDATE` ou `DELETE` com uma expressão que falha, basta encerrá-la: não há alteração de esquema a desfazer.
+
+`KILL MUTATION WHERE database = ... AND table = ...` sem um `mutation_id` encerra todas as mutações não concluídas da tabela. Use esse comando somente se você estiver preparado para reenviar as outras mutações.
+
+Para fazer a alteração de tipo corretamente, primeiro torne os dados conversíveis e, em seguida, altere o tipo:
+
+```sql
+ALTER TABLE readings UPDATE value = '0' WHERE toUInt32OrNull(value) IS NULL SETTINGS mutations_sync = 1;
+
+ALTER TABLE readings MODIFY COLUMN value UInt32;
+
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+   ┌─id─┬─value─┐
+1. │  1 │    10 │
+2. │  2 │     0 │
+   └────┴───────┘
+```
+
+## Outras causas {#other-causes}
+
+* **Muitas mutações pequenas.** Uma aplicação que envia um `ALTER TABLE ... UPDATE` ou `DELETE` por linha ou por evento pode encher a fila, mesmo que cada mutação seja bem-sucedida. Agrupe as alterações em menos instruções. Consulte [Como visualizar o número de mutações ativas ou na fila?](/pt-BR/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations) para acompanhar a fila.
+* **De `Nullable` para não `Nullable`.** Antes do ClickHouse 25.12, um `MODIFY COLUMN` de um tipo `Nullable` para um tipo não `Nullable` ficava travado da mesma forma quando a coluna continha `NULL`. A partir da versão 25.12, esse `ALTER` é rejeitado, a menos que tenha uma expressão `DEFAULT`, e os valores `NULL` são substituídos por esse valor padrão, por exemplo: `ALTER TABLE t MODIFY COLUMN c String DEFAULT ''`.
+
+## Sobre os limites {#about-the-limits}
+
+* [`number_of_mutations_to_throw`](/pt-BR/reference/settings/merge-tree-settings/number-of#number_of_mutations_to_throw) (padrão 1000) é o número de mutações não concluídas a partir do qual novas mutações são rejeitadas.
+* [`number_of_mutations_to_delay`](/pt-BR/reference/settings/merge-tree-settings/number-of#number_of_mutations_to_delay) (padrão 500) é o número a partir do qual cada nova mutação sofre um breve atraso antes de ser aceita.
+
+Ambas são configurações de `MergeTree` que podem ser alteradas por tabela com `ALTER TABLE ... MODIFY SETTING`. Aumentar esses valores não reduz a fila, apenas adia o erro; por isso, corrija a causa primeiro.
+
+Para outras formas de encontrar mutações com falha, consulte [Como encontrar mesclagens e mutações com falha](/pt-BR/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations).
