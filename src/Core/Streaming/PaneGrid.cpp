@@ -7,6 +7,8 @@
 #include <Common/assert_cast.h>
 #include <Common/intExp10.h>
 
+#include <base/extended_types.h>
+
 #include <chrono>
 #include <limits>
 #include <numeric>
@@ -39,24 +41,27 @@ std::chrono::nanoseconds getUnit(const IDataType & time_attribute_type)
     }
 }
 
+Int128 toNanoseconds(UInt64 count, IntervalKind kind)
+{
+    return static_cast<Int128>(count) * kind.toAvgNanoseconds();
+}
+
 Int64 toUnits(UInt64 count, IntervalKind kind, const IDataType & time_attribute_type)
 {
-    const auto units_per_interval = std::chrono::nanoseconds(kind.toAvgNanoseconds()) / getUnit(time_attribute_type);
-    return static_cast<Int64>(count * static_cast<UInt64>(units_per_interval));
+    return static_cast<Int64>(toNanoseconds(count, kind) / getUnit(time_attribute_type).count());
 }
 
 void validateWindow(const WindowSettings & window, const IDataType & time_attribute_type)
 {
-    const auto unit = getUnit(time_attribute_type);
-
     auto validate_interval = [&](UInt64 count, IntervalKind kind)
     {
-        const auto interval = std::chrono::nanoseconds(kind.toAvgNanoseconds());
+        const auto interval = toNanoseconds(count, kind);
+        const auto unit = getUnit(time_attribute_type).count();
 
         const bool is_zero = count == 0;
         const bool is_variable_length = !kind.isFixedLength();
-        const bool is_fractional = interval % unit != std::chrono::nanoseconds::zero();
-        const bool is_too_large = !is_fractional && count > static_cast<UInt64>(std::numeric_limits<Int64>::max() / (interval / unit));
+        const bool is_fractional = interval % unit != 0;
+        const bool is_too_large = interval / unit > std::numeric_limits<Int64>::max();
         if (is_zero || is_variable_length || is_fractional || is_too_large)
             throw Exception(ErrorCodes::ILLEGAL_STREAM,
                 "A window interval must be above zero and a whole number of units of the time attribute type: {} {} does not fit {}",
@@ -64,7 +69,6 @@ void validateWindow(const WindowSettings & window, const IDataType & time_attrib
                 kind.toKeyword(),
                 time_attribute_type.getName());
     };
-
     validate_interval(window.size, window.size_kind);
     validate_interval(window.slide, window.slide_kind);
 

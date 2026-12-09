@@ -33,9 +33,10 @@ SELECT x FROM t_streaming_window_clause STREAM TUMBLE INTERVAL 1 MINUTE; -- { se
 SELECT x FROM t_streaming_window_clause STREAM BOUNDED WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
 
 -- An interval is a whole number of units of the time: days for a Date, seconds for a DateTime, ticks for a DateTime64.
+-- The whole interval counts and not its unit: 1000 milliseconds are one second.
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MONTH; -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR d AS d TUMBLE INTERVAL 1 HOUR; -- { serverError ILLEGAL_STREAM }
-SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR dt AS dt TUMBLE INTERVAL 1 MILLISECOND; -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR dt AS dt TUMBLE INTERVAL 1500 MILLISECOND; -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MICROSECOND; -- { serverError ILLEGAL_STREAM }
 
 -- An interval is not zero and not too large, and the slide is not above the size.
@@ -47,3 +48,4 @@ SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts HOP INTERV
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR d AS d TUMBLE INTERVAL 1 WEEK LIMIT 3;
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR dt AS dt TUMBLE INTERVAL 1 MINUTE LIMIT 3;
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND EVERY INTERVAL 4 SECOND LIMIT 3;
+SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR dt AS dt TUMBLE INTERVAL 1000 MILLISECOND LIMIT 3;
