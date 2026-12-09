@@ -23,7 +23,6 @@
 #cmakedefine01 USE_DATASKETCHES
 #cmakedefine01 USE_YAML_CPP
 #cmakedefine01 USE_BZIP2
-#cmakedefine01 USE_MINIZIP
 #cmakedefine01 USE_SNAPPY
 #cmakedefine01 USE_HIVE
 #cmakedefine01 USE_REPLXX
@@ -51,7 +50,7 @@
 #cmakedefine01 USE_MSGPACK
 #cmakedefine01 USE_ICU
 #cmakedefine01 USE_MYSQL
-#cmakedefine01 USE_RDKAFKA
+#cmakedefine01 USE_KAFKA
 #cmakedefine01 USE_PULSAR
 #cmakedefine01 USE_RABBITMQ
 #cmakedefine01 USE_NATS
@@ -74,6 +73,7 @@
 #cmakedefine01 USE_POLYGLOT
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
+#cmakedefine01 USE_MISA77
 #cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
 #cmakedefine01 USE_LIBARCHIVE
