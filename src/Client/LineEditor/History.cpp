@@ -166,6 +166,20 @@ void History::add(const Text & line)
     yank_entry = entries.end();
 }
 
+void History::addDraft(const Text & line)
+{
+    if (max_size == 0)
+        return;
+
+    trimToMaxSize();
+    entries.emplace_back(currentTimestamp(), line);
+    if (current_entry == entries.end())
+        current_entry = last();
+    if (previous_entry == entries.end())
+        previous_entry = last();
+    yank_entry = entries.end();
+}
+
 void History::load(const std::string & path)
 {
     clear();
@@ -273,13 +287,12 @@ void History::updateLast(const Text & line)
     if (entries.empty())
         return;
 
+    /// An entry that was entered with the same text stays: the line that is edited is not entered yet,
+    /// and if it is not entered at all (`Ctrl-C`), both would be lost.
     Entry & entry = entries.back();
-    locations.erase(entry.text);
-    removeDuplicate(line);
     entry.timestamp = currentTimestamp();
     entry.text = line;
     entry.scratch = line;
-    locations.emplace(entry.text, last());
 }
 
 void History::dropLast()
@@ -414,7 +427,9 @@ bool History::moveIterator(Iterator & it, int by, bool wrap)
 void History::erase(Iterator it)
 {
     const bool is_current = it == current_entry;
-    locations.erase(it->text);
+    /// The text can be the one of another entry, if this is the line that is edited.
+    if (const auto location = locations.find(it->text); location != locations.end() && location->second == it)
+        locations.erase(location);
     it = entries.erase(it);
     if (is_current)
         current_entry = it;

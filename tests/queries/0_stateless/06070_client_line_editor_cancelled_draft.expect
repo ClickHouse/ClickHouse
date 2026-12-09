@@ -1,0 +1,55 @@
+#!/usr/bin/expect -f
+
+# The line that is edited is the last entry of the history while it is edited. If it has the same text
+# as a query that was entered before, that query stays in the history when the editing is cancelled with Ctrl-C.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set UP "\033\[A"
+
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --progress-table off --progress no --highlight 0 --history_file=$history_file"
+expect ":) "
+
+send -- "SELECT format('<{}>', 'first')\r"
+expect "<first>"
+expect ":) "
+
+send -- "SELECT format('<{}>', 'second')\r"
+expect "<second>"
+expect ":) "
+
+# The same text as the first query, then Up: the edited line gets this text in the history, and the previous
+# entry is shown. Ctrl-C cancels the edited line.
+send -- "SELECT format('<{}>', 'first')$UP"
+expect "'second')"
+send -- "\003"
+expect ":) "
+
+# The first query is still there: it is the second entry from the end.
+send -- "$UP$UP\r"
+expect "<first>"
+expect ":) "
+
+send -- "exit\r"
+expect eof
+
+exec bash -c "rm -f $history_file"

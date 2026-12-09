@@ -28,11 +28,15 @@ void advanceOverEditedText(ScreenPosition & position, TextView text, int screen_
 ///
 /// If `rendered` is not null, it gets the text to write: tabs become four spaces, and the color sequences
 /// are dropped unless `keep_attributes` (they make no sense in an output that is not a terminal).
+///
+/// If `wrap_pending` is not null, it is set when the text ends right after the last column of a row: the position
+/// is already at the beginning of the next row, but a terminal moves its cursor there only with the next character.
 void advanceOverDisplayText(
     ScreenPosition & position,
     TextView text,
     int screen_columns,
     Text * rendered = nullptr,
-    bool keep_attributes = true);
+    bool keep_attributes = true,
+    bool * wrap_pending = nullptr);
 
 }

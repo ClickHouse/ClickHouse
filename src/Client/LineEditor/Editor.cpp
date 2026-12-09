@@ -87,16 +87,34 @@ void Editor::Prompt::setText(Text text_, const Terminal & terminal_)
 
     ScreenPosition end;
     text.clear();
-    advanceOverDisplayText(end, text_, screen_columns, &text, terminal_.isOutputInteractive());
+    const bool interactive = terminal_.isOutputInteractive();
+    advanceOverDisplayText(end, text_, screen_columns, &text, interactive, &wrap_pending);
+    /// Where the cursor is matters only to a terminal.
+    wrap_pending = wrap_pending && interactive;
     extra_lines = end.row;
     indentation = end.column;
+    source = std::move(text_);
 
     cursor_row_offset += extra_lines;
+}
+
+bool Editor::Prompt::updateScreenColumns(const Terminal & terminal_)
+{
+    if (terminal_.getScreenColumns() == screen_columns)
+        return false;
+    const int drawn_cursor_row_offset = cursor_row_offset;
+    setText(Text(source), terminal_);
+    cursor_row_offset = drawn_cursor_row_offset;
+    return true;
 }
 
 void Editor::Prompt::write(Terminal & terminal_) const
 {
     terminal_.write(TextView(text));
+    /// Otherwise the next move of the cursor starts from the row where the prompt ends, and not from the next one,
+    /// where the edited text begins: a move of the cursor does not complete the wrap, only a character does.
+    if (wrap_pending)
+        terminal_.write(std::string_view("\n"));
 }
 
 void Editor::SearchPrompt::update(const Terminal & terminal_)
@@ -497,7 +515,7 @@ InputResult Editor::readLine(const std::string & prompt_text, std::string & line
 InputResult Editor::editLine()
 {
     /// The last entry of the history is the line that is edited.
-    history.add(data);
+    history.addDraft(data);
     history.jump(false, false);
     temporary_history_entry = !history.empty();
     /// Whatever ends the editing, also an exception of a callback, the line is not a part of the history by itself.
@@ -600,8 +618,7 @@ std::optional<UInt32> Editor::readKey(bool line_on_screen)
             continue;
         }
 
-        /// The size of the window has changed.
-        prompt.screen_columns = terminal.getScreenColumns();
+        /// The size of the window has changed: `refreshLine` notices it and draws the prompt anew.
         refreshLine(HintAction::Repaint);
     }
     return terminal.readKey();
@@ -878,7 +895,9 @@ void Editor::refreshLine(HintAction hint_action, bool refresh_prompt)
     refresh_skipped = false;
 
     /// The window can be resized without a notification, e.g. when the handler of the signal is not installed.
-    prompt.screen_columns = terminal.getScreenColumns();
+    /// The prompt can take another number of rows then, and the text begins in another column: both are drawn anew.
+    if (prompt.updateScreenColumns(terminal))
+        refresh_prompt = true;
 
     render(hint_action);
     handleHints(hint_action);
@@ -1010,8 +1029,10 @@ ActionResult Editor::action(UInt64 traits, Handler handler, UInt32 key)
         modified_state = true;
     /// A move of the cursor changes the picture as well: the highlighting depends on the position
     /// of the cursor (the paired brackets), and the hints are shown only at the end of the text.
+    /// A move that has not moved the cursor leaves the picture as it is, unless something else has changed it,
+    /// such as the callback of the modification, which can change the text and leave the cursor where it is.
     if (traits & MOVE_CURSOR)
-        modified_state = pos != old_pos;
+        modified_state = modified_state || pos != old_pos;
     return res;
 }
 
@@ -2223,7 +2244,7 @@ ActionResult Editor::incrementalHistorySearch(UInt32 start_key)
         history.restorePosition();
     }
 
-    prompt.screen_columns = terminal.getScreenColumns();
+    prompt.updateScreenColumns(terminal);
     dynamicRefresh(search_prompt, prompt, data, pos);
     previous_search_text = search_prompt.search_text;
     pending_key = last_key;

@@ -60,6 +60,8 @@ public:
         position.column = 0;
     }
 
+    bool isWrapPending() const { return wrapped; }
+
     void backspace()
     {
         --position.column;
@@ -128,7 +130,8 @@ void advanceOverDisplayText(
     TextView text,
     int screen_columns,
     Text * rendered,
-    bool keep_attributes)
+    bool keep_attributes,
+    bool * wrap_pending)
 {
     Tracker tracker(position, screen_columns);
 
@@ -205,6 +208,9 @@ void advanceOverDisplayText(
             tracker.advanceOverCharacter(c);
         ++pos;
     }
+
+    if (wrap_pending)
+        *wrap_pending = tracker.isWrapPending();
 }
 
 }

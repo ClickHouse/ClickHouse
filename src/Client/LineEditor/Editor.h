@@ -247,8 +247,16 @@ private:
         /// The row where the cursor is, counted from the first row of the prompt.
         int cursor_row_offset = 0;
         int screen_columns = 0;
+        /// The text fills its last row up to the last column: the terminal moves the cursor
+        /// to the next row only with the next character, so `write` moves it there by itself.
+        bool wrap_pending = false;
+        /// The text as it was given, to calculate where it ends on a screen of another width.
+        Text source;
 
         void setText(Text text_, const Terminal & terminal_);
+        /// Calculates where the text ends anew if the width of the screen has changed, and returns whether it has.
+        /// The row of the cursor is left as it is: it is where the cursor was moved to, with what was drawn before.
+        bool updateScreenColumns(const Terminal & terminal_);
         void write(Terminal & terminal_) const;
     };
 

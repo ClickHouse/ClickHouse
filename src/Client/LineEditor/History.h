@@ -47,6 +47,9 @@ public:
     static std::string currentTimestamp();
 
     void add(const Text & line);
+    /// Adds the line that is edited as the last entry. It is not a line that was entered: it does not replace
+    /// an entry with the same text, and an entry that is added later does not replace it either.
+    void addDraft(const Text & line);
 
     /// Replaces the entries with the ones of a file. Throws if the file cannot be read.
     void load(const std::string & path);
@@ -70,7 +73,7 @@ public:
     void resetCurrentScratch();
     /// Forgets the changes of all the recalled entries.
     void resetScratches();
-    /// Replaces the last entry: the line that is edited.
+    /// Replaces the text of the last entry: the line that is edited (see `addDraft`).
     void updateLast(const Text & line);
     void dropLast();
 
@@ -107,6 +110,7 @@ private:
 
     Entries entries;
     /// Where every text is, to find a duplicate. The keys refer to the texts of the entries.
+    /// The line that is edited is not here: it can have the same text as an entry that was entered.
     UnorderedMapWithMemoryTracking<TextView, Iterator, TextViewHash, TextViewEqual> locations;
     size_t max_size = 1000;
 
