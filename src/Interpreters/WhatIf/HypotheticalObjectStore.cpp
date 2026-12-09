@@ -113,13 +113,15 @@ void bindNames(
                 bindNames(*child, columns, context, masked, binding);
         return;
     }
-    /// the names of `t.COLUMNS(...)` need not exist, and those that the transformers discard are not read
+    /// the names of `t.COLUMNS(...)` stay bound for existence, and those that the transformers discard are not read
     if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
     {
-        const auto matcher = buildQueryTree(ast.clone(), context);
+        const auto table_list = ast.clone();
+        const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : list->column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
                 bindNames(*name, columns, context, masked, binding);
+        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)
                 bindNames(*child, columns, context, masked, binding);
@@ -147,10 +149,17 @@ void bindNames(
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
 Names expand(const IAST & matcher, const ColumnsDescription & columns)
 {
+    const ASTs * listed = nullptr;
     if (const auto * list = matcher.as<ASTColumnsListMatcher>())
+        listed = &list->column_list->children;
+    else if (const auto * qualified_list = matcher.as<ASTQualifiedColumnsListMatcher>())
+        listed = &qualified_list->column_list->children;
+    else if (matcher.as<ASTColumnsExceptTransformer>())
+        listed = &matcher.children;
+    if (listed)
     {
         Names names;
-        for (const auto & name : list->column_list->children)
+        for (const auto & name : *listed)
             if (describeColumn(name->as<ASTIdentifier &>().name(), columns))
                 names.push_back(name->as<ASTIdentifier &>().name());
         return names;
@@ -190,6 +199,9 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, cons
                 bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }
+    /// the names in `EXCEPT` stay bound for existence: `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them
+    if (ast->as<ASTColumnsExceptTransformer>())
+        binding.expansions.emplace_back(ast, expand(*ast, columns));
     const auto * function = ast->as<ASTFunction>();
     const bool skip_asterisk = function && function->arguments && removesAsterisk(*function);
     for (const auto & child : ast->children)

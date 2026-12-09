@@ -77,13 +77,16 @@ ALTER TABLE t_list ADD PROJECTION p_real (SELECT COLUMNS(a, b) EXCEPT b ORDER BY
 ALTER TABLE t_list ADD PROJECTION p_real_lambda (SELECT arrayMap(b -> tuple(COLUMNS(a, b)), [1]) AS m, a ORDER BY a);
 DROP TABLE t_list;
 
-SELECT 'a qualified list needs neither the removed column nor its type';
+SELECT 'a qualified list and EXCEPT need the removed column to exist, not its type';
 DROP TABLE IF EXISTS t_qualified_list;
 CREATE TABLE t_qualified_list (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_qualified_list SELECT number, number FROM numbers(100);
 CREATE HYPOTHETICAL PROJECTION p_qualified_list ON t_qualified_list (SELECT one.COLUMNS(a, b) EXCEPT b ORDER BY a);
 CREATE HYPOTHETICAL PROJECTION p_qualified_list_reads ON t_qualified_list (SELECT one.COLUMNS(a, b) REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_qualified_strict ON t_qualified_list (SELECT one.* EXCEPT STRICT b ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_qualified_list_strict ON t_qualified_list (SELECT one.COLUMNS(a, b) REPLACE STRICT (a + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_qualified_names ON t_qualified_list (SELECT COLUMNS(one.a, one.b) EXCEPT b ORDER BY a);
 ALTER TABLE t_qualified_list MODIFY COLUMN b Float64 SETTINGS mutations_sync = 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_qualified_list ORDER BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
@@ -93,4 +96,7 @@ ALTER TABLE t_qualified_list DROP COLUMN b SETTINGS mutations_sync = 2;
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_qualified_list ORDER BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_qualified_list ADD PROJECTION p_real (SELECT one.COLUMNS(a, b) EXCEPT b ORDER BY a);
+ALTER TABLE t_qualified_list ADD PROJECTION p_real_strict (SELECT one.* EXCEPT STRICT b ORDER BY a); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_qualified_list ADD PROJECTION p_real_list_strict (SELECT one.COLUMNS(a, b) REPLACE STRICT (a + 1 AS b) ORDER BY a); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_qualified_list ADD PROJECTION p_real_qualified_names (SELECT COLUMNS(one.a, one.b) EXCEPT b ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_qualified_list;
