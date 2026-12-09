@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_COMMON_TYPE;
 }
@@ -157,9 +158,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return res;
         }
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        /// Nothing can appear when the function is executed on an empty type (e.g. arrayElement on Array(Nothing)).
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -248,8 +248,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -405,6 +405,15 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             auto type = decodeDataType(buf);
             auto type_name = type->getName();
 
+            /// A type is stored either as a regular variant or in the shared variant, never in both:
+            /// the offsets of such rows would refer to two different columns.
+            if (variant_info.variant_name_to_discriminator.contains(type_name))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Dynamic column stores type {} both as a regular variant and in the shared variant, cannot execute function {}",
+                    type_name,
+                    getName());
+
             /// Check if we already allocated selector index for this variant type.
             /// If not, append it to list of variants and remember its index.
             auto indexes_it = variant_indexes.find(type_name);
@@ -483,8 +492,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// Append nullptr in case of only NULL or Nothing values, we will insert NULL for rows of this selector.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// Append nullptr in case of only NULL values, we will insert NULL for rows of this selector.
+        if (nested_result_type->onlyNull())
         {
             variants_results.emplace_back();
         }

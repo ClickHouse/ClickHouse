@@ -20,7 +20,6 @@ struct ClusterFunctionReadTaskResponse
     /// Data path (object path, in case of object storage).
     String path;
     std::optional<size_t> read_source_index;
-    std::optional<size_t> archive_entry_index;
     FileBucketInfoPtr file_bucket_info;
     /// Object metadata path, in case of data lake object.
     DataLakeObjectMetadata data_lake_metadata;
@@ -38,7 +37,7 @@ struct ClusterFunctionReadTaskResponse
     void serialize(WriteBuffer & out, size_t worker_protocol_version) const;
     /// Deserialize. Protocol version will be received from `in`
     /// and the result will be deserialized accordingly.
-    void deserialize(ReadBuffer & in);
+    void deserialize(ReadBuffer & in, const ContextPtr & context);
 };
 
 using ClusterFunctionReadTaskResponsePtr = std::shared_ptr<ClusterFunctionReadTaskResponse>;
