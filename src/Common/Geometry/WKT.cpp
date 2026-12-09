@@ -410,12 +410,17 @@ public:
         if (!equalsIgnoreCase(token, name))
             throwError("Should start with '" + String(name) + "'", ErrorPlace::Text);
         skipToken(token);
+        return readTags();
+    }
 
+    /// Reads the tags after the name of a geometry type. Returns false if the geometry is empty.
+    bool readTags()
+    {
         bool has_empty = false;
         bool has_z = false;
         while (true)
         {
-            token = peekToken();
+            std::string_view token = peekToken();
             if (equalsIgnoreCase(token, "EMPTY"))
                 has_empty = true;
             else if (equalsIgnoreCase(token, "Z") || equalsIgnoreCase(token, "ZM") || equalsIgnoreCase(token, "MZ"))
@@ -543,6 +548,83 @@ public:
         }
         expectClose();
         polygon.inners.resize(inners);
+    }
+
+    /// The members of a geometry collection in parentheses, each with the name of its type: `(POINT(1 2), LINESTRING(0 0, 1 1), ...)`.
+    /// They are appended to `collection`. A member that is a collection is not stored as such: its members are appended instead.
+    /// `depth` is the depth of this collection, starting from one.
+    void readGeometryCollectionMembers(GeometryCollection & collection, size_t depth)
+    {
+        if (depth > MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
+            throwError("Too deep nesting of geometry collections", ErrorPlace::Token);
+
+        expectOpen();
+        while (hasNext())
+        {
+            std::string_view name = peekToken();
+            if (equalsIgnoreCase(name, "GEOMETRYCOLLECTION"))
+            {
+                skipToken(name);
+                if (readTags())
+                    readGeometryCollectionMembers(collection, depth + 1);
+            }
+            else if (equalsIgnoreCase(name, "POINT"))
+            {
+                skipToken(name);
+                /// A point is a pair of numbers: there is no empty point, see also `readWKT` of a point.
+                if (!readTags())
+                    throwError("An empty point cannot be a member of a geometry collection", ErrorPlace::Token);
+                expectOpen();
+                Point point = readPoint();
+                expectClose();
+                collection.emplace_back(point);
+            }
+            else if (equalsIgnoreCase(name, "MULTIPOINT"))
+            {
+                skipToken(name);
+                MultiPoint multi_point;
+                if (readTags())
+                    readMultiPoint(multi_point);
+                collection.emplace_back(std::move(multi_point));
+            }
+            else if (equalsIgnoreCase(name, "LINESTRING"))
+            {
+                skipToken(name);
+                LineString line_string;
+                if (readTags())
+                    readPoints(line_string);
+                collection.emplace_back(std::move(line_string));
+            }
+            else if (equalsIgnoreCase(name, "MULTILINESTRING"))
+            {
+                skipToken(name);
+                MultiLineString multi_line_string;
+                if (readTags())
+                    readList(multi_line_string, [&](LineString & line_string) { readPoints(line_string); });
+                collection.emplace_back(std::move(multi_line_string));
+            }
+            else if (equalsIgnoreCase(name, "POLYGON"))
+            {
+                skipToken(name);
+                Polygon polygon;
+                if (readTags())
+                    readPolygon(polygon);
+                collection.emplace_back(std::move(polygon));
+            }
+            else if (equalsIgnoreCase(name, "MULTIPOLYGON"))
+            {
+                skipToken(name);
+                MultiPolygon multi_polygon;
+                if (readTags())
+                    readList(multi_polygon, [&](Polygon & polygon) { readPolygon(polygon); });
+                collection.emplace_back(std::move(multi_polygon));
+            }
+            else
+                throwError("Expected a geometry", ErrorPlace::Token);
+
+            skipComma();
+        }
+        expectClose();
     }
 
     /// A list of members in parentheses. The members that the list already has are overwritten to reuse their memory.
@@ -784,6 +866,15 @@ void readWKT(std::string_view wkt, MultiPolygon & multi_polygon)
         reader.readList(multi_polygon, [&](Polygon & polygon) { reader.readPolygon(polygon); });
     else
         multi_polygon.clear();
+    reader.finish();
+}
+
+void readWKT(std::string_view wkt, GeometryCollection & collection)
+{
+    Reader reader(wkt);
+    collection.clear();
+    if (reader.readHeader("GEOMETRYCOLLECTION"))
+        reader.readGeometryCollectionMembers(collection, 1);
     reader.finish();
 }
 

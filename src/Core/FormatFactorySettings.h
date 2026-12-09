@@ -1535,7 +1535,9 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
 Path of the file used to record errors while reading text formats (CSV, TSV).
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
-Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
+Controls what happens when a valid `GeoJSON` geometry that cannot be represented in the type of the `geometry` column must be stored in it while reading `GeoJSON` input.
+
+The `Geometry` type represents every `GeoJSON` geometry type, so the setting has no effect for it. It applies to a `GeometryCollection` when the `geometry` column is a `Variant` of geo types written explicitly without the `GeometryCollection` alternative.
 
 Possible values:
 - `'throw'` (default) — throw an exception.

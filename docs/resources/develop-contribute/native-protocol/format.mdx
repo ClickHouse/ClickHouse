@@ -1097,10 +1097,36 @@ The geographic types alias to nested arrays and tuples:
 | `Ring`, `LineString`, `MultiPoint` | `Array(Point)`    |
 | `Polygon`, `MultiLineString` | `Array(Ring)`           |
 | `MultiPolygon`           | `Array(Polygon)`            |
+| `GeometryCollection`     | `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`, without the state prefix of the `Variant` (see below) |
 
 So a `Point` column is decoded exactly as `Tuple(Float64, Float64)` (rendering as `(1,2)`), a `Ring` as `Array(Tuple(Float64, Float64))` (`[(0,0),(1,1)]`), and so on up the hierarchy.
 
-`Geometry` is also an alias, but to a [`Variant`](#variant) rather than a nested array: its payload is the variant of the seven geo types above. The column header carries just the type string `Geometry` — it does **not** spell out the variant — so a decoder must expand it itself. Unlike a user-spelled `Variant`, the discriminators of `Geometry` do **not** follow the name-sorted order: they are fixed for compatibility, and new geo types are only ever appended. The mapping is `0` = `LineString`, `1` = `MultiLineString`, `2` = `MultiPolygon`, `3` = `Point`, `4` = `Polygon`, `5` = `Ring`, `6` = `MultiPoint` (added in 26.7 — streams from older servers simply never contain discriminator `6`). Each selected value is then decoded through its geo alias above (`NULL` uses the `Variant` `NULL` discriminator `255`).
+`Geometry` is also an alias, but to a [`Variant`](#variant) rather than a nested array: its payload is the variant of the eight geo types above. The column header carries just the type string `Geometry` — it does **not** spell out the variant — so a decoder must expand it itself. Unlike a user-spelled `Variant`, the discriminators of `Geometry` do **not** follow the name-sorted order: they are fixed for compatibility, and new geo types are only ever appended. The mapping is `0` = `LineString`, `1` = `MultiLineString`, `2` = `MultiPolygon`, `3` = `Point`, `4` = `Polygon`, `5` = `Ring`, `6` = `MultiPoint` (added in 26.7 — streams from older servers simply never contain discriminator `6`), `7` = `GeometryCollection` (added in 26.12 — likewise, streams from older servers never contain discriminator `7`). Each selected value is then decoded through its geo alias above (`NULL` uses the `Variant` `NULL` discriminator `255`).
+
+`GeometryCollection` (added in 26.12) holds geometries of different types. It is decoded as an [`Array`](#array) of a [`Variant`](#variant) of the six geo types `LineString`, `MultiLineString`, `MultiPoint`, `MultiPolygon`, `Point` and `Polygon`, whose discriminators are `0` to `5` in this order (it is the name-sorted order, and new types are only ever appended), with one difference from a column spelled as `Array(Variant(...))`: the `Variant` of the members has **no state prefix**. The `UInt64` discriminators mode is not written, and the mode is always BASIC. So the payload of `num_rows` collections is the `num_rows` array offsets, then one discriminator byte per member, then the dense runs of the six member types:
+
+```text
+[num_rows × 8 bytes: UInt64 LE offsets]            ← cumulative number of members, as in Array
+[num_members bytes: UInt8 discriminators]          ← one per member, 0 to 5; no UInt64 mode before them
+[for each member type i, in the order above]:
+  [values of the members whose discriminator == i] ← dense encoding in type i
+```
+
+A column of collections with zero rows therefore takes no bytes at all, like a column of every other geo type. This is what keeps `Geometry` compatible: its alternatives are written one after another, so a `Geometry` column without collections is byte-identical to what the servers before 26.12 write and read. A collection cannot contain another collection. The functions and formats that read geometries never produce a `NULL` member, but the type does not forbid one: such a member has the discriminator `255`, as in any `Variant`.
+
+`GeometryCollection` with the single value `GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 4,5 6))`:
+
+```text
+02 00 00 00 00 00 00 00      offsets (1 row): the collection has 2 members
+04 00                        discriminators of the members: 4 (Point), 0 (LineString)
+02 00 00 00 00 00 00 00      LineString run (1 value): offsets - 2 points
+00 00 00 00 00 00 08 40      X of the points: 3.0,
+00 00 00 00 00 00 14 40                       5.0
+00 00 00 00 00 00 10 40      Y of the points: 4.0,
+00 00 00 00 00 00 18 40                       6.0
+00 00 00 00 00 00 F0 3F      Point run (1 value): X = 1.0
+00 00 00 00 00 00 00 40                           Y = 2.0
+```
 
 `SimpleAggregateFunction(func, T)` is an alias for its value type `T`. It stores an already-finalized aggregate value, so its wire form and rendering are exactly those of `T` (`SimpleAggregateFunction(sum, UInt64)` is decoded as `UInt64`). Only the single-value-type form is an alias this way; the underlying type may itself be a composite.
 

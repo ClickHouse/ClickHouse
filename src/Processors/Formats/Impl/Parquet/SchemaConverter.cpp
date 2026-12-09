@@ -1648,9 +1648,9 @@ std::optional<RequestedIntegerSpace> getRequestedIntegerSpace(const IDataType & 
 
 std::optional<GeoType> SchemaConverter::getGeoTypeFromGeospatialStatistics(size_t column_idx) const
 {
-    /// WKB (ISO) codes of 2D geometries are 1..6. With Z and/or M the code is increased by 1000,
+    /// WKB (ISO) codes of 2D geometries are 1..7 (7 is a geometry collection). With Z and/or M the code is increased by 1000,
     /// 2000 or 3000. Such geometries have no corresponding ClickHouse type and cannot be parsed.
-    auto is_2d_geometry_type = [](Int32 geospatial_type) { return geospatial_type >= 1 && geospatial_type <= 6; };
+    auto is_2d_geometry_type = [](Int32 geospatial_type) { return geospatial_type >= 1 && geospatial_type <= 7; };
 
     /// The footer is parsed without column chunks, parse the chunks of only this column.
     VectorWithMemoryTracking<FileColumnChunks> parsed;
@@ -1701,6 +1701,7 @@ std::optional<GeoType> SchemaConverter::getGeoTypeFromGeospatialStatistics(size_
         case 4: return GeoType::MultiPoint;
         case 5: return GeoType::MultiLineString;
         case 6: return GeoType::MultiPolygon;
+        case 7: return GeoType::GeometryCollection;
         default: return GeoType::Mixed;
     }
 }
@@ -1972,6 +1973,8 @@ void SchemaConverter::processPrimitiveColumn(
                 type_from_hint = GeoType::MultiLineString;
             else if (hint_name == "MultiPolygon")
                 type_from_hint = GeoType::MultiPolygon;
+            else if (hint_name == "GeometryCollection")
+                type_from_hint = GeoType::GeometryCollection;
             else if (hint_name == "Geometry")
                 type_from_hint = GeoType::Mixed;
         }

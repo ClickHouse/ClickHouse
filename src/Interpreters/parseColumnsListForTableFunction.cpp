@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -108,8 +109,10 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                         if (isBool(variants[i]) || isBool(variants[j]))
                             continue;
 
+                        /// The alternatives of `Geometry` and of the members of a `GeometryCollection` are similar on purpose
+                        /// (for example, `LineString` and `MultiPoint` are both `Array(Point)`): they are told apart by the name.
                         const auto * custom_name = variant_type->getCustomName();
-                        if (custom_name && custom_name->getName() == "Geometry")
+                        if ((custom_name && custom_name->getName() == "Geometry") || isGeometryCollectionMemberType(*variant_type))
                             continue;
 
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))

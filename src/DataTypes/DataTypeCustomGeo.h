@@ -1,9 +1,46 @@
 #pragma once
 
 #include <DataTypes/DataTypeCustom.h>
+#include <base/types.h>
 
 namespace DB
 {
+
+/// The global discriminators of the alternatives of the `Geometry` type.
+/// They are persisted in data, so a new geo type is appended at the end, see `registerDataTypeDomainGeo`.
+enum class GeometryDiscriminator : UInt8
+{
+    LineString = 0,
+    MultiLineString = 1,
+    MultiPolygon = 2,
+    Point = 3,
+    Polygon = 4,
+    Ring = 5,
+    MultiPoint = 6,
+    GeometryCollection = 7,
+};
+
+/// The discriminators of the members of the `GeometryCollection` type: the alternatives of its element type.
+/// They are persisted in data as well. The order is the order of the names, which is the order of a `Variant`
+/// of these types written by hand, so the element type is the same as `Variant(LineString, ..., Polygon)`.
+/// A new kind of member is appended at the end.
+enum class GeometryCollectionMemberDiscriminator : UInt8
+{
+    LineString = 0,
+    MultiLineString = 1,
+    MultiPoint = 2,
+    MultiPolygon = 3,
+    Point = 4,
+    Polygon = 5,
+};
+
+inline constexpr size_t GEOMETRY_COLLECTION_NUM_MEMBER_TYPES = 6;
+
+class IDataType;
+
+/// True for the type of the members of a `GeometryCollection`:
+/// `Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon)` of the named geo types.
+bool isGeometryCollectionMemberType(const IDataType & type);
 
 class DataTypePointName : public DataTypeCustomFixedName
 {
@@ -45,6 +82,12 @@ class DataTypeMultiPolygonName : public DataTypeCustomFixedName
 {
 public:
     DataTypeMultiPolygonName() : DataTypeCustomFixedName("MultiPolygon") {}
+};
+
+class DataTypeGeometryCollectionName : public DataTypeCustomFixedName
+{
+public:
+    DataTypeGeometryCollectionName() : DataTypeCustomFixedName("GeometryCollection") {}
 };
 
 class DataTypeGeometryName : public DataTypeCustomFixedName

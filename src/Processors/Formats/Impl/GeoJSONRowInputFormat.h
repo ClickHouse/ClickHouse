@@ -49,6 +49,8 @@ private:
     std::optional<size_t> properties_col_idx;
 
     UnorderedMapWithMemoryTracking<String, ColumnVariant::Discriminator> geometry_discriminators;
+    /// Set if the type of the `geometry` column has the `GeometryCollection` alternative (the `Geometry` type has it).
+    std::optional<ColumnVariant::Discriminator> geometry_collection_discriminator;
 };
 
 class GeoJSONExternalSchemaReader : public IExternalSchemaReader

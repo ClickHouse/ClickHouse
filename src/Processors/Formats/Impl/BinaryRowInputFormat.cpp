@@ -1172,8 +1172,11 @@ Geo is a category of data types that represent geographical data. It includes:
 - `MultiPolygon` - as `Array(Polygon)`, or `Array(Array(Array(Tuple(Float64, Float64))))`.
 - `LineString` - as `Array(Point)`, or `Array(Tuple(Float64, Float64))`.
 - `MultiLineString` - as `Array(LineString)`, or `Array(Array(Tuple(Float64, Float64)))`.
+- `GeometryCollection` - as `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.
 
-The wire format of the Geo values is exactly the same as with Tuple and Array. `RowBinaryWithNamesAndTypes` format headers will contain the aliases for these types, e.g., `Point`, `MultiPoint`, `Ring`, `Polygon`, `MultiPolygon`, `LineString`, and `MultiLineString`.
+The wire format of the Geo values is exactly the same as with Tuple, Array, and Variant. `RowBinaryWithNamesAndTypes` format headers will contain the aliases for these types, e.g., `Point`, `MultiPoint`, `Ring`, `Polygon`, `MultiPolygon`, `LineString`, `MultiLineString`, and `GeometryCollection`.
+
+Every member of a `GeometryCollection` starts with a discriminant byte, which is the index of the type of the member in the list above: `0` - `LineString`, `1` - `MultiLineString`, `2` - `MultiPoint`, `3` - `MultiPolygon`, `4` - `Point`, `5` - `Polygon`.
 
 ```sql
 SELECT    (1.0, 2.0)                                       :: Point           AS point,
@@ -1261,11 +1264,12 @@ The discriminant indices for Geometry are:
 | 4 | Polygon |
 | 5 | Ring |
 | 6 | MultiPoint |
+| 7 | GeometryCollection |
 
 Wire format structure:
 
 ```text
-// 1 byte discriminant (0-6)
+// 1 byte discriminant (0-7)
 // followed by the corresponding geo type data
 ```
 
@@ -1290,6 +1294,28 @@ Sample encoding of a `Ring` as `Geometry`:
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40, // X = 3.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, // Y = 4.0
 // Point #2
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x40, // X = 5.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40, // Y = 6.0
+```
+
+Sample encoding of a `GeometryCollection` of a `Point` and a `LineString` as `Geometry`:
+
+```sql
+SELECT readWKT('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 4,5 6))')
+```
+
+```text
+0x07,       // discriminant = 7 (GeometryCollection)
+0x02,       // LEB128 - the collection has 2 members
+// Member #1
+0x04,                                           // discriminant of the member = 4 (Point)
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // X = 1.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, // Y = 2.0
+// Member #2
+0x00,       // discriminant of the member = 0 (LineString)
+0x02,       // LEB128 - array has 2 points
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40, // X = 3.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, // Y = 4.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x40, // X = 5.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40, // Y = 6.0
 ```

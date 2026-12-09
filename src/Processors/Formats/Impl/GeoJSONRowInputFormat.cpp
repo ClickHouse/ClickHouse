@@ -488,7 +488,8 @@ void validateGeoJSONGeometryMembers(
 
 /// Validate that a JSON value read from `buf` is a well-formed GeoJSON geometry, throwing
 /// `INCORRECT_DATA` on malformed input. Nothing is inserted: this is used to validate the members
-/// of a `GeometryCollection` that is going to be stored as NULL (when
+/// of a `GeometryCollection` before it is stored (so that nothing is inserted from a malformed collection),
+/// and of a collection that is going to be stored as NULL (when the type of the `geometry` column cannot hold it and
 /// `input_format_geojson_unsupported_geometry_handling = 'null'`), so that truncated or malformed
 /// documents are still rejected rather than silently loaded as NULL.
 void validateGeoJSONGeometry(ReadBuffer & buf, const FormatSettings & format_settings, size_t current_depth)
@@ -562,6 +563,70 @@ void validateGeoJSONGeometryMembers(
     parseGeometryCoordinatesInto(geo_type, coord_buf, nullptr, format_settings.geojson.validate_geometry, format_settings.precise_float_parsing);
 }
 
+/// The discriminator of a member of the `GeometryCollection` type by the GeoJSON type of the member.
+ColumnVariant::Discriminator getGeometryCollectionMemberDiscriminator(const String & geo_type)
+{
+    auto discriminator = GeometryCollectionMemberDiscriminator::Point;
+    if (geo_type == "Point")
+        discriminator = GeometryCollectionMemberDiscriminator::Point;
+    else if (geo_type == "MultiPoint")
+        discriminator = GeometryCollectionMemberDiscriminator::MultiPoint;
+    else if (geo_type == "LineString")
+        discriminator = GeometryCollectionMemberDiscriminator::LineString;
+    else if (geo_type == "MultiLineString")
+        discriminator = GeometryCollectionMemberDiscriminator::MultiLineString;
+    else if (geo_type == "Polygon")
+        discriminator = GeometryCollectionMemberDiscriminator::Polygon;
+    else if (geo_type == "MultiPolygon")
+        discriminator = GeometryCollectionMemberDiscriminator::MultiPolygon;
+    else
+        throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: unknown or invalid geometry type '{}'", geo_type);
+    return static_cast<ColumnVariant::Discriminator>(discriminator);
+}
+
+/// Append the members of a `GeometryCollection` to `members`: the column of the elements of the `GeometryCollection` type.
+/// `raw_geometries` is the `geometries` member of the collection, which must be already validated
+/// by `validateGeoJSONGeometryMembers`, so that nothing is inserted from a malformed collection.
+/// A member that is a collection is not stored as such: its members are appended instead, in the order of the document.
+/// Returns the number of the appended members.
+size_t insertGeoJSONGeometryCollectionMembers(
+    const String & raw_geometries, ColumnVariant & members, const FormatSettings & format_settings, size_t current_depth)
+{
+    checkJSONNestingDepth(current_depth, format_settings.json);
+
+    ReadBufferFromString geometries_buf(raw_geometries);
+    JSONUtils::skipArrayStart(geometries_buf);
+
+    size_t count = 0;
+    forEachElementInJSONArray(geometries_buf, [&]
+    {
+        JSONUtils::skipObjectStart(geometries_buf);
+
+        String geo_type;
+        String raw_coordinates;
+        String raw_nested_geometries;
+        readGeometryMembers(geometries_buf, format_settings.json, geo_type, raw_coordinates, raw_nested_geometries);
+
+        if (geo_type == "GeometryCollection")
+        {
+            count += insertGeoJSONGeometryCollectionMembers(raw_nested_geometries, members, format_settings, current_depth + 1);
+            return;
+        }
+
+        const auto global_discr = getGeometryCollectionMemberDiscriminator(geo_type);
+        auto & member_col = members.getVariantByGlobalDiscriminator(global_discr);
+        const size_t offset = member_col.size();
+
+        ReadBufferFromString coord_buf(raw_coordinates);
+        parseGeometryCoordinatesInto(
+            geo_type, coord_buf, &member_col, format_settings.geojson.validate_geometry, format_settings.precise_float_parsing);
+        members.getLocalDiscriminators().push_back(members.localDiscriminatorByGlobal(global_discr));
+        members.getOffsets().push_back(offset);
+        ++count;
+    });
+    return count;
+}
+
 } /// anonymous namespace
 
 
@@ -605,6 +670,11 @@ GeoJSONRowInputFormat::GeoJSONRowInputFormat(
                     if (discr.has_value())
                         geometry_discriminators[geo_type_name] = *discr;
                 }
+
+                /// The `Geometry` type has this alternative. It is not required, unlike the ones above:
+                /// a `Variant` of the other geo types that is written explicitly is accepted too, and for it
+                /// the setting `input_format_geojson_unsupported_geometry_handling` tells what to do with a collection.
+                geometry_collection_discriminator = variant_type->tryGetVariantDiscriminator(DataTypeGeometryCollectionName().getName());
             }
 
             /// The format always produces one of the geometry types of the `Geometry` type, so the column must
@@ -852,31 +922,48 @@ void GeoJSONRowInputFormat::readGeometry(IColumn * col)
     String raw_geometries;
     readGeometryMembers(buf, format_settings.json, geo_type, raw_coordinates, raw_geometries);
 
-    /// Valid GeoJSON geometry types that cannot be represented in ClickHouse's `Geometry` type.
-    static constexpr std::array<std::string_view, 1> unrepresentable_geojson_types = {"GeometryCollection"};
-
     if (!isOneOf(geo_type, supported_geojson_geometry_types))
     {
-        if (isOneOf(geo_type, unrepresentable_geojson_types))
+        if (geo_type == "GeometryCollection")
         {
+            /// The `Geometry` type has the `GeometryCollection` alternative, and the collection is stored in it.
+            /// A `Variant` of the other geo types cannot hold it, and then the representation policy applies:
+            /// insert NULL when the user opts in, or throw by default so data is not silently lost. When
+            /// the `geometry` column is not requested nothing is materialized, so the policy does not apply.
+            const bool is_representable = geometry_collection_discriminator.has_value();
+            if (col && !is_representable
+                && format_settings.geojson.unsupported_geometry_handling != FormatSettings::UnsupportedGeometryHandling::Null)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "GeoJSON: geometry type '{}' cannot be represented in the type of the 'geometry' column, "
+                    "which does not have the alternative 'GeometryCollection' (the 'Geometry' type has it). "
+                    "Set input_format_geojson_unsupported_geometry_handling = 'null' to insert NULL "
+                    "for such geometries instead of throwing.",
+                    geo_type);
+
             /// Validate that the object is a well-formed GeoJSON geometry of its declared type, so a
             /// truncated or malformed document (a missing `coordinates`/`geometries` member, a non-array
             /// `geometries`, or a `GeometryCollection` with a malformed child) is rejected rather than
-            /// silently accepted. The representation policy applies only when the value is materialized:
-            /// insert NULL when the user opts in, or throw by default so data is not silently lost. When
-            /// the `geometry` column is not requested nothing is materialized, so the policy does not apply.
-            if (!col || format_settings.geojson.unsupported_geometry_handling == FormatSettings::UnsupportedGeometryHandling::Null)
+            /// silently accepted, and nothing is inserted from it.
+            validateGeoJSONGeometryMembers(geo_type, raw_coordinates, raw_geometries, format_settings, 0);
+
+            if (!col || !is_representable)
             {
-                validateGeoJSONGeometryMembers(geo_type, raw_coordinates, raw_geometries, format_settings, 0);
                 insertNullGeometry(col);
                 return;
             }
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "GeoJSON: geometry type '{}' cannot be represented in ClickHouse's Geometry type. "
-                "Set input_format_geojson_unsupported_geometry_handling = 'null' to insert NULL "
-                "for such geometries instead of throwing.",
-                geo_type);
+
+            auto & variant_col = assert_cast<ColumnVariant &>(*col);
+            auto & collection_col = assert_cast<ColumnArray &>(variant_col.getVariantByGlobalDiscriminator(*geometry_collection_discriminator));
+            const size_t offset = collection_col.size();
+
+            insertGeoJSONGeometryCollectionMembers(
+                raw_geometries, assert_cast<ColumnVariant &>(collection_col.getData()), format_settings, 0);
+            collection_col.getOffsets().push_back(collection_col.getData().size());
+
+            variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(*geometry_collection_discriminator));
+            variant_col.getOffsets().push_back(offset);
+            return;
         }
 
         /// An unknown, missing, or non-GeoJSON geometry type (such as `Ring`) is malformed input.
@@ -967,7 +1054,7 @@ Reading a `FeatureCollection` produces one row per feature with the following fi
 | `geometry`   | `Geometry`        | The feature's geometry, stored as a `Geometry` variant type.                                |
 | `properties` | `Nullable(JSON)`  | The feature's `properties` object, stored as a semi-structured `JSON` column. An explicit `"properties": null` is preserved as `NULL`. |
 
-Each geometry is stored in ClickHouse's `Geometry` type (a `Variant`). The supported GeoJSON geometry types are `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, and `MultiPolygon`. The remaining GeoJSON geometry type, `GeometryCollection`, cannot be represented by the `Geometry` type; reading one into the `geometry` column raises an exception by default, which can be changed to insert `NULL` instead — see [Handling unsupported geometry types](#unsupported-geometry) below. By default, the `geometry` column is `NULL` only when a feature's geometry is an explicit JSON `null`; under `input_format_geojson_unsupported_geometry_handling = 'null'` it is also `NULL` for an unsupported geometry type.
+Each geometry is stored in ClickHouse's `Geometry` type (a `Variant`). All GeoJSON geometry types are supported: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, and `GeometryCollection`. A `GeometryCollection` is stored in the `GeometryCollection` alternative of `Geometry`: an array of its members in the order of the document. A collection nested in another collection is not stored as such: its members are put in its place. The `geometry` column is `NULL` when a feature's geometry is an explicit JSON `null`.
 
 The document's structure is validated: the top-level `type` must be `FeatureCollection` and every element of `features` must have `type` `Feature`. By default, coordinates must satisfy the GeoJSON shape invariants — a `LineString` (and each line of a `MultiLineString`) must have at least two points, and a `Polygon` ring (and each ring of a `MultiPolygon`) must be closed and have at least four points (see [Geometry validation](#geometry-validation)). Malformed documents are rejected rather than silently loaded.
 
@@ -1144,7 +1231,9 @@ DESCRIBE format(GeoJSON, '{"type":"FeatureCollection","features":[]}');
 
 ### Handling unsupported geometry types {#unsupported-geometry}
 
-Some valid GeoJSON geometry types &mdash; such as `GeometryCollection` &mdash; can't be represented by ClickHouse's `Geometry` type. You can control what happens when such a geometry must be stored in the `geometry` column using the `input_format_geojson_unsupported_geometry_handling` setting. Possible values are:
+The `Geometry` type represents every GeoJSON geometry type, so with the default schema there are no unsupported geometries.
+
+The `geometry` column of a table can also be declared as a `Variant` of geo types written explicitly, and such a type may lack the `GeometryCollection` alternative (for example, `Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)`). A `GeometryCollection` can't be stored in such a column. You can control what happens when it must be stored there using the `input_format_geojson_unsupported_geometry_handling` setting. Possible values are:
 
 * `'throw'` — throw an exception (default)
 * `'null'` — insert a `NULL` value for the `geometry` column and continue parsing
@@ -1159,7 +1248,7 @@ Reading reflects only what fits the fixed schema, so some GeoJSON information is
 - A position's third (elevation) coordinate, and any beyond it, are dropped — positions become `[longitude, latitude]`.
 - `bbox` and foreign members (such as a top-level `name` or `crs`, or extra members inside a `Feature`) are ignored.
 - A numeric `id` is stored as text, so the string-vs-number distinction is lost; an absent or `null` `id` becomes `NULL`.
-- `GeometryCollection` cannot be represented — see [Handling unsupported geometry types](#unsupported-geometry).
+- The nesting of `GeometryCollection` is not preserved: the members of a nested collection are stored in the outer one.
 
 ## Writing data {#writing-data}
 
@@ -1185,9 +1274,12 @@ The geometry-typed column may be the `Geometry` variant or a specific geo type; 
 | `Polygon`         | `Polygon`                  |
 | `MultiPolygon`    | `MultiPolygon`             |
 | `Ring`            | `Polygon` (a single ring)  |
+| `GeometryCollection` | `GeometryCollection`    |
 | `Geometry`        | the active variant's type (or `null`) |
 
 `Ring` is not a GeoJSON geometry type — a [linear ring](https://datatracker.ietf.org/doc/html/rfc7946#section-3.1.6) is a component of a `Polygon` — so a `Ring` value is written as a single-ring `Polygon`.
+
+A `GeometryCollection` is written as `{"type":"GeometryCollection","geometries":[...]}` with its members in their order; an empty collection has an empty `geometries` array. A collection with a `NULL` member cannot be written.
 
 ### Examples {#writing-examples}
 

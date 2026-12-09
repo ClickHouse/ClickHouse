@@ -1,0 +1,136 @@
+--- Parquet: GeoParquet metadata
+id	UInt64					
+geom	Nullable(String)					
+gc	GeometryCollection					
+0	POINT(1 2)	GEOMETRYCOLLECTION EMPTY
+1	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))	GEOMETRYCOLLECTION(POINT(3 4))
+2	GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(MULTIPOINT((1 1),(2 2)),POLYGON((0 0,10 0,10 10,0 10,0 0)),POINT(5 6))
+3	MULTIPOINT((1 1),(2 2))	GEOMETRYCOLLECTION(LINESTRING(0 0,1 1),LINESTRING(2 2,3 3))
+4	GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20))),MULTILINESTRING((0 0,1 1),(2 2,3 3)),POINT(7 8))	GEOMETRYCOLLECTION(POINT(-9 10),POINT(11 -12))
+--- Parquet: the requested types
+0	Point	POINT(1 2)	GeometryCollection	GEOMETRYCOLLECTION EMPTY
+1	GeometryCollection	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))	GeometryCollection	GEOMETRYCOLLECTION(POINT(3 4))
+2	GeometryCollection	GEOMETRYCOLLECTION EMPTY	GeometryCollection	GEOMETRYCOLLECTION(MULTIPOINT((1 1),(2 2)),POLYGON((0 0,10 0,10 10,0 10,0 0)),POINT(5 6))
+3	MultiPoint	MULTIPOINT((1 1),(2 2))	GeometryCollection	GEOMETRYCOLLECTION(LINESTRING(0 0,1 1),LINESTRING(2 2,3 3))
+4	GeometryCollection	GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20))),MULTILINESTRING((0 0,1 1),(2 2,3 3)),POINT(7 8))	GeometryCollection	GEOMETRYCOLLECTION(POINT(-9 10),POINT(11 -12))
+0	010700000000000000
+1	010700000001000000010100000000000000000008400000000000001040
+2	0107000000030000000104000000020000000101000000000000000000F03F000000000000F03F010100000000000000000000400000000000000040010300000001000000050000000000000000000000000000000000000000000000000024400000000000000000000000000000244000000000000024400000000000000000000000000000244000000000000000000000000000000000010100000000000000000014400000000000001840
+3	01070000000200000001020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F0102000000020000000000000000000040000000000000004000000000000008400000000000000840
+4	010700000002000000010100000000000000000022C000000000000024400101000000000000000000264000000000000028C0
+--- Parquet: the GEOMETRY logical type
+id	UInt64					
+geom	Geometry					
+gc	GeometryCollection					
+0	Point	POINT(1 2)	GEOMETRYCOLLECTION EMPTY
+1	GeometryCollection	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))	GEOMETRYCOLLECTION(POINT(3 4))
+2	GeometryCollection	GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(MULTIPOINT((1 1),(2 2)),POLYGON((0 0,10 0,10 10,0 10,0 0)),POINT(5 6))
+3	MultiPoint	MULTIPOINT((1 1),(2 2))	GEOMETRYCOLLECTION(LINESTRING(0 0,1 1),LINESTRING(2 2,3 3))
+4	GeometryCollection	GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20))),MULTILINESTRING((0 0,1 1),(2 2,3 3)),POINT(7 8))	GEOMETRYCOLLECTION(POINT(-9 10),POINT(11 -12))
+0
+--- Parquet: the other reader
+id	UInt64					
+geom	Geometry					
+gc	GeometryCollection					
+0	Point	POINT(1 2)	GEOMETRYCOLLECTION EMPTY
+1	GeometryCollection	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))	GEOMETRYCOLLECTION(POINT(3 4))
+2	GeometryCollection	GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(MULTIPOINT((1 1),(2 2)),POLYGON((0 0,10 0,10 10,0 10,0 0)),POINT(5 6))
+3	MultiPoint	MULTIPOINT((1 1),(2 2))	GEOMETRYCOLLECTION(LINESTRING(0 0,1 1),LINESTRING(2 2,3 3))
+4	GeometryCollection	GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20))),MULTILINESTRING((0 0,1 1),(2 2,3 3)),POINT(7 8))	GEOMETRYCOLLECTION(POINT(-9 10),POINT(11 -12))
+--- ParquetMetadata: logical types and statistics
+id	INT64	Int(bitWidth=64, isSigned=false)
+geom	BYTE_ARRAY	Geometry(crs=)
+gc	BYTE_ARRAY	Geometry(crs=)
+id	false	(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,[])
+geom	true	(0,30,0,30,NULL,NULL,NULL,NULL,[1,4,7])
+gc	true	(-9,11,-12,10,NULL,NULL,NULL,NULL,[7])
+--- GeoParquet metadata
+gc WKB ['GeometryCollection']
+gc WKB ['GeometryCollection']
+geom WKB []
+--- Files of another writer: WKB and WKT, with and without the types of geometries
+Parquet
+id	Nullable(Int32)					
+wkb_gc	GeometryCollection					
+wkb_any	Geometry					
+wkb_mixed	Geometry					
+wkt_gc	GeometryCollection					
+wkt_any	Geometry					
+Row 1:
+──────
+id:                     0
+wkt(wkb_gc):            GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))
+variantType(wkb_any):   GeometryCollection
+wkt(wkb_any):           GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))
+variantType(wkb_mixed): Point
+wkt(wkb_mixed):         POINT(1 2)
+wkt(wkt_gc):            GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))
+variantType(wkt_any):   GeometryCollection
+wkt(wkt_any):           GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))
+
+Row 2:
+──────
+id:                     1
+wkt(wkb_gc):            GEOMETRYCOLLECTION EMPTY
+variantType(wkb_any):   GeometryCollection
+wkt(wkb_any):           GEOMETRYCOLLECTION EMPTY
+variantType(wkb_mixed): GeometryCollection
+wkt(wkb_mixed):         GEOMETRYCOLLECTION(POINT(3 4))
+wkt(wkt_gc):            GEOMETRYCOLLECTION EMPTY
+variantType(wkt_any):   GeometryCollection
+wkt(wkt_any):           GEOMETRYCOLLECTION EMPTY
+
+Row 3:
+──────
+id:                     2
+wkt(wkb_gc):            GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4),POINT(5 6))
+variantType(wkb_any):   GeometryCollection
+wkt(wkb_any):           GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4),POINT(5 6))
+variantType(wkb_mixed): LineString
+wkt(wkb_mixed):         LINESTRING(0 0,1 1)
+wkt(wkt_gc):            GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4),POINT(5 6))
+variantType(wkt_any):   GeometryCollection
+wkt(wkt_any):           GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4),POINT(5 6))
+
+Row 4:
+──────
+id:                     3
+wkt(wkb_gc):            GEOMETRYCOLLECTION EMPTY
+variantType(wkb_any):   None
+wkt(wkb_any):           ᴺᵁᴸᴸ
+variantType(wkb_mixed): None
+wkt(wkb_mixed):         ᴺᵁᴸᴸ
+wkt(wkt_gc):            GEOMETRYCOLLECTION EMPTY
+variantType(wkt_any):   None
+wkt(wkt_any):           ᴺᵁᴸᴸ
+Parquet, the other reader
+id	Nullable(Int32)					
+wkb_gc	GeometryCollection					
+wkb_any	Geometry					
+wkb_mixed	Geometry					
+wkt_gc	GeometryCollection					
+wkt_any	Geometry					
+the same rows
+Arrow
+id	Nullable(Int32)					
+wkb_gc	GeometryCollection					
+wkb_any	Geometry					
+wkb_mixed	Geometry					
+wkt_gc	GeometryCollection					
+wkt_any	Geometry					
+the same rows
+ArrowStream
+id	Nullable(Int32)					
+wkb_gc	GeometryCollection					
+wkb_any	Geometry					
+wkb_mixed	Geometry					
+wkt_gc	GeometryCollection					
+wkt_any	Geometry					
+the same rows
+--- Empty members, malformed and too deep collections
+empty_members_wkt: GEOMETRYCOLLECTION(LINESTRING(),POINT(1 2),POLYGON(),MULTIPOINT())
+empty_point_wkt: BAD_ARGUMENTS
+deep_wkb: TOO_DEEP_RECURSION
+deep_wkt: TOO_DEEP_RECURSION
+z_wkt: BAD_ARGUMENTS
+bad_wkt: BAD_ARGUMENTS

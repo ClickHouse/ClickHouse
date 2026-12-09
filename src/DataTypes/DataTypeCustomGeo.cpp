@@ -5,9 +5,39 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationVariant.h>
+#include <Common/typeid_cast.h>
+
+#include <array>
+#include <string_view>
 
 namespace DB
 {
+
+bool isGeometryCollectionMemberType(const IDataType & type)
+{
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type);
+    if (!variant_type)
+        return false;
+
+    /// In the order of `GeometryCollectionMemberDiscriminator`.
+    static constexpr std::array<std::string_view, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> member_names
+        = {"LineString", "MultiLineString", "MultiPoint", "MultiPolygon", "Point", "Polygon"};
+
+    const auto & variants = variant_type->getVariants();
+    if (variants.size() != member_names.size())
+        return false;
+
+    for (size_t i = 0; i < variants.size(); ++i)
+    {
+        const auto * custom_name = variants[i]->getCustomName();
+        if (!custom_name || custom_name->getName() != member_names[i])
+            return false;
+    }
+
+    return true;
+}
 
 void registerDataTypeDomainGeo(DataTypeFactory & factory)
 {
@@ -156,6 +186,37 @@ SELECT mpg, toTypeName(mpg) FROM geo_multipolygon;
 └─────────────────────────────────────────────────────────────────────────────────────────────────┴─────────────────┘
 ```
 
+## GeometryCollection {#geometrycollection}
+
+`GeometryCollection` is a collection of geometries of different types. It is stored as an array of the geometries: [Array](/reference/data-types/array)([Variant](/reference/data-types/variant)(`LineString`, `MultiLineString`, `MultiPoint`, `MultiPolygon`, `Point`, `Polygon`)).
+
+- The members keep the order of the input.
+- A collection can be empty.
+- A collection does not contain other collections. When a nested collection is read from WKB, WKT or GeoJSON, its members are put in its place.
+- A `Ring` cannot be a member of a collection.
+
+The functions that read and write geometries (`readWKT`, `readWKB`, `wkt`, `wkb`) support `GeometryCollection`.
+So do the formats that carry the types of geometries: `GeoJSON` and `Parquet` read and write it, and `Arrow` reads it.
+Most of the other functions for geometries do not accept it.
+
+The text of a value, as written by the text formats such as `JSONEachRow`, `TabSeparated` or `Values`, does not carry the types of the members.
+When such a text is read, a member is read as the first type that fits: an array of points becomes a `LineString` rather than a `MultiPoint`, and an array of arrays of points becomes a `MultiLineString` rather than a `Polygon`.
+Use WKT, WKB or `GeoJSON` to transfer collections without loss.
+
+**Example**
+
+```sql title="Query"
+CREATE TABLE geo_collection (gc GeometryCollection) ENGINE = Memory();
+INSERT INTO geo_collection VALUES (readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))'));
+SELECT gc, toTypeName(gc), wkt(gc) FROM geo_collection;
+```
+
+```text title="Response"
+┌─gc────────────────────┬─toTypeName(gc)─────┬─wkt(gc)────────────────────────────────────────────┐
+│ [(1,2),[(0,0),(1,1)]] │ GeometryCollection │ GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1)) │
+└───────────────────────┴────────────────────┴────────────────────────────────────────────────────┘
+```
+
 ## Geometry {#geometry}
 
 `Geometry` is a common type for all the types above. It is equivalent to a Variant of those types.
@@ -280,6 +341,55 @@ SELECT * FROM geo_dst;
         .related = {"Point"},
     });
 
+    /// Custom type for a collection of geometries of different types, stored as Array(Variant(...)) of the other geo types.
+    factory.registerSimpleDataTypeCustom("GeometryCollection", []
+    {
+        const auto & type_factory = DataTypeFactory::instance();
+
+        /// The order defines the discriminators of the members (`GeometryCollectionMemberDiscriminator`), which are persisted
+        /// in data. It is the order of the names, the same as a `Variant` of these types has without the fixed order.
+        /// For backward compatibility, a new kind of member is appended at the end.
+        /// A `Ring` is not a member (there is no such geometry in WKB, WKT and GeoJSON), and a collection is not a member either:
+        /// a `Variant` cannot contain itself, so the readers flatten nested collections.
+        DataTypes member_types
+        {
+            type_factory.get(DataTypeLineStringName().getName()),      /// 0
+            type_factory.get(DataTypeMultiLineStringName().getName()), /// 1
+            type_factory.get(DataTypeMultiPointName().getName()),      /// 2
+            type_factory.get(DataTypeMultiPolygonName().getName()),    /// 3
+            type_factory.get(DataTypePointName().getName()),           /// 4
+            type_factory.get(DataTypePolygonName().getName()),         /// 5
+        };
+
+        auto member_type = std::make_shared<DataTypeVariant>(member_types, DataTypeVariant::FixedDiscriminatorOrder{});
+
+        /// The serialization differs from the one of a plain `Array(Variant(...))` in one thing: the `Variant` of the members is
+        /// written without the mode of discriminators in the prefix. So an empty column of collections takes no bytes, like
+        /// a column of every other geo type. It matters for `Geometry`: in the `Native` format and in compact parts without marks
+        /// of substreams its alternatives are written one after another, and with a prefix every `Geometry` column would change
+        /// its binary representation: neither the data written before `GeometryCollection` was added could be read,
+        /// nor the older versions could read the columns without collections.
+        SerializationVariant::VariantSerializations member_serializations;
+        Names member_names;
+        for (const auto & type : member_types)
+        {
+            member_serializations.push_back(type->getDefaultSerialization());
+            member_names.push_back(type->getName());
+        }
+
+        auto member_serialization = SerializationVariant::create(
+            member_types, member_serializations, member_names, member_type->getName(), SerializationVariant::DiscriminatorsModePrefix::Absent);
+
+        return std::make_pair(DataTypePtr(std::make_shared<DataTypeArray>(member_type)),
+            std::make_unique<DataTypeCustomDesc>(
+                std::make_unique<DataTypeGeometryCollectionName>(), SerializationArray::create(member_serialization, member_type)));
+    }, DataTypeFactory::Case::Sensitive, Documentation{
+        .description = R"DOCS_MD(A `GeometryCollection` is a collection of geometries of different types, stored as an `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.)DOCS_MD",
+        .syntax = "GeometryCollection",
+        .examples = {},
+        .related = {"Geometry"},
+    });
+
     factory.registerSimpleDataTypeCustom("Geometry", []
     {
         const auto & type_factory = DataTypeFactory::instance();
@@ -295,6 +405,7 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypePolygonName().getName()),         /// 4
             type_factory.get(DataTypeRingName().getName()),            /// 5
             type_factory.get(DataTypeMultiPointName().getName()),      /// 6
+            type_factory.get(DataTypeGeometryCollectionName().getName()), /// 7
         };
 
         auto variant_type = std::make_shared<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
@@ -302,7 +413,7 @@ SELECT * FROM geo_dst;
         return std::make_pair(variant_type,
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryName>()));
     }, DataTypeFactory::Case::Sensitive, Documentation{
-        .description = R"DOCS_MD(`Geometry` is a `Variant` type that can hold any of the geometric data types: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, or `Ring`.)DOCS_MD",
+        .description = R"DOCS_MD(`Geometry` is a `Variant` type that can hold any of the geometric data types: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `Ring`, or `GeometryCollection`.)DOCS_MD",
         .syntax = "Geometry",
         .examples = {},
         .related = {"Point"},

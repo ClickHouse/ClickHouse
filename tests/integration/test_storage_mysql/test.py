@@ -1094,9 +1094,7 @@ def test_mysql_geometry(started_cluster):
     # The concrete spatial column types are mapped to the corresponding ClickHouse geometric types,
     # because their subtype is fixed by the column type. The generic `geometry` column type can hold
     # a value of any subtype, so it maps to the umbrella `Geometry` type (a `Variant` over the
-    # concrete geometric types). A value whose subtype has no ClickHouse counterpart
-    # (`GEOMETRYCOLLECTION`) then throws at read time (checked below); this incompatibility is
-    # accepted in exchange for a proper geometric type.
+    # concrete geometric types), including a `GEOMETRYCOLLECTION` value (checked below).
     assert (
         node1.query(
             "SELECT toTypeName(ls), toTypeName(pg), toTypeName(mls), toTypeName(mpg), toTypeName(mp), "
@@ -1134,11 +1132,13 @@ def test_mysql_geometry(started_cluster):
         node1.query(f"SELECT geo_mp FROM {table_function}").strip()
         == "[(0,0),(1,1)]"
     )
-    # Regression test for the accepted incompatibility: a generic `geometry` column holding a subtype
-    # with no ClickHouse counterpart (`GEOMETRYCOLLECTION` here) throws at read time, because
-    # `GEOMETRYCOLLECTION` is not representable by the `Geometry` Variant.
-    assert "Incorrect geometry type" in node1.query_and_get_error(
-        f"SELECT geo_gc FROM {table_function}"
+    # A generic `geometry` column holding a `GEOMETRYCOLLECTION` is read through the
+    # `GeometryCollection` alternative of the `Geometry` Variant.
+    assert (
+        node1.query(
+            f"SELECT geo_gc, variantType(geo_gc), wkt(geo_gc) FROM {table_function}"
+        ).strip()
+        == "[(1,1)]\tGeometryCollection\tGEOMETRYCOLLECTION(POINT(1 1))"
     )
 
     # Regression test: the WKB parsing of spatial values read from MySQL honors the

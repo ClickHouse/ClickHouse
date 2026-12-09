@@ -49,6 +49,7 @@ namespace GeoDisc
     constexpr UInt8 Polygon = 4;
     constexpr UInt8 Ring = 5;
     constexpr UInt8 MultiPoint = 6;
+    constexpr UInt8 GeometryCollection = 7;
 }
 
 /// The Web Mercator projection spans 2^32 units on each axis (the standard XYZ tile scheme).
@@ -218,6 +219,8 @@ struct GeometryVariantBuilder
     PolygonSerializer polygon;
     MultiPolygonSerializer multi_polygon;
     RingSerializer ring;
+    /// The function does not return collections, but the result type `Geometry` has the alternative, so the column of it stays empty.
+    GeometryCollectionSerializer geometry_collection;
     ColumnVariant::ColumnDiscriminators::MutablePtr discriminators = ColumnVariant::ColumnDiscriminators::create();
 
     void addNull() { discriminators->insertValue(ColumnVariant::NULL_DISCRIMINATOR); }
@@ -256,6 +259,7 @@ struct GeometryVariantBuilder
         columns.push_back(polygon.finalize());            /// 4 Polygon
         columns.push_back(ring.finalize());               /// 5 Ring
         columns.push_back(multi_point.finalize());        /// 6 MultiPoint
+        columns.push_back(geometry_collection.finalize()); /// 7 GeometryCollection
         return ColumnVariant::create(std::move(discriminators), columns);
     }
 };
@@ -611,6 +615,10 @@ public:
                     case GeoDisc::Ring: dispatch_ring(rings[off], projection, box, clip); break;
                     case GeoDisc::Polygon: dispatch_polygon(polygons[off], projection, box, clip); break;
                     case GeoDisc::MultiPolygon: dispatch_mpolygon(mpolygons[off], projection, box, clip); break;
+                    case GeoDisc::GeometryCollection:
+                        /// A feature of a vector tile has one geometry type, and a collection can have members of different types.
+                        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                            "Function {} does not support the geometry type GeometryCollection", getName());
                     default: builder.addNull(); break;
                 }
             }

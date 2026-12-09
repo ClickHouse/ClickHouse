@@ -6,12 +6,17 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/Geometry/Types.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
+
+#include <array>
+#include <optional>
 
 namespace DB
 {
@@ -32,7 +37,23 @@ inline bool isAreal(GeometryKind kind)
 /// The kind of geometry of a data type.
 /// `MultiPoint`, `LineString` and `Ring` are all arrays of points, and `MultiLineString` and `Polygon` are arrays of them,
 /// so these are told apart by the name of the type; an array without a geometry type name is a `Ring` or a `Polygon`.
+/// A `GeometryCollection` is not a kind: the functions that support it check `isGeometryCollection` first,
+/// and for the other ones this function throws `ILLEGAL_TYPE_OF_ARGUMENT`.
 GeometryKind getGeometryKind(const DataTypePtr & type);
+
+/// Whether the type is `GeometryCollection`: by its name, like the other geo types.
+bool isGeometryCollection(const DataTypePtr & type);
+
+/// The kinds of the members of a `GeometryCollection` by their discriminators.
+inline constexpr std::array<GeometryKind, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> geometry_collection_member_kinds
+{
+    GeometryKind::LineString,
+    GeometryKind::MultiLineString,
+    GeometryKind::MultiPoint,
+    GeometryKind::MultiPolygon,
+    GeometryKind::Point,
+    GeometryKind::Polygon,
+};
 
 /// The functions of polygons do not take points and lines: throws if a kind is not a ring, a polygon or a multi-polygon.
 void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name);
@@ -108,6 +129,33 @@ private:
     Geo::Vector<Geo::Part> parts;
 
     void convert(size_t row);
+};
+
+/** The geometry collections of the rows of a column of the type `GeometryCollection`.
+  * The members of all rows are numbered in a row: the members of a row are a range of these numbers.
+  * A constant column is not expected: convert it to a full one.
+  */
+class ColumnGeometryCollections
+{
+public:
+    /// With `check_finite`, throws if a coordinate of any member of any row is NaN or infinite.
+    explicit ColumnGeometryCollections(const IColumn & column, RingCorrection correction = RingCorrection::None, bool check_finite = true);
+
+    size_t memberBegin(size_t row) const { return (*offsets)[static_cast<ssize_t>(row) - 1]; }
+    size_t memberEnd(size_t row) const { return (*offsets)[row]; }
+
+    /// Throws if the member is NULL: the element type of the array allows it, but it is not a geometry.
+    GeometryKind memberKind(size_t member) const;
+
+    /// The view is valid until the next call for another member of the same kind.
+    Geo::GeometryView getMember(size_t member);
+
+private:
+    const IColumn::Offsets * offsets = nullptr;
+    const ColumnVariant * members = nullptr;
+    std::array<std::optional<ColumnGeometries>, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> geometries;
+
+    ColumnVariant::Discriminator discriminatorOf(size_t member) const;
 };
 
 
@@ -356,6 +404,71 @@ public:
 private:
     size_t size = 0;
     PolygonSerializer polygon_serializer;
+    ColumnUInt64::MutablePtr offsets;
+};
+
+
+/// Serializes a geometry collection as an array of a variant of its members.
+class GeometryCollectionSerializer
+{
+public:
+    GeometryCollectionSerializer()
+        : discriminators(ColumnVariant::ColumnDiscriminators::create())
+        , offsets(ColumnUInt64::create())
+    {}
+
+    void add(const Geo::GeometryCollection & collection)
+    {
+        size += collection.size();
+        offsets->insertValue(size);
+        for (const auto & member : collection)
+        {
+            /// The index of the alternative is the discriminator of the member, see the checks below.
+            discriminators->insertValue(static_cast<ColumnVariant::Discriminator>(member.index()));
+            std::visit([&](const auto & geometry) { addMember(geometry); }, member);
+        }
+    }
+
+    ColumnPtr finalize()
+    {
+        Columns members(GEOMETRY_COLLECTION_NUM_MEMBER_TYPES);
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::LineString)] = line_string_serializer.finalize();
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiLineString)] = multi_line_string_serializer.finalize();
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiPoint)] = multi_point_serializer.finalize();
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiPolygon)] = multi_polygon_serializer.finalize();
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::Point)] = point_serializer.finalize();
+        members[static_cast<size_t>(GeometryCollectionMemberDiscriminator::Polygon)] = polygon_serializer.finalize();
+        return ColumnArray::create(ColumnVariant::create(std::move(discriminators), members), std::move(offsets));
+    }
+
+private:
+    template <GeometryCollectionMemberDiscriminator discriminator, typename Member>
+    static constexpr bool is_member_at
+        = std::is_same_v<std::variant_alternative_t<static_cast<size_t>(discriminator), Geo::GeometryCollectionMember>, Member>;
+
+    static_assert(std::variant_size_v<Geo::GeometryCollectionMember> == GEOMETRY_COLLECTION_NUM_MEMBER_TYPES);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::LineString, Geo::LineString>);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::MultiLineString, Geo::MultiLineString>);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::MultiPoint, Geo::MultiPoint>);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::MultiPolygon, Geo::MultiPolygon>);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::Point, Geo::Point>);
+    static_assert(is_member_at<GeometryCollectionMemberDiscriminator::Polygon, Geo::Polygon>);
+
+    void addMember(const Geo::LineString & geometry) { line_string_serializer.add(geometry); }
+    void addMember(const Geo::MultiLineString & geometry) { multi_line_string_serializer.add(geometry); }
+    void addMember(const Geo::MultiPoint & geometry) { multi_point_serializer.add(geometry); }
+    void addMember(const Geo::MultiPolygon & geometry) { multi_polygon_serializer.add(geometry); }
+    void addMember(const Geo::Point & geometry) { point_serializer.add(geometry); }
+    void addMember(const Geo::Polygon & geometry) { polygon_serializer.add(geometry); }
+
+    size_t size = 0;
+    LineStringSerializer line_string_serializer;
+    MultiLineStringSerializer multi_line_string_serializer;
+    MultiPointSerializer multi_point_serializer;
+    MultiPolygonSerializer multi_polygon_serializer;
+    PointSerializer point_serializer;
+    PolygonSerializer polygon_serializer;
+    ColumnVariant::ColumnDiscriminators::MutablePtr discriminators;
     ColumnUInt64::MutablePtr offsets;
 };
 
