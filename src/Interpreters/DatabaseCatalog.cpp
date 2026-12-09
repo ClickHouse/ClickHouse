@@ -2529,9 +2529,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 {
     /// load all available databases from the DatabaseCatalog instance
     auto & database_catalog = DatabaseCatalog::instance();
-    /// NOTE Skip cross-database data lake catalog hints to avoid unnecessary access to remote services (can be expensive).
-    /// Remote databases are checked in `TableNameHints::getAllRegisteredNames` before listing their tables.
-    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
+    /// Data lake catalogs and remote databases are skipped: listing their tables is a request to another server.
+    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false});
 
     /// Cross-database hints would otherwise leak existence of databases the user cannot `SHOW`.
     /// Match the access checks done by `DatabaseNameHints`: skip databases the user does not have
@@ -2550,6 +2549,10 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
     {
         /// this case should be covered already by getHintForTable
         if (database && db_name == database->getDatabaseName())
+            continue;
+
+        /// An `Overlay` database lists the tables of its sources, which can be remote databases; its sources are visited on their own.
+        if (!db->ownsTables())
             continue;
 
         if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, db_name))
