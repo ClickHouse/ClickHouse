@@ -90,7 +90,6 @@ namespace ErrorCodes
 
 struct PollResult
 {
-    size_t responses_count{0};
     bool has_requests{false};
     bool error{false};
 };
@@ -225,12 +224,10 @@ struct SocketInterruptablePollWrapper
         result.has_requests = socket_ready;
         if (fd_ready)
         {
+            /// The bytes only wake the handler up: a write to a full pipe is dropped, so they do not count the responses.
             UInt8 dummy = 0;
             readIntBinary(dummy, response_in);
-            result.responses_count = 1;
-            auto available = response_in.available();
-            response_in.ignore(available);
-            result.responses_count += available;
+            response_in.ignore(response_in.available());
         }
 
         if (rc < 0)
@@ -605,7 +602,8 @@ void KeeperTCPHandler::runImpl()
         {
             using namespace std::chrono_literals;
 
-            PollResult result = poll_wrapper->poll(session_timeout, getReadBuffer());
+            /// Do not wait while responses are left in the queue.
+            PollResult result = poll_wrapper->poll(responses->empty() ? session_timeout : Poco::Timespan(), getReadBuffer());
 
             if (keeper_dispatcher->isTCPConnectionDrainStarted() || keeper_dispatcher->isShuttingDown())
             {
@@ -646,10 +644,10 @@ void KeeperTCPHandler::runImpl()
                 session_stopwatch.restart();
             }
 
-            /// Process exact amount of responses from pipe
-            /// otherwise state of responses queue and signaling pipe
-            /// became inconsistent and race condition is possible.
-            while (result.responses_count != 0)
+            /// A response pushed after this point signals the pipe or finds it full, so the next poll returns for it.
+            /// The batch is bounded, so requests and heartbeats are read while a long queue is being sent.
+            size_t responses_count = std::min<size_t>(responses->size(), 10000);
+            while (responses_count != 0)
             {
                 RequestWithResponse request_with_response;
 
@@ -712,7 +710,7 @@ void KeeperTCPHandler::runImpl()
                     return;
                 }
 
-                result.responses_count--;
+                responses_count--;
             }
 
             if (result.error)
