@@ -461,8 +461,8 @@ void BackupEntriesCollector::gatherDatabaseMetadata(
     const std::optional<ASTs> & partitions,
     bool exclude_table_data,
     bool all_tables,
-    const std::set<DatabaseAndTableName> & except_table_names,
-    const std::set<DatabaseAndTableName> & except_data_table_names)
+    const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names,
+    const SetWithMemoryTracking<DatabaseAndTableName> & except_data_table_names)
 {
     checkIsQueryCancelled();
 

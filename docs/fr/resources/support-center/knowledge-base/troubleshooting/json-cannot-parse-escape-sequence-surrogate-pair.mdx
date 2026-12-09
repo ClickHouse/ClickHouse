@@ -1,0 +1,141 @@
+---
+title: 'Résoudre l’erreur « Cannot parse escape sequence: missing second part of surrogate pair » lors de l’insertion de JSON'
+sidebarTitle: 'JSON : missing second part of surrogate pair'
+slug: /resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair
+description: 'Pourquoi une insertion JSON échoue avec CANNOT_PARSE_ESCAPE_SEQUENCE (code 25) en présence d’un demi-codet non apparié ou d’une séquence d’échappement Unicode invalide, et comment ignorer ces lignes ou les stocker telles quelles.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Data Formats', 'Troubleshooting']
+keywords: ['CANNOT_PARSE_ESCAPE_SEQUENCE', 'surrogate pair', 'unicode escape', 'JSONEachRow', 'input_format_json_throw_on_bad_escape_sequence']
+---
+
+ClickHouse lève l’erreur `CANNOT_PARSE_ESCAPE_SEQUENCE` (code 25) lorsqu’une chaîne d’une entrée JSON contient une séquence d’échappement `\u` qu’il ne parvient pas à décoder. Le cas le plus fréquent est celui d’un demi-codet UTF-16 non apparié, comme `\ud834` sans la seconde séquence d’échappement qui doit le suivre. L’entrée étant malformée, la correction durable relève de l’application qui la produit. Côté ClickHouse, vous pouvez ignorer les lignes concernées ou stocker la séquence invalide sous forme de texte littéral en définissant `input_format_json_throw_on_bad_escape_sequence = 0`.
+
+## Reproduire l’erreur {#reproduce-the-error}
+
+En JSON, un caractère situé en dehors du plan multilingue de base (Basic Multilingual Plane) s’écrit sous la forme de deux séquences d’échappement `\u` formant une paire de substitution UTF-16 : un demi-codet haut compris entre `\ud800` et `\udbff`, suivi d’un demi-codet bas compris entre `\udc00` et `\udfff`. Par exemple, le symbole musical clé de sol (U+1D11E) s’écrit `\ud834\udd1e` :
+
+```sql
+CREATE TABLE messages
+(
+    id UInt32,
+    body String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO messages FORMAT JSONEachRow {"id":1,"body":"G clef: \ud834\udd1e"}
+```
+
+Cette insertion réussit. Si la seconde moitié de la paire est absente, l&#39;insertion échoue :
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```text
+Code: 25. DB::Exception: Cannot parse escape sequence: missing second part of surrogate pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_ESCAPE_SEQUENCE)
+```
+
+Le message indique la clé (`while reading the value of key body`) et la ligne de l&#39;entrée (`at row 1`) où l&#39;analyse s&#39;est interrompue, ce qui vous permet de repérer l&#39;enregistrement en cause.
+
+## Variantes du message {#variants-of-the-message}
+
+Le même code d’erreur est signalé avec quatre messages différents, selon la manière dont la séquence d’échappement est mal formée :
+
+| Valeur de chaîne dans l’entrée                                                                           | Message                                                                                        |
+| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `"\ud834"` : un demi-codet haut qui n’est pas suivi de `\u`                                              | `Cannot parse escape sequence: missing second part of surrogate pair`                          |
+| `"\ud834\u0041"` : un demi-codet haut suivi d’une séquence d’échappement qui n’est pas un demi-codet bas | `Incorrect surrogate pair of unicode escape sequences in JSON`                                 |
+| `"\u"` lorsqu’il reste moins de quatre octets d’entrée après `\u`                                        | `Cannot parse escape sequence: less than four bytes after \u`                                  |
+| `"\ud834\u"` lorsqu’il reste moins de quatre octets d’entrée après le second `\u`                        | `Cannot parse escape sequence: less than four bytes after \u of second part of surrogate pair` |
+
+Une séquence d’échappement comportant moins de quatre chiffres hexadécimaux et située ailleurs qu’à la toute fin de l’entrée peut également provoquer une autre erreur. Le parseur lit tels quels les quatre octets qui suivent `\u` : une séquence d’échappement tronquée consomme donc le guillemet fermant de la chaîne, et l’insertion échoue avec une erreur telle que `Cannot parse JSON string: expected closing quote` (`CANNOT_PARSE_QUOTED_STRING`) :
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud8"}
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse JSON string: expected closing quote: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+## D’où proviennent les données incorrectes {#where-the-bad-data-comes-from}
+
+Un demi-codet haut (high surrogate) isolé signifie généralement que le producteur a tronqué une chaîne au milieu d’un caractère. Dans les langages où les chaînes sont des séquences d’unités de code UTF-16 (JavaScript, Java, C#), un emoji ou tout autre caractère situé hors du plan multilingue de base (Basic Multilingual Plane) occupe deux unités : tronquer une chaîne à un nombre fixe d’unités peut donc conserver la première moitié d’une paire et en perdre la seconde. Corrigez la troncature dans le producteur afin qu’elle ne scinde plus de paire. Les options ci-dessous déterminent uniquement le traitement que ClickHouse applique aux enregistrements déjà corrompus.
+
+## Ignorer les lignes corrompues {#skip-the-broken-rows}
+
+Pour charger les lignes valides et écarter les lignes corrompues, autorisez un certain nombre d’erreurs d’analyse syntaxique avec [`input_format_allow_errors_num`](/fr/reference/settings/formats/input-format#input_format_allow_errors_num) ou [`input_format_allow_errors_ratio`](/fr/reference/settings/formats/input-format#input_format_allow_errors_ratio) :
+
+```sql
+INSERT INTO messages SETTINGS input_format_allow_errors_num = 10 FORMAT JSONEachRow
+{"id":2,"body":"G clef: \ud834"}
+{"id":3,"body":"no escapes here"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+Après une erreur, `JSONEachRow` reprend l&#39;analyse à la ligne suivante : cette méthode fonctionne donc lorsque chaque enregistrement occupe sa propre ligne.
+
+## Conserver la séquence invalide telle quelle {#store-the-bad-sequence-as-is}
+
+Pour conserver les lignes, désactivez [`input_format_json_throw_on_bad_escape_sequence`](/fr/reference/settings/formats/input-format#input_format_json_throw_on_bad_escape_sequence). Ce paramètre est activé par défaut et disponible depuis la version 24.4. Lorsqu’il est désactivé, une séquence d’échappement impossible à décoder est copiée telle quelle dans la valeur, avec les caractères présents dans l’entrée :
+
+```sql
+INSERT INTO messages SETTINGS input_format_json_throw_on_bad_escape_sequence = 0 FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  2 │ G clef: \ud834  │    14 │
+3. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+Rien n&#39;est corrigé : la ligne 2 contient désormais un antislash, la lettre `u` et quatre chiffres hexadécimaux, soit six octets au lieu d&#39;un seul caractère. Lorsque la valeur est réécrite en JSON, l&#39;antislash est échappé (`"G clef: \\ud834"`), si bien que les consommateurs de vos données reçoivent ces six mêmes caractères. Vous pourrez retrouver ces lignes par la suite à l&#39;aide d&#39;une expression régulière :
+
+```sql
+SELECT id, body
+FROM messages
+WHERE match(body, '\\\\u[dD][89abAB][0-9a-fA-F]{2}');
+```
+
+```text
+   ┌─id─┬─body───────────┐
+1. │  2 │ G clef: \ud834 │
+   └────┴────────────────┘
+```
+
+Le paramètre s’applique aux valeurs `String` lues par les formats d’entrée JSON. Une colonne de type [`JSON`](/fr/reference/data-types/newjson) analyse les objets différemment : un demi-codet isolé qu’elle contient est rejeté avec l’erreur `Cannot parse JSON object here` (`INCORRECT_DATA`), quelle que soit la valeur du paramètre.
+
+## Pages associées {#related-pages}
+
+* [Paramètres de format pour JSON](/fr/reference/formats/JSON/format-settings)
+* [Format `JSONEachRow`](/fr/reference/formats/JSON/JSONEachRow)
