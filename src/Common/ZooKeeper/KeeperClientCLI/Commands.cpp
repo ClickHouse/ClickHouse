@@ -878,14 +878,14 @@ void HelpCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * clien
 {
     if (query->args.empty())
     {
-        for (const auto & pair : KeeperClientBase::commands)
+        for (const auto & pair : KeeperClientBase::getCommands())
             client->cout << pair.second->generateHelpString() << "\n";
         return;
     }
 
     const auto & command_name = query->args[0].safeGet<String>();
-    auto it = KeeperClientBase::commands.find(command_name);
-    if (it == KeeperClientBase::commands.end())
+    auto it = KeeperClientBase::getCommands().find(command_name);
+    if (it == KeeperClientBase::getCommands().end())
     {
         /// Any other word of four letters is sent to Keeper as a four-letter-word command, see `KeeperParser`.
         if (command_name.size() == 4)
