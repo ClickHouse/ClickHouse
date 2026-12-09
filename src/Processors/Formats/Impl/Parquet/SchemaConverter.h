@@ -15,6 +15,17 @@ class ColumnMapper;
 namespace DB::Parquet
 {
 
+/// Checks that the schema tree, as described by the `num_children` fields from the file, fits in
+/// `FileMetaData::schema`. `Reader::readFileFooter` calls it, and the code that walks the schema
+/// (`SchemaConverter`, `schemaHasLeaf`) relies on it for bounds.
+void checkSchemaTree(const parq::FileMetaData & file_metadata);
+
+/// Whether the schema has a primitive column with this path, the names of its elements joined with '.'.
+bool schemaHasLeaf(const parq::FileMetaData & file_metadata, std::string_view path);
+
+/// The index in `FileMetaData::schema` of the first element, a primitive column or a group, with this path.
+std::optional<size_t> findSchemaElement(const parq::FileMetaData & file_metadata, std::string_view path);
+
 /// Converting parquet schema to clickhouse schema + information for decoding.
 /// Used both for schema inference and for reading.
 struct SchemaConverter
@@ -45,6 +56,8 @@ struct SchemaConverter
     /// PrimitiveColumnInfo::group_nullable set: their definition-level null map equals the group
     /// null map, so we keep it and later wrap the assembled ColumnTuple in ColumnNullable.
     size_t nullable_tuple_group_depth = 0;
+    /// >0 while recursing a requested group whose null map may have to be read from one of its leaves.
+    size_t group_null_map_leaves_depth = 0;
 
     /// The key is the parquet column name, without ColumnMapper.
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
@@ -100,8 +113,8 @@ private:
         /// If `parquet_name` is nullopt, the clickhouse and parquet names are equal.
         String name;
         std::optional<String> parquet_name;
-        /// The path of the node in the names of `ColumnMapper`, if it differs from `name`: a list element is `l.element`
-        /// there and `l` here. The mapped names of the children are relative to it.
+        /// ColumnMapper's path of the node, if it differs from `name`: the mapper names a list element
+        /// `l.element`, while `name` is `l`. The mapped names of the children are relative to it.
         std::optional<String> column_mapper_path;
         DataTypePtr type_hint;
         bool requested = false;
@@ -165,7 +178,8 @@ private:
         }
     };
 
-    /// Every leaf under an array, in schema order, so the leaves of a subtree are a contiguous range.
+    /// Every leaf under an array or under a group counted by group_null_map_leaves_depth, in schema order, so the leaves of a
+    /// subtree are a contiguous range.
     struct LeafInArray
     {
         size_t schema_idx = 0;
@@ -179,6 +193,7 @@ private:
     struct TupleInArray
     {
         String name;
+        String column_mapper_path;
         size_t schema_idx = 0;
         size_t leaves_start = 0;
         size_t leaves_end = 0;
@@ -207,10 +222,13 @@ private:
     /// The sizes of an array are stored only in the leaves under it. Adds a primitive column with
     /// PrimitiveColumnInfo::levels_only_arrays = `arrays` and no output, for one of the leaves
     /// leaves_in_arrays[leaves_start, leaves_end). Returns its index in primitive_columns, or nullopt if no leaf is read.
-    std::optional<size_t> addLevelsOnlyPrimitive(size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name);
+    /// With group_nulls, the leaf's nulls are the group's, read as for its other leaves.
+    std::optional<size_t> addLevelsOnlyPrimitive(
+        size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name, bool group_nulls = false);
 
     /// If the requested column at `pos` is `arr.missing`, where `arr` is in tuples_in_arrays and has
-    /// no element `missing`, outputs it as arrays of defaults sized like `arr` and returns true.
+    /// no element `missing`, outputs it as arrays of its `initial-default` (or of defaults, if missing columns are allowed)
+    /// sized like `arr` and returns true.
     bool addMissingElementOfTupleInArray(size_t pos);
 
     void processPrimitiveColumn(
@@ -232,6 +250,10 @@ private:
         const parq::SchemaElement & element, const String & current_path, bool & out_not_in_schema) const;
     /// `subnode` is the element of a list, at `schema_idx`.
     void setListElementColumnMapperPath(TraversalNode & subnode) const;
+
+    /// Whether a requested name matches the name of `element` case-insensitively: not if the column mapper names the element by its
+    /// field id, because names that differ only by case are different fields in the data lake schema.
+    [[nodiscard]] bool matchesCaseInsensitively(const parq::SchemaElement & element) const;
 
     /// Whether the file proves the field at `path` of the ColumnMapper absent: all fields at its level of the file schema
     /// have field ids and none of them is its id.

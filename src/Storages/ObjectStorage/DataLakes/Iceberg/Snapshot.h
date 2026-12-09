@@ -7,12 +7,8 @@
 #include <Poco/JSON/Array.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotSummary.h>
-
-namespace DB
-{
-struct IcebergNameMapping;
-}
 
 namespace DB::Iceberg
 {
@@ -31,8 +27,10 @@ struct IcebergDataSnapshot
     Poco::JSON::Array::Ptr partition_specs;
     /// The `statistics` of `metadata.json`, which hold the statistics files of all snapshots; null when absent.
     Poco::JSON::Array::Ptr statistics;
+    /// Of the `metadata.json` that the snapshot is read from: see `IcebergSchemaProcessor::LegacySchemaScope`.
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     /// The table property `schema.name-mapping.default` of the same `metadata.json`; null when absent.
-    std::shared_ptr<const DB::IcebergNameMapping> name_mapping;
+    DB::IcebergNameMappingPtr name_mapping;
 
     [[nodiscard]] std::optional<size_t> getTotalRows() const
     {

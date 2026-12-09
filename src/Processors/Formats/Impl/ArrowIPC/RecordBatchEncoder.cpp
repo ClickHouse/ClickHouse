@@ -127,7 +127,7 @@ Int64 RecordBatchEncoder::appendValidity(const IColumn * null_map_column, size_t
     return countBytesInFilter(null_map.data(), begin, end);
 }
 
-void RecordBatchEncoder::appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end)
+void RecordBatchEncoder::appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end)
 {
     const size_t num_rows = end - begin;
     const UInt64 base = ch_offsets[static_cast<ssize_t>(begin) - 1];
@@ -506,6 +506,8 @@ void RecordBatchEncoder::encodeValues(
         case TypeIndex::UInt128: appendFixedWidth<ColumnVector<UInt128>>(*this, column, begin, end); return;
         case TypeIndex::Int256: appendFixedWidth<ColumnVector<Int256>>(*this, column, begin, end); return;
         case TypeIndex::UInt256: appendFixedWidth<ColumnVector<UInt256>>(*this, column, begin, end); return;
+        case TypeIndex::Int512: appendFixedWidth<ColumnVector<Int512>>(*this, column, begin, end); return;
+        case TypeIndex::UInt512: appendFixedWidth<ColumnVector<UInt512>>(*this, column, begin, end); return;
         case TypeIndex::IPv6: appendFixedWidth<ColumnVector<IPv6>>(*this, column, begin, end); return;
         case TypeIndex::Interval: appendFixedWidth<ColumnVector<Int64>>(*this, column, begin, end); return;
         case TypeIndex::UUID:
@@ -531,7 +533,7 @@ void RecordBatchEncoder::encodeValues(
             appendOffsets(array_offsets, begin, end);
             const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
             encodeField(
-                ca.getData(), element_type, array_offsets[static_cast<ssize_t>(begin) - 1], array_offsets[end - 1]);
+                ca.getData(), element_type, array_offsets[static_cast<ssize_t>(begin) - 1], array_offsets[static_cast<ssize_t>(end) - 1]);
             return;
         }
         case TypeIndex::Tuple:
@@ -551,7 +553,7 @@ void RecordBatchEncoder::encodeValues(
 
             const auto & entries = assert_cast<const ColumnTuple &>(arr.getData());
             const size_t entries_begin = array_offsets[static_cast<ssize_t>(begin) - 1];
-            const size_t entries_end = array_offsets[end - 1];
+            const size_t entries_end = array_offsets[static_cast<ssize_t>(end) - 1];
             /// The entries struct node (non-nullable), then its key and value children.
             nodes.emplace_back(static_cast<Int64>(entries_end - entries_begin), 0);
             appendEmptyBuffer();

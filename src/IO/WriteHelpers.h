@@ -205,9 +205,19 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         ///   exp < 0:    |value| < 1, not an integer.
         ///   exp > 62:   |value| >= 2^63, overflows Int64.
         if (decomposed.isIntegerInRepresentableRange() || exp == 53)
+        {
             result = detail::writeIntegerFloatText(Int64(x), buffer) - buffer;
+            if (force_decimal_point)
+                buffer[result++] = '.';
+            return result;
+        }
         else if (exp > 53 && exp <= 62)
+        {
             result = detail::writeFloatTextFastPathFloat64Rounded(x, exp, buffer);
+            if (force_decimal_point)
+                buffer[result++] = '.';
+            return result;
+        }
         else
             result = detail::writeShortestFloatText(x, buffer) - buffer;
     }
@@ -241,10 +251,20 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
 
         /// Most common fast path first: exp 0..24, exact integers.
         if (decomposed.isIntegerInRepresentableRange() || exp == 24)
+        {
             result = detail::writeIntegerFloatText(Int32(f32), buffer) - buffer;
+            if (force_decimal_point)
+                buffer[result++] = '.';
+            return result;
+        }
         /// Extended fast path: exp 25..30, round to "roundest" decimal then itoa.
         else if (exp > 24 && exp <= 30)
+        {
             result = detail::writeFloatTextFastPathFloat32Rounded(f32, exp, buffer);
+            if (force_decimal_point)
+                buffer[result++] = '.';
+            return result;
+        }
         /// Not an integer, or exp out of range: use zmij.
         else
             result = detail::writeShortestFloatText(f32, buffer) - buffer;
@@ -252,11 +272,10 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
     else
         static_assert(false, "`writeFloatTextFastPath` supports only `Float64`, `Float32` and `BFloat16`");
 
-    /// Append a trailing decimal point for finite values whose representation is a bare integer
-    /// (no '.', exponent, or inf/nan). The byte-scan predicate covers both the itoa fast paths
-    /// and the zmij path, which can also emit a bare integer for large magnitudes
-    /// (e.g. `toFloat32(1.23e20)` -> `123000000000000000000`). The `isFinite` guard keeps
-    /// `inf`/`nan` untouched. The caller guarantees at least
+    /// The integer paths have already handled `force_decimal_point`. The `zmij` path can also
+    /// emit a bare integer for large magnitudes (e.g. `toFloat32(1.23e20)` ->
+    /// `123000000000000000000`). Append a point if there is no point or exponent in its output.
+    /// The `isFinite` guard keeps `inf`/`nan` untouched. The caller guarantees at least
     /// `DoubleConverter<false>::MAX_REPRESENTATION_LENGTH` bytes, which leaves room for the extra '.'.
     if (force_decimal_point && isFinite(x)
         && find_first_symbols<'.', 'e', 'E'>(buffer, buffer + result) == buffer + result)
@@ -1354,7 +1373,10 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
         }
     }
 
-    constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
+    /// The 512-bit integers have twice as many digits, and only they need the larger buffer.
+    constexpr size_t max_digits = sizeof(T) > sizeof(UInt256)
+        ? std::numeric_limits<UInt512>::digits10
+        : std::numeric_limits<UInt256>::digits10;
     /// The digits go to a buffer on the stack, so this is checked in the release build as well: the scale
     /// of a `DecimalField` is not tied to a data type, and a value that slipped through a boundary without
     /// validation must not write past the buffer.
@@ -1374,8 +1396,10 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
         writeFixedDigits(static_cast<UInt64>(x), scale, buf);
     else if constexpr (sizeof(T) <= sizeof(UInt128))
         writeFixedDigits(static_cast<UInt128>(x), scale, buf);
-    else
+    else if constexpr (sizeof(T) <= sizeof(UInt256))
         writeFixedDigits(static_cast<UInt256>(x), scale, buf);
+    else
+        writeFixedDigits(static_cast<UInt512>(x), scale, buf);
 
     size_t length = 0;
     if (fixed_fractional_length)
@@ -1407,7 +1431,9 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
     /// arithmetic that depends on it: a scale wider than the type overflows `scaleMultiplier` and the rounding
     /// below, and a scale of 2^31 or more becomes a negative exponent, which gives a division by zero.
     constexpr size_t max_scale = DecimalUtils::max_precision<Decimal<T>>;
-    constexpr size_t max_fractional_length = std::numeric_limits<UInt256>::digits10;
+    constexpr size_t max_fractional_length = sizeof(T) > sizeof(UInt256)
+        ? std::numeric_limits<UInt512>::digits10
+        : std::numeric_limits<UInt256>::digits10;
     if (scale > max_scale || fractional_length > max_fractional_length) [[unlikely]]
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "Cannot write a decimal with scale {} and {} fractional digits: the maximum scale is {} and at most {} fractional digits are supported",

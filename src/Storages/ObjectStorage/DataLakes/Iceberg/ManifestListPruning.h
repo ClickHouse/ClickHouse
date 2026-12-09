@@ -7,6 +7,7 @@
 #include <Poco/JSON/Array.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
@@ -17,6 +18,8 @@ namespace DB::Iceberg
 class ManifestListPruner
 {
 public:
+    /// A condition is built only for the specs of `manifest_list_entries` that can be pruned: `partition_specs`
+    /// keeps every spec the table ever had, most of them unused by the snapshot.
     /// `name_mapping` is the table property `schema.name-mapping.default`, nullptr when absent.
     /// `require_ready_sets` makes `IN` conditions whose sets are not built yet unknown instead of building them.
     ManifestListPruner(
@@ -24,6 +27,7 @@ public:
         Int32 current_schema_id_,
         Int32 partition_schema_id_,
         const Poco::JSON::Array::Ptr & partition_specs,
+        const DB::ManifestFileCacheKeys & manifest_list_entries,
         const DB::ActionsDAG * filter_dag,
         const DB::IcebergNameMapping * name_mapping,
         DB::ContextPtr context,

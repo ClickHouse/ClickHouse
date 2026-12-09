@@ -216,10 +216,8 @@ public:
     /// Hashes the type name of a non-NULL value prefix-free and distinct from the `NULL_DISCRIMINATOR` hashed for NULL.
     static void updateHashWithTypeName(SipHash & hash, std::string_view type_name);
 
-    /// Used for deduplication: hashes the raw in-memory representation of the variant column.
-    /// The hash is the same for the same INSERT data, but NOT necessarily the same for
-    /// logically equivalent data with different variant layouts (e.g. value stored in a typed
-    /// variant vs the shared variant).
+    /// Used for deduplication. Does not depend on which other types the column holds, but a value in the
+    /// shared variant hashes differently than the same value in a typed variant.
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
 
     /// Unlike `updateHashWithValueRange`, this is split-invariant (a value hashes the same in a typed
@@ -244,26 +242,26 @@ public:
         variant_column_ptr->updateHashFast(hash);
     }
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override
     {
         checkStackSize();
         return create(variant_column_ptr->filter(filt, result_size_hint), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    void filter(const Filter & filt) override
+    void filter(FilterView filt) override
     {
         checkStackSize();
         variant_column_ptr->filter(filt);
         statistics.reset();
     }
 
-    void expand(const Filter & mask, bool inverted) override
+    void expand(FilterView mask, bool inverted) override
     {
         checkStackSize();
         variant_column_ptr->expand(mask, inverted);
     }
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override
+    ColumnPtr permute(PermutationView perm, size_t limit) const override
     {
         checkStackSize();
         return create(variant_column_ptr->permute(perm, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
@@ -275,13 +273,13 @@ public:
         return create(variant_column_ptr->index(indexes, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override
     {
         checkStackSize();
         return create(variant_column_ptr->replicate(replicate_offsets), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override
     {
         checkStackSize();
         VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
@@ -449,10 +447,10 @@ public:
     }
 
     /// Apply null map to a nested Variant column.
-    void applyNullMap(const ColumnVector<UInt8>::Container & null_map);
+    void applyNullMap(ColumnVector<UInt8>::ContainerView null_map);
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())`: the affected range must end
     /// at the last row. Otherwise `null_map` must cover the whole column.
-    void applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
+    void applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
 
     const VariantInfo & getVariantInfo() const { return variant_info; }
 
