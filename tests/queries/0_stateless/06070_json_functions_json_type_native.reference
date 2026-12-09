@@ -134,6 +134,14 @@ typed dynamic	3	1	0	0	Null	tdyn	\N
 typed dynamic	1	1	1	1	Object	tdyn	{"x":1}
 typed dynamic	2	1	0	0	Int64	tdyn	5
 typed dynamic	3	1	0	0	Null	tdyn	\N
+-- (i) type_json_skip_null_typed_paths
+skip null	1	0	1	\N	0	Null
+skip null	2	1	1	4	1	Int64
+skip null	3	0	1	\N	0	Null
+skip null	1	0	1	\N	0	Null
+skip null	2	1	1	4	1	Int64
+skip null	3	0	1	\N	0	Null
+skip null	0
 -- shared data and the shared variant
 shared data strings	1	1	20
 shared data	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]

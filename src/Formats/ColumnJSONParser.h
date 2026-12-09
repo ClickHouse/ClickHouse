@@ -319,8 +319,8 @@ public:
     ColumnJSONParser & operator=(const ColumnJSONParser &) = delete;
 
     /// `column`, `type` and `format_settings` must outlive the parser. The column is a `ColumnObject`, a `Dynamic` column, or a
-    /// column of any other type. `format_settings` gives `json_type_escape_dots_in_keys` and the text of the values that are
-    /// read as strings.
+    /// column of any other type. `format_settings` gives `json_type_escape_dots_in_keys`, `type_json_skip_null_typed_paths` and
+    /// the text of the values that are read as strings.
     void prepare(const IColumn & column, const IDataType & type, const FormatSettings & format_settings);
 
     /// The value of the row. Invalidates the elements of the previous row.
@@ -356,6 +356,7 @@ private:
 
     const FormatSettings * format_settings = nullptr;
     bool escape_dots_in_keys = false;
+    bool skip_null_typed_paths = false;
     const IColumn * document_column = nullptr;
     const IDataType * document_type = nullptr;
     UnorderedMapWithMemoryTracking<const ColumnObject *, std::unique_ptr<ObjectView>> views;

@@ -45,9 +45,9 @@ JSONHas without setting
 1	1
 JSONHas with setting
 1	1
-1	1
-1	1
-1	1
+0	0
+0	1
+0	0
 JSONExtractRaw without setting
 42	hello
 \N	\N
@@ -92,16 +92,16 @@ nested JSONHas without setting
 1
 nested JSONHas with setting
 1
-1
-1
+0
+0
 nested JSONExtractRaw without setting
 {"b":42}
 {"b":null}
 {"b":null}
 nested JSONExtractRaw with setting
 {"b":42}
-{}
-{}
+\N
+\N
 inner JSON serialization without setting
 {"a":{"b":42}}
 {"a":{"b":null}}

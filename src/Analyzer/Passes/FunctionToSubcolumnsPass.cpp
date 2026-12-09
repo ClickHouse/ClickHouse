@@ -70,6 +70,7 @@ namespace Setting
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 namespace
@@ -1198,6 +1199,10 @@ void optimizeJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & fun
     else
     {
         if (function_name == "isValidJSON")
+            return;
+
+        /// The subcolumn keeps a NULL typed value, which this setting makes absent.
+        if (ctx.context->getSettingsRef()[Setting::type_json_skip_null_typed_paths] && !type_object.getTypedPaths().empty())
             return;
 
         std::vector<std::vector<String>> argument_components;

@@ -107,6 +107,13 @@ SELECT 'typed carriers', id, JSONExtractInt(j, 'tj', 'x'), JSONExtractInt(j, 'tj
 SELECT 'typed dynamic', id, JSONHas(j, 'tdyn'), JSONHas(j, 'tdyn', 'x'), JSONExtractInt(j, 'tdyn', 'x'), JSONType(j, 'tdyn'), JSONKey(j, 'tdyn'), JSONExtractRaw(j, 'tdyn') FROM t_json_native ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT 'typed dynamic', id, JSONHas(j, 'tdyn'), JSONHas(j, 'tdyn', 'x'), JSONExtractInt(j, 'tdyn', 'x'), JSONType(j, 'tdyn'), JSONKey(j, 'tdyn'), JSONExtractRaw(j, 'tdyn') FROM t_json_native ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 
+SELECT '-- (i) type_json_skip_null_typed_paths';
+SELECT 'skip null', id, JSONHas(j, 'tn'), JSONHas(j, 't1'), JSONExtractRaw(j, 'tn'), has(JSONExtractKeys(j), 'tn'), JSONType(j, 'tn') FROM t_json_native ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 0;
+SELECT 'skip null', id, JSONHas(j, 'tn'), JSONHas(j, 't1'), JSONExtractRaw(j, 'tn'), has(JSONExtractKeys(j), 'tn'), JSONType(j, 'tn') FROM t_json_native ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 1;
+SET type_json_skip_null_typed_paths = 1;
+SELECT 'skip null', count() FROM (EXPLAIN QUERY TREE SELECT JSONExtractInt(j, 'a', 'b') FROM t_json_native) WHERE explain ILIKE '%j.@%';
+SET type_json_skip_null_typed_paths = 0;
+
 SELECT '-- shared data and the shared variant';
 CREATE TABLE t_json_native_shared_data (id UInt64, j JSON(max_dynamic_paths = 0)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE t_json_native_shared_variant (id UInt64, j JSON(max_dynamic_types = 1)) ENGINE = MergeTree ORDER BY id;

@@ -421,8 +421,9 @@ private:
 
     /// For a `JSON` or `Dynamic` first argument: the loop of `Executor::run` over the stored values, read by `ColumnJSONParser`.
     /// The document of a `Dynamic` row is its value, absent where it is NULL. The document of a `JSON` row is the value of the
-    /// combined subcolumn of the leading constant keys, as the accessor `json['a']['b']` reads it, or the row if there are none;
-    /// the other keys are moves in it. It does not depend on the parser of the `String` input, so it is instantiated once.
+    /// combined subcolumn of the leading constant keys, as the accessor `json['a']['b']` reads it (as `extractCombinedSubcolumn`
+    /// with `type_json_skip_null_typed_paths`), or the row if there are none; the other keys are moves in it. It does not depend
+    /// on the parser of the `String` input, so it is instantiated once.
     template <typename Name, template <typename> typename Impl, bool case_insensitive>
     static NO_INLINE ColumnPtr runForJSONColumn(
         const ColumnsWithTypeAndName & arguments,
@@ -463,7 +464,7 @@ private:
             bool return_last_key = false;
             String last_key_argument;
             /// A row of `Dynamic` that is NULL has no value, as the row of a `String` that is not JSON. A typed path is always
-            /// present, also with the `Dynamic` type.
+            /// present, also with the `Dynamic` type, unless `type_json_skip_null_typed_paths` is enabled.
             bool document_can_be_absent = isDynamic(document_type);
 
             if (isObject(document_type))
@@ -559,10 +560,20 @@ private:
                     moves = std::move(rest_moves);
                     move_arguments = std::move(rest_arguments);
 
-                    String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(path);
-                    document_column = type_object.getSubcolumn(subcolumn_name, document_column);
-                    document_type = type_object.getSubcolumnType(subcolumn_name);
-                    document_can_be_absent = !type_object.getTypedPaths().contains(path);
+                    if (format_settings.json.type_json_skip_null_typed_paths)
+                    {
+                        /// A NULL typed value is absent, and so is a sub-object whose typed paths are all NULL.
+                        document_column = type_object.extractCombinedSubcolumn(path, document_column, /*skip_null_typed_paths=*/ true);
+                        document_type = type_object.getDynamicType();
+                        document_can_be_absent = true;
+                    }
+                    else
+                    {
+                        String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(path);
+                        document_column = type_object.getSubcolumn(subcolumn_name, document_column);
+                        document_type = type_object.getSubcolumnType(subcolumn_name);
+                        document_can_be_absent = !type_object.getTypedPaths().contains(path);
+                    }
 
                     if constexpr (name == "JSONExtractRaw")
                     {

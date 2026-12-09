@@ -154,14 +154,14 @@ struct ColumnJSONParser::Lookup
     std::optional<size_t> typed_path;
     bool has_rest = false;
     StringWithMemoryTracking rest;
-    /// Otherwise: the prefix, the key as a path, and `.`.
+    /// Without a rest: the prefix, the key as a path, and `.`.
     StringWithMemoryTracking path_with_dot;
     /// The dynamic path of the key, if any.
     std::optional<size_t> literal;
     /// The typed and dynamic paths under the path.
     size_t sub_object_begin = 0;
     size_t sub_object_end = 0;
-    /// A typed path under the path, which makes the sub-object present in every row.
+    /// A typed path under the path, which makes the sub-object present in every row unless `skip_null_typed_paths`.
     std::optional<size_t> sub_object_typed_path;
 };
 
@@ -173,13 +173,18 @@ struct ColumnJSONParser::ObjectView
         std::string_view path;
         const IColumn * column;
         const IDataType * type;
-        /// A typed path is always present, a dynamic path is absent where it is NULL.
+        /// A typed path is present also where it is NULL unless `skip_null_typed_paths`, a dynamic path is absent there.
         bool is_typed;
         /// Of a `Dynamic` column, looked up once.
         std::optional<ColumnVariant::Discriminator> shared_variant_discriminator;
     };
 
-    bool isPresent(const Path & path, size_t row) const { return path.is_typed || !path.column->isNullAt(row); }
+    bool isPresent(const Path & path, size_t row) const
+    {
+        if (path.is_typed && !skip_null_typed_paths)
+            return true;
+        return !path.column->isNullAt(row);
+    }
 
     std::string_view getSharedDataPath(size_t index) const { return shared_data_paths->getDataAt(index); }
 
@@ -206,6 +211,8 @@ struct ColumnJSONParser::ObjectView
     const PaddedPODArray<UInt64> * shared_data_offsets = nullptr;
     DataTypePtr dynamic_type;
     bool in_scratch = false;
+    /// `type_json_skip_null_typed_paths`: a typed path is absent where it is NULL.
+    bool skip_null_typed_paths = false;
 
     /// Of a few keys, so that a constant key is looked up once per block.
     mutable std::array<Lookup, 4> lookups;
@@ -231,6 +238,7 @@ void ColumnJSONParser::prepare(const IColumn & column, const IDataType & type, c
 {
     format_settings = &format_settings_;
     escape_dots_in_keys = format_settings_.json.json_type_escape_dots_in_keys;
+    skip_null_typed_paths = format_settings_.json.type_json_skip_null_typed_paths;
     clearRow();
     views.clear();
     serializations.clear();
@@ -280,6 +288,7 @@ const ColumnJSONParser::ObjectView & ColumnJSONParser::getView(const ColumnObjec
     view.column = &column;
     view.type = &type;
     view.in_scratch = in_scratch;
+    view.skip_null_typed_paths = skip_null_typed_paths;
     view.dynamic_type = column.getDynamicType();
 
     const auto & typed_path_types = type.getTypedPaths();
@@ -797,9 +806,11 @@ const ColumnJSONParser::Lookup & ColumnJSONParser::getLookup(const ObjectView & 
             lookup.typed_path = typed_path;
             lookup.has_rest = resolved != components.size();
             if (lookup.has_rest)
+            {
                 lookup.rest.assign(joinPathComponents(std::span(components).subspan(resolved)));
-            lookup.filled = true;
-            return lookup;
+                lookup.filled = true;
+                return lookup;
+            }
         }
     }
 
@@ -810,7 +821,7 @@ const ColumnJSONParser::Lookup & ColumnJSONParser::getLookup(const ObjectView & 
 
     auto less = [](const ObjectView::Path & left, std::string_view right) { return left.path < right; };
     auto it = std::lower_bound(view.paths.begin(), view.paths.end(), path, less);
-    if (it != view.paths.end() && it->path == path)
+    if (!lookup.typed_path && it != view.paths.end() && it->path == path)
         lookup.literal = static_cast<size_t>(it - view.paths.begin());
 
     auto sub_object_begin = std::lower_bound(it, view.paths.end(), path_with_dot, less);
@@ -843,14 +854,14 @@ bool ColumnJSONParser::hasValueAtPath(const ObjectView & view, size_t row, std::
 }
 
 /// What the accessor `json.@path` reads: the value of a typed path; otherwise the value at the path if there is one, otherwise
-/// the sub-object under the path if it is not empty.
+/// the sub-object under the path if it is not empty. With `skip_null_typed_paths` a NULL typed value is not a value.
 bool ColumnJSONParser::findMember(const Element & object, std::string_view key, Element & result)
 {
     const auto & [view_ptr, row, prefix_data, prefix_size] = object.value.paths;
     const auto & view = *view_ptr;
     const auto & lookup = getLookup(view, {prefix_data, prefix_size}, key);
 
-    if (lookup.typed_path)
+    if (lookup.typed_path && view.isPresent(view.paths[*lookup.typed_path], row))
     {
         auto value = makePathValue(view, *lookup.typed_path, row);
         if (!lookup.has_rest)
@@ -864,6 +875,9 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
         return value.isObject() && value.getObject().find(rest, result);
     }
 
+    if (lookup.has_rest)
+        return false;
+
     std::string_view path_with_dot = lookup.path_with_dot;
     std::string_view path = path_with_dot.substr(0, path_with_dot.size() - 1);
 
@@ -875,8 +889,8 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
 
     auto [shared_data_begin, shared_data_end] = view.getSharedDataRange(row);
 
-    /// A dynamic path is never in the shared data.
-    if (!lookup.literal && shared_data_begin != shared_data_end)
+    /// A typed or dynamic path is never in the shared data.
+    if (!lookup.literal && !lookup.typed_path && shared_data_begin != shared_data_end)
     {
         size_t index = ColumnObject::findPathLowerBoundInSharedData(path, *view.shared_data_paths, shared_data_begin, shared_data_end);
         if (index != shared_data_end && view.getSharedDataPath(index) == path)
@@ -886,7 +900,7 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
         }
     }
 
-    if (lookup.sub_object_typed_path)
+    if (lookup.sub_object_typed_path && !view.skip_null_typed_paths)
     {
         result = makePaths(view, row, view.paths[*lookup.sub_object_typed_path].path.substr(0, path_with_dot.size()));
         return true;
