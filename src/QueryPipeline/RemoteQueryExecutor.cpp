@@ -55,7 +55,7 @@ namespace ProfileEvents
     extern const Event SelectedBytes;
     extern const Event ReadTaskRequestsReceived;
     extern const Event DistributedConnectionMissingTable;
-    extern const Event ParallelReplicasExcludedReplicaWithChangedTable;
+    extern const Event ParallelReplicasExcludedReplicaWithChangedTableStructure;
     extern const Event MergeTreeReadTaskRequestsReceived;
     extern const Event ParallelReplicasAvailableCount;
     extern const Event DistributedShardsSkipped;
@@ -1654,7 +1654,8 @@ bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception
 
     LOG_INFO(log, "Excluded parallel replica {} from the query: {}", connections->dumpAddresses(), exception.message());
     ProfileEvents::increment(
-        table_missing ? ProfileEvents::DistributedConnectionMissingTable : ProfileEvents::ParallelReplicasExcludedReplicaWithChangedTable);
+        table_missing ? ProfileEvents::DistributedConnectionMissingTable
+                      : ProfileEvents::ParallelReplicasExcludedReplicaWithChangedTableStructure);
 
     /// The server terminated the query with this exception and will not send `EndOfStream`.
     finished = true;

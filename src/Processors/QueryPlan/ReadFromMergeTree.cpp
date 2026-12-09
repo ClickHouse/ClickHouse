@@ -8789,12 +8789,11 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
-    /// A column can be dropped or renamed after the plan was built. Look it up as `getSampleBlockForColumns` does,
-    /// which would throw `NOT_FOUND_COLUMN_IN_BLOCK` for it below.
+    /// A column can be dropped or renamed after the plan was built. `getSampleBlockForColumns` would throw
+    /// `NOT_FOUND_COLUMN_IN_BLOCK` for it below.
     for (const auto & column_name : column_names)
     {
-        if (!storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name)
-            && !storage_snapshot->metadata->virtuals.tryGet(column_name, VirtualsKind::All, VirtualsMaterializationPlace::All))
+        if (!storage_snapshot->tryGetSampleColumn(column_name))
             throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
                 "The structure of table {} changed after the query plan was built. The plan reads column {}, which the table does not have",
                 table_id.getNameForLogs(), backQuote(column_name));

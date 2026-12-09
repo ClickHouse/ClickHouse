@@ -132,7 +132,7 @@ def test_plan_based_replica_with_changed_table_is_excluded(start_cluster, alter)
         # The initiator has excluded node1.
         assert_eq_with_retry(
             nodes[0],
-            "SELECT ProfileEvents['ParallelReplicasExcludedReplicaWithChangedTable'] FROM system.processes "
+            "SELECT ProfileEvents['ParallelReplicasExcludedReplicaWithChangedTableStructure'] FROM system.processes "
             f"WHERE query_id = '{query_id}'",
             "1",
             retry_count=120,
