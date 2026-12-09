@@ -206,6 +206,10 @@ Block NativeReader::read()
         rows = index_block_it->num_rows;
     }
 
+    if (match_columns_by_position && !header.empty() && columns != header.columns())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Native block has {} columns, but {} columns are expected", columns, header.columns());
+
     if (columns == 0 && header.empty() && rows != 0)
     {
         /// The rows of such a block carry no values at all - it is what a shard sends for a query whose
@@ -301,9 +305,11 @@ Block NativeReader::read()
         bool use_in_result = true;
         if (!header.empty())
         {
-            if (header.has(column.name))
+            std::optional<size_t> header_position
+                = match_columns_by_position ? std::optional<size_t>(i) : header.findPositionByName(column.name);
+            if (header_position)
             {
-                auto & header_column = header.getByName(column.name);
+                const auto & header_column = header.getByPosition(*header_position);
 
                 if (!header_column.type->equals(*column.type))
                 {
@@ -315,7 +321,7 @@ Block NativeReader::read()
                         {.null_as_default = format_settings && format_settings->null_as_default,
                          .tuple_elements_by_name = false,
                          .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion},
-                        header.getPositionByName(column.name),
+                        *header_position,
                         block_missing_values);
                 }
                 else if (!haveSameAggregateStateVersions(*header_column.type, *column.type))
@@ -352,7 +358,7 @@ Block NativeReader::read()
             index_column_it = index_block_it->columns.begin();
     }
 
-    if (rows && !header.empty())
+    if (rows && !header.empty() && !match_columns_by_position)
     {
         /// Allow to skip columns. We will fill them with default values later.
         Block tmp_res;
