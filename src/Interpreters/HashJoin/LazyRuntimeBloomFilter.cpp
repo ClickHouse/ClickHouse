@@ -51,7 +51,7 @@ constexpr CostsOverL2 PROBE_COSTS{.in_l3 = 2.5, .in_memory_one_thread = 2.5, .in
 /// for each further 8 bytes.
 double unmatchedProbeCostInL2(size_t key_bytes)
 {
-    return 0.6 + static_cast<double>((key_bytes + 7) / 8);
+    return 0.6 + std::ceil(static_cast<double>(key_bytes) / 8);
 }
 
 /// How many times a read from a structure of `bytes` costs a read from L2. It rises with log2 of the size: from 1 at the size of
