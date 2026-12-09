@@ -458,6 +458,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     /// The parts are in the common set of parts, and they are on the disks of the replica. Make them visible for the queries.
     Strings added_parts;
     added_parts.reserve(parts.size());
+    bool has_removed_parts = false;
     {
         /// All parts have to be made visible, so the query does not fail here because of a memory limit.
         /// If it fails for another reason, the parts that are already visible stay as they are, and the rest of the parts
@@ -477,6 +478,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 LOG_INFO(log, "Part {} was removed by a concurrent query right after it was inserted", new_names[i]);
                 transactions[i]->rollback(&parts_lock);
                 transactions[i].reset();
+                has_removed_parts = true;
                 continue;
             }
 
@@ -513,6 +515,17 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
     }
     sync_task->schedule();
+
+    /// The removal (`DROP PARTITION`, `DROP PART`, `TRUNCATE`) does not tell whether the parts were on enough replicas,
+    /// so the INSERT is not reported as successful, as in `waitForQuorum`.
+    if (quorum > 1 && has_removed_parts)
+    {
+        ProfileEvents::increment(ProfileEvents::QuorumFailedInserts);
+        throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+            "The data is inserted, but it is unknown whether the quorum of {} replicas is reached: "
+            "the inserted parts were removed before the quorum was reached. The other replicas will get the data later",
+            quorum);
+    }
 
     if (quorum > 1 && !added_parts.empty())
         waitForQuorum(zookeeper, added_parts, quorum, query_settings[Setting::insert_quorum_timeout].totalMilliseconds(), query_context);
