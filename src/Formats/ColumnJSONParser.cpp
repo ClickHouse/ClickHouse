@@ -1280,6 +1280,34 @@ bool ColumnJSONParser::Object::find(std::string_view key, Element & result) cons
 
 bool ColumnJSONParser::Object::findCaseInsensitive(std::string_view key, Element & result) const
 {
+    if (element.kind != Element::Kind::Paths || element.parser->escape_dots_in_keys || !key.contains('.'))
+        return findMemberCaseInsensitive(key, result);
+
+    /// A dotted key is a path in a `ColumnObject`, as for `find`, and one key in a `Map` or a `Tuple`.
+    VectorWithMemoryTracking<String> components;
+    appendJSONKeyPathComponents(key, /*escape_dots_in_keys=*/ false, components);
+    Object object = *this;
+    for (size_t i = 0; i != components.size(); ++i)
+    {
+        Element value;
+        if (!object.findMemberCaseInsensitive(components[i], value))
+            return false;
+        if (i + 1 == components.size())
+        {
+            result = value;
+            return true;
+        }
+        if (!value.isObject())
+            return false;
+        object = value.getObject();
+        if (object.element.kind != Element::Kind::Paths)
+            return object.findMemberCaseInsensitive(joinPathComponents(std::span(components).subspan(i + 1)), result);
+    }
+    UNREACHABLE();
+}
+
+bool ColumnJSONParser::Object::findMemberCaseInsensitive(std::string_view key, Element & result) const
+{
     for (auto it = begin(), end_it = end(); it != end_it; ++it)
     {
         if (equalsCaseInsensitive(it.getKey(), key))
