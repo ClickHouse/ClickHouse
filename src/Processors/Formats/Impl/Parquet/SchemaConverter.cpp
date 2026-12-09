@@ -279,6 +279,21 @@ static void checkSchemaDepth(size_t depth, size_t max_parser_depth)
             max_parser_depth);
 }
 
+/// Whether the repeated child of a LIST group is the middle level of a three-level list, whose only child is the element.
+/// Otherwise the repeated child is the element itself (a two-level list): a primitive, a group with several fields,
+/// an unannotated group named `array` or `<list name>_tuple` even if it has only one field (rule 4 of the LIST
+/// backward-compatibility rules), and a group annotated with `FILE`, since the middle level has no annotation.
+/// The traversal that reads the file and the one that assigns the field ids of a name mapping both ask this, so that
+/// they take the same schema element for the element of the list.
+static bool listHasMiddleLevel(const parq::SchemaElement & list, const parq::SchemaElement & repeated)
+{
+    if (repeated.num_children != 1 || repeated.logicalType.__isset.FILE)
+        return false;
+    const bool is_two_level_element = !repeated.__isset.logicalType && !repeated.__isset.converted_type
+        && (repeated.name == "array" || repeated.name == list.name + "_tuple");
+    return !is_two_level_element;
+}
+
 /// Assigns the ids of the subtree at `schema[idx]` like Iceberg's `ApplyNameMapping`, looking the element up in `scope`
 /// as `lookup_name` (its own name if not set). Returns the index after the subtree.
 static size_t assignNameMappedFieldIds(
@@ -322,8 +337,7 @@ static size_t assignNameMappedFieldIds(
         || element.logicalType.__isset.MAP;
     if (is_list && element.num_children == 1 && schema[next].repetition_type == parq::FieldRepetitionType::REPEATED)
     {
-        const parq::SchemaElement & repeated = schema[next];
-        if (repeated.num_children == 1 && !repeated.logicalType.__isset.FILE)
+        if (listHasMiddleLevel(element, schema[next]))
             return assignNameMappedFieldIds(schema, next + 1, "element", child_scope, depth + 2, max_parser_depth, out);
         return assignNameMappedFieldIds(schema, next, "element", child_scope, depth + 1, max_parser_depth, out);
     }
@@ -948,12 +962,7 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
     if (child.repetition_type != parq::FieldRepetitionType::REPEATED)
         return false;
 
-    /// A repeated group annotated with `FILE` is the element itself (a two-level list), even if it has
-    /// only one field: the middle level of a three-level list has no annotation.
-    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
-    bool is_two_level_element = !child.__isset.logicalType && !child.__isset.converted_type
-        && (child.name == "array" || child.name == node.element->name + "_tuple");
-    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE && !is_two_level_element;
+    bool has_inner_group = listHasMiddleLevel(*node.element, child);
 
     TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
     if (!has_inner_group)

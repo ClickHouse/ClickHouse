@@ -105,6 +105,20 @@ two-level list
 1	[(1,'c1'),(2,'c2')]
 2	[(3,'c3')]
 3	[(4,NULL)]
+two-level list of a one-field struct
+Array(Tuple(a Nullable(Int32)))
+1	[(1),(NULL)]
+2	[]
+3	[(5)]
+1	[1,NULL]
+2	[]
+3	[5]
+1	[(1),(NULL)]
+2	[]
+3	[(5)]
+1	[1,NULL]
+2	[]
+3	[5]
 columns cache
 1	(1,10)
 2	(2,20)

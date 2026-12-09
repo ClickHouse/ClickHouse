@@ -17,6 +17,12 @@
 # `data_iceberg/name_mapping_two_level_list` (Spark 3.5.5, Iceberg 1.10.0): `add_files` of a file without field
 # ids written by parquet-mr with a two-level list of a struct (`repeated group array`, as parquet-avro writes
 # lists), then `l.element.a` renamed to `a_new`.
+# `data_iceberg/name_mapping_two_level_list_single_field`: a table written by ClickHouse and then made what an import
+# of a parquet-avro file leaves: the footer of its data file is rewritten without field ids and with the list `l` in
+# the two-level layout whose repeated group is a struct of one field,
+# `required group l (LIST) { repeated group array { optional int32 a; } }` (it has the same levels as the three-level
+# layout with a required element, so the pages are kept), `schema.name-mapping.default` is added (`v3`), and then
+# `l.element.a` is renamed to `a_new` (`v4`).
 # `data_iceberg/name_mapping_geo` (PyIceberg 0.11.1): `add_files` of one GeoParquet file without field ids, a row
 # group per row, with points `g1` and `g2` and their `covering.bbox` columns, then the names of `g1_xmin` and
 # `g1_ymin` swapped by renames, then the names of `g1` and `g2`, then `g2_xmax` renamed and a second such file added.
@@ -64,6 +70,12 @@ function R()
 function L()
 {
     echo "icebergLocal('name_mapping_two_level_list', SETTINGS iceberg_metadata_file_path = 'metadata/v$1.metadata.json')"
+}
+
+# L1 <metadata version>: the table with a two-level list of a one-field struct at that version.
+function L1()
+{
+    echo "icebergLocal('name_mapping_two_level_list_single_field', SETTINGS iceberg_metadata_file_path = 'metadata/v$1.metadata.json')"
 }
 
 # G <metadata version>: the GeoParquet table at that version.
@@ -153,6 +165,12 @@ SELECT 'two-level list';
 SELECT id, l FROM $(L 3) ORDER BY id;
 SELECT id, l.c FROM $(L 3) ORDER BY id;
 SELECT id, l FROM $(L 4) ORDER BY id;
+SELECT 'two-level list of a one-field struct';
+SELECT toTypeName(l) FROM $(L1 3) LIMIT 1 SETTINGS print_pretty_type_names = 0;
+SELECT id, l FROM $(L1 3) ORDER BY id;
+SELECT id, l.a FROM $(L1 3) ORDER BY id;
+SELECT id, l FROM $(L1 4) ORDER BY id;
+SELECT id, l.a_new FROM $(L1 4) ORDER BY id;
 SELECT 'columns cache';
 SELECT id, s FROM $(S $V_S_MAPPED) ORDER BY id SETTINGS use_columns_cache = 1;
 SELECT count() > 0 FROM system.columns_cache WHERE database = '' AND column = 's';
