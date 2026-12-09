@@ -1,8 +1,7 @@
 -- `automatic_parallel_replicas_min_bytes_per_replica` = `auto` chooses the threshold automatically:
 -- `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB) for each of `max_threads` threads. The same read
--- is distributed with one thread and kept on one replica with two, unless an explicit value overrides the automatic
--- one (0 is no threshold), `automatic_parallel_replicas_ignore_thresholds` ignores it, or less is required for a
--- thread.
+-- might be distributed with one thread and kept on one replica with two, unless an explicit value overrides the automatic
+-- one (0 is no threshold).
 
 DROP TABLE IF EXISTS t_auto_threshold;
 

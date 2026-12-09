@@ -92,26 +92,27 @@ FROM wiki_queue;
 ## Interroger des données JSON dans ClickHouse {#querying-json-data-in-clickhouse}
 
 Nous pouvons ensuite exécuter des requêtes sur la table `wiki`.
-Par exemple, nous pourrions compter le nombre de bots ayant apporté des modifications :
+Les chemins de la colonne `json` sont de type `Dynamic`, qui n&#39;est pas autorisé par défaut comme clé de `GROUP BY` ; les requêtes ci-dessous lisent donc les chemins servant au regroupement en tant que [sous-colonnes typées](/fr/reference/data-types/newjson#reading-json-paths-as-sub-columns).
+Par exemple, nous pourrions compter le nombre de bots ayant apporté des modifications :
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
-Ou nous pourrions identifier les utilisateurs qui apportent le plus de modifications sur `en.wikipedia.org` :
+Ou nous pourrions identifier les utilisateurs qui apportent le plus de modifications sur `en.wikipedia.org` :
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -121,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

@@ -37,7 +37,7 @@ doc_type: 'reference'
 
 | 参数                   | 类型                                   | 默认值    | 描述                                                                                       |
 | -------------------- | ------------------------------------ | ------ | ---------------------------------------------------------------------------------------- |
-| `table`              | str                                  | 必填     | 简单表名或带数据库限定名的目标表。                                                                        |
+| `table`              | str                                  | 必填     | 表的 SQL 片段会按原样写入语句，不会自动加引号。请根据需要为标识符加引号，切勿传入不受信任的文本。                                      |
 | `column_names`       | Sequence[str]                        | `None` | 插入块的列名。当 `fmt` 不包含列名时为必填项。                                                               |
 | `insert_block`       | str, bytes, generator, or `BinaryIO` | 必填     | 要插入的数据。字符串会使用客户端编码进行编码。`AsyncClient.raw_insert` 接受异步可迭代对象 (例如异步生成器) ，而不是普通生成器。           |
 | `settings`           | dict                                 | `None` | 请参见 [Settings 参数](/zh/integrations/language-clients/python/driver-api#settings-argument-1)。 |
