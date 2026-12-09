@@ -713,10 +713,17 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 #endif
 
             places.clear();
-            records.clear();
             /// The records that carry slot fields (see `AdaptiveArgumentLayout`), which the walk notes while
             /// it reads them anyway.
             PaddedPODArray<UInt32> diverged_records;
+
+            /// The walk writes `records` by index from its start, and only past the size that the previous
+            /// drain left does it grow it, by doubling, to at least 4096 records, which spares the smallest
+            /// steps. `push_back` of a `std::vector` would pass the record by reference to its out-of-line
+            /// slow path, which keeps the record pointer in memory for the whole walk, and a `clear` would
+            /// make every drain fill the grown size with zeros again. The flag of `any` is taken by value, so
+            /// the walk keeps it in a register instead of loading the member after every call.
+            size_t records_end = 0;
 
             walk = walkStagedRecords<Key>(
                 format,
@@ -724,7 +731,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                 ranges,
                 filter,
                 prefetch,
-                [&](const char * record, UInt64 hash) ALWAYS_INLINE
+                [&, take_any_row = adaptive_aggregates_take_any_row](const char * record, UInt64 hash) ALWAYS_INLINE
                 {
                     typename Table::LookupResult it;
                     bool inserted = false;
@@ -739,12 +746,14 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     }
                     /// Every aggregate takes any one row of its group, and the key has one already, from the
                     /// record that created it here or from its source cell, so this record changes nothing.
-                    else if (adaptive_aggregates_take_any_row)
+                    else if (take_any_row)
                         return;
                     if (format.slots.mask(record))
-                        diverged_records.push_back(static_cast<UInt32>(records.size()));
+                        diverged_records.push_back(static_cast<UInt32>(records_end));
                     places.push_back(it->getMapped());
-                    records.push_back(record);
+                    if (records_end == records.size()) [[unlikely]]
+                        records.resize(std::max<size_t>(2 * records_end, 4096));
+                    records[records_end++] = record;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -762,6 +771,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                         }
                     }
                 });
+            records.resize(records_end);
 
             if (!places.empty())
                 executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
