@@ -6,7 +6,7 @@
 1
 0
 UInt8
--- float and string values use Bool cast semantics
+-- float and string values: only bool and integers convert
 0
 0
 0
