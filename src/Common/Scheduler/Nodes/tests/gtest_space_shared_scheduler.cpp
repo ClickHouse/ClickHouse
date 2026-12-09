@@ -2026,9 +2026,7 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     EXPECT_EQ(b.size(), 0);
 }
 
-/// A decrease lowers the usage of a child, so the fair node must re-select its candidate for the next increase.
-/// Both children wait with a pending allocation while the limit is full; `qa` uses less and is the candidate.
-/// Then `qb` releases memory and uses less than `qa`: the freed room must go to `qb`, not to the stale candidate.
+/// After a decrease, the fair node must re-select its next increase: the freed room goes to the child that now uses the least.
 TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
 {
     SpaceSharedTest t;
@@ -2040,8 +2038,7 @@ TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
     r.registerResource();
 
     std::optional<ManualAllocation> a1(std::in_place, qa, "a1", 4000);
-    std::optional<ManualAllocation> b1(std::in_place, qb, "b1", 6000);
-    // The limit is full (10000)
+    std::optional<ManualAllocation> b1(std::in_place, qb, "b1", 6000); // The limit is full
 
     auto wait_pending = [&](AllocationQueue * queue)
     {
@@ -2055,18 +2052,18 @@ TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
         }
     };
 
-    // Constructors block until admission, so pending allocations are created in separate threads
+    // Constructors block until admitted, so pending allocations are created in threads
     std::optional<ManualAllocation> a2;
     std::optional<ManualAllocation> b2;
     std::thread a2_thread([&] { a2.emplace(qa, "a2", 3000); });
-    wait_pending(qa); // `qa` becomes the candidate: usage 4000 < 6000
+    wait_pending(qa); // `qa` is the candidate: 4000 < 6000
     std::thread b2_thread([&] { b2.emplace(qb, "b2", 3000); });
     wait_pending(qb);
 
-    b1->decreaseAsync(3000); // `qb` usage drops to 3000 < 4000
+    b1->decreaseAsync(3000); // `qb` now uses less: 3000 < 4000
     b1->waitSynced();
 
-    // Exactly one pending allocation fits into the released room
+    // Wait until one pending allocation takes the freed room
     ResourceCost qa_allocated = 0;
     ResourceCost qb_allocated = 0;
     while (true)
@@ -2081,8 +2078,7 @@ TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
     EXPECT_EQ(a1->killCount(), 0u);
     EXPECT_EQ(b1->killCount(), 0u);
 
-    // Release enough room for the other pending allocation and finish both threads
-    b1.reset();
+    b1.reset(); // Frees room for the other pending allocation
     a2_thread.join();
     b2_thread.join();
 }
