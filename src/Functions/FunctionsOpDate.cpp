@@ -30,13 +30,27 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.size() != 2)
+            return false;
+
+        ColumnsWithTypeAndName columns;
+        columns.reserve(arguments.size());
+        for (const auto & argument : arguments)
+            columns.emplace_back(nullptr, argument.type, String{});
+        return op->build(columns)->isSuitableForShortCircuitArgumentsExecution(arguments);
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    /// A String date is parsed by `plus`/`minus`, and its default value, the empty string, is not a valid date.
+    /// An input that can throw for some rows can throw for the default values too.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        return arguments.empty() || !isString(removeLowCardinalityAndNullable(arguments[0].type));
+        DataTypesWithConstInfo types;
+        for (const auto & argument : arguments)
+            types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+        return !isSuitableForShortCircuitArgumentsExecution(types);
     }
 
     /// Documentation-only — the override below is authoritative (it delegates
