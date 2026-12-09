@@ -616,11 +616,13 @@ def parse_test_file(path: Path) -> list[Scenario]:
                     else:
                         block.series[repeated_index] = series
 
-                    if series.native_histogram:
-                        current.native_hist_series.append(series.label_map())
                     if series.start_timestamp:
                         current.start_ts_metric_names.add(series.metric)
                     i += 1
+                # Collected after the block is read, so that an overwritten line does not mark its series.
+                for series in block.series:
+                    if series.native_histogram:
+                        current.native_hist_series.append(series.label_map())
                 current.commands.append(block)
                 if with_nhcb:
                     current.load_with_nhcb = True
