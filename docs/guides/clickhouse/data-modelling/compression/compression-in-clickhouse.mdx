@@ -23,10 +23,10 @@ All of these are configured through the schema.
 
 Let's use the Stack Overflow dataset as an example. Let's compare compression statistics for the following schemas for the `posts` table:
 
-- `posts` - A non type optimized schema with no ordering key.
-- `posts_v3` -  A type optimized schema with the appropriate type and bit size for each column with ordering key `(PostTypeId, toDate(CreationDate), CommentCount)`.
+- [`posts`](/guides/clickhouse/data-modelling/schema-design#establish-initial-schema) - A non type optimized schema with no ordering key.
+- [`posts_v3`](/guides/clickhouse/data-modelling/schema-design#example) -  A type optimized schema with the appropriate type and bit size for each column with ordering key `(PostTypeId, toDate(CreationDate), CommentCount)`.
 
-Using the following queries, we can measure the current compressed and uncompressed size of each column. Let's examine the size of the initial optimized schema `posts` with no ordering key.
+Using the following queries, we can measure the current compressed and uncompressed size of each column. Let's examine the size of the initial schema `posts`, which has neither optimized types nor an ordering key.
 
 ```sql
 SELECT name,
