@@ -1,4 +1,4 @@
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/HashedRowKey.h>
 
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
@@ -113,7 +113,7 @@ void copyValues(UInt8 * __restrict dst, size_t row_size, const UInt8 * __restric
 
 }
 
-bool HashedJoinKey::addParts(const IColumn & column, std::vector<Part> & parts)
+bool HashedRowKey::addParts(const IColumn & column, std::vector<Part> & parts)
 {
     /// `ColumnTuple::updateHashWithValue` hashes its elements one after another.
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
@@ -151,7 +151,7 @@ bool HashedJoinKey::addParts(const IColumn & column, std::vector<Part> & parts)
     return false;
 }
 
-HashedJoinKey::HashedJoinKey(const ColumnRawPtrs & key_columns_)
+HashedRowKey::HashedRowKey(const ColumnRawPtrs & key_columns_)
     : key_columns(key_columns_)
 {
     bool can_copy = hashes_many_rows;
@@ -182,12 +182,12 @@ HashedJoinKey::HashedJoinKey(const ColumnRawPtrs & key_columns_)
         layout = Layout::FixedRows;
 }
 
-void HashedJoinKey::buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip)
+void HashedRowKey::buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip)
 {
     if (layout == Layout::PerRow)
     {
         for (size_t row = begin; row < end; ++row)
-            if (!skip[row])
+            if (!skip || !skip[row])
                 keys[row - begin] = build(row);
     }
     else
@@ -200,8 +200,9 @@ void HashedJoinKey::buildRange(size_t begin, size_t end, UInt128 * __restrict ke
             UInt128 * chunk_keys = keys + (chunk_begin - begin);
             /// 16 bits, so that the counting loop adds 16-bit lanes.
             UInt16 num_skipped = 0;
-            for (size_t row = chunk_begin; row < chunk_end; ++row)
-                num_skipped += skip[row] != 0;
+            if (skip)
+                for (size_t row = chunk_begin; row < chunk_end; ++row)
+                    num_skipped += skip[row] != 0;
 
             /// The kernel hashes every row it is given. When few rows are skipped, hashing them too costs less than
             /// listing the other rows.
@@ -239,27 +240,27 @@ void HashedJoinKey::buildRange(size_t begin, size_t end, UInt128 * __restrict ke
 
 #if defined(DEBUG_OR_SANITIZER_BUILD)
     for (size_t row = begin; row < end; ++row)
-        chassert(skip[row] || keys[row - begin] == build(row));
+        chassert((skip && skip[row]) || keys[row - begin] == build(row));
 #endif
 }
 
-void HashedJoinKey::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const
+void HashedRowKey::markRepeatedRows(size_t rows, UInt8 * skip) const
 {
     chassert(hashesRowsInBatches());
-    if (end - begin < 2)
+    if (rows < 2)
         return;
 
-    /// `repeated[i]`: row `begin + i` has the bytes that `hash128` hashes for row `begin + i - 1`. Each part is compared for
+    /// `repeated[i]`: row `i` has the bytes that `hash128` hashes for row `i - 1`. Each part is compared for
     /// all the rows, so that the loops over fixed-size values vectorize.
     PaddedPODArray<UInt8> repeated;
-    repeated.reserve_exact(end - begin);
-    repeated.resize_fill(end - begin, 1);
+    repeated.reserve_exact(rows);
+    repeated.resize_fill(rows, 1);
     repeated[0] = 0;
-    UInt8 * __restrict same = repeated.data() - begin;
+    UInt8 * __restrict same = repeated.data();
 
     auto compare_values = [&]<typename T>(const UInt8 * data, UInt8 * __restrict result)
     {
-        for (size_t row = begin + 1; row < end; ++row)
+        for (size_t row = 1; row < rows; ++row)
             result[row] &= unalignedLoad<T>(data + row * sizeof(T)) == unalignedLoad<T>(data + (row - 1) * sizeof(T));
     };
 
@@ -270,14 +271,14 @@ void HashedJoinKey::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) con
         UInt8 * __restrict compared = same;
         if (part.null_map)
         {
-            values_same.reserve_exact(end - begin);
-            values_same.resize_fill(end - begin, 1);
-            compared = values_same.data() - begin;
+            values_same.reserve_exact(rows);
+            values_same.resize_fill(rows, 1);
+            compared = values_same.data();
         }
 
         if (part.offsets)
         {
-            for (size_t row = begin + 1; row < end; ++row)
+            for (size_t row = 1; row < rows; ++row)
             {
                 const auto start = part.offsets[static_cast<ssize_t>(row) - 1];
                 const auto previous_start = part.offsets[static_cast<ssize_t>(row) - 2];
@@ -298,7 +299,7 @@ void HashedJoinKey::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) con
                 case sizeof(UInt64): compare_values.template operator()<UInt64>(part.data, compared); break;
                 case sizeof(UInt128): compare_values.template operator()<UInt128>(part.data, compared); break;
                 default:
-                    for (size_t row = begin + 1; row < end; ++row)
+                    for (size_t row = 1; row < rows; ++row)
                         compared[row] &= memcmp(part.data + row * part.size, part.data + (row - 1) * part.size, part.size) == 0;
             }
         }
@@ -306,19 +307,19 @@ void HashedJoinKey::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) con
         if (part.null_map)
         {
             const UInt8 * __restrict nulls = part.null_map;
-            for (size_t row = begin + 1; row < end; ++row)
+            for (size_t row = 1; row < rows; ++row)
                 same[row] &= (nulls[row] == nulls[row - 1]) & (nulls[row] | compared[row]);
         }
     }
 
     /// A row that repeats the previous one has its hash, unless the previous one is skipped by the caller: then the row is
     /// hashed, which costs only the hashing. From the last row down, so that `skip[row - 1]` is the caller's.
-    for (size_t row = end - 1; row > begin; --row)
+    for (size_t row = rows - 1; row > 0; --row)
         skip[row] |= same[row] & !skip[row - 1];
 }
 
 template <typename RowAt>
-void HashedJoinKey::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
+void HashedRowKey::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
 {
     buffer.resize(num_rows * fixed_size);
     size_t part_offset = 0;
@@ -331,7 +332,7 @@ void HashedJoinKey::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __re
 }
 
 template <typename RowAt>
-void HashedJoinKey::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
+void HashedRowKey::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
 {
     /// `fixed_size` has the fixed-width parts that are not `Nullable`.
     auto row_size = [&](size_t row)

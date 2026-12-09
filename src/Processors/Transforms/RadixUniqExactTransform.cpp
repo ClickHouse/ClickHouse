@@ -25,7 +25,7 @@
 #include <base/getL2CacheSize.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/HashedRowKey.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
@@ -1722,18 +1722,18 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
             [chars, n](size_t begin, const UInt32 * positions, size_t count, UInt128 * row_keys) NO_INLINE
             { sipHash128PaddedFixedStringRows(chars + begin * n, n, positions, count, row_keys); });
     }
-    else if (HashedJoinKey key({&column}); key.hashesRowsInBatches())
+    else if (HashedRowKey key({&column}); key.hashesRowsInBatches())
     {
-        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `HashedJoinKey` computes for many rows at once for
-        /// tuples, `Nullable` values, strings and numbers. The rows that repeat the bytes of the previous routed row are
-        /// skipped before they are hashed, as their hash is the same.
+        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `HashedRowKey` computes for many rows
+        /// at once for tuples, `Nullable` values, strings and numbers. The rows that repeat the bytes of the
+        /// previous routed row are skipped before they are hashed, as their hash is the same.
         /// Allocated exactly, as `resize` would round it up to a power of two.
         PaddedPODArray<UInt8> skip(column.size());
         if (null_map)
             memcpy(skip.data(), null_map, column.size());
         else
             memset(skip.data(), 0, column.size());
-        key.markRepeatedRows(0, column.size(), skip.data());
+        key.markRepeatedRows(column.size(), skip.data());
 
         PaddedPODArray<UInt128> hashes(column.size());
         key.buildRange(0, column.size(), hashes.data(), skip.data());

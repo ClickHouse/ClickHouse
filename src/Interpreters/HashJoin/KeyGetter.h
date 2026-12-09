@@ -1,12 +1,12 @@
 #pragma once
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashedRowKey.h>
+#include <Interpreters/PackedStringKey.h>
 #include <Common/ColumnsHashing.h>
 #include <Common/HashTable/Prefetching.h>
-#include <Common/SipHash.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <base/PackedStringRef.h>
 
 #include <algorithm>
 #include <bit>
@@ -378,70 +378,8 @@ private:
 template <typename KeyGetter>
 concept PreparedKeyGetter = std::derived_from<KeyGetter, PreparedJoinKeys<KeyGetter>>;
 
-/// The key of a row in the `hashed` and `two_level_hashed` maps: `ColumnsHashing::hash128` of its key columns. The build
-/// and the probe of one map can see different column types for one key, for example `Tuple(LowCardinality(String))` and
-/// `Tuple(String)`, so every way of building a key must give exactly `hash128`.
-class HashedJoinKey
-{
-public:
-    explicit HashedJoinKey(const ColumnRawPtrs & key_columns_);
-
-    [[nodiscard]] UInt128 build(size_t row) const { return ColumnsHashing::hash128(row, key_columns.size(), key_columns); }
-
-    /// Sets `keys[i - begin]` to `build(i)` for the rows [begin, end). The keys of the rows `i` with `skip[i] != 0` may be
-    /// left unset.
-    void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
-
-    /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
-    [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
-
-    /// Sets `skip[i]` for the rows [begin, end) whose hashed bytes are those of the last row before them that is not
-    /// skipped, so that their `build` is that of this row. Requires `hashesRowsInBatches`.
-    void markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
-
-private:
-    enum class Layout : uint8_t
-    {
-        /// One fixed-width column, hashed where it is.
-        Fixed,
-        /// Several fixed-width columns, copied into rows of `fixed_size` bytes.
-        FixedRows,
-        /// The bytes that `hash128` hashes for each row, copied into a buffer laid out like the chars of a `ColumnString`.
-        Rows,
-        /// `build` for each row.
-        PerRow,
-    };
-
-    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
-    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
-    struct Part
-    {
-        const UInt8 * data = nullptr;
-        size_t size = 0;
-        const IColumn::Offset * offsets = nullptr;
-        const UInt8 * null_map = nullptr;
-    };
-
-    /// Appends the parts of `column`. Returns false if `buildRange` cannot copy the bytes that `hash128` hashes for it.
-    static bool addParts(const IColumn & column, std::vector<Part> & parts);
-    /// These set `keys[i]` to `build(row_at(i))` for `i` in [0, num_rows), for at most 256 rows.
-    template <typename RowAt>
-    void buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
-    template <typename RowAt>
-    void buildRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
-
-    ColumnRawPtrs key_columns;
-    Layout layout = Layout::PerRow;
-    std::vector<Part> parts;
-    /// The total size of the fixed-width parts.
-    size_t fixed_size = 0;
-    /// The rows that `buildFixedRows` and `buildRows` copy. The kernel reads up to 8 bytes before a row shorter than 8
-    /// bytes and up to 7 bytes past a row, and the padding of a `PaddedPODArray` allows that.
-    PaddedPODArray<UInt8> buffer;
-};
-
-/// Key getter of `hashed` and `two_level_hashed`. It builds the `HashedJoinKey` of a row, or reads keys built ahead, see
-/// `PreparedJoinKeys`.
+/// Key getter of `hashed` and `two_level_hashed`. It builds the `HashedRowKey` of a row, or reads keys built
+/// ahead, see `PreparedJoinKeys`.
 template <typename Value, typename Mapped>
 struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::HashMethodBase<
                                      HashMethodHashedJoinKey<Value, Mapped>,
@@ -455,7 +393,7 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
     /// once.
     static constexpr bool has_cheap_key_calculation = true;
 
-    HashedJoinKey key;
+    HashedRowKey key;
 
     HashMethodHashedJoinKey(const ColumnRawPtrs & key_columns, const Sizes &, const ColumnsHashing::HashMethodContextPtr &)
         : PreparedJoinKeys<HashMethodHashedJoinKey>(key_columns.at(0)->size())
@@ -468,42 +406,8 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
     void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip) { key.buildRange(begin, end, keys, skip); }
 };
 
-/// The 16-byte key of a single `String` join key in the `key_packed_string` and `two_level_key_packed_string` maps.
-///
-/// - Up to 15 bytes: the `UnhashedPackedStringRef` of the string. It is exact: byte 15 holds the length, and the bytes
-///   past the end are zero. The empty string is the zero key.
-/// - 16 bytes or more: the unkeyed `sipHash128Padded` of the string with bit 7 of byte 15 set. No short key has that
-///   bit set, so a hashed key never equals a short one. Two long strings whose other 127 hash bits match share a key.
-///
-/// `build` and `buildRange` read up to 16 bytes from the start of a string; the chars of a `ColumnString` have that
-/// padding.
-struct PackedStringJoinKey
-{
-    static constexpr size_t max_inline_size = UnhashedPackedStringRef::MAX_SMALL_LEN;
-
-    /// Bit 7 of byte 15, which is in `items[1]` on both byte orders.
-    static constexpr UInt64 hashed_flag = UInt64(UnhashedPackedStringRef::LARGE_TAG_BYTE)
-        << (std::endian::native == std::endian::little ? 56 : 0);
-
-    static ALWAYS_INLINE UInt128 build(const char * data, size_t size)
-    {
-        if (size <= max_inline_size)
-            return std::bit_cast<UInt128>(UnhashedPackedStringRef::buildShort(data, size));
-
-        UInt128 key = sipHash128Padded(data, size);
-        key.items[1] |= hashed_flag;
-        return key;
-    }
-
-    /// `keys[i - begin]` = the key of row `i` of a `ColumnString`, for the rows [begin, end). The rows `i` with
-    /// `skip[i] != 0` are not hashed, and their keys are unspecified. On aarch64 and on x86 with AVX2 it hashes long
-    /// strings 8 at a time: 4 in NEON lanes and 4 in general registers, or all 8 in AVX2 lanes.
-    static void buildRange(
-        const char * chars, const IColumn::Offset * offsets, size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
-};
-
-/// Key getter of `key_packed_string` and `two_level_key_packed_string`. It builds the `PackedStringJoinKey` of a row,
-/// or reads keys built ahead, see `PreparedJoinKeys`.
+/// Key getter of `key_packed_string` and `two_level_key_packed_string`. It builds the `PackedStringKey` of a
+/// row, or reads keys built ahead, see `PreparedJoinKeys`.
 template <typename Value, typename Mapped>
 struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_impl::HashMethodBase<
                                            HashMethodPackedStringJoinKey<Value, Mapped>,
@@ -541,13 +445,13 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
 
     [[nodiscard]] ALWAYS_INLINE UInt128 buildKey(size_t row) const
     {
-        return PackedStringJoinKey::build(
+        return PackedStringKey::build(
             reinterpret_cast<const char *>(chars) + offsets[ssize_t(row) - 1], offsets[row] - offsets[ssize_t(row) - 1]);
     }
 
     void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip) const
     {
-        PackedStringJoinKey::buildRange(reinterpret_cast<const char *>(chars), offsets, begin, end, keys, skip);
+        PackedStringKey::buildRange(reinterpret_cast<const char *>(chars), offsets, begin, end, keys, skip);
     }
 
     template <typename Data>
@@ -555,7 +459,7 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     {
         auto result = Base::emplaceKey(data, row, pool);
         ++emplaced_keys;
-        hashed_keys += (result.getKey().items[1] & PackedStringJoinKey::hashed_flag) != 0;
+        hashed_keys += (result.getKey().items[1] & PackedStringKey::hashed_flag) != 0;
         return result;
     }
 };

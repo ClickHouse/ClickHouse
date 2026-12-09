@@ -1,8 +1,9 @@
-/// Microbenchmark of `HashedJoinKey`, the key of the `hashed` and `two_level_hashed` join maps. For each key type:
+/// Microbenchmark of `HashedRowKey`, the key of the `hashed` and `two_level_hashed` join maps. For each
+/// key type:
 ///   buildRange/<keys>     the keys of a block in one call, as `PreparedJoinKeys::buildAllKeys` builds them;
 ///   buildRange256/<keys>  the keys from row 77 on, 256 rows per call into one reused buffer, as
 ///                         `PreparedJoinKeys::buildNextKeys` builds them for a join loop;
-///   hash128/<keys>        `ColumnsHashing::hash128` per row, as `HashedJoinKey::build` builds them.
+///   hash128/<keys>        `ColumnsHashing::hash128` per row, as `HashedRowKey::build` builds them.
 /// `items_per_second` is the rows per second.
 /// The cases `String<min>-<max>` are one `String` column of long keys. Each holds about 16 MiB, so the longer the
 /// keys are, the fewer rows it has, and the fewer rows fit in a chunk of the key builder.
@@ -16,7 +17,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/HashedRowKey.h>
 
 #include <benchmark/benchmark.h>
 
@@ -147,7 +148,7 @@ void buildRange(benchmark::State & state, const Keys & keys)
 {
     Rng rng(std::hash<std::string_view>{}(keys.name));
     const auto key_columns = keys.columns(rng);
-    HashedJoinKey key(rawPtrs(key_columns));
+    HashedRowKey key(rawPtrs(key_columns));
     PaddedPODArray<UInt128> result(keys.rows);
     const PaddedPODArray<UInt8> no_skip(keys.rows, 0);
     for (auto _ [[maybe_unused]] : state)
@@ -163,7 +164,7 @@ void buildRange256(benchmark::State & state, const Keys & keys)
 {
     Rng rng(std::hash<std::string_view>{}(keys.name));
     const auto key_columns = keys.columns(rng);
-    HashedJoinKey key(rawPtrs(key_columns));
+    HashedRowKey key(rawPtrs(key_columns));
     PaddedPODArray<UInt128> result(join_loop_rows);
     const PaddedPODArray<UInt8> no_skip(keys.rows, 0);
     for (auto _ [[maybe_unused]] : state)
@@ -182,7 +183,7 @@ void hash128(benchmark::State & state, const Keys & keys)
 {
     Rng rng(std::hash<std::string_view>{}(keys.name));
     const auto key_columns = keys.columns(rng);
-    HashedJoinKey key(rawPtrs(key_columns));
+    HashedRowKey key(rawPtrs(key_columns));
     PaddedPODArray<UInt128> result(keys.rows);
     for (auto _ [[maybe_unused]] : state)
     {
