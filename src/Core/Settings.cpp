@@ -7367,7 +7367,7 @@ Possible values:
     DECLARE(Bool, optimize_use_projections_with_folded_null_checks, false, R"(
 Allows an aggregate [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) to serve a query whose aggregate function arguments contain `isNull(c)` or `isNotNull(c)` (`c IS NULL`, `c IS NOT NULL`) over a non-nullable column `c`, for example `SELECT countIf(c IS NULL) FROM t` with `PROJECTION p (SELECT countIf(c IS NULL))`. Such a null check is folded into a constant by the analyzer, so without this setting the projection cannot be matched. Only null checks written directly over a physical column in the projection are matched, not over an `ALIAS` column or an alias of `WITH`.
 
-A projection part is used only if its states were computed from a non-nullable `c`. Changing the nullability of `c` rebuilds the projection, but a projection part written by an older version after `ALTER TABLE ... MODIFY COLUMN c` from `Nullable` can still hold states computed from the old values and return wrong results. Run `ALTER TABLE ... MATERIALIZE PROJECTION` for such projections before enabling the setting.
+A projection part is used only if its states were computed from a non-nullable `c`. Changing the nullability of `c` rebuilds the projection, but a projection part written by an older version after `ALTER TABLE ... MODIFY COLUMN c` from `Nullable` can still hold states computed from the old values and return wrong results. Before enabling the setting, rebuild such projections with `ALTER TABLE ... CLEAR PROJECTION` followed by `ALTER TABLE ... MATERIALIZE PROJECTION` (with `mutations_sync = 2`): `MATERIALIZE PROJECTION` alone does not rebuild projection parts that already exist.
 
 Possible values:
 
