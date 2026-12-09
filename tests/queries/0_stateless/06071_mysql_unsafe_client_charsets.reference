@@ -1,0 +1,44 @@
+-- handshake
+utf8mb4_general_ci: OK
+utf8mb4_0900_ai_ci: OK
+utf8mb3_general_ci: OK
+latin1_swedish_ci: OK
+cp1251_general_ci: OK
+euckr_korean_ci: OK
+binary: OK
+big5_chinese_ci: ERR 2, connection closed
+sjis_japanese_ci: ERR 2, connection closed
+gbk_chinese_ci: ERR 2, connection closed
+cp932_japanese_ci: ERR 2, connection closed
+gb18030_chinese_ci: ERR 2, connection closed
+ucs2_general_ci: ERR 2, connection closed
+utf16_general_ci: ERR 2, connection closed
+utf16le_general_ci: ERR 2, connection closed
+utf32_general_ci: ERR 2, connection closed
+unassigned id 0: ERR 2, connection closed
+unassigned id 17: ERR 2, connection closed
+-- SET statements after a handshake in utf8mb4
+login: OK
+SET NAMES utf8mb4: OK
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_general_ci': OK
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;: OK
+SET NAMES utf8: OK
+set names latin1: OK
+SET NAMES binary: OK
+SET NAMES=default: OK
+SET @@character_set_client = utf8mb4: OK
+SET @@session.character_set_client = 'latin1': OK
+SET character_set_results = gbk: OK
+SET NAMES gbk: ERR 2
+SET NAMES 'big5' COLLATE 'big5_bin': ERR 2
+SET NAMES `sjis`;: ERR 2
+SET NAMES cp932: ERR 2
+SET NAMES GB18030: ERR 2
+SET NAMES utf16: ERR 2
+SET NAMES no_such_charset: ERR 2
+SET @@character_set_client = gbk: ERR 2
+SET @@SESSION.character_set_client = 'big5': ERR 2
+SET NAMES utf8mb4, @@character_set_client = gbk: ERR 2
+SET @@autocommit = 1, @@character_set_client = sjis: ERR 2
+SET NAMESgbk: ERR 2
+SELECT 1: ['1']

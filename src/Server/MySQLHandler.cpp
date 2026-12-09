@@ -10,6 +10,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/User.h>
 #include <Core/MySQL/Authentication.h>
+#include <Core/MySQL/ClientCharsets.h>
 #include <Core/MySQL/PacketsConnection.h>
 #include <Core/MySQL/PacketsGeneric.h>
 #include <Core/MySQL/PacketsPreparedStatements.h>
@@ -115,6 +116,7 @@ namespace ErrorCodes
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
+    extern const int UNSUPPORTED_PARAMETER;
 }
 
 static const size_t PACKET_HEADER_SIZE = 4;
@@ -149,6 +151,43 @@ static bool isFederatedServerSetupSetCommand(const String & query)
         "|(^(SET SESSION TRANSACTION ISOLATION LEVEL(.*)))", regexp_options);
     chassert(expr.ok());
     return re2::RE2::FullMatch(query, expr);
+}
+
+/// The character set that a federated `SET` statement declares for the text of the next queries:
+/// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
+/// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
+/// A statement that declares a character set in another form (with other assignments, for example) is refused,
+/// so that each character set of the client is checked (see `ClientCharsets.h`).
+static std::optional<String> getDeclaredClientCharset(const String & query)
+{
+    re2::RE2::Options regexp_options;
+    regexp_options.set_case_sensitive(false);
+    static const re2::RE2 set_names(
+        R"(SET\s+NAMES\s*=?\s*['"`]?(\w+)['"`]?(?:\s+COLLATE\s+['"`]?\w+['"`]?)?\s*;?\s*)", regexp_options);
+    static const re2::RE2 set_character_set_client(
+        R"(SET\s+@@(?:SESSION\.|LOCAL\.)?character_set_client\s*=\s*['"`]?(\w+)['"`]?\s*;?\s*)", regexp_options);
+    static const re2::RE2 declares_charset(R"((?s)SET\s+NAMES.*|.*character_set_client.*)", regexp_options);
+    chassert(set_names.ok() && set_character_set_client.ok() && declares_charset.ok());
+
+    String charset;
+    if (re2::RE2::FullMatch(query, set_names, &charset) || re2::RE2::FullMatch(query, set_character_set_client, &charset))
+        return equalsCaseInsensitive(charset, "DEFAULT") ? "utf8mb4" : charset;
+
+    if (re2::RE2::FullMatch(query, declares_charset))
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_PARAMETER,
+            "The MySQL interface accepts the character set of the client only in the forms "
+            "`SET NAMES <charset> [COLLATE <collation>]` and `SET @@character_set_client = <charset>`");
+
+    return {};
+}
+
+static Exception unsupportedClientCharsetException(std::string_view charset)
+{
+    return Exception(
+        ErrorCodes::UNSUPPORTED_PARAMETER,
+        "The MySQL interface does not support the character set '{}' of the client. Use utf8mb4",
+        charset);
 }
 
 /// Always return an empty set with appropriate column definitions for SHOW WARNINGS queries
@@ -620,6 +659,20 @@ void MySQLHandler::run()
         if (secure_required && !secure_connection)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "SSL connection required.");
 
+        /// See `ClientCharsets.h`.
+        if (const std::string_view charset = getCharsetOfCollation(handshake_response.character_set);
+            !isClientCharsetSupported(charset))
+        {
+            auto exception = charset.empty()
+                ? Exception(
+                      ErrorCodes::UNSUPPORTED_PARAMETER,
+                      "The MySQL interface does not support the collation {} of the client. Use utf8mb4",
+                      static_cast<int>(handshake_response.character_set))
+                : unsupportedClientCharsetException(charset);
+            packet_endpoint->sendPacket(ERRPacket(exception.code(), mysql_error_code, exception.message()));
+            return;
+        }
+
         /// An empty user name means the default session user: the `default_session_user`
         /// server setting, possibly overridden for this listener in the `protocols` section.
         /// If the resolved name is empty too (explicitly configured to prohibit connections
@@ -896,6 +949,10 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
     // As ClickHouse doesn't support these statements, we just send OK packet in response.
     if (isFederatedServerSetupSetCommand(query))
     {
+        /// See `ClientCharsets.h`.
+        if (const auto charset = getDeclaredClientCharset(query); charset && !isClientCharsetSupported(*charset))
+            throw unsupportedClientCharsetException(*charset);
+
         packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));
     }
     else
