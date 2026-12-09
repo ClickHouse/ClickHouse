@@ -1929,7 +1929,8 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// DISTINCT keeps the first of the rows of one value, and so may each partition: `-0` or `0`.
+    if (!OracleCompare::equalBagsUpToZeroSign(ref_rows, part_rows))
     {
         raiseOracleMismatch(fmt::format(
             "TLP DISTINCT oracle mismatch!\n"
@@ -2162,7 +2163,8 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
             return false; /// Output exceeded MAX_ORACLE_OUTPUT_SIZE — skip this oracle run.
         auto & variant_rows = *variant_rows_opt;
 
-        if (default_rows != variant_rows)
+        /// Another plan can read the rows in another order, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
+        if (!OracleCompare::equalBagsUpToZeroSign(default_rows, variant_rows))
         {
             raiseOracleMismatch(fmt::format(
                 "DQP oracle mismatch! Setting: {}\n"
@@ -2481,7 +2483,8 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     auto & ref_rows = *ref_rows_opt;
     auto & meta_rows = *meta_rows_opt;
 
-    if (ref_rows != meta_rows)
+    /// `min` and `max` keep the first of `-0` and `0`, which differs between the partitions and the whole.
+    if (!OracleCompare::equalBagsUpToZeroSign(ref_rows, meta_rows))
     {
 
         raiseOracleMismatch(fmt::format(
@@ -2905,7 +2908,8 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
     if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag))
         return false;
 
-    if (!OracleCompare::equal(*ref_rows_opt, *gb_rows_opt))
+    /// DISTINCT keeps the first of `-0` and `0`, GROUP BY makes the key `0`: the same group.
+    if (!OracleCompare::equalBagsUpToZeroSign(*ref_rows_opt, *gb_rows_opt))
     {
         raiseOracleMismatch(fmt::format(
             "DISTINCT-via-GROUP-BY oracle mismatch!\n"
@@ -3243,7 +3247,8 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
     if (!OracleExec::isStable(sql, *off_rows_opt, context, ResultShape::SortedBag, off))
         return false;
 
-    if (!OracleCompare::equal(*off_rows_opt, *on_rows_opt))
+    /// A flipped setting can change the order of the rows, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
+    if (!OracleCompare::equalBagsUpToZeroSign(*off_rows_opt, *on_rows_opt))
     {
         raiseOracleMismatch(fmt::format(
             "setting-flip-sweep oracle mismatch!\n"
