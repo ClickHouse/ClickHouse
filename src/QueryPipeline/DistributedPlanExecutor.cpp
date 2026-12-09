@@ -2088,6 +2088,8 @@ protected:
             stateless_worker_uri.setHost(worker.host);
             stateless_worker_uri.setPort(worker.stateless_worker_port);
             stateless_worker_uri.addQueryParameter("endpoint", endpoint);
+            /// Every control request of the task carries it, so the worker answers in what this initiator reads.
+            stateless_worker_uri.addQueryParameter("formats_version", toString(distributed_query_plan.formats_version));
             stateless_worker_endpoint_uri = stateless_worker_uri.toString();
         }
 

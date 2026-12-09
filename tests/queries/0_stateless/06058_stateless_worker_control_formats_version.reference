@@ -1,0 +1,11 @@
+-- worker: no version and the known versions get a reply, an unknown version is refused.
+no version: 200 Unknown task
+&formats_version=1: 200 Unknown task
+&formats_version=2: 200 Unknown task
+&formats_version=1000: 400 Unknown version 1000
+-- initiator: every control request of a query at formats version 1 carries it.
+499500
+operation	sent	without_version_1
+forget	1	0
+get_status	1	0
+start	1	0

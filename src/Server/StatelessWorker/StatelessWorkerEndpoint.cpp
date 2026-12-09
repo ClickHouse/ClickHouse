@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <unordered_set>
 
@@ -253,6 +254,11 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
 {
     auto operation = params.get("operation");
     auto task_id = params.get("task_id");
+    /// What the initiator reads; the replies below are what every formats version reads, so nothing depends on it yet.
+    const UInt64 initiator_formats_version = params.has("formats_version")
+        ? parse<UInt64>(params.get("formats_version"))
+        : STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE;
+    getDistributedPlanFormats(initiator_formats_version);
 
     if (operation == "start")
     {

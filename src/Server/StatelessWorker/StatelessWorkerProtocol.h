@@ -16,6 +16,11 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
+/// Every control request (`start`, `get_status`, `cancel`, `forget`) carries the initiator's `formats_version`, and the worker
+/// answers in what that version reads: the fixed part of a reply never changes, and a new task status or a new payload goes
+/// only to an initiator whose formats version has it. An initiator that sends none reads what version 1 reads.
+constexpr UInt64 STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE = 1;
+
 /// Payload tags of a `get_status` reply. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
