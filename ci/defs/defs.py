@@ -189,8 +189,8 @@ DOCKERS = [
         depends_on=["clickhouse/fasttest", "clickhouse/cctools"],
     ),
     Docker.Config(
-        name="clickhouse/binary-builder-darwin-wasm",
-        path="./ci/docker/binary-builder-darwin-wasm",
+        name="clickhouse/binary-builder-special",
+        path="./ci/docker/binary-builder-special",
         platforms=Docker.Platforms.arm_amd,
         depends_on=["clickhouse/binary-builder"],
     ),

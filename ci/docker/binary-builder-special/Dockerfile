@@ -1,4 +1,4 @@
-# docker build -t clickhouse/binary-builder-darwin-wasm .
+# docker build -t clickhouse/binary-builder-special .
 # `clickhouse/binary-builder` plus the SDKs that only the Darwin builds and `Build (wasm64)` use.
 # They are kept out of `clickhouse/binary-builder`, so that the other build jobs do not pull them.
 ARG FROM_TAG
@@ -44,7 +44,7 @@ ENV PATH="$PATH:/opt/emsdk/upstream/emscripten"
 # Pre-warming cannot cover everything: the link also writes `symbol_lists/<hash>.json`
 # cache entries whose hash covers the resolved settings, and some settings are derived
 # from the program being linked (e.g. `MAIN_READS_PARAMS`, from the signature of `main`),
-# so the real `clickhouse` link misses the entry the trivial program above cached and
+# so the real `clickhouse` link misses the entry the trivial program below caches and
 # generates its own. The build in CI runs as an unprivileged user, hence the cache has
 # to be writable for it. The `chmod` runs in the same `RUN` that writes the cache: in a
 # later one it would store a second copy of every cache file in a new layer.

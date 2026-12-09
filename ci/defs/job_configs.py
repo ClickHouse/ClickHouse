@@ -140,9 +140,9 @@ BINARY_DOCKER_OPTIONS = (
     f"+--volume=.:/ClickHouse"
 )
 BINARY_DOCKER_COMMAND = "clickhouse/binary-builder" + BINARY_DOCKER_OPTIONS
-# The builds that need the macOS SDK or Emscripten, which only `clickhouse/binary-builder-darwin-wasm` has.
+# The builds that need the macOS SDK or Emscripten, which only `clickhouse/binary-builder-special` has.
 DARWIN_WASM_BUILD_TYPES = (BuildTypes.AMD_DARWIN, BuildTypes.ARM_DARWIN, BuildTypes.WASM64)
-DARWIN_WASM_DOCKER_COMMAND = "clickhouse/binary-builder-darwin-wasm" + BINARY_DOCKER_OPTIONS
+DARWIN_WASM_DOCKER_COMMAND = "clickhouse/binary-builder-special" + BINARY_DOCKER_OPTIONS
 
 if Utils.is_arm():
     docker_sock_mount = "--volume=/var/run:/run/host:ro"
