@@ -7046,6 +7046,32 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 part_seed,
                 check_cancelled);
         }
+
+        /// `optimizeWindowByLayers` and `optimizeReadInOrder` may have pre-split the ranges into
+        /// `split_parts.layers` from copies of `parts_with_ranges` made before the filters existed, and
+        /// `readByLayers` reads those copies instead of `parts_with_ranges`. Attach the same per-part filter
+        /// to every layer copy, otherwise the layered read bypasses sampling and returns unsampled rows.
+        if (!result.split_parts.layers.empty())
+        {
+            UnorderedMapWithMemoryTracking<size_t, BernoulliGranuleFilterPtr> filter_by_part_index;
+            for (const auto & part_with_ranges : result.parts_with_ranges)
+                filter_by_part_index.emplace(part_with_ranges.part_index_in_query, part_with_ranges.bernoulli_filter);
+
+            for (auto & layer : result.split_parts.layers)
+            {
+                for (auto & part_in_layer : layer)
+                {
+                    auto it = filter_by_part_index.find(part_in_layer.part_index_in_query);
+                    if (it == filter_by_part_index.end())
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR,
+                            "Part {} with index {} of a layer is not among the parts to read, cannot attach its Bernoulli sampling filter",
+                            part_in_layer.data_part->name,
+                            part_in_layer.part_index_in_query);
+                    part_in_layer.bernoulli_filter = it->second;
+                }
+            }
+        }
     }
 
     Pipe pipe;
