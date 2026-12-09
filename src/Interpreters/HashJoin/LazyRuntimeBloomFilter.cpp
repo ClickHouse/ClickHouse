@@ -43,14 +43,9 @@ struct CostsOverL2
     double in_memory_all_cores;
 };
 
-/// On Graviton4, Sapphire Rapids and Genoa, the check costs 1.0-1.8 times its cost in L2 with the filter in L3, and 1.5-4.6
-/// times with it in memory.
 constexpr CostsOverL2 FILTER_COSTS{.in_l3 = 1.5, .in_memory_one_thread = 2, .in_memory_all_cores = 3};
-/// On the same hosts, the probe of a table in L3 costs about 2.5 times its probe in L2 with one thread, and of a table in
-/// memory 2.4-8.1 times.
 constexpr CostsOverL2 PROBE_COSTS{.in_l3 = 2.5, .in_memory_one_thread = 2.5, .in_memory_all_cores = 5};
 
-/// The probe of a row whose key is absent, with the table in L2. Measured on Graviton4, where a unit is 3.7 ns.
 double unmatchedProbeUnitsInL2(HashJoinTable::Type type)
 {
     using enum HashJoinTable::Type;
@@ -72,7 +67,7 @@ double unmatchedProbeUnitsInL2(HashJoinTable::Type type)
         case two_level_key_packed_string:
             return 2.6;
         default:
-            /// Use the lowest measured cost (`key64`) for unmeasured layouts.
+            /// Other layouts take the lowest cost, that of `key64`.
             return 1.6;
     }
 }
