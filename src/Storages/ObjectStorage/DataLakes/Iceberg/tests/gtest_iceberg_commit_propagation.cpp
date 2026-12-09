@@ -560,19 +560,12 @@ TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsTheP
     /// the hint loses to another writer, and then the existence check of the hint by the retry fails as
     /// any request can. The snapshot is visible to listing-based readers, so the failure must not look
     /// like a failed commit: the callers remove the data files and the manifests of the commit on every
-    /// exception except `ICEBERG_COMMIT_STATE_UNKNOWN`.
+    /// exception except `ICEBERG_COMMIT_STATE_UNKNOWN`. A hint that cannot be read is left in place and
+    /// reported as not advanced, so the commit succeeds and the next writer advances the hint.
     CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::CreatedBeforeTheExclusiveCreate);
     commit.object_storage->exists_fails_after_publication = true;
 
-    try
-    {
-        bool committed = commit.run();
-        FAIL() << "Expected the commit to report an unknown status, got " << committed;
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
-    }
+    EXPECT_TRUE(commit.run());
 
     /// The metadata file, then the exclusive create of the hint that lost the race.
     const auto & writes = commit.writes();
@@ -592,15 +585,7 @@ TEST(IcebergCommitPropagation, FailedHintReadAfterPublicationKeepsThePublishedFi
     CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::CreatedBeforeTheExclusiveCreate);
     commit.object_storage->read_fails_after_publication = true;
 
-    try
-    {
-        bool committed = commit.run();
-        FAIL() << "Expected the commit to report an unknown status, got " << committed;
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
-    }
+    EXPECT_TRUE(commit.run());
 
     /// The metadata file, then the exclusive create of the hint that lost the race.
     const auto & writes = commit.writes();
