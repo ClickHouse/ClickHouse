@@ -12,7 +12,10 @@
 #include <Columns/validateColumnType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <unordered_set>
 #include <Functions/IFunction.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -527,15 +530,38 @@ static bool canBeExecutedOnMoreRows(
     return res;
 }
 
-/// Is the node (directly or through aliases) an argument of a short-circuit function, preceded by an argument that
-/// cannot be executed on fewer rows than now with no difference but the time (see `canBeExecutedOnMoreRows`, the same
-/// property, because it compares what is observed on the rows of the static schedule)? A short-circuit function
-/// executes its eager arguments first, so switching such a node to eager execution would execute the preceding
-/// lazy arguments only on the rows that passed it, although they precede it in the query: a stateful or
-/// non-deterministic one would see other rows, and a throwing one could skip the row it throws on.
-/// This is the barrier that `orderArgumentsByStatistics` keeps for the arguments without statistics.
-/// The arguments that follow the node are executed on the same rows either way: those passed by all preceding arguments.
-static bool hasPrecedingArgumentSensitiveToRows(
+/// Can the short-circuit function be executed on any values of its arguments without an exception? `and` and `or` cannot
+/// throw (`canThrow`). The functions that select one of their arguments (`if`, `multiIf`, `coalesce`, `ifNull`, `CASE`)
+/// do not promise it in general, because they convert the selected arguments to their common type, which can throw
+/// (for example, `Decimal` overflow), but when all the arguments and the result are native numbers, they only compare
+/// and select numbers, and widening a native number to another one cannot throw.
+static bool shortCircuitParentAcceptsAnyArgumentValues(const ActionsDAG::Node * parent)
+{
+    if (!parent->function_base->canThrow(getDataTypesWithConstInfoFromNodes(parent->children)))
+        return true;
+
+    static const std::unordered_set<std::string_view> selecting_functions = {"if", "multiIf", "coalesce", "ifNull", "caseWithExpression"};
+    if (!selecting_functions.contains(parent->function_base->getName()))
+        return false;
+
+    auto is_native_number = [](const DataTypePtr & type) { return isNativeNumber(removeNullable(recursiveRemoveLowCardinality(type))); };
+    return is_native_number(parent->result_type)
+        && std::ranges::all_of(parent->children, [&](const auto * child) { return is_native_number(child->result_type); });
+}
+
+/// Does a short-circuit function that takes the node as an argument (directly or through aliases) forbid switching the
+/// node to eager execution? The short-circuit function then sees all the rows of the argument, so:
+/// - It must not throw for any values of its arguments (see `shortCircuitParentAcceptsAnyArgumentValues`). With the lazy
+///   execution, it sees valid default values instead of the values of the rows that the short circuit excludes; executed
+///   eagerly, the argument provides the real values of these rows, and, for example, the conversion of the branches of
+///   `if` to their common type can throw on them (`Decimal` overflow).
+/// - It executes its eager arguments first, so the lazy arguments preceding the node would be executed only on the rows
+///   that passed the node, although they precede it in the query: a stateful or non-deterministic one would see other
+///   rows, and a throwing one could skip the row it throws on. So all of them must be executable on another set of rows
+///   with no difference but the time (`canBeExecutedOnMoreRows`, the property of the arguments that
+///   `orderArgumentsByStatistics` may move). The arguments that follow the node are executed on the same rows either
+///   way: those passed by all preceding arguments.
+static bool shortCircuitParentForbidsEagerExecution(
     const ActionsDAG::Node * node,
     const ActionsDAGReverseInfo & reverse_info,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
@@ -545,7 +571,7 @@ static bool hasPrecedingArgumentSensitiveToRows(
     {
         if (parent->type == ActionsDAG::ActionType::ALIAS)
         {
-            if (hasPrecedingArgumentSensitiveToRows(parent, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
+            if (shortCircuitParentForbidsEagerExecution(parent, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
                 return true;
             continue;
         }
@@ -554,6 +580,9 @@ static bool hasPrecedingArgumentSensitiveToRows(
         if (parent->type != ActionsDAG::ActionType::FUNCTION
             || !parent->function_base->isShortCircuit(short_circuit_settings, parent->children.size()))
             continue;
+
+        if (!shortCircuitParentAcceptsAnyArgumentValues(parent))
+            return true;
 
         for (const auto * argument : parent->children)
         {
@@ -707,7 +736,7 @@ void ExpressionActions::linearizeActions(
         action.can_be_executed_eagerly = settings.enable_adaptive_short_circuit_lazy_execution
             && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache)
             && !(action.is_lazy_executed
-                 && hasPrecedingArgumentSensitiveToRows(node, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache));
+                 && shortCircuitParentForbidsEagerExecution(node, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache));
         if (reorderable_short_circuit_arguments.contains(node))
             action.short_circuit_argument_statistics = std::make_shared<ShortCircuitArgumentStatistics>();
         if (auto it = short_circuit_eager_arguments.find(node); it != short_circuit_eager_arguments.end())

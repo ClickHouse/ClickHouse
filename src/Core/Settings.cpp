@@ -11637,7 +11637,10 @@ have observable side effects, or be non-deterministic in the scope of the query.
 protecting from exceptions such as the division by zero in `x != 0 AND intDiv(1, x) > 0`. With the default
 `short_circuit_function_evaluation = 'enable'`, such arguments are, for example, `LIKE` and `ILIKE` with a constant
 pattern (`URL LIKE '%google%'`), `startsWith` and `endsWith` over strings; with `force_enable`, also the cheap
-logical and comparison functions. `if` and `multiIf` are never switched.
+logical and comparison functions. `if` and `multiIf` themselves are never switched. An argument is not switched either
+if it would change what its short-circuit function sees on the rows it excludes: the arguments of `if`, `multiIf`,
+`coalesce`, `ifNull` and `CASE` are switched only when all their arguments and result are native numbers, and no
+argument of `and` or `or` is switched ahead of a preceding argument that can throw or is stateful or non-deterministic.
 
 The setting applies to the expressions evaluated by the query pipeline and by the data sources: `SELECT` and
 `WHERE` expressions, `PREWHERE` and row-level filters of `MergeTree` and of the object storage and `Parquet`

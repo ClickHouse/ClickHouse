@@ -32,3 +32,16 @@ SELECT sum(and(ok, intDiv(10, d) > 0, startsWith(s, 'a'))) FROM t2 SETTINGS enab
 SELECT sum(and(ok, intDiv(10, d) > 0, startsWith(s, 'a'))) FROM t2 SETTINGS enable_adaptive_short_circuit_lazy_execution = 1; -- { serverError ILLEGAL_DIVISION }
 
 DROP TABLE t2;
+
+-- The parent itself must accept any values of the argument: `if` converts its branches to the common type, and the
+-- conversion of `Decimal32(0)` to `Decimal32(3)` overflows on the rows that the condition excludes. With the lazy
+-- execution, these rows contain valid default values, so the branch `m[...]` must not be switched to eager execution.
+CREATE TABLE t3 (ok UInt8, m Map(UInt8, Decimal32(0)), e Decimal32(3), s String) ENGINE = Memory;
+INSERT INTO t3 SELECT number % 101 != 0, map(toUInt8(1), toDecimal32(if(number % 101 = 0, 999999999, 1), 0)), toDecimal32(0, 3), 'a'
+FROM numbers(300000)
+SETTINGS max_threads = 1, max_block_size = 8192, min_insert_block_size_rows = 8192, min_insert_block_size_bytes = 0;
+
+SELECT sum(if(ok, m[startsWith(s, 'a')], e)) FROM t3 SETTINGS enable_adaptive_short_circuit_lazy_execution = 0;
+SELECT sum(if(ok, m[startsWith(s, 'a')], e)) FROM t3 SETTINGS enable_adaptive_short_circuit_lazy_execution = 1;
+
+DROP TABLE t3;
