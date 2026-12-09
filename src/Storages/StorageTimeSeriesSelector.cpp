@@ -955,7 +955,10 @@ namespace
     /// FROM (select_query_from_samples_table)
     ///
     /// The requested columns (see `Configuration::ReturnColumns`) are made from this query by convertToReturnColumns().
+    ///
+    /// `id` of the expected type is not casted: a cast of a `Tuple` hides the order of the samples table.
     ASTPtr makeSelectQuery(ASTPtr select_query_from_samples_table,
+                           const ColumnsDescription & samples_table_columns,
                            const TableTimeRange & time_range_to_filter_samples,
                            const DataTypePtr & table_id_type,
                            const std::vector<SamplesColumnToRead> & columns,
@@ -970,13 +973,21 @@ namespace
         /// from the expected ones (e.g. the timestamps can have another timezone, and the tuple elements of `samples` have names).
         /// Casting in an outer SELECT keeps the WHERE conditions of the inner query on the bare primary key columns,
         /// and the casts run only for the rows which passed the filter. The internal `_CAST` returns exactly the specified type
-        /// (`CAST` and conversion functions like `toDateTime64` keep the timezone of the casted expression),
-        /// and it is free when the type already matches.
+        /// (`CAST` and conversion functions like `toDateTime64` keep the timezone of the casted expression).
 
-        /// _CAST(id, 'UInt64') AS id
-        select_list.push_back(makeASTFunction(
-            "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
-        select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+        /// _CAST(id, 'UInt64') AS id, or just id if it already has this type.
+        /// The names of the types are compared because `equals` ignores some details of a type, like a timezone.
+        const auto physical_id = samples_table_columns.tryGetPhysical(TimeSeriesColumnNames::ID);
+        if (physical_id && (physical_id->type->getName() == table_id_type->getName()))
+        {
+            select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        }
+        else
+        {
+            select_list.push_back(makeASTFunction(
+                "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
+            select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+        }
 
         /// WHERE notEmpty(samples) OR notEmpty(histograms): the conditions of the inner query select the rows of a table with buckets of
         /// samples by `min_time` and `max_time`, so a row can match them without having samples in the requested range; a row with
@@ -1436,6 +1447,7 @@ void StorageTimeSeriesSelector::readImpl(
 
     ASTPtr select_query = makeSelectQuery(
         std::move(select_query_from_samples_table),
+        samples_table_metadata->getColumns(),
         time_range_to_filter_samples,
         config.table_id_type,
         columns_to_read,

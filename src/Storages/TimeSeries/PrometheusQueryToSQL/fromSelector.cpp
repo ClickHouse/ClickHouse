@@ -40,11 +40,12 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
+        res.raw_data_has_id = true;
 
-        /// SELECT timeSeriesIdToGroup(id) AS group, samples
+        /// SELECT id, timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
         /// or
-        /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
+        /// SELECT id, timeSeriesIdToGroup(id) AS group, timestamp, value
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
@@ -53,6 +54,7 @@ namespace
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
         builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
@@ -200,13 +202,14 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
     {
         case StoreMethod::SAMPLES:
         {
-            /// SELECT group,
+            /// SELECT id, group,
             ///        arrayMap(sample -> (sample.1, if(<sample.2 is a stale marker>, CAST(sample.2, 'Float64'), CAST(sample.1, 'Float64'))), samples) AS samples
             /// FROM <range_selector>
             context.subqueries.emplace_back(context.subqueries.size(), std::move(range_selector.select_query), SQLSubqueryType::TABLE);
 
             SelectQueryBuilder builder;
             builder.from_table = context.subqueries.back().name;
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
             const String iterator_name = "sample";
@@ -235,13 +238,14 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
-            /// SELECT group, timestamp,
+            /// SELECT id, group, timestamp,
             ///        if(<value is a stale marker>, CAST(value, 'Float64'), CAST(timestamp, 'Float64')) AS value
             /// FROM <range_selector>
             context.subqueries.emplace_back(context.subqueries.size(), std::move(range_selector.select_query), SQLSubqueryType::TABLE);
 
             SelectQueryBuilder builder;
             builder.from_table = context.subqueries.back().name;
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
 
