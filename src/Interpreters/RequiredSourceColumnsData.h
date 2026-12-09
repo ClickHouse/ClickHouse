@@ -37,6 +37,10 @@ struct RequiredSourceColumnsData
     bool has_table_join = false;
     bool has_array_join = false;
 
+    /// Also mask `x.y` under a lambda formal `x`, as the analyzer resolves it. Off by default: ExpressionAnalyzer reads it
+    /// from the column `x`.
+    bool mask_compound_lambda_formals = false;
+
     bool addColumnAliasIfAny(const IAST & ast);
     void addColumnIdentifier(const ASTIdentifier & node);
     bool addArrayJoinAliasIfAny(const IAST & ast);

@@ -61,6 +61,13 @@ lambda-shadow-dep force projection	2	2
 lambda-shadow-dep force projection after merge	1	3
 lambda-shadow-dep force projection after merge	2	2
 lambda-shadow-dep merged not rebuilt	1	0
+lambda-tuple-field-dep force projection	1	8
+lambda-tuple-field-dep force projection	2	11
+lambda-tuple-field-dep force projection after merge	1	8
+lambda-tuple-field-dep force projection after merge	2	11
+lambda-tuple-field-dep merged not rebuilt	1	0
+lambda-tuple-field-outer-dep read after drift	1	106
+lambda-tuple-field-outer-dep read after drift	2	108
 chain-unfillable read after drift	1	12
 chain-unfillable read after merge	1	12
 chain-unfillable forced after merge	1	12
@@ -104,6 +111,8 @@ shadowed-virtual-unprojected read	1	late
 omitted-dep part columns	a
 omitted-dep read after drift	1	2
 omitted-dep read after drift	2	2
+omitted-dep plain read after drift	1	1
+omitted-dep plain read after drift	2	1
 omitted-dep read after merge	1	1	2
 omitted-dep read after merge	2	1	2
 omitted-dep forced after merge	1	1	2

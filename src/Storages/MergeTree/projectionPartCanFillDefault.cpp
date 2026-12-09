@@ -54,8 +54,9 @@ bool canFillDefault(
 
     const auto & projection_columns = projection.metadata->getColumns();
 
-    /// Masks lambda formals, as the reader does when it synthesizes a default.
+    /// Masks lambda formals, also as the root of `x.y`, as the analyzer does when the reader evaluates the default.
     RequiredSourceColumnsVisitor::Data columns_context;
+    columns_context.mask_compound_lambda_formals = true;
     RequiredSourceColumnsVisitor(columns_context).visit(column_default->expression);
 
     for (const auto & identifier : columns_context.requiredColumns())

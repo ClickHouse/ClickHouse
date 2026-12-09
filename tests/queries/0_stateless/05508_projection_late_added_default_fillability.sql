@@ -535,6 +535,76 @@ WHERE database = currentDatabase() AND table = 't_proj_lambda_shadow_default_dep
 
 DROP TABLE t_proj_lambda_shadow_default_dep;
 
+-- the same for a field of the formal: `x.y` under `x -> ...` reads the lambda argument, not the
+-- subcolumn of the table column `x`, which the projection does not store
+DROP TABLE IF EXISTS t_proj_lambda_tuple_field_default_dep;
+
+CREATE TABLE t_proj_lambda_tuple_field_default_dep
+(
+    a UInt64,
+    x Tuple(y UInt64),
+    arr Array(Tuple(y UInt64)),
+    c UInt64 ALIAS a + 1,
+    PROJECTION p (SELECT a, arr, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+SYSTEM STOP MERGES t_proj_lambda_tuple_field_default_dep;
+
+INSERT INTO t_proj_lambda_tuple_field_default_dep (a, x, arr) VALUES (1, (99), [(7)]);
+INSERT INTO t_proj_lambda_tuple_field_default_dep (a, x, arr) VALUES (2, (98), [(10)]);
+
+ALTER TABLE t_proj_lambda_tuple_field_default_dep ADD COLUMN d Array(UInt64) DEFAULT arrayMap(x -> x.y + 1, arr);
+ALTER TABLE t_proj_lambda_tuple_field_default_dep MODIFY COLUMN c UInt64 ALIAS d[1];
+
+-- c = d[1] = arr[1].y + 1 = 8 / 11, filled from the projection part, which stores `arr`
+SELECT 'lambda-tuple-field-dep force projection', a, c FROM t_proj_lambda_tuple_field_default_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+SYSTEM START MERGES t_proj_lambda_tuple_field_default_dep;
+
+OPTIMIZE TABLE t_proj_lambda_tuple_field_default_dep FINAL;
+
+SELECT 'lambda-tuple-field-dep force projection after merge', a, c FROM t_proj_lambda_tuple_field_default_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+SYSTEM FLUSH LOGS part_log;
+
+SELECT 'lambda-tuple-field-dep merged not rebuilt',
+       sum(ProfileEvents['MergedProjections']) > 0, sum(ProfileEvents['RebuiltProjections'])
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_proj_lambda_tuple_field_default_dep'
+  AND event_type = 'MergeParts';
+
+DROP TABLE t_proj_lambda_tuple_field_default_dep;
+
+-- must-not-act counterpart: outside the lambda, `x.y` is the subcolumn of the table column `x`, which
+-- the parent part stores and the projection part does not, so the read routes to the parent
+DROP TABLE IF EXISTS t_proj_lambda_tuple_field_outer_dep;
+
+CREATE TABLE t_proj_lambda_tuple_field_outer_dep
+(
+    a UInt64,
+    x Tuple(y UInt64),
+    arr Array(Tuple(y UInt64)),
+    c UInt64 ALIAS a + 1,
+    PROJECTION p (SELECT a, arr, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_lambda_tuple_field_outer_dep (a, x, arr) VALUES (1, (99), [(7)]), (2, (98), [(10)]);
+
+ALTER TABLE t_proj_lambda_tuple_field_outer_dep ADD COLUMN d UInt64 DEFAULT arrayMap(x -> x.y, arr)[1] + x.y;
+ALTER TABLE t_proj_lambda_tuple_field_outer_dep MODIFY COLUMN c UInt64 ALIAS d;
+
+-- served from the parent: c = d = arr[1].y + x.y = 106 / 108
+SELECT 'lambda-tuple-field-outer-dep read after drift', a, c FROM t_proj_lambda_tuple_field_outer_dep ORDER BY a;
+
+SELECT a, c FROM t_proj_lambda_tuple_field_outer_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_proj_lambda_tuple_field_outer_dep;
+
 -- must-not-act counterpart: a chain that bottoms out in a column the projection part does NOT store
 -- is still unfillable, so the read routes to the parent and the merge rebuilds
 DROP TABLE IF EXISTS t_proj_chain_unfillable_dep;
@@ -894,6 +964,9 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serve
 -- the default of `d` reads the omitted `x`, so it is not fillable on the projection part either
 SELECT a, c FROM t_proj_omitted_on_insert_dep ORDER BY a
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+-- served from the parent without `x` in the query: c = d = x * 10 + 1 = 1
+SELECT 'omitted-dep plain read after drift', a, c FROM t_proj_omitted_on_insert_dep ORDER BY a;
 
 -- the merge rebuilds the projection from the parent: c = d = x * 10 + 1 = 1, e = 2 on both paths
 OPTIMIZE TABLE t_proj_omitted_on_insert_dep FINAL;
