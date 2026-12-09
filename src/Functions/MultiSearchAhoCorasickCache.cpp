@@ -282,7 +282,7 @@ std::shared_ptr<const AhoCorasickAutomaton> getOrBuildAhoCorasickAutomaton(Multi
     {
         std::lock_guard lock(global_cache.mutex);
         auto & bucket = global_cache.buckets[bucket_index];
-        if (bucket.deferred == deferred)
+        if (bucket.deferred == deferred && bucket.memory_bytes == 0)
             bucket = {};
         throw;
     }
