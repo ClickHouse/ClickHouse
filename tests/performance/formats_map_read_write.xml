@@ -1,6 +1,7 @@
 <!-- Reading a `Map` column from Avro and BSONEachRow and writing it to BSONEachRow, on one thread and on 16.
-     The reads go through `file()`, because only the table function path parses in parallel. -->
-<test>
+     The reads go through `file()`, because only the table function path parses in parallel.
+     Not on Iceberg tables: the queries measure the formats, and the `UInt64` columns of `map_src` cannot be stored in Iceberg. -->
+<test iceberg="0">
     <create_query><![CDATA[
         CREATE TABLE map_src ENGINE = Memory AS
         SELECT number AS id, mapFromArrays(arrayMap(i -> concat('key_', toString(i)), range(10)), arrayMap(i -> number + i, range(10))) AS m
