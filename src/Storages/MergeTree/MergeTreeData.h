@@ -1074,9 +1074,13 @@ public:
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout);
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
 
-    /// Removes all parts covered by drop_range from the working set parts.
+    /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
+    virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
+
+    /// Removes all parts covered by drop_range from the working set parts and returns the ones that were active.
     /// Used in REPLACE PARTITION command.
-    void removePartsInRangeFromWorkingSet(MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock);
+    DataPartsVector removePartsInRangeFromWorkingSet(
+        MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout);
 
     DataPartsVector grabActivePartsToRemoveForDropRange(
         MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, const DataPartsAnyLock & lock);
@@ -1128,8 +1132,14 @@ public:
     /// Same as above, but also returns list of parts to remove from ZooKeeper.
     /// It includes parts that have been just removed by these method
     /// and Outdated parts covered by drop_range that were removed earlier for any reason.
+    /// With clear_without_timeout all these parts are removed without waiting for old_parts_lifetime.
     PartsToRemoveFromZooKeeper removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(
-        MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool create_empty_part = true, bool clone_to_detached = false);
+        MergeTreeTransaction * txn,
+        const MergeTreePartInfo & drop_range,
+        DataPartsLock & lock,
+        bool create_empty_part = true,
+        bool clone_to_detached = false,
+        bool clear_without_timeout = true);
 
     /// Restores Outdated part and adds it to working set
     void restoreAndActivatePart(const DataPartPtr & part);
@@ -1255,7 +1265,8 @@ public:
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
     /// which checks the user's access to their functions and rejects functions that are not executed in the background.
-    static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context);
+    /// Defaults reset by column TTLs are skipped if not `analyze_ttl_defaults`, like typed defaults on `RESTORE`.
+    static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
@@ -1829,11 +1840,17 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
-    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
+    /// Whether a new lightweight update can be executed. In addition to `supportsPatchParts`, it requires
+    /// `enable_block_number_column` and `enable_block_offset_column` to be enabled in the definition of the table
+    /// and not only by the server configuration: only then it is known that all parts were written with them.
+    /// It also requires that no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
 
     /// Whether the table may have patch parts, according to the settings in effect.
     std::expected<void, PreformattedMessage> supportsPatchParts() const;
+
+    /// Whether the setting is enabled in the definition of the table (the SETTINGS clause), under any of its names.
+    static bool isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name);
 
     /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
     /// of the parts it patches, so it must not change a column that a TTL expression depends on.
@@ -2142,7 +2159,7 @@ protected:
     void checkProperties(
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
-        bool attach,
+        bool is_stored_definition,
         bool allow_empty_sorting_key,
         bool allow_nullable_key_,
         ContextPtr local_context,
@@ -2159,7 +2176,7 @@ protected:
     void setProperties(
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
-        bool attach = false,
+        bool is_stored_definition = false,
         ContextPtr local_context = nullptr);
 
     /// The part of `setProperties` that runs after `new_metadata` is published.
