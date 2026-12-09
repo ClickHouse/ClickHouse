@@ -486,6 +486,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     }
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
+    /// without the values of scalar subqueries, which `planProjectionQuery` stores with the types of this context
+    ASTPtr key_query_ast = projection_order_by ? result.query_ast->clone() : nullptr;
 
     /// Resolve `CAST` nullability as a reload of the stored definition does, which analyzes it with the server settings.
     auto analysis_context = Context::createCopy(key_context);
@@ -505,8 +507,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         if (projection_order_by)
         {
             /// Analyzed with the server settings, so the constants folded into the key get the types the writer derives.
-            auto key_query_tree = buildProjectionQueryTree(
-                result.query_ast, createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key)), global_key_context);
+            auto key_source = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+            storeValuesOfScalarSubqueries(key_query_ast, key_source, global_key_context);
+            auto key_query_tree = buildProjectionQueryTree(key_query_ast, key_source, global_key_context);
             const auto & key_query_node = key_query_tree->as<QueryNode &>();
 
             /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant

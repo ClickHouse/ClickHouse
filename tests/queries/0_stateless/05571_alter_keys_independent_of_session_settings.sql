@@ -139,6 +139,22 @@ SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_folded_constant_projection' AND active GROUP BY name;
 DROP TABLE t_folded_constant_projection;
 
+SELECT '-- Projection sorting key with a scalar subquery, reload after the ALTER';
+DROP TABLE IF EXISTS t_scalar_subquery_projection;
+CREATE TABLE t_scalar_subquery_projection (y UInt64, PROJECTION p (SELECT y ORDER BY (SELECT toStartOfMonth(toDate32('2020-01-15'))) + y))
+ENGINE = MergeTree ORDER BY y SETTINGS index_granularity = 1;
+ALTER TABLE t_scalar_subquery_projection COMMENT COLUMN y 'c' SETTINGS enable_extended_results_for_datetime_functions = 1;
+INSERT INTO t_scalar_subquery_projection VALUES (1), (2), (3);
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection';
+DETACH TABLE t_scalar_subquery_projection;
+ATTACH TABLE t_scalar_subquery_projection;
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection';
+SELECT y FROM mergeTreeProjection(currentDatabase(), t_scalar_subquery_projection, p)
+ORDER BY (SELECT toStartOfMonth(toDate32('2020-01-15'))) + y LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
+SELECT name, sum(rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection' AND active GROUP BY name;
+DROP TABLE t_scalar_subquery_projection;
+
 SELECT '-- ReplicatedMergeTree projection, INSERT after a comment-only ALTER';
 DROP TABLE IF EXISTS t_cast_projection_replicated;
 CREATE TABLE t_cast_projection_replicated (x Nullable(UInt64), y UInt64, PROJECTION p (SELECT x, y ORDER BY CAST(x, 'UInt32')))
