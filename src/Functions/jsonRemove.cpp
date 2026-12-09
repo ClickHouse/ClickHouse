@@ -1220,7 +1220,7 @@ Then the result has the same `JSON` type, and it is built from the stored paths 
 - A removed typed path gets the default value of its type.
 - A dot in a member name separates keys, as on insert: `$."a.b"` is `$.a.b`.
 - With `json_type_escape_dots_in_keys = 1`, `$."a.b"` is the single key `a.b`, as the value written as text spells it.
-- Values outside the removed paths keep their stored types.
+- Values that the paths do not change keep their stored types and values, such as `-0` or `NaN` in a `Float64`, while the cast reads them back from their text.
 - The types inside `Dynamic`, and which paths are dynamic paths or in shared data, can differ from the cast.
         )";
     FunctionDocumentation::Syntax syntax = "JSONRemove(json, path[, path ...])";

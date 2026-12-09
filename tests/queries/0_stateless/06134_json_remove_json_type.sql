@@ -108,6 +108,25 @@ SELECT '$.big', countIf(toString(JSONRemove(j, '$.big')) != toString(CAST(JSONRe
 SELECT '$.f32', countIf(toString(JSONRemove(j, '$.f32')) != toString(CAST(JSONRemove(j::String, '$.f32'), toTypeName(j)))) FROM t_remove_typed;
 SELECT 'result type', toTypeName(JSONRemove(j, '$.t')) = toTypeName(j) FROM t_remove_typed LIMIT 1;
 
+SELECT 'typed Variant, Float64 and Int256 paths';
+DROP TABLE IF EXISTS t_remove_typed_more;
+CREATE TABLE t_remove_typed_more (id UInt32, j JSON(v Variant(Array(Int64), String, Tuple(x Int64, y String)), f Float64, b Int256)) ENGINE = Memory;
+INSERT INTO t_remove_typed_more VALUES
+    (1, '{"v":[1,2,3],"f":1.5,"b":-1,"k":[1,2]}'),
+    (2, '{"v":"s","f":9007199254740992,"b":"57896044618658097711785492504343953926634992332820282019728792003956564819967"}'),
+    (3, '{"v":{"x":1,"y":"a"},"f":-2.5}'),
+    (4, '{}'),
+    (5, '{"f":"18446744073709551616"}');
+SELECT id, variantType(j.v), JSONRemove(j, '$.v[0]'), JSONRemove(j, '$.v.x') FROM t_remove_typed_more ORDER BY id;
+SELECT '$.v', countIf(toString(JSONRemove(j, '$.v')) != toString(CAST(JSONRemove(j::String, '$.v'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.v[0]', countIf(toString(JSONRemove(j, '$.v[0]')) != toString(CAST(JSONRemove(j::String, '$.v[0]'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.v[5]', countIf(toString(JSONRemove(j, '$.v[5]')) != toString(CAST(JSONRemove(j::String, '$.v[5]'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.v.x', countIf(toString(JSONRemove(j, '$.v.x')) != toString(CAST(JSONRemove(j::String, '$.v.x'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.v.y', countIf(toString(JSONRemove(j, '$.v.y')) != toString(CAST(JSONRemove(j::String, '$.v.y'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.f', countIf(toString(JSONRemove(j, '$.f')) != toString(CAST(JSONRemove(j::String, '$.f'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.b', countIf(toString(JSONRemove(j, '$.b')) != toString(CAST(JSONRemove(j::String, '$.b'), toTypeName(j)))) FROM t_remove_typed_more;
+SELECT '$.k[0]', countIf(toString(JSONRemove(j, '$.k[0]')) != toString(CAST(JSONRemove(j::String, '$.k[0]'), toTypeName(j)))) FROM t_remove_typed_more;
+
 SELECT 'values of different types in the shared variant of Dynamic';
 DROP TABLE IF EXISTS t_remove_variant;
 CREATE TABLE t_remove_variant (id UInt32, j JSON(max_dynamic_types = 1)) ENGINE = Memory;
@@ -205,6 +224,11 @@ SELECT '$.f[1]', toString(JSONRemove(j, '$.f[1]')) = toString(CAST(JSONRemove(j:
 FROM (SELECT '{"f":[1.5,1e300,-0.0,18446744073709551615,0.1],"k":1}'::JSON AS j);
 SELECT '$.f[3]', toString(JSONRemove(j, '$.f[3]')) = toString(CAST(JSONRemove(j::String, '$.f[3]'), toTypeName(j)))
 FROM (SELECT '{"f":[1.5,1e300,-0.0,18446744073709551615,0.1],"k":1}'::JSON AS j);
+-- A typed Float64 that the path does not change keeps its stored value; the document writes NaN as null and -0 as an integer.
+SELECT isNaN(j.f), toString(JSONRemove(j, '$.k')), toString(CAST(JSONRemove(j::String, '$.k'), toTypeName(j)))
+FROM (SELECT '{"f":"nan","k":1}'::JSON(f Float64) AS j);
+SELECT toString(JSONRemove(j, '$.k')), toString(CAST(JSONRemove(j::String, '$.k'), toTypeName(j)))
+FROM (SELECT '{"f":-0.0,"k":1}'::JSON(f Float64) AS j);
 -- The types of a changed value are inferred after the earlier changed values, while the formula also reads the unchanged ones.
 SELECT toString(JSONRemove(j, '$.a[2]')) = toString(CAST(JSONRemove(j::String, '$.a[2]'), toTypeName(j))),
     dynamicType(JSONRemove(j, '$.a[2]').a), dynamicType(CAST(JSONRemove(j::String, '$.a[2]'), toTypeName(j)).a)
@@ -243,6 +267,7 @@ SELECT CAST(JSONRemove('{"t":[1,"a"]}', '$.t[0]'), 'JSON(t Tuple(Int64, String))
 
 DROP TABLE t_remove;
 DROP TABLE t_remove_typed;
+DROP TABLE t_remove_typed_more;
 DROP TABLE t_remove_variant;
 DROP TABLE t_remove_escaped;
 DROP TABLE t_remove_layout;

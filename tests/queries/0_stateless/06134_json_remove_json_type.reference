@@ -120,6 +120,20 @@ $.dec	0
 $.big	0
 $.f32	0
 result type	1
+typed Variant, Float64 and Int256 paths
+1	Array(Int64)	{"b":-1,"f":1.5,"k":[1,2],"v":[2,3]}	{"b":-1,"f":1.5,"k":[1,2],"v":[1,2,3]}
+2	String	{"b":57896044618658097711785492504343953926634992332820282019728792003956564819967,"f":9007199254740992,"v":"s"}	{"b":57896044618658097711785492504343953926634992332820282019728792003956564819967,"f":9007199254740992,"v":"s"}
+3	Tuple(x Int64, y String)	{"b":0,"f":-2.5,"v":{"x":1,"y":"a"}}	{"b":0,"f":-2.5,"v":{"x":0,"y":"a"}}
+4	None	{"b":0,"f":0,"v":null}	{"b":0,"f":0,"v":null}
+5	None	{"b":0,"f":18446744073709552000,"v":null}	{"b":0,"f":18446744073709552000,"v":null}
+$.v	0
+$.v[0]	0
+$.v[5]	0
+$.v.x	0
+$.v.y	0
+$.f	0
+$.b	0
+$.k[0]	0
 values of different types in the shared variant of Dynamic
 1	Int64	false	{"p":1}	{"p":1}
 2	Array(Nullable(Int64))	true	{"p":[2]}	{"p":[1,2]}
@@ -177,6 +191,8 @@ allowed differences
 {"f":[1.5,1e300,-0,18446744073709552000,0.1]}	{"f":[1.5,1e300,0,"18446744073709552000",0.1]}	{'f':'Array(Nullable(Float64))'}	{'f':'Array(Dynamic)'}
 $.f[1]	1
 $.f[3]	1
+1	{"f":null}	{"f":0}
+{"f":-0}	{"f":0}
 1	Array(Dynamic)	Array(Dynamic)
 1	Array(Nullable(Int64))	Array(Dynamic)
 Nullable, Dynamic and constant arguments
