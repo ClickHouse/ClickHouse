@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The temporary files of a distributed query with persisted exchanges are removed after the query finishes. The removal
-# can run in a background thread, so the test waits for the log message of the removal.
+# The temporary files of a distributed query with persisted exchanges are removed in a background thread after the query
+# finishes, so the test waits for the log message of the removal. The thread name of the message shows that the query
+# did not remove the files itself.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -41,7 +42,7 @@ for _ in {1..60}; do
     removed=$($CLICKHOUSE_CLIENT -q "
         SELECT count() > 0 FROM system.text_log
         WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'DistributedQueryTemporaryFilesRemover'
-            AND message LIKE 'Removed % temporary files at paths %$unique_query_id%'
+            AND thread_name = 'DistTmpRemover' AND message LIKE 'Removed % temporary files at paths %$unique_query_id%'
         SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0
     ")
     [ "$removed" = 1 ] && break
