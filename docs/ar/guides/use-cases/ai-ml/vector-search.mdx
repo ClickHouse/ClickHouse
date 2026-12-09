@@ -180,7 +180,6 @@ QBit هي بنية بيانات جديدة يمكنها تخزين قيم `BFloa
 فيما يلي كيفية إنشاء عمود QBit:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  في الإصدارات من 25.10 إلى 25.12، فعِّل النوع `QBit` باستخدام `SET allow_experimental_qbit_type = 1;` قبل إنشاء الجدول.
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,9 +296,7 @@ BFloat16 هو Float32 مُقتطع إلى النصف. ويحتفظ بنفس بت
 
 لنرَ QBit قيد الاستخدام في مثال واقعي باستخدام مجموعة بيانات DBpedia، التي تضم مليون مقالة من ويكيبيديا ممثّلة على شكل تضمينات Float32.
 
-<div id="setup">
-  ### التهيئة {#setup}
-</div>
+### التهيئة {#setup}
 
 أولًا، أنشئ الجدول
 
@@ -349,12 +350,14 @@ FROM dbpedia
 بعد ذلك، أضِف عمود QBit:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
 -- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  في الإصدارات من 25.10 إلى 25.12، فعِّل النوع `QBit` باستخدام `SET allow_experimental_qbit_type = 1;` قبل إضافة العمود.
+</Note>
 
 <div id="search-query">
   ### استعلام البحث {#search-query}

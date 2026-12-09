@@ -293,9 +293,9 @@ ProbeTargetPartPtr UniqueKeyTxnCommit::InsertCommit::makeSSTProbeTarget(const Me
             target->name, target->rows_count);
 #if USE_ROCKSDB
     return std::make_shared<SSTProbeTargetPart>(
-        target.get(),
+        target,
         delete_bitmap_store.readLatestBitmap(target->info),
-        openSSTReaderFromStorage(target->getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, context->getReadSettings()));
+        target->getOrOpenSSTReader());
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "UNIQUE KEY duplicate probing requires RocksDB support (USE_ROCKSDB=1)");
@@ -468,9 +468,21 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-    if (csn != INVALID_CSN)
-        allocation->commit();
+    try
+    {
+        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+        if (csn != INVALID_CSN)
+            allocation->commit();
+    }
+    catch (...)
+    {
+        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
+        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
+        const auto state = transaction.getTransaction()->getState();
+        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
+            allocation->commit();
+        throw;
+    }
 
     return allocation->dedupConflicts();
 }

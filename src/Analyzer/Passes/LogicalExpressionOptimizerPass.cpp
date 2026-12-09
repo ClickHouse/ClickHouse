@@ -106,23 +106,6 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
 }
 
-/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries.
-static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process)
-{
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
-    while (!nodes_to_process.empty())
-    {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-        if (!nodes.insert(node).second || isQueryOrUnionNode(node))
-            continue;
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.push_back(child.get());
-    }
-    return nodes;
-}
-
 /// ROLLUP, CUBE, GROUPING SETS, WITH TOTALS and WITH FILL fill in key values, and an expression equal to a key reads the
 /// filled-in value: for such a query, returns the nodes of the clauses other than FROM, PREWHERE and WHERE, and copies
 /// PREWHERE or WHERE when it shares a node with those clauses.
@@ -133,16 +116,7 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
         && !query_node.isGroupByWithTotals() && !std::ranges::any_of(query_node.getOrderBy().getNodes(), with_fill))
         return {};
 
-    VectorWithMemoryTracking<const IQueryTreeNode *> roots;
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-            roots.push_back(child.get());
-    auto nodes = collectNodes(std::move(roots));
-
-    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
-        if (*filter && std::ranges::any_of(collectNodes({filter->get()}), [&](const auto * node) { return nodes.contains(node); }))
-            *filter = (*filter)->clone();
-    return nodes;
+    return copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ false);
 }
 
 
@@ -164,8 +138,8 @@ static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
 /// [ (a <> b AND) ] (a IS NULL) AND (b IS NULL)
 static bool matchIsNullOfTwoArgs(const QueryTreeNodes & nodes, QueryTreeNodePtr & lhs, QueryTreeNodePtr & rhs)
 {
-    QueryTreeNodePtrWithHashSet all_arguments;
-    QueryTreeNodePtrWithHashSet is_null_arguments;
+    QueryTreeNodePtrWithLocalHashSet all_arguments;
+    QueryTreeNodePtrWithLocalHashSet is_null_arguments;
 
     for (const auto & node : nodes)
     {
@@ -176,16 +150,16 @@ static bool matchIsNullOfTwoArgs(const QueryTreeNodes & nodes, QueryTreeNodePtr 
         const auto & arguments = func_node->getArguments().getNodes();
         if (func_node->getFunctionName() == "isNull" && arguments.size() == 1)
         {
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
-            is_null_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
+            is_null_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
         }
 
         else if (func_node->getFunctionName() == "notEquals" && arguments.size() == 2)
         {
-            if (arguments[0]->isEqual(*arguments[1]))
+            if (arguments[0]->isEqualLocal(*arguments[1]))
                 return false;
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[1]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[1]));
         }
         else
             return false;
@@ -216,7 +190,7 @@ static bool isBooleanConstant(const QueryTreeNodePtr & node, bool expected_value
 static bool isOnlyConjunctionOfFunctions(
     const QueryTreeNodePtr & node,
     const String & func_name,
-    const QueryTreeNodePtrWithHashSet & allowed_arguments)
+    const QueryTreeNodePtrWithLocalHashSet & allowed_arguments)
 {
     if (isBooleanConstant(node, true))
         return true;
@@ -1758,7 +1732,7 @@ private:
           * }
           * Then for each equality a = b we can check if we have operand (a IS NULL AND b IS NULL)
           */
-        QueryTreeNodePtrWithHashMap<std::vector<size_t>> is_null_argument_to_indices;
+        QueryTreeNodePtrWithLocalHashMap<std::vector<size_t>> is_null_argument_to_indices;
 
         bool is_anything_changed = false;
 
@@ -1802,9 +1776,9 @@ private:
                 {
                     const auto & equals_arguments = equals_function->as<FunctionNode>()->getArguments().getNodes();
                     /// Expected isNotNull arguments
-                    QueryTreeNodePtrWithHashSet allowed_arguments;
-                    allowed_arguments.insert(QueryTreeNodePtrWithHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
-                    allowed_arguments.insert(QueryTreeNodePtrWithHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
+                    QueryTreeNodePtrWithLocalHashSet allowed_arguments;
+                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
+                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
 
                     bool can_be_optimized = true;
                     for (const auto & and_argument : and_arguments)
