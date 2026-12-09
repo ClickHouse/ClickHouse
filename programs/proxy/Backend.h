@@ -2,6 +2,8 @@
 
 #include <ProxyConfig.h>
 
+#include <base/defines.h>
+
 #include <atomic>
 #include <map>
 #include <memory>
@@ -87,16 +89,18 @@ private:
 
     struct Health
     {
-        std::atomic<bool> alive {true};
-        std::atomic<UInt32> consecutive_failures {0};
+        bool alive = true;
+        UInt32 consecutive_failures = 0;
     };
 
     /// Keyed by the port. An entry is created by the first report for the port and is never removed
-    /// (the set of ports is bounded by the configuration), so a reference to it stays valid without the lock.
+    /// (the set of ports is bounded by the configuration). Every transition and every lookup happens
+    /// under the mutex: a failure counted before a successful probe must not mark the port down after it.
     mutable std::mutex health_mutex;
-    std::map<UInt16, Health> health;
+    std::map<UInt16, Health> health TSA_GUARDED_BY(health_mutex);
 
-    Health & healthOf(UInt16 port);
+    void reportSuccess(UInt16 port);
+    void reportFailure(UInt16 port, UInt32 failures_to_mark_down);
 
     std::atomic<Int64> active_connections {0};
     std::atomic<UInt64> total_connections {0};
