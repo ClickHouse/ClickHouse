@@ -1,0 +1,28 @@
+<test>
+    <!-- The build of an `IN` set of numbers by all the threads that read the subquery, instead of by one thread. One
+         probe row, so each query measures the build. Each shape takes another form of the set or another path of the
+         build. -->
+
+    <!-- Distinct `UInt64` keys: a hash table split into cache-sized partitions, with cells of 8 bytes. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- `UInt64` keys within a span of 4 billion: cells of 4 bytes, which hold the distance from the smallest key. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number) % 4000000000 FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- Dense keys, one value in three: a bitmap. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT number * 3 FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- Sparse keys, one value in 16: a larger bitmap. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT number * 16 FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- 100M rows of 1M distinct keys: the threads drop the repeats as they read. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number % 1000000) FROM numbers_mt(100000000)) FORMAT Null</query>
+    <!-- 30% of the rows take one of 5 keys, and the rest are distinct: the threads skip the copies of the 5 keys in
+         their caches of recent keys. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(if(intHash64(number) % 10 < 3, number % 5, number + 1000)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- 30% of the rows repeat the key of 1,000 rows before, and the rest are distinct: the caches of recent keys
+         reach that far back. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number - if(number % 2000 >= 1000 AND intHash64(number) % 10 < 6, 1000, 0)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- `UInt32` keys. -->
+    <query>SELECT count() FROM numbers(1) WHERE toUInt32(number) IN (SELECT toUInt32(intHash64(number)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- `Nullable(UInt64)` keys, a tenth of them NULL. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT if(number % 10 = 0, NULL, intHash64(number)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <!-- Pairs of `UInt64`: keys of 16 bytes. -->
+    <query>SELECT count() FROM numbers(1) WHERE (number, number) IN (SELECT intHash64(number), number FROM numbers_mt(20000000)) FORMAT Null</query>
+</test>

@@ -1,0 +1,12 @@
+<test>
+    <!-- The build of an `IN` set whose key is one number of 1 or 2 bytes: every stream sets the bits of its keys in its
+         own bitmap of every possible value, and the merged bitmap holds the keys of the set, instead of one thread
+         filling the table of the set with every row. One probe row, so the query measures the build. -->
+    <query>SELECT count() FROM numbers(1) WHERE toUInt8(number) IN (SELECT toUInt8(number) FROM numbers_mt(200000000)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers(1) WHERE toUInt16(number) IN (SELECT toUInt16(intHash64(number)) FROM numbers_mt(200000000)) FORMAT Null</query>
+    <!-- Long runs of equal keys, where consecutive rows test the same bit. -->
+    <query>SELECT count() FROM numbers(1) WHERE toUInt8(number) IN (SELECT toUInt8(intDiv(number, 1000000)) FROM numbers_mt(200000000)) FORMAT Null</query>
+    <!-- Lookups of 1B rows: a byte per possible key of 1 byte, a bit per possible key of 2 bytes, without a hash. -->
+    <query>SELECT count() FROM numbers_mt(1000000000) WHERE toUInt8(number) IN (SELECT toUInt8(number * 5) FROM numbers(50)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers_mt(1000000000) WHERE toUInt16(number) IN (SELECT toUInt16(intHash64(number)) FROM numbers(10000)) FORMAT Null</query>
+</test>
