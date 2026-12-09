@@ -52,7 +52,8 @@ private:
 
     std::optional<std::pair<ColumnPtr, DataTypePtr>> & extractSubcolumnWithType(const std::string & path) const;
 
-    /// Helper to format a row as JSON. Assumes cache_parsed_columns is initialized and lock is held.
+    /// Helper to format a row as JSON, with the encryption keys in `key_metadata` redacted.
+    /// Assumes cache_parsed_columns is initialized and lock is held.
     String formatRowAsJSON(const ColumnsWithTypeAndName & parsed_columns, size_t row_number) const TSA_REQUIRES_SHARED(cache_mutex);
 
     mutable std::vector<ParsedManifestFileEntryPtr> parsed_manifest_file_entries TSA_GUARDED_BY(cache_mutex);
