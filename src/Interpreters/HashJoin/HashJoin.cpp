@@ -2001,7 +2001,17 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     const size_t build_keys = table.keys();
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, capacity);
     constexpr size_t sample_rows = AutoFingerprintPolicy::initial_sample_rows;
-    if (AutoFingerprintPolicy::select(source_budget, build_keys, capacity, sample_rows, 0, sample_rows) != AutoFingerprintPolicy::Reason::Selected)
+    FingerprintSample sample{};
+    const auto budget_reason = AutoFingerprintPolicy::select(source_budget, build_keys, capacity, sample_rows, 0, sample_rows);
+    if (budget_reason == AutoFingerprintPolicy::Reason::Selected && block.rows() >= sample_rows)
+    {
+        std::array<UInt64, sample_rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
+        sample = sampleFingerprintKeys(block, *keys, table, buffer);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
+    }
+    if (!sample.eligible)
     {
         /// Adopt the final map representation before any probe obtains a cell pointer.
         /// Allocate the tag bytes only if subsequent input supports a retry.
@@ -2027,15 +2037,10 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
             fingerprint_decision.store("waiting for completed probe volume", std::memory_order_relaxed);
             return;
         }
-        rejectAutoFingerprints(use_current_block ? "current eligible probe block does not repay preparation" : "estimated probe budget does not repay preparation");
+        rejectAutoFingerprints("insufficient initial probe budget or eligible sample");
         return;
     }
 
-    std::array<UInt64, sample_rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
-    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
-    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
-    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
-    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
     if (const char * reason = sample.reuseRejection(table.bufferBytes() <= getMinBytesForPrefetchInJoin()))
     {
         rejectAutoFingerprints(reason);
