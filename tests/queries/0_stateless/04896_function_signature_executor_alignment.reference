@@ -9,6 +9,6 @@ A	A	B
 Nullable(UInt8)
 Nullable(UInt64)
 Nullable(UInt64)
-UInt8
+Nullable(UInt8)
 1
 \N

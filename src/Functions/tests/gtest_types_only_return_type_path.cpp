@@ -250,7 +250,11 @@ TEST(TypesOnlyReturnTypePath, JSONResolverReturnTypeAgreesWithBuild)
              {"JSONHas", {"Nullable(String)", "String"}, {"", "a"}, "Nullable(UInt8)"},
              {"JSONLength", {"Nullable(String)"}, {}, "Nullable(UInt64)"},
              /// The signature does not describe a `Dynamic` JSON argument at all.
-             {"JSONHas", {"Dynamic", "String"}, {"", "a"}, "UInt8"},
+             {"JSONHas", {"Dynamic", "String"}, {"", "a"}, "Nullable(UInt8)"},
+             {"JSONHas", {"Variant(String, UInt64)", "String"}, {"", "a"}, "Nullable(UInt8)"},
+             {"JSONExtract", {"Dynamic", "String", "String"}, {"", "a", "UInt64"}, "Dynamic"},
+             {"JSONExtract", {"Variant(String, UInt64)", "String", "String"}, {"", "a", "UInt64"}, "Nullable(UInt64)"},
+             {"JSONExtractLeafValues", {"Dynamic"}, {}, "Array(String)"},
              {"JSONExtract", {"String", "String"}, {"", "UInt64"}, "UInt64"},
              {"JSONExtract", {"Nullable(String)", "String"}, {"", "UInt64"}, "Nullable(UInt64)"}})
     {
