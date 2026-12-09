@@ -1010,9 +1010,111 @@ std::optional<std::vector<NameMappingTarget>> tryGetNameMappingTargets(const Poc
     return targets;
 }
 
-/// Whether the entries of a name mapping give every field of the type the one name the schema gives it, and give the name
-/// of none of its fields to another field id. `entries` is nullptr if the mapping has no entries at this level.
-bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, const Poco::JSON::Object::Ptr & type)
+/// Parses a list of fields of a name mapping (https://iceberg.apache.org/spec/#name-mapping-serialization) into `mapping`.
+void parseNameMappingFields(const Poco::Dynamic::Var & fields_json, IcebergNameMapping & mapping)
+{
+    checkStackSize();
+    if (fields_json.type() != typeid(Poco::JSON::Array::Ptr))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Table property `{}` has a list of fields that is not an array: {}",
+            f_name_mapping_default,
+            fields_json.toString());
+
+    for (const auto & field_json : *fields_json.extract<Poco::JSON::Array::Ptr>())
+    {
+        if (field_json.type() != typeid(Poco::JSON::Object::Ptr))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Table property `{}` has a field that is not an object: {}",
+                f_name_mapping_default,
+                field_json.toString());
+        const auto & object = field_json.extract<Poco::JSON::Object::Ptr>();
+
+        IcebergNameMapping::Field field;
+        if (object->has(f_field_id) && !object->isNull(f_field_id))
+        {
+            const auto field_id = object->get(f_field_id);
+            if (!field_id.isInteger())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has a `{}` that is not an integer: {}",
+                    f_name_mapping_default,
+                    f_field_id,
+                    field_id.toString());
+            field.field_id = field_id.convert<Int64>();
+        }
+
+        if (object->has(f_fields))
+        {
+            auto nested = std::make_shared<IcebergNameMapping>();
+            parseNameMappingFields(object->get(f_fields), *nested);
+            field.nested = std::move(nested);
+        }
+
+        if (!object->has(f_names))
+            continue;
+        const auto names_json = object->get(f_names);
+        if (names_json.type() != typeid(Poco::JSON::Array::Ptr))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Table property `{}` has `{}` that are not an array: {}",
+                f_name_mapping_default,
+                f_names,
+                names_json.toString());
+
+        for (const auto & name : *names_json.extract<Poco::JSON::Array::Ptr>())
+        {
+            if (!name.isString())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has a name that is not a string: {}",
+                    f_name_mapping_default,
+                    name.toString());
+            if (!mapping.fields.emplace(name.extract<String>(), field).second)
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has the name `{}` more than once in one list of fields",
+                    f_name_mapping_default,
+                    name.extract<String>());
+        }
+    }
+}
+
+/// Adds the field ids of `fields` (the `fields` of a schema; top level and in structs) to which `fields` gives a
+/// name that `scope` does not map to them.
+/// What is not a valid field is skipped: this is called for a schema that may not be checked yet.
+void collectUnboundFieldIds(
+    const Poco::JSON::Array::Ptr & fields, const IcebergNameMapping * scope, UnorderedSetWithMemoryTracking<Int64> & unbound_field_ids)
+{
+    checkStackSize();
+    for (UInt32 i = 0; fields && i < fields->size(); ++i)
+    {
+        const auto field = fields->getObject(i);
+        const auto field_id = tryGetInt32Value(field, f_id);
+        if (!field_id || !field->has(f_name))
+            continue;
+        const IcebergNameMapping::Field * mapped = nullptr;
+        if (scope)
+        {
+            auto it = scope->fields.find(field->get(f_name).toString());
+            if (it != scope->fields.end() && it->second.field_id == *field_id)
+                mapped = &it->second;
+        }
+        if (!mapped)
+            unbound_field_ids.insert(*field_id);
+        if (field->isObject(f_type))
+        {
+            const auto type = field->getObject(f_type);
+            if (type->has(f_type) && type->get(f_type).toString() == f_struct)
+                collectUnboundFieldIds(type->getArray(f_fields), mapped ? mapped->nested.get() : nullptr, unbound_field_ids);
+        }
+    }
+}
+
+/// Whether a name mapping gives every field of the type the one name the schema gives it, and gives the name of none
+/// of its fields to another field id. `scope` is the mapping at the level of the type, nullptr if it has no entries there.
+bool nameMappingNamesFieldsAsSchema(const IcebergNameMapping * scope, const Poco::JSON::Object::Ptr & type)
 {
     checkStackSize();
 
@@ -1021,28 +1123,27 @@ bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, cons
         return false;
     const auto & targets = *maybe_targets;
     std::unordered_set<Int32> mapped_ids;
-    for (UInt32 i = 0; entries && i < entries->size(); ++i)
+    if (scope)
     {
-        const auto entry = entries->getObject(i);
-        if (!entry)
-            return false;
-        const auto names = entry->getArray(f_names);
-        const auto field_id = tryGetInt32Value(entry, f_field_id);
-        const auto target = std::ranges::find_if(targets, [&](const auto & candidate) { return field_id && candidate.id == *field_id; });
-        if (target == targets.end())
+        /// `fields` has an entry per name, so a field with two names has two entries with its id.
+        for (const auto & [name, field] : scope->fields)
         {
-            /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
-            /// the field that the schema has under this name.
-            for (UInt32 j = 0; names && j < names->size(); ++j)
-                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == names->get(j).toString(); }))
+            const auto target = std::ranges::find_if(
+                targets, [&](const auto & candidate) { return field.field_id && *field.field_id == candidate.id; });
+            if (target == targets.end())
+            {
+                /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
+                /// the field that the schema has under this name.
+                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == name; }))
                     return false;
-            continue;
+                continue;
+            }
+            if (name != target->name || !mapped_ids.insert(target->id).second)
+                return false;
+            if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
+                && !nameMappingNamesFieldsAsSchema(field.nested.get(), target->type.extract<Poco::JSON::Object::Ptr>()))
+                return false;
         }
-        if (!names || names->size() != 1 || names->get(0).toString() != target->name || !mapped_ids.insert(target->id).second)
-            return false;
-        if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
-            && !nameMappingNamesFieldsAsSchema(entry->getArray(f_fields), target->type.extract<Poco::JSON::Object::Ptr>()))
-            return false;
     }
     /// By the mapping, a field without an entry is in no data file without field ids, whatever the names of its columns are.
     return mapped_ids.size() == targets.size();
@@ -1055,26 +1156,13 @@ enum class NameMappingOfSchema
     Other,
 };
 
-/// What `schema.name-mapping.default` of the table says about the names of the fields of `schema`.
-NameMappingOfSchema getNameMappingOfSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+/// What `schema.name-mapping.default` of the table (`name_mapping`, nullptr if the table has none) says about the names
+/// of the fields of `schema`.
+NameMappingOfSchema getNameMappingOfSchema(const IcebergNameMappingPtr & name_mapping, const Poco::JSON::Object::Ptr & schema)
 {
-    const auto properties = metadata_object->getObject(f_properties);
-    if (!properties || !properties->has(f_name_mapping_default))
+    if (!name_mapping)
         return NameMappingOfSchema::Absent;
-
-    Poco::Dynamic::Var mapping;
-    try
-    {
-        mapping = Poco::JSON::Parser().parse(properties->get(f_name_mapping_default).toString());
-    }
-    catch (const Poco::Exception &)
-    {
-        /// The table is readable with a mapping that is not JSON as long as nothing depends on it, and this answer makes
-        /// the caller refuse what would depend on it.
-        return NameMappingOfSchema::Other;
-    }
-    if (mapping.type() == typeid(Poco::JSON::Array::Ptr)
-        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema))
+    if (nameMappingNamesFieldsAsSchema(name_mapping.get(), schema))
         return NameMappingOfSchema::NamesFieldsAsSchema;
     return NameMappingOfSchema::Other;
 }
@@ -1901,7 +1989,49 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
-IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object)
+IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    const auto properties = metadata_object->getObject(f_properties);
+    if (!properties || !properties->has(f_name_mapping_default) || properties->isNull(f_name_mapping_default))
+        return nullptr;
+
+    const auto mapping_json = properties->getValue<String>(f_name_mapping_default);
+    Poco::Dynamic::Var fields_json;
+    try
+    {
+        fields_json = Poco::JSON::Parser().parse(mapping_json);
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Table property `{}` is not valid JSON: {}",
+            f_name_mapping_default,
+            e.displayText());
+    }
+
+    auto mapping = std::make_shared<IcebergNameMapping>();
+    parseNameMappingFields(fields_json, *mapping);
+    if (const auto schemas = metadata_object->getArray(f_schemas))
+        for (UInt32 i = 0; i < schemas->size(); ++i)
+            if (const auto schema = schemas->getObject(i))
+                collectUnboundFieldIds(schema->getArray(f_fields), mapping.get(), mapping->unbound_field_ids);
+    if (const auto schema = metadata_object->getObject(f_schema))
+        collectUnboundFieldIds(schema->getArray(f_fields), mapping.get(), mapping->unbound_field_ids);
+    mapping->hash = sipHash64(mapping_json);
+    return mapping;
+}
+
+UnorderedSetWithMemoryTracking<Int64>
+IcebergSchemaProcessor::getFieldIdsUnboundByNameMapping(const IcebergNameMapping & name_mapping, Int32 schema_id) const
+{
+    UnorderedSetWithMemoryTracking<Int64> result = name_mapping.unbound_field_ids;
+    collectUnboundFieldIds(getIcebergTableSchemaById(schema_id)->getArray(f_fields), &name_mapping, result);
+    return result;
+}
+
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(
+    const Poco::JSON::Object::Ptr & metadata_object, const IcebergNameMappingPtr & name_mapping)
 {
     if (metadata_object->has(f_schemas))
         return nullptr;
@@ -1911,7 +2041,7 @@ IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacyS
 
     LegacySchemaScope scope;
     scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
-    switch (getNameMappingOfSchema(metadata_object, schema))
+    switch (getNameMappingOfSchema(name_mapping, schema))
     {
         case NameMappingOfSchema::NamesFieldsAsSchema:
         {
@@ -1920,6 +2050,7 @@ IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacyS
         }
         case NameMappingOfSchema::Other:
         {
+            scope.of_any_snapshot = true;
             scope.needs_name_mapping = true;
             break;
         }
@@ -1953,7 +2084,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         has_metadata_with_schemas = true;
         legacy_schema_scope = nullptr;
     }
-    else if (auto scope = makeLegacySchemaScope(metadata_object))
+    else if (auto scope = makeLegacySchemaScope(metadata_object, getNameMapping(metadata_object)))
     {
         std::lock_guard lock(mutex);
         if (!has_metadata_with_schemas)

@@ -180,10 +180,9 @@ ManifestFilesPruner::ManifestFilesPruner(
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
     }
 
-    UnorderedSetWithMemoryTracking<Int64> unbound_in_file_schema;
+    UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
     if (name_mapping)
-        collectUnboundFieldIds(
-            schema_processor.getIcebergTableSchemaById(initial_schema_id)->getArray(f_fields), name_mapping, unbound_in_file_schema);
+        unbound_field_ids = schema_processor.getFieldIdsUnboundByNameMapping(*name_mapping, initial_schema_id);
 
     for (Int32 used_column_id : used_columns_in_filter)
     {
@@ -202,8 +201,7 @@ ManifestFilesPruner::ManifestFilesPruner(
             name_and_type->name = DB::backQuote(DB::toString(used_column_id));
 
             /// The manifest metadata of a data file without field ids may describe a column the mapping does not bind to this id.
-            if (name_mapping
-                && (name_mapping->unbound_field_ids.contains(used_column_id) || unbound_in_file_schema.contains(used_column_id)))
+            if (unbound_field_ids.contains(used_column_id))
                 columns_with_unreliable_statistics.insert(used_column_id);
         }
 

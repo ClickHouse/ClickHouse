@@ -548,6 +548,9 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         ? snapshot_object->getValue<Int32>(f_schema_id)
         : parseCurrentTableSchema(metadata_object).second;
 
+    /// Parsed once: the scope of the legacy `schema` depends on it, and the read binds the columns of data files with it.
+    auto name_mapping = getNameMapping(metadata_object);
+    auto legacy_schema_scope = IcebergSchemaProcessor::makeLegacySchemaScope(metadata_object, name_mapping);
 
     return std::make_shared<IcebergDataSnapshot>(
         getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log),
@@ -560,8 +563,8 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         refresh_cursor,
         metadata_object->has(f_partition_specs) ? metadata_object->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>() : nullptr,
         metadata_object->getArray(f_statistics),
-        IcebergSchemaProcessor::makeLegacySchemaScope(metadata_object),
-        getNameMapping(metadata_object));
+        std::move(legacy_schema_scope),
+        std::move(name_mapping));
 }
 
 std::optional<String> IcebergMetadata::getRefreshCursor(ContextPtr local_context) const

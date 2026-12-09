@@ -42,6 +42,10 @@ std::optional<Int32> tryGetInt32Value(const Poco::JSON::Object::Ptr & object, co
 /// The `field-id` of each field of a partition spec. A spec without any gets 1000, 1001, ..., the ids Iceberg assigns to it.
 std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Array::Ptr & spec_fields);
 
+/// The table property `schema.name-mapping.default` of the metadata, or nullptr when it is absent.
+/// Throws ICEBERG_SPECIFICATION_VIOLATION if the property is not a name mapping.
+IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object);
+
 /// The `initial-default` of the schema field `field` as a value of its ClickHouse type `type`, or nullopt if the field
 /// has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
 std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & field, const DataTypePtr & type);
@@ -185,6 +189,12 @@ public:
     void processMetadataJSONOnce(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process);
     Int32 getSchemaIdForSnapshot(Int64 snapshot_id) const;
     std::optional<Int32> tryGetSchemaIdForSnapshot(Int64 snapshot_id) const;
+    /// The field ids of the schema `schema_id` (top level and in structs) that the manifests may describe wrongly for a data
+    /// file without field ids, which is read through `name_mapping`: the ones to which this schema, or a schema of the
+    /// metadata of the mapping, gives a name that the mapping does not map to them. The statistics and the partition values
+    /// of a manifest are kept by field ids, and the columns that such a file has for these ids are not known.
+    UnorderedSetWithMemoryTracking<Int64> getFieldIdsUnboundByNameMapping(const IcebergNameMapping & name_mapping, Int32 schema_id) const;
+
     /// The data files of which snapshots were written with the legacy `schema` of a table without `schemas`.
     /// A writer that keeps only the legacy `schema` replaces it when the schema changes, so the metadata has no earlier
     /// version of it, and a manifest without `schema` and `schema-id` in its header does not tell the schema of its data
@@ -197,34 +207,40 @@ public:
     /// another name is read as a column that the file does not have (NULL, or the default value of a required field).
     /// The statistics and the partition values of the manifest are kept by field ids, so such a file is not skipped by
     /// them (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    /// With a name mapping, a Parquet file without field ids is matched through the mapping, whatever the names of the
+    /// schema are (see `SchemaConverter::assignFieldIdsFromNameMapping`). A file of another format is matched by the names
+    /// of the schema, so it is read only if the mapping names every field as the schema does.
     /// Only a format version 1 table can have the legacy `schema` alone, and compaction and mutations, which rewrite data
     /// files, work on later versions, so they never read a data file with the schema that this scope gives.
     struct LegacySchemaScope
     {
         Int32 schema_id = 0;
-        /// `schema.name-mapping.default` names every field as the schema does. A rename adds the new name to the mapping
-        /// or leaves it with the old one, so the names are the ones the mapping was made with, for the files of any snapshot.
+        /// The table has `schema.name-mapping.default`. A data file without field ids is matched through the mapping, and
+        /// a rename adds the new name to the mapping or leaves it with the old one, so the mapping tells the fields of the
+        /// files of any snapshot.
         bool of_any_snapshot = false;
         /// Without a mapping: the snapshots that the metadata lists, if it records no change after the first of them other
         /// than snapshots. The schema is then the one their data files were written with.
         std::unordered_set<Int64> snapshot_ids;
         /// `schema.name-mapping.default` names fields differently from the schema, so data files without field ids have to
-        /// be read through the mapping, which is not supported (https://github.com/ClickHouse/ClickHouse/issues/130019).
+        /// be read through the mapping. Only Parquet files are; a data file of another format is refused.
         bool needs_name_mapping = false;
 
         [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
 
-        /// A name mapping that names every field as the schema does tells that a data file without field ids has the
-        /// fields under the names of the schema: matching it by those names is matching it through the mapping, as the
-        /// Iceberg reference reader does. Without a mapping only the record of the commits tells it, which cannot tell
-        /// a rename that was committed together with a snapshot.
+        /// A name mapping tells which field a column of a data file without field ids is, as the Iceberg reference reader
+        /// takes it: the file is matched through the mapping, or by the names of the schema when the mapping names every
+        /// field as the schema does, which is the same. Without a mapping only the record of the commits tells it, which
+        /// cannot tell a rename that was committed together with a snapshot.
         [[nodiscard]] bool namesAreConfirmedByMapping() const { return of_any_snapshot; }
     };
     using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
 
     /// The scope that a metadata.json gives to its legacy `schema`; nullptr if it has `schemas` or no `schema`.
+    /// `name_mapping` is `getNameMapping` of the same metadata.json.
     /// A read takes it from the metadata.json it reads, so that every manifest of the read is read by the same rule.
-    static LegacySchemaScopePtr makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object);
+    static LegacySchemaScopePtr
+    makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object, const IcebergNameMappingPtr & name_mapping);
     /// The scope of the metadata.json registered last, nullptr once a registered one has `schemas`:
     /// for the operations that work on the latest metadata.
     LegacySchemaScopePtr getLegacySchemaScope() const;

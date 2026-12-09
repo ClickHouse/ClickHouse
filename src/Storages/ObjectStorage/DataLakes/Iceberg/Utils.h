@@ -185,14 +185,6 @@ Poco::JSON::Object::Ptr parseMetadataJSONString(const String & metadata_json_str
 /// or has a field of the wrong type.
 void validateTableMetadata(const Poco::JSON::Object & metadata, const String & metadata_file_path);
 
-/// The table property `schema.name-mapping.default` of the metadata, or nullptr when it is absent.
-IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object);
-
-/// Adds the field ids of `fields` (the `fields` of a schema; top level and in structs) to which `fields` gives a
-/// name that `scope` does not map to them.
-void collectUnboundFieldIds(
-    const Poco::JSON::Array::Ptr & fields, const IcebergNameMapping * scope, UnorderedSetWithMemoryTracking<Int64> & unbound_field_ids);
-
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
 

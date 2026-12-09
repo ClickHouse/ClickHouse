@@ -589,19 +589,6 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             manifest_schema_id = legacy_schema_scope->schema_id;
             manifest_schema_is_legacy = true;
         }
-        else if (legacy_schema_scope && legacy_schema_scope->needs_name_mapping)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} "
-                "that added it. The legacy '{}' of the table metadata is not used for its data files, because '{}' names fields "
-                "differently from it: data files without field ids have to be read through the name mapping, which is not supported",
-                path_to_manifest_file_,
-                f_schema,
-                f_schema_id,
-                f_schema_id,
-                inherited_snapshot_id_,
-                f_schema,
-                f_name_mapping_default);
         else
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -858,6 +845,20 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
                 f_schema,
                 parsed_entry->file_path_key,
                 parsed_entry->file_format);
+        /// The mapping does not name the fields as the schema does, and only a Parquet file without field ids is matched
+        /// through the mapping: a file of another format would be matched by the names of the schema.
+        if (legacy_schema_scope->needs_name_mapping && file_format != "PARQUET")
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Manifest file '{}' has no '{}' in its Avro metadata, and the legacy '{}' of the table metadata is not used for "
+                "its data file '{}' of the format {}, because '{}' names fields differently from it: data files without field ids "
+                "have to be read through the name mapping, which is not supported for this format",
+                path_to_manifest_file,
+                f_schema,
+                f_schema,
+                parsed_entry->file_path_key,
+                parsed_entry->file_format,
+                f_name_mapping_default);
     }
     if (!schema_id_opt.has_value())
     {
