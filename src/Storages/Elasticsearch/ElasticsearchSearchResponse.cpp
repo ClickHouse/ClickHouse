@@ -1,4 +1,5 @@
 #include <Storages/Elasticsearch/ElasticsearchSearchResponse.h>
+#include <Storages/Elasticsearch/ElasticsearchJSON.h>
 
 #include <Columns/IColumn.h>
 #include <Formats/JSONUtils.h>
@@ -16,22 +17,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-}
-
-Poco::JSON::Object::Ptr parseElasticsearchJSONObject(const String & data)
-{
-    try
-    {
-        Poco::JSON::Parser parser;
-        auto object = parser.parse(data).extract<Poco::JSON::Object::Ptr>();
-        if (!object)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse Elasticsearch response: not a JSON object");
-        return object;
-    }
-    catch (const Poco::Exception & e)
-    {
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse Elasticsearch response: {}", e.displayText());
-    }
 }
 
 void validateElasticsearchShards(const Poco::JSON::Object::Ptr & shards)
