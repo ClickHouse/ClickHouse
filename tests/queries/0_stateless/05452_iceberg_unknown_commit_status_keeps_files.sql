@@ -11,11 +11,13 @@ SET use_iceberg_metadata_files_cache = 0;
 SET iceberg_delete_data_on_drop = 0;
 SET async_insert = 0;
 
+-- `DROP TABLE` keeps the files, so every run uses a location of its own: a rerun in the same database
+-- must not find the metadata of the previous one.
 CREATE TEMPORARY TABLE iceberg_path AS
 WITH if(changed, trimBoth(value), 'user_files/') AS user_files_path
 SELECT concat(
     if(startsWith(user_files_path, '/'), '', (SELECT path FROM system.disks WHERE name = 'default')),
-    user_files_path, '/', currentDatabase(), '/05452_iceberg_unknown_commit_status_keeps_files/') AS path
+    user_files_path, '/', currentDatabase(), '/05452_iceberg_unknown_commit_status_keeps_files_', toString(generateUUIDv4()), '/') AS path
 FROM system.server_settings WHERE name = 'user_files_path';
 
 CREATE TABLE t (id Int64)
