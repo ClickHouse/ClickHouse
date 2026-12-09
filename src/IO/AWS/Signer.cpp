@@ -224,8 +224,8 @@ bool signRequest(HTTPRequest & request, const Credentials & credentials, const S
     /// The signature of the previous attempt, if the request is being sent again.
     request.headers.erase("authorization");
 
-    if (!request.headers.contains("host"))
-        request.headers["host"] = request.getAuthority();
+    /// Always the authority that the request goes to: a previous attempt could have been sent to another one.
+    request.headers["host"] = request.getAuthority();
 
     if (!credentials.session_token.empty())
         request.headers[params.session_token_header] = String(std::string_view(credentials.session_token));
@@ -275,8 +275,7 @@ void presignRequest(HTTPRequest & request, const Credentials & credentials, cons
 
     const String prefix = params.google ? "X-Goog-" : "X-Amz-";
 
-    if (!request.headers.contains("host"))
-        request.headers["host"] = request.getAuthority();
+    request.headers["host"] = request.getAuthority();
 
     auto scope = makeScope(params);
     auto canonical_headers = canonicalizeHeaders(request.headers);
