@@ -44,9 +44,11 @@ SELECT 'overflow', arraySort(groupUniqArrayArray(JSONDynamicPaths(json))) FROM t
 
 -- A limit above the default applies to the statistics of inserted Compact parts: each part has 10001 distinct paths,
 -- `z` occurs once in each of the three parts and every other path occurs twice in one part.
+-- The `map` shared data serialization keeps the merge of so many paths fast; the statistics do not depend on it.
 DROP TABLE IF EXISTS test_compact_limit;
 CREATE TABLE test_compact_limit (json JSON(max_dynamic_paths = 1)) ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, object_shared_data_max_paths_in_statistics = 20000;
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, object_shared_data_max_paths_in_statistics = 20000,
+    object_shared_data_serialization_version = 'map';
 
 INSERT INTO test_compact_limit SELECT if(number < 20000, '{"a' || leftPad(toString(intDiv(number, 2)), 5, '0') || '" : 1}', '{"z" : 1}') FROM numbers(20001)
 SETTINGS max_dynamic_subcolumns_in_json_type_parsing = 0, max_block_size = 65536, min_insert_block_size_rows = 65536;
