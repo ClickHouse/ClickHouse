@@ -1,0 +1,148 @@
+---
+title: 'メモリ使用量が高い場合のトラブルシューティング: ワーキングセットの増大か、アロケータの断片化か'
+sidebarTitle: 'メモリ使用量が高い: ワーキングセットか断片化か'
+slug: /resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation
+description: 'jemalloc.allocated、jemalloc.active、jemalloc.resident をもとに、高いメモリ使用量が生存中のデータによるものかアロケータの断片化によるものかを判別する方法と、パージで解放できるメモリについて説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Server Admin']
+keywords: ['memory usage', 'jemalloc', 'fragmentation', 'MemoryTracking', 'jemalloc_bins', 'SYSTEM JEMALLOC PURGE', 'MEMORY_LIMIT_EXCEEDED']
+---
+
+サーバーのメモリ使用量が高いにもかかわらず、クエリ、マージ、Dictionary、キャッシュのいずれでも説明がつかない場合は、メモリアロケータの 3 つのカウンター `jemalloc.allocated`、`jemalloc.active`、`jemalloc.resident` を比較してください。`allocated` が大きい場合、サーバーは実際にそれだけのデータを保持しているため、そのメモリを使用しているコンポーネントを特定する必要があります。`allocated` が小さく `active` が大きい場合、メモリはアロケータ内部の断片化によって無駄になっています。このメモリを使用しているコンポーネントは存在せず、`SYSTEM JEMALLOC PURGE` を実行しても解放されません。
+
+## 始める前に {#before-you-start}
+
+まず、よくあるメモリ消費要因 (実行中のクエリ、マージ、Dictionary、主キー、キャッシュ、インメモリテーブル) を除外してください。[メモリ問題のデバッグ](/ja/concepts/features/performance/troubleshoot/debugging-memory-issues) に、それぞれを確認するためのクエリが掲載されています。
+
+この記事は、それらがいずれも小さいにもかかわらず `MemoryTracking` メトリクスが高いままである場合や、失敗した割り当て自体は小さく、メッセージ内の `current RSS` が `maximum` に近い状態でクエリが `(total) memory limit exceeded` で失敗する場合を対象としています。ClickHouse はプロセスの実測メモリ使用量に基づいて `MemoryTracking` を補正しており、サーバーの制限も常駐メモリに対してチェックされます。そのため、アロケータが保持しているだけで使用していないメモリも、生存中のデータと同様に [`max_server_memory_usage`](/ja/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage) に計上されます。
+
+## 3つの数値の読み方 {#read-the-three-numbers}
+
+```sql
+SELECT
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metrics
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident');
+```
+
+| 値                    | 意味                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `allocated`          | 生存中の割り当てのバイト数です。これはワーキングセット、つまりサーバーとそのクエリがその時点で保持しているメモリです。                                 |
+| `active`             | アロケータが生存中の割り当てに使用しているメモリページのバイト数で、ページ内の未使用領域も含みます。この値が `allocated` を下回ることはありません。            |
+| `resident`           | アロケータが物理メモリ上に保持しているバイト数です。有効なページ、アロケータ自身のメタデータ、およびまだオペレーティングシステムに返却されていない未使用のダーティページが含まれます。 |
+| `active - allocated` | 有効なページ内で、どの生存中の割り当てにも使用されていない領域、すなわち断片化です。メトリクス `jemalloc.fragmentation` にはこの差分が格納されます。     |
+| `resident - active`  | パージによってオペレーティングシステムに返却できる量の上限です。                                                            |
+
+各サーバーはそれぞれ独自のアロケータを持つため、クラスターでは各レプリカの数値を個別に確認してください。[`clusterAllReplicas`](/ja/reference/functions/table-functions/cluster) テーブル関数ですべてのレプリカに対してクエリを実行し、サーバーごとにグループ化します。`GROUP BY` を指定しないと、結果は異なるサーバーの値が混在した 1 行になります。
+
+```sql
+SELECT
+    hostName() AS host,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM clusterAllReplicas('my_cluster', system.asynchronous_metrics)
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY host
+ORDER BY host;
+```
+
+ClickHouse Cloud では、クラスター名は `default` です (例: `FROM clusterAllReplicas(default, system.asynchronous_metrics)`) 。
+
+## 1 回の測定値ではなく傾向を見る {#look-at-the-trend}
+
+1 回の測定値だけではほとんど何もわかりません。正常なサーバーでも、クエリが集中した直後はしばらくの間 `active` と `allocated` の差が大きくなります。[`system.asynchronous_metric_log`](/ja/reference/system-tables/asynchronous_metric_log) には履歴が保存されています。1 日ごとの低い分位点を求めると、クエリが集中していない合間の平常時の水準を近似できます。
+
+```sql
+SELECT
+    event_date,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metric_log
+WHERE event_date >= today() - 14
+    AND metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY event_date
+ORDER BY event_date;
+```
+
+* `allocated` が `active` とともに増加している場合: ワーキングセットが拡大しています。コンポーネントごとの確認に戻るか、[割り当てをプロファイリング](/ja/concepts/features/performance/allocation-profiling)してください。
+* `allocated` が横ばいのまま `active` が日ごとに増加している場合: 断片化が蓄積しています。
+* `resident` が `active` を大きく上回っている場合: 解放されたページが OS への返却待ちになっています。通常、これは一時的な状態です。
+
+## 例 {#example}
+
+テストでは、それぞれ 31 カラムを持つ `Memory` エンジンの空のテーブルを 3000 個作成し、そのうち 2700 個を `DROP TABLE ... SYNC` で削除しました。テーブルのメタデータは多数の小さな割り当てで構成されており、残ったテーブルのオブジェクトは、削除されたテーブルのオブジェクトと同じスラブ上に散在しています。
+
+| 時点                          | `allocated` | `active`   | `resident` |
+| --------------------------- | ----------- | ---------- | ---------- |
+| 開始時                         | 53.11 MiB   | 75.63 MiB  | 84.81 MiB  |
+| 3000 個のテーブルを作成後             | 119.09 MiB  | 187.94 MiB | 199.81 MiB |
+| 2700 個のテーブルを削除後             | 58.51 MiB   | 198.06 MiB | 219.81 MiB |
+| `SYSTEM JEMALLOC PURGE` 実行後 | 58.30 MiB   | 198.81 MiB | 210.19 MiB |
+
+テーブルの削除によって `allocated` は開始時に近い値まで戻りましたが、`active` は減少せず、パージで返却されたのもわずかなダーティページだけでした。
+
+## パージで解放できる量を確認する {#check-what-a-purge-can-return}
+
+[`SYSTEM JEMALLOC PURGE`](/ja/reference/statements/system#jemalloc-purge) は、未使用のダーティページをオペレーティングシステムに返却します。ただし、生存中の割り当てが残っているページは返却できません。実行やスケジュール設定を行う前に、ダーティページの量を確認してください：
+
+```sql
+SELECT
+    anyIf(value, metric = 'jemalloc.arenas.all.pactive') AS pactive,
+    anyIf(value, metric = 'jemalloc.arenas.all.pdirty') AS pdirty,
+    anyIf(value, metric = 'jemalloc.arenas.all.pmuzzy') AS pmuzzy,
+    round(pdirty / pactive, 4) AS dirty_to_active,
+    anyIf(value, metric = 'jemalloc.arenas.dirty_decay_ms') AS dirty_decay_ms,
+    anyIf(value, metric = 'jemalloc.background_thread.num_threads') AS background_threads
+FROM system.asynchronous_metrics
+WHERE metric LIKE 'jemalloc.%';
+```
+
+`pactive`、`pdirty`、`pmuzzy` はバイト数ではなくページ数であるため、比率で比較してください。`pdirty` が `pactive` のごく一部にすぎない場合、パージを実行してもほとんどメモリは返却されません。
+
+サーバーはもともと自動的にパージを行っています。アロケータのバックグラウンドスレッドは `dirty_decay_ms` ミリ秒 (デフォルトは 5000) 以内にダーティページを返却し、メモリ worker はメモリ使用量またはダーティページの量が多い場合にパージを強制的に実行します ([`memory_worker_purge_total_memory_threshold_ratio`](/ja/reference/settings/server-settings/settings/memory-worker#memory_worker_purge_total_memory_threshold_ratio) および関連する設定を参照してください) 。メモリ逼迫が続いている場合や、メモリが 4 GiB 未満のマシンでは、メモリ worker が `dirty_decay_ms` を `0` に設定し、ページが解放されると即座に返却されるようにします。現在の値は上記のクエリで確認できます。
+
+## メモリを浪費しているサイズクラスを特定する {#find-the-size-classes}
+
+[`system.jemalloc_bins`](/ja/reference/system-tables/jemalloc_bins) では、size class ごとの断片化を確認できます。このテーブルを読み取るには `SYSTEM JEMALLOC` 権限が必要です。
+
+```sql
+SELECT
+    size,
+    curslabs,
+    curregs,
+    round(util, 3) AS utilization,
+    formatReadableSize(waste) AS wasted
+FROM system.jemalloc_bins
+WHERE large = 0
+ORDER BY waste DESC
+LIMIT 5;
+```
+
+上記の例では、最後に次の結果が返されました。
+
+```text
+   ┌─size─┬─curslabs─┬─curregs─┬─utilization─┬─wasted────┐
+1. │   80 │       83 │   28880 │       0.085 │ 23.73 MiB │
+2. │  224 │       61 │   14588 │       0.117 │ 23.57 MiB │
+3. │  112 │       46 │   12651 │       0.067 │ 18.77 MiB │
+4. │  640 │       30 │     866 │       0.056 │ 8.85 MiB  │
+5. │ 3072 │       54 │     665 │       0.192 │ 8.18 MiB  │
+   └──────┴──────────┴─────────┴─────────────┴───────────┘
+```
+
+`size` はそのクラスにおける割り当て 1 件あたりのサイズ、`curslabs` はそのクラスが保持するスラブの数、`curregs` は生存中の割り当ての数です。カラム `util` はそれらのスラブ内で使用中の領域の割合を示し、`waste` はスラブ内でどの生存中の割り当てにも使われていないバイト数を示します。スラブは内部のすべての領域が空いたときにのみ解放されるため、少数の長寿命オブジェクトが原因で、ほぼ空のスラブが多数残り続けることがあります。アロケータがスレッドごとにキャッシュを保持しているため、これらの統計値は近似値です。正確な合計値としてではなく、サイズクラスの順位付けに使用してください。
+
+小さなサイズクラスに無駄が集中している場合、そのワークロードは非常に多数の小さなオブジェクトを生成しており、その一部が長期間生存していることを示しています。これらを割り当てているコードを特定するには、[SQL による断片化の分析](/ja/concepts/features/performance/allocation-profiling#analyzing-fragmentation-from-sql)(バージョン 26.9 以降)の手順に従ってください。通常のヒーププロファイルは、生存中のバイト数に基づいてコールスタックを順位付けします。つまり、説明できるのは `allocated` であり、`allocated` と `active` の間のギャップではありません。
+
+## 断片化への対処方法 {#what-you-can-do-about-fragmentation}
+
+* **サーバーを再起動**すると、メモリを即座に解放できます。ヒープは空の状態から始まりますが、断片化はワークロードが生み出すペースで再び蓄積していくため、これは根本的な解決策ではなく緩和策にすぎません。
+* 断片化の分析によってどの割り当てが生存し続けているかが判明したら、**原因となっているワークロードを見直します**。
+* **ヘッドルームを確保します。** サーバーのメモリサイズは、`allocated` ではなく、実際に観測される `resident` のレベルに合わせて見積もります。
+* **アップグレードします。** 新しいリリースではメモリの割り当て方法が変更されています。たとえば、バージョン 26.9 では断片化を軽減するためにアロケータのオプションが変更されました。
+* 増加が止まらない場合は、本記事のクエリを複数の時点で実行し、その出力を添えて報告してください。

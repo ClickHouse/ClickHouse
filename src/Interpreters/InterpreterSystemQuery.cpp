@@ -671,6 +671,12 @@ BlockIO InterpreterSystemQuery::execute()
             getContext()->clearQueryConditionCache();
             break;
         }
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
+        {
+            getContext()->checkAccess(AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE);
+            getContext()->clearAICallResultCache();
+            break;
+        }
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         {
             getContext()->checkAccess(AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE);
@@ -2193,9 +2199,13 @@ std::optional<String> InterpreterSystemQuery::getDetachedDatabaseFromKeeperPath(
         String replica_name = safeGetLiteralValue<String>(arguments[2], "Replicated");
 
         Macros::MacroExpansionInfo info;
+        info.expand_for_database = true;
+        info.table_id.database_name = unescapeForFileName(db_name);
+        info.table_id.uuid = create_ast->uuid;
         engine_zookeeper_path = getContext()->getMacros()->expand(engine_zookeeper_path, info);
 
         info.level = 0;
+        info.table_id.uuid = UUIDHelpers::Nil;
         shard_name = getContext()->getMacros()->expand(shard_name, info);
 
         info.level = 0;
@@ -3159,6 +3169,9 @@ AccessRightsElements InterpreterSystemQuery::getRequiredAccessForDDLOnCluster() 
             break;
         case Type::CLEAR_QUERY_CONDITION_CACHE:
             required_access.emplace_back(AccessType::SYSTEM_DROP_QUERY_CONDITION_CACHE);
+            break;
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
+            required_access.emplace_back(AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE);
             break;
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
             required_access.emplace_back(AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE);
