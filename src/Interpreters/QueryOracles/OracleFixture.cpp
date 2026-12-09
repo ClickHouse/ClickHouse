@@ -7,8 +7,10 @@
 #include <Poco/String.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
+#include <Common/Hex.h>
+#include <Common/SipHash.h>
 
-#include <atomic>
+#include <mutex>
 
 namespace DB
 {
@@ -23,8 +25,17 @@ namespace Setting
 
 namespace
 {
-/// Process-global sequence for collision-free fixture names (no Date/rand available here).
-std::atomic<UInt64> fixture_sequence{0};
+/// The names allocated by the live fixtures of the server: two fixtures never get the same name.
+std::mutex live_names_mutex;
+std::unordered_set<std::string> live_names TSA_GUARDED_BY(live_names_mutex);
+
+/// The tag of the names of the fixtures of this thread, see `ScopedOracleFixtureNaming`.
+thread_local std::string current_name_tag;
+
+std::string nameTagOf(const std::string & query_id)
+{
+    return getHexUIntLowercase(sipHash64(query_id));
+}
 
 bool isIdentifierChar(char c)
 {
@@ -32,9 +43,9 @@ bool isIdentifierChar(char c)
 }
 
 /// True if `name` occurs in `sql` as a whole identifier token, not merely as a substring. Needed
-/// because fixture names share a prefix and differ only by a trailing sequence number, so a plain
-/// `sql.contains("__oracle_fx_x_1")` would also match `__oracle_fx_x_10` and wrongly arm a DROP of
-/// a table this instance never created (e.g. a preserved repro after a restart).
+/// because fixture names share a prefix and differ only by a trailing number, so a plain
+/// `sql.contains("__oracle_fx_x_t_1")` would also match `__oracle_fx_x_t_10` and wrongly arm a DROP
+/// of a table this instance never created (e.g. a preserved repro).
 bool sqlNamesIdentifier(const std::string & sql, const std::string & name)
 {
     for (size_t pos = sql.find(name); pos != std::string::npos; pos = sql.find(name, pos + 1))
@@ -103,8 +114,20 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
 }
 }
 
+ScopedOracleFixtureNaming::ScopedOracleFixtureNaming(const std::string & query_id)
+    : previous_tag(std::move(current_name_tag))
+{
+    current_name_tag = nameTagOf(query_id);
+}
+
+ScopedOracleFixtureNaming::~ScopedOracleFixtureNaming()
+{
+    current_name_tag = std::move(previous_tag);
+}
+
 OracleFixture::OracleFixture(std::string_view feature_, const ContextMutablePtr & caller_context)
     : feature(feature_)
+    , name_tag(current_name_tag.empty() ? nameTagOf(caller_context->getCurrentQueryId()) : current_name_tag)
 {
     valid_ = environmentAllowsFixtures(caller_context);
     if (valid_)
@@ -113,21 +136,33 @@ OracleFixture::OracleFixture(std::string_view feature_, const ContextMutablePtr 
 
 OracleFixture::~OracleFixture()
 {
-    if (preserved)
-        return;
-    /// Drop in reverse creation order. executeStatement is fail-close and never throws, so this is
-    /// destructor-safe; a failed drop just leaves the table for the next cleanup pass.
-    for (auto it = created.rbegin(); it != created.rend(); ++it)
-        OracleExec::executeStatement("DROP TABLE IF EXISTS " + *it + " SYNC", base_context);
+    /// Drop in reverse creation order. The drops are not subject to the caller's quota, which the
+    /// probe may have used up (see `executeTeardownStatement`). It is fail-close and never throws,
+    /// so this is destructor-safe; a failed drop leaves the table behind.
+    if (!preserved)
+        for (auto it = created.rbegin(); it != created.rend(); ++it)
+            OracleExec::executeTeardownStatement("DROP TABLE IF EXISTS " + *it + " SYNC", base_context);
+
+    /// A preserved or left-behind table keeps its name taken: `canCreateTables` refuses to create it again.
+    std::lock_guard lock(live_names_mutex);
+    for (const auto & name : allocated)
+        live_names.erase(name);
 }
 
 std::string OracleFixture::allocName(std::string_view suffix)
 {
-    std::string name = "__oracle_fx_" + feature + "_" + std::to_string(fixture_sequence.fetch_add(1));
-    if (!suffix.empty())
+    std::string name;
     {
-        name += "_";
-        name += suffix;
+        std::lock_guard lock(live_names_mutex);
+        do
+        {
+            name = "__oracle_fx_" + feature + "_" + name_tag + "_" + std::to_string(next_name_number++);
+            if (!suffix.empty())
+            {
+                name += "_";
+                name += suffix;
+            }
+        } while (!live_names.insert(name).second);
     }
     /// Only remembered here; `execute` moves it to `created` once a CREATE naming it succeeds.
     allocated.push_back(name);
@@ -217,8 +252,8 @@ std::vector<std::string> OracleFixture::armDropsForCreate(const std::string & sq
     std::vector<std::string> armed_now;
     /// Only a CREATE that names an allocated table makes this instance the owner of that table, and
     /// it runs only after `canCreateTables` found the name free. A bare allocation must not arm a
-    /// DROP: after a server restart `fixture_sequence` starts over, so a name can collide with a
-    /// table `preserve()` intentionally left behind for triage, which must survive that.
+    /// DROP: a later query with the same id gets the same names, so a name can collide with a table
+    /// `preserve()` intentionally left behind for triage, which must survive that.
     if (!isCreateStatement(sql))
         return armed_now;
     for (const auto & name : allocated)
