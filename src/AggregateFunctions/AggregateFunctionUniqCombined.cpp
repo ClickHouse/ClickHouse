@@ -72,7 +72,7 @@ Calculates the approximate number of different argument values.
 It provides the result deterministically (it does not depend on the query processing order).
 
 <Note>
-Since it uses a 32-bit hash for non-String types, the result will have very high error for cardinalities significantly larger than `UINT_MAX` (the error will raise quickly after a few tens of billions of distinct values).
+Since it uses a 32-bit hash for non-String types, the HyperLogLog cells saturate for cardinalities significantly larger than `UINT_MAX`: the error grows after about 20 billion distinct values, and from about 35 to 60 billion (depending on `HLL_precision`, about 50 billion for the default) the result is only a lower bound.
 In the case cardinalities are larger than `UINT_MAX`, you should use [`uniqCombined64`](/reference/functions/aggregate-functions/uniqCombined64) instead.
 </Note>
 
@@ -83,7 +83,7 @@ Compared to the uniq function, the uniqCombined function:
 
 <Accordion title="Implementation details">
 This function calculates a hash (64-bit hash for String and 32-bit otherwise) for all parameters in the aggregate, then uses it in calculations.
-It uses a combination of three algorithms: array, hash table, and HyperLogLog with an error correction table:
+It uses a combination of three algorithms: array, hash table, and HyperLogLog with the improved estimator of O. Ertl ([arXiv:1702.01284](https://arxiv.org/abs/1702.01284)):
 - For a small number of distinct elements, an array is used
 - When the set size is larger, a hash table is used
 - For a larger number of elements, HyperLogLog is used, which will occupy a fixed amount of memory
@@ -94,7 +94,7 @@ uniqCombined(HLL_precision)(x[, ...])
 uniqCombined(x[, ...])
     )";
     FunctionDocumentation::Parameters parameters_uniqCombined = {
-        {"HLL_precision", "Optional. The base-2 logarithm of the number of cells in HyperLogLog. The default value is 17, which is effectively 96 KiB of space (2^17 cells, 6 bits each). Range: [12, 20].", {"UInt8"}}
+        {"HLL_precision", "Optional. The base-2 logarithm of the number of cells in HyperLogLog. The default value is 17, which is effectively 80 KiB of space (2^17 cells, 5 bits each). Range: [12, 20].", {"UInt8"}}
     };
     FunctionDocumentation::Arguments arguments_uniqCombined = {
         {"x", "A variable number of parameters.", {"Tuple(T)", "Array(T)", "Date", "DateTime", "String", "(U)Int*", "Float*", "Decimal"}}
@@ -154,7 +154,7 @@ Compared to the [uniq](/reference/functions/aggregate-functions/uniq) function, 
 
 <Accordion title="Implementation details">
 This function calculates a 64-bit hash for all data types for all parameters in the aggregate, then uses it in calculations.
-It uses a combination of three algorithms: array, hash table, and [HyperLogLog](https://en.wikipedia.org/wiki/HyperLogLog) with an error correction table:
+It uses a combination of three algorithms: array, hash table, and [HyperLogLog](https://en.wikipedia.org/wiki/HyperLogLog) with the improved estimator of O. Ertl ([arXiv:1702.01284](https://arxiv.org/abs/1702.01284)):
 - For a small number of distinct elements, an array is used
 - When the set size is larger, a hash table is used
 - For a larger number of elements, HyperLogLog is used, which will occupy a fixed amount of memory

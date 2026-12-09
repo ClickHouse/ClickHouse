@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <type_traits>
 
@@ -213,6 +214,11 @@ public:
         memcpy(rank_count, counts, size * sizeof(UInt32));
     }
 
+    void getRankCounts(UInt32 * counts) const
+    {
+        memcpy(counts, rank_count, size * sizeof(UInt32));
+    }
+
     [[nodiscard]] DenominatorType get() const
     {
         /// Where long double holds the whole integer sum (eg aarch64 Linux, x86 with 32-bit hashes), the loop below is exact,
@@ -402,9 +408,11 @@ public:
         /// Harmonic mean for all buckets of 2^rank values is: bucket_count / ∑ 2^-rank_i,
         /// where ∑ 2^-rank_i - is denominator.
 
-        double raw_estimate = alpha_m * bucket_count * bucket_count / denominator.get();
-
-        double final_estimate = fixRawEstimate(raw_estimate);
+        double final_estimate;
+        if constexpr (mode == HyperLogLogMode::FullFeatured)
+            final_estimate = improvedEstimate();
+        else
+            final_estimate = fixRawEstimate(alpha_m * bucket_count * bucket_count / denominator.get());
 
         if (final_estimate < 0)
             throw DB::Exception(DB::ErrorCodes::INCORRECT_DATA, "Corrupted HyperLogLog state: the estimate {} is negative", final_estimate);
@@ -710,46 +718,93 @@ private:
             return applyLinearCorrection(raw_estimate);
         if ((mode == HyperLogLogMode::BiasCorrected) && !BiasEstimator::isTrivial())
             return applyBiasCorrection(raw_estimate);
-        if (mode == HyperLogLogMode::FullFeatured)
-        {
-            static constexpr double pow2_32 = 4294967296.0;
-
-            double fixed_estimate = 0;
-
-            if (raw_estimate > (pow2_32 / 30.0))
-                fixed_estimate = raw_estimate;
-            else
-                fixed_estimate = applyCorrection(raw_estimate);
-
-            return fixed_estimate;
-        }
         throw Poco::Exception("Internal error", DB::ErrorCodes::LOGICAL_ERROR);
     }
 
-    [[nodiscard]] double applyCorrection(double raw_estimate) const
+    /// Improved estimator from "New cardinality estimation algorithms for HyperLogLog sketches"
+    /// (O. Ertl, 2017, https://arxiv.org/abs/1702.01284, section 4). It depends only on the histogram of the registers and has
+    /// no empirical constants: `sigma` accounts for empty registers, `tau` for registers at `max_rank`, which the finite hash
+    /// saturates. So there is no switch to LinearCounting, no bias table, and 32-bit hashes stay accurate beyond 2^32 values.
+    [[nodiscard]] double improvedEstimate() const
     {
-        double fixed_estimate = 0;
-
-        if (BiasEstimator::isTrivial())
-        {
-            if (raw_estimate <= (2.5 * bucket_count))
-            {
-                /// Correction in case of small estimate.
-                fixed_estimate = applyLinearCorrection(raw_estimate);
-            }
-            else
-                fixed_estimate = raw_estimate;
-        }
+        UInt32 counts[max_rank + 1] = {};
+        if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
+            denominator.getRankCounts(counts);
         else
         {
-            fixed_estimate = applyBiasCorrection(raw_estimate);
-            double linear_estimate = applyLinearCorrection(fixed_estimate);
-
-            if (linear_estimate < BiasEstimator::getThreshold())
-                fixed_estimate = linear_estimate;
+            for (HashValueType bucket = 0; bucket < bucket_count; ++bucket)
+            {
+                UInt8 rank = rank_store[bucket];
+                if (unlikely(rank > max_rank))
+                    throwRankAboveMax(rank);
+                ++counts[rank];
+            }
         }
 
-        return fixed_estimate;
+        /// The counts of a corrupted state can wrap below zero (see `Denominator::update`); then they no longer add up.
+        UInt64 total = 0;
+        for (int rank = 0; rank <= max_rank; ++rank)
+            total += counts[rank];
+        if (unlikely(total != bucket_count))
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "Corrupted HyperLogLog state: the rank counts add up to {}, not to the number of buckets {}", total, bucket_count);
+
+        /// When every register is at `max_rank`, the state only bounds the count from below (for a 32-bit hash and K = 17, at
+        /// about 2^32 * ln(2^17) = 5 * 10^10) and the formula gives infinity. Take one register as one rank lower instead.
+        if (unlikely(counts[max_rank] == bucket_count))
+        {
+            --counts[max_rank];
+            ++counts[max_rank - 1];
+        }
+
+        /// Same order of operations as the reference implementation and Redis (hyperloglog.c, hllCount).
+        const double m = bucket_count;
+        double z = m * tau((m - counts[max_rank]) / m);
+        for (int rank = max_rank - 1; rank >= 1; --rank)
+        {
+            z += counts[rank];
+            z *= 0.5;
+        }
+        z += m * sigma(counts[0] / m);
+        /// alpha_inf = 1 / (2 ln 2). An empty counter gives z = inf and the estimate 0.
+        return (m / (2 * std::numbers::ln2)) * m / z;
+    }
+
+    /// sigma(x) = x + sum_{k >= 1} x^(2^k) * 2^(k - 1)
+    static double sigma(double x)
+    {
+        if (x == 1.0)
+            return std::numeric_limits<double>::infinity();
+        double y = 1.0;
+        double z = x;
+        double z_prev;
+        do
+        {
+            x *= x;
+            z_prev = z;
+            z += x * y;
+            y += y;
+        } while (z != z_prev);
+        return z;
+    }
+
+    /// tau(x) = (1 - x - sum_{k >= 1} (1 - x^(2^-k))^2 * 2^-k) / 3
+    static double tau(double x)
+    {
+        if (x == 0.0 || x == 1.0)
+            return 0.0;
+        double y = 1.0;
+        double z = 1.0 - x;
+        double z_prev;
+        do
+        {
+            x = std::sqrt(x);
+            z_prev = z;
+            y *= 0.5;
+            z -= (1.0 - x) * (1.0 - x) * y;
+        } while (z != z_prev);
+        return z / 3;
     }
 
     /// Correction used in HyperLogLog++ algorithm.
