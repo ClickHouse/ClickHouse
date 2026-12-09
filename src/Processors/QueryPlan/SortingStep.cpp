@@ -386,7 +386,7 @@ SortingStep::RecentKeysFilters SortingStep::recentKeysFilters() const
 
     /// Streams in the whole sort order are scattered as they come, without a sort and without the
     /// per-stream hint (see `fullSort`).
-    const bool sorts_streams = limit_by_input_order.size() < result_description.size();
+    const bool sorts_streams = sortsStreamsBeforeScatter();
     const Block & header = *input_headers.front();
     const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(header, getPartitionByColumnNames());
     const auto window = windowBeforeSort(limit_by_group_limit_end, result_description, partition_by_description);
@@ -765,7 +765,7 @@ void SortingStep::fullSort(
     /// lookups of the filter in the scatter, which the scatter then skips. The `LIMIT BY` above limits every
     /// partition exactly, so the hint does not apply to the partitions.
     const bool scatters_sorted_streams = isPartitionedForLimitBy() && numScatterPartitions(pipeline) > 0;
-    if (scatters_sorted_streams && limit_by_input_order.size() < result_sort_desc.size())
+    if (scatters_sorted_streams && sortsStreamsBeforeScatter())
     {
         const RecentKeysFilters filters = recentKeysFilters();
         if (filters.before_sort)

@@ -260,6 +260,10 @@ private:
     };
     [[nodiscard]] RecentKeysFilters recentKeysFilters() const;
 
+    /// Whether a sorting partitioned for a `LIMIT BY` sorts its input streams before the scatter, because
+    /// they do not come in the whole sort order (see `limit_by_input_order`).
+    [[nodiscard]] bool sortsStreamsBeforeScatter() const { return limit_by_input_order.size() < result_description.size(); }
+
     /// Adds the recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
     /// `LIMIT BY`. The caller guarantees `recentKeysFilters().before_sort`.
     void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;
@@ -269,8 +273,9 @@ private:
     /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
     void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
 
-    /// Adds the transform of the per-stream `LIMIT BY` hint, which keeps the first rows of every group of the
-    /// streams sorted by `sort_prefix`, the `LIMIT BY` columns as a prefix of the sort order.
+    /// Adds the transform of the per-stream `LIMIT BY` hint, which keeps the first rows of every group on
+    /// every stream. The caller guarantees that the streams are sorted by `sort_prefix`, which holds the
+    /// `LIMIT BY` columns.
     void addPerStreamLimitBy(QueryPipelineBuilder & pipeline, const SortDescription & sort_prefix);
 
     static void mergeSorting(
