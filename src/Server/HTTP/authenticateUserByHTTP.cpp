@@ -1,3 +1,4 @@
+#include <Access/AccessControl.h>
 #include <Access/Authentication.h>
 #include <Access/Credentials.h>
 #include <Access/ExternalAuthenticators.h>
@@ -155,6 +156,7 @@ bool authenticateUserByHTTP(
     bool has_http_credentials = has_authorization_header && !has_credentials_in_query_params;
 
     std::string spnego_challenge;
+    std::string bearer_token;
 #if USE_SSL
     X509Certificate::Subjects certificate_subjects;
 
@@ -272,6 +274,13 @@ bool authenticateUserByHTTP(
             if (spnego_challenge.empty())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: SPNEGO challenge is empty");
         }
+        else if (Poco::icompare(scheme, "Bearer") == 0)
+        {
+            bearer_token = auth_info;
+
+            if (bearer_token.empty())
+                throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: Bearer token is empty");
+        }
         else
         {
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: '{}' HTTP Authorization scheme is not supported", scheme);
@@ -348,6 +357,21 @@ bool authenticateUserByHTTP(
         }
     }
 #endif
+    else if (!bearer_token.empty())
+    {
+        const auto & access_control = global_context->getAccessControl();
+        /// Not const: `checkTokenCredentials` populates this credential in place with the
+        /// resolved identity (username, roles, expiry) before it is handed on.
+        auto token_credentials = TokenCredentials(bearer_token);
+        const auto & external_authenticators = access_control.getExternalAuthenticators();
+
+        /// Pre-user-lookup token validation: verify the bearer token so the username
+        /// it carries can drive the user lookup.
+        if (!external_authenticators.checkTokenCredentials(token_credentials))
+            throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: Token could not be verified.");
+
+        current_credentials = std::make_unique<TokenCredentials>(token_credentials);
+    }
     else // I.e., now using user name and password strings ("Basic").
     {
         if (!current_credentials)

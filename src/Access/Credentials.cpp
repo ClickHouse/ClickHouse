@@ -100,4 +100,6 @@ const String & BasicCredentials::getPassword() const
     return password;
 }
 
+TokenCredentials::TokenCredentials(const String & token_) : Credentials(""), token(token_), expires_at(std::chrono::system_clock::now() + std::chrono::hours(1)) {}
+
 }

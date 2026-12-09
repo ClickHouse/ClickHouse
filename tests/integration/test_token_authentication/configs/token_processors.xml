@@ -1,0 +1,31 @@
+<clickhouse>
+    <token_processors>
+        <my_idp>
+            <type>jwt_static_jwks</type>
+            <static_jwks_file>/etc/clickhouse-server/config.d/jwks.json</static_jwks_file>
+            <expected_issuer>https://idp.example.com/</expected_issuer>
+            <expected_audience>clickhouse</expected_audience>
+            <username_claim>sub</username_claim>
+            <roles_claim>clickhouse:roles</roles_claim>
+            <claims>
+                <email_verified>true</email_verified>        <!-- boolean literal -->
+                <department>"engineering"</department>       <!-- quoted string literal -->
+            </claims>
+            <!-- Short lifetime so expiry/eviction is observable; must match
+                 TOKEN_CACHE_LIFETIME in test.py. -->
+            <token_cache_lifetime>2</token_cache_lifetime>
+        </my_idp>
+    </token_processors>
+    <user_directories>
+        <token>
+            <processor>my_idp</processor>
+            <common_roles>
+                <token_common_role/>
+            </common_roles>
+            <roles_mapping>
+                <map><from>idp-admins</from><to>ch_admin</to></map>
+            </roles_mapping>
+            <default_profile>token_readonly</default_profile>
+        </token>
+    </user_directories>
+</clickhouse>
