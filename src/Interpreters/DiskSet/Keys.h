@@ -45,6 +45,12 @@ using DiskSetKey = std::conditional_t<set_method_has_fixed_size_keys<Method>, ty
 template <typename Key>
 ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map);
 
+/// The reverse of `encodeFixedSizeKeys`: appends the values that `disk_keys`, a column of `Key`, encode to
+/// `key_columns`, one row per disk key. `key_columns` have the types of the columns that were encoded, a
+/// `Nullable` column where the encoder got one.
+template <typename Key>
+void decodeFixedSizeKeys(const IColumn & disk_keys, const Sizes & key_sizes, MutableColumns & key_columns);
+
 /// Returns the disk key of the string `value` (see above): its first 4 bytes, big-endian and padded with zero
 /// bytes, above the low 96 bits of its `sipHash128`.
 inline UInt128 getPrefixedHash(std::string_view value)
