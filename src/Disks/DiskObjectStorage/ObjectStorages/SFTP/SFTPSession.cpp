@@ -59,14 +59,20 @@ struct SFTPDirDeleter
 using SFTPAttributesPtr = std::unique_ptr<sftp_attributes_struct, SFTPAttributesDeleter>;
 using SFTPDirPtr = std::unique_ptr<sftp_dir_struct, SFTPDirDeleter>;
 
-SFTPFileInfo makeFileInfo(const sftp_attributes_struct & attributes)
+/// All attributes of a file are optional in the SFTP protocol, and `libssh` leaves zeros in the absent ones,
+/// so an absent size or modification time must be reported as unknown rather than as an empty file or the epoch.
+SFTPFileInfo makeFileInfo(const sftp_attributes_struct & attributes, int protocol_version)
 {
     SFTPFileInfo info;
     if (attributes.name)
         info.name = attributes.name;
     info.is_directory = attributes.type == SSH_FILEXFER_TYPE_DIRECTORY;
-    info.size = attributes.size;
-    info.modification_time = static_cast<time_t>(attributes.mtime64 ? attributes.mtime64 : attributes.mtime);
+    if (attributes.flags & SSH_FILEXFER_ATTR_SIZE)
+        info.size = attributes.size;
+    /// The version 3 of the protocol sends the access and the modification times together (`SSH_FILEXFER_ATTR_ACMODTIME`),
+    /// while the version 4 sends them separately, and the same bit means only the access time there.
+    if (protocol_version <= 3 ? (attributes.flags & SSH_FILEXFER_ATTR_ACMODTIME) : (attributes.flags & SSH_FILEXFER_ATTR_MODIFYTIME))
+        info.modification_time = static_cast<time_t>(protocol_version <= 3 ? attributes.mtime : attributes.mtime64);
     return info;
 }
 
@@ -185,7 +191,7 @@ std::optional<SFTPFileInfo> SFTPSession::tryStat(const String & path)
             return std::nullopt;
         throwError(fmt::format("Cannot get the information about {}", path));
     }
-    return makeFileInfo(*attributes);
+    return makeFileInfo(*attributes, sftp->version);
 }
 
 std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirectory(const String & path)
@@ -230,7 +236,7 @@ std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirect
         }
         else
         {
-            result.push_back(makeFileInfo(*attributes));
+            result.push_back(makeFileInfo(*attributes, sftp->version));
         }
     }
     return result;
@@ -272,11 +278,13 @@ void SFTPFile::seek(UInt64 offset)
         session->throwError(fmt::format("Cannot seek in file {}", path));
 }
 
-UInt64 SFTPFile::getSize()
+std::optional<UInt64> SFTPFile::tryGetSize()
 {
     SFTPAttributesPtr attributes(sftp_fstat(file));
     if (!attributes)
         session->throwError(fmt::format("Cannot get the size of file {}", path));
+    if (!(attributes->flags & SSH_FILEXFER_ATTR_SIZE))
+        return std::nullopt;
     return attributes->size;
 }
 

@@ -114,7 +114,7 @@ std::optional<size_t> ReadBufferFromSFTP::tryGetFileSize()
     if (!file_size)
     {
         openIfNeeded();
-        file_size = file->getSize();
+        file_size = file->tryGetSize();
     }
     return file_size;
 }

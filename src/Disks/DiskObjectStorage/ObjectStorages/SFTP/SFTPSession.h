@@ -43,8 +43,9 @@ struct SFTPFileInfo
     bool is_directory = false;
     /// The entry of `listDirectory` is a symbolic link (its other fields describe the target).
     bool is_symlink = false;
-    UInt64 size = 0;
-    time_t modification_time = 0;
+    /// Not set when the server does not report it.
+    std::optional<UInt64> size;
+    std::optional<time_t> modification_time;
 };
 
 /// One SSH connection with an SFTP channel.
@@ -102,7 +103,8 @@ public:
 
     void seek(UInt64 offset);
 
-    UInt64 getSize();
+    /// The size of the file, if the server reports it.
+    std::optional<UInt64> tryGetSize();
 
 private:
     SFTPSessionPtr session;

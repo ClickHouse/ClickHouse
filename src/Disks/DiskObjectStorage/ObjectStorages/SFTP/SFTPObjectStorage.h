@@ -77,7 +77,7 @@ public:
     void shutdown() override { }
 
     /// The modification time has a precision of one second, so the etag made of it and of the size is not strong.
-    static ObjectMetadata makeObjectMetadata(time_t modification_time, UInt64 size);
+    static ObjectMetadata makeObjectMetadata(const SFTPFileInfo & info);
 
 private:
     [[noreturn]] void throwReadOnly(const String & operation) const;

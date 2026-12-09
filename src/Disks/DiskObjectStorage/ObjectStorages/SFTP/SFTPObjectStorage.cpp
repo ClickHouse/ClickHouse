@@ -39,12 +39,19 @@ String SFTPObjectStorage::getPath(const String & key) const
     return path;
 }
 
-ObjectMetadata SFTPObjectStorage::makeObjectMetadata(time_t modification_time, UInt64 size)
+ObjectMetadata SFTPObjectStorage::makeObjectMetadata(const SFTPFileInfo & info)
 {
     ObjectMetadata metadata;
-    metadata.size_bytes = size;
-    metadata.last_modified = Poco::Timestamp::fromEpochTime(modification_time);
-    metadata.etag = fmt::format("{}_{}", modification_time, size);
+    /// An unknown size must not look like an empty file (it would be skipped), and an unknown modification time
+    /// must not look like the epoch (a cached schema or row count would always look valid).
+    metadata.is_size_known = info.size.has_value();
+    metadata.size_bytes = info.size.value_or(0);
+    metadata.is_last_modified_known = info.modification_time.has_value();
+    if (info.modification_time)
+        metadata.last_modified = Poco::Timestamp::fromEpochTime(*info.modification_time);
+    /// The etag is set only when both parts are known, otherwise different versions of a file could have the same etag.
+    if (info.size && info.modification_time)
+        metadata.etag = fmt::format("{}_{}", *info.modification_time, *info.size);
     /// A rewrite of a file within the same second with the same size has the same etag,
     /// so it must not be used as the key of a cache of the contents.
     metadata.etag_is_strong = false;
@@ -62,7 +69,7 @@ std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std:
     auto info = session_pool->get()->tryStat(getPath(path));
     if (!info || info->is_directory)
         return std::nullopt;
-    return makeObjectMetadata(info->modification_time, info->size);
+    return makeObjectMetadata(*info);
 }
 
 ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const
@@ -111,7 +118,7 @@ void SFTPObjectStorage::listDirectory(SFTPSession & session, const String & path
             }
             else
                 children.emplace_back(std::make_shared<RelativePathWithMetadata>(
-                    entry_path, makeObjectMetadata(entry.modification_time, entry.size)));
+                    entry_path, makeObjectMetadata(entry)));
         }
         std::reverse(directories.begin() + first_subdirectory, directories.end());
     }
