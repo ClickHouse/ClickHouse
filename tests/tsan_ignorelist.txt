@@ -18,3 +18,8 @@ fun:rd_kafka_broker_set_nodename
 # SQLite's own PRNG mutex, which the reader in `unixOpen` does not take. Two concurrent SQLite
 # queries, one opening a database and one writing, are enough to report it.
 fun:*unixOpen*
+# `ssh_connect_host_nonblocking` in `libssh` keeps the name of the address family for a log message in a function-local
+# `static const char *`, which every connecting thread overwrites with a pointer to a string literal. The value is used only
+# for that log message, so at worst the message shows the address family of another connection. Two concurrent queries to the `sftp` table function are
+# enough to report it.
+fun:ssh_connect_host_nonblocking
