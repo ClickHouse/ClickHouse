@@ -99,3 +99,18 @@ reason:       Hypothetical projection no longer matches the table: column `c` wa
 With p_list_replace_alias (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+a listed name that is an alias reads the REPLACE expression of the aliased column
+With p_with (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_select_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+a matcher inside a REPLACE expression is expanded only when the replacement is read
+With p_nested_unlisted (normal projection, hypothetical):
+status:       applicable
+With p_nested_excluded (normal projection, hypothetical):
+status:       applicable
+With p_nested_read (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^b\')` were (b), now (b, b2). Run CREATE HYPOTHETICAL PROJECTION again

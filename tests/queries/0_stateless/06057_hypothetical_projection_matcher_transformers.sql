@@ -98,3 +98,32 @@ ALTER TABLE t_replace ADD PROJECTION p_real (SELECT * EXCEPT b REPLACE (b + 1 AS
 ALTER TABLE t_replace ADD PROJECTION p_real_list (SELECT COLUMNS(a, b) EXCEPT b REPLACE (b + 1 AS b) ORDER BY a);
 ALTER TABLE t_replace ADD PROJECTION p_real_unlisted (SELECT COLUMNS(a) REPLACE (b + 1 AS b) ORDER BY a);
 DROP TABLE t_replace;
+
+SELECT 'a listed name that is an alias reads the REPLACE expression of the aliased column';
+DROP TABLE IF EXISTS t_alias;
+CREATE TABLE t_alias (k UInt64, a UInt64, b UInt64, c UInt64 ALIAS a + 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_alias SELECT number, number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_with ON t_alias (WITH a AS b SELECT k, COLUMNS(b) REPLACE (c AS a) ORDER BY k);
+CREATE HYPOTHETICAL PROJECTION p_select_alias ON t_alias (SELECT k, a AS bb, COLUMNS(bb) REPLACE (c AS a) ORDER BY k);
+ALTER TABLE t_alias DROP COLUMN c;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT k FROM t_alias ORDER BY k)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_alias ADD PROJECTION p_real (WITH a AS b SELECT k, COLUMNS(b) REPLACE (c AS a) ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_alias ADD PROJECTION p_real_select (SELECT k, a AS bb, COLUMNS(bb) REPLACE (c AS a) ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+DROP TABLE t_alias;
+
+SELECT 'a matcher inside a REPLACE expression is expanded only when the replacement is read';
+DROP TABLE IF EXISTS t_nested;
+CREATE TABLE t_nested (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_nested SELECT number, number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_nested_unlisted ON t_nested (SELECT COLUMNS(a) REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_nested_excluded ON t_nested (SELECT COLUMNS('^(a|b)$') EXCEPT b REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_nested_read ON t_nested (SELECT COLUMNS(a, c) REPLACE (tuple(COLUMNS('^b')) AS c) ORDER BY a);
+ALTER TABLE t_nested ADD COLUMN b2 UInt64;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_nested ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_nested ADD PROJECTION p_real (SELECT COLUMNS(a) REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
+ALTER TABLE t_nested ADD PROJECTION p_real_excluded (SELECT COLUMNS('^(a|b)$') EXCEPT b REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
+DROP TABLE t_nested;
