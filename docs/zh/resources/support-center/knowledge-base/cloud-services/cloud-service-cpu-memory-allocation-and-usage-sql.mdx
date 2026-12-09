@@ -1,0 +1,178 @@
+---
+title: '如何使用 SQL 查看 ClickHouse Cloud 服务分配和使用的 CPU 与内存'
+sidebarTitle: '使用 SQL 查看 Cloud 服务的 CPU 与内存'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql
+description: '基于系统表的 SQL 查询，用于查看分配给 ClickHouse Cloud 服务各副本的 CPU 和内存，以及服务随时间变化的实际使用情况。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Performance and Optimizations']
+keywords: ['CPU usage', 'memory usage', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'metric_log', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+分配给 ClickHouse Cloud 服务单个副本的 CPU 和内存，对应 `system.asynchronous_metrics` 中的 `CGroupMaxCPU` 和 `CGroupMemoryTotal` 指标。副本实际使用的 CPU 记录在 `system.metric_log` 中，内存使用情况则记录在 `system.asynchronous_metric_log` 中。这些表仅包含各副本自身的数据，因此下面的查询通过 [`clusterAllReplicas`](/zh/reference/functions/table-functions/cluster) 读取所有副本上的这些表。
+
+## 当前已分配的 CPU 和内存 {#allocated-cpu-and-memory-now}
+
+每个副本对应一行：
+
+```sql
+SELECT *
+FROM clusterAllReplicas('default', view(
+    SELECT
+        hostname() AS server,
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        formatReadableSize(anyIf(value, metric = 'CGroupMemoryTotal')) AS memory
+    FROM system.asynchronous_metrics
+))
+ORDER BY server ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+该服务的总计：
+
+```sql
+SELECT
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM clusterAllReplicas('default', view(
+    SELECT
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        anyIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM system.asynchronous_metrics
+))
+SETTINGS skip_unavailable_shards = 1;
+```
+
+[Cloud 控制台](/zh/products/cloud/features/monitoring/cloud-console#memory-and-cpu) 中的 **Allocated CPU** 和 **Allocated memory** 图表正是基于这些指标绘制的。
+
+## 已用 CPU 与已分配 CPU 的对比 {#cpu-used-compared-with-cpu-allocated}
+
+`system.metric_log` 的每一行都在 `ProfileEvent_OSCPUVirtualTimeMicroseconds` 列中记录了服务器自上一行以来的 CPU 时间 (单位为微秒) 。将所有副本在一分钟内的总和除以 60 秒，即为该服务在这一分钟内使用的平均 CPU 核心数。第二个子查询返回每个副本在同一分钟内的 `CGroupMaxCPU` 值。对于在该分钟内启动或停止的副本，只计入其写入行的那几秒，因此已用 CPU 比较的对象正是该分钟内实际可用的 CPU。
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 3 HOUR AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    t,
+    round(sum(cpu_seconds) / 60, 2) AS cores_used,
+    round(sum(replica_cores * seconds_with_data) / 60, 2) AS cores_allocated,
+    round(sum(cpu_seconds) / sum(replica_cores * seconds_with_data), 2) AS utilization
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 AS cpu_seconds,
+        uniqExact(event_time) AS seconds_with_data
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS used
+INNER JOIN
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        avg(value) AS replica_cores
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric = 'CGroupMaxCPU'
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS allocated USING (t, hostname)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+结果中每分钟对应一行:
+
+* `cores_used` 是所有副本合计使用的平均 CPU 核心数。
+* `cores_allocated` 是为所有副本合计分配的平均 CPU 核心数。例如,一个拥有 4 个核心、在该分钟内运行了 30 秒的副本计为 2。
+* `utilization` 是两者的比率。值为 1 表示已分配的 CPU 全部处于使用状态。
+
+`seconds_with_data` 表示在该分钟内,副本向 `system.metric_log` 写入行的秒数。该查询假定每秒写入一行,这也是 [`metric_log`](/zh/reference/settings/server-settings/settings/other#metric_log) 的默认采集时间间隔。
+
+`cores_used` 与 [`system.dashboards`](/zh/reference/system-tables/dashboards) 中 `Cloud overview` 仪表盘的 `CPU Usage (cores)` 图表基于同一列。Cloud 控制台中的 **CPU 使用率** 图则基于另一个指标构建,因此两者的数值不一定完全一致。
+
+## 每个副本的 CPU 峰值 {#cpu-peaks-per-replica}
+
+如果对所有副本取较长时间段的平均值，就会掩盖峰值，也会掩盖比其他副本更繁忙的副本。以下查询按副本、每 30 分钟返回平均使用的 CPU 核心数，以及最繁忙的那一分钟内使用的核心数：
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 1 DAY AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    replica,
+    toStartOfInterval(minute, INTERVAL 30 MINUTE) AS t,
+    round(avg(cores), 2) AS average_cores,
+    round(max(cores), 2) AS busiest_minute_cores
+FROM
+(
+    SELECT
+        splitByChar('.', hostname)[1] AS replica,
+        toStartOfMinute(event_time) AS minute,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 / 60 AS cores
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY replica, minute
+)
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+将该结果与第一个查询中同一副本的 `cpu_cores` 进行比较。
+
+统计周期以整分钟开始和结束，因此不会有任何一分钟只被部分计入。某个副本的第一行和最后一行覆盖的时间可能不足 30 分钟。在副本启动或停止的那一分钟内，只有部分时间计入了 CPU 时间，因此该分钟的值会低于副本运行期间的用量。
+
+不要将 `system.metric_log` 中单行的最大值当作峰值。线程并不是持续地将 CPU 时间累加到计数器中，而是间歇性地累加，例如在处理完一个数据块之后。例如，某个查询在单个线程中耗时数秒处理一个大数据块，运行期间几乎不会上报任何数据，随后会在一行中上报其全部 CPU 时间。这样的一行所显示的核心数会多于该秒内实际使用的核心数，其值甚至可能超过副本的核心数。按分钟求和可以消除这种波动。
+
+## 每个副本的内存使用量 {#memory-used-per-replica}
+
+`MemoryResident` 是服务器进程使用的物理内存量，也是 Cloud 控制台中**内存使用量**图表所依据的指标。该查询将该指标每 30 分钟内的最大值与分配给副本的内存进行比较：
+
+```sql
+WITH
+    now() - INTERVAL 1 DAY AS start_time,
+    now() AS end_time
+SELECT
+    splitByChar('.', hostname)[1] AS replica,
+    toStartOfInterval(event_time, INTERVAL 30 MINUTE) AS t,
+    formatReadableSize(maxIf(value, metric = 'MemoryResident')) AS max_memory_used,
+    formatReadableSize(maxIf(value, metric = 'CGroupMemoryTotal')) AS memory_allocated,
+    round(maxIf(value, metric = 'MemoryResident') / maxIf(value, metric = 'CGroupMemoryTotal'), 2) AS utilization
+FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal')
+    AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+    AND event_time BETWEEN start_time AND end_time
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+服务器跟踪的内存总量记录在 [`system.metric_log`](/zh/reference/system-tables/metric_log) 的 `CurrentMetric_MemoryTracking` 列中，在高级仪表板中显示为 **Memory (tracked, bytes)**。
+
+## 注意事项 {#what-to-keep-in-mind}
+
+* 日志表的 `hostname` 列保存的是写入该行的服务器的全限定域名。这些查询只保留第一个点之前的部分，作为简短的副本名称。
+* `merge('system', '^metric_log')` 会读取日志表的所有版本。如果某次升级更改了系统日志表的结构，ClickHouse 会重命名旧表并创建新表，参见[查询多个版本](/zh/reference/system-tables/overview#querying-multiple-versions)。
+* `skip_unavailable_shards = 1` 会跳过查询时正在添加或移除的副本，参见[跨节点查询](/zh/reference/system-tables/overview#querying-across-nodes)。
+* 对服务进行扩缩容时，会先添加新副本，再移除旧副本，参见[先建后拆](/zh/products/cloud/features/autoscaling/make-before-break)。在新旧副本并存期间，`cores_allocated` 会同时计入两者，各自按其写入行的秒数计算。
+* 同一页面还说明，替换副本时会保留 30 天的系统表数据，因此不要指望能查到更早的历史记录。
+* 日志表只包含副本运行期间的行。服务处于空闲或停止状态时，数据会出现空缺。
+* 两个 CPU 查询的时间周期均截止于当前分钟开始前一分钟。服务器按批次向日志表写入行，默认每 7.5 秒一次 (`flush_interval_milliseconds`，参见[系统表](/zh/reference/system-tables/overview#system-tables-introduction)) ，因此最新一分钟的数据可能缺少最后几行。
+* 查询系统表会增加服务负载，并会[阻止服务进入空闲状态](/zh/products/cloud/features/monitoring/system-tables#system-considerations)。如需持续监控，请使用 Cloud 控制台或 [Prometheus 端点](/zh/products/cloud/features/monitoring/prometheus)。
+* ClickHouse Cloud 根据自身的测量结果做出扩缩容决策，详见[扩缩容建议](/zh/products/cloud/features/autoscaling/scaling-recommendations)。这些查询应用于了解您的工作负载，而非复现这些决策。
+
+## 相关页面 {#related-pages}
+
+* [如何从系统表获取 ClickHouse Cloud 服务大小的历史记录](/zh/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables)
+* [查询 ClickHouse 系统数据库](/zh/products/cloud/features/monitoring/system-tables)
+* [`system.asynchronous_metrics`](/zh/reference/system-tables/asynchronous_metrics)
+* [自动扩缩容](/zh/products/cloud/features/autoscaling/overview)
