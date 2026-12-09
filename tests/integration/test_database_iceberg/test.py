@@ -96,6 +96,9 @@ def load_catalog_impl(started_cluster):
             "s3.endpoint": f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}",
             "s3.access-key-id": minio_access_key,
             "s3.secret-access-key": minio_secret_key,
+            # The REST catalog server closes a keep-alive connection after 30 s idle, and a request sent as it
+            # closes gets no response, so do not reuse connections.
+            "header.Connection": "close",
         },
     )
 
@@ -1102,6 +1105,59 @@ def test_plain_optimize_rejected_with_catalog(started_cluster):
     ), error
     assert catalog_state() == state_before
     assert node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
+
+
+def test_optimize_modifiers_rejected_with_catalog(started_cluster):
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_optimize_modifiers_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(root_namespace)
+    create_table(catalog, root_namespace, table_name, DEFAULT_SCHEMA, PartitionSpec(), DEFAULT_SORT_ORDER)
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(
+            started_cluster, node, CATALOG_NAME, additional_settings={"allow_experimental_iceberg_compaction": 0}
+        )
+
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    node1.query(
+        f"INSERT INTO {table_ref} VALUES (NULL, 'AAPL', 193.24, 193.31, tuple('bot'))",
+        settings={"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+
+    def catalog_state():
+        table = catalog.load_table(f"{root_namespace}.{table_name}")
+        return table.metadata_location, table.metadata.current_snapshot_id
+
+    state_before = catalog_state()
+    rows_before = node1.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL")
+
+    parallel_replicas_settings = {
+        "parallel_replicas_for_cluster_engines": 1,
+        "enable_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+    }
+    # Without parallel replicas the table is a `StorageObjectStorage`, with them a `StorageObjectStorageCluster`.
+    for extra_settings in [{}, parallel_replicas_settings]:
+        for modifiers, message in [
+            ("DEDUPLICATE", "DEDUPLICATE cannot be specified when optimizing table of type"),
+            ("PARTITION tuple() FINAL", "Partition cannot be specified when optimizing table of type"),
+        ]:
+            with pytest.raises(QueryRuntimeException) as exc_info:
+                node1.query(
+                    f"OPTIMIZE TABLE {table_ref} {modifiers}",
+                    settings={"allow_experimental_iceberg_compaction": 1, **extra_settings},
+                )
+            error = str(exc_info.value)
+            assert message in error, error
+            assert "NOT_IMPLEMENTED" in error, error
+
+    assert catalog_state() == state_before
+    assert node1.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
 
 
 def test_optimize_manifest_with_catalog(started_cluster):

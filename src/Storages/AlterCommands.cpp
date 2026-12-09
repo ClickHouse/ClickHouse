@@ -2381,6 +2381,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
     NameSet modified_columns;
+    NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
@@ -2647,7 +2648,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         }
                     }
                 }
-                all_columns.remove(command.column_name);
+                if (command.clear)
+                    cleared_columns.emplace(command.column_name);
+                if (!command.clear && !command.partition)
+                    all_columns.remove(command.column_name);
             }
             else if (!command.if_exists)
             {
@@ -2733,6 +2737,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     "Cannot rename to {}: this column name is reserved for a virtual column. "
                     "Use another name or enable the setting `allow_reserved_column_names`",
                     backQuote(command.rename_to));
+
+            if (cleared_columns.contains(command.column_name))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and clear the same column {} "
+                                                             "in a single ALTER query", backQuote(command.column_name));
 
             if (modified_columns.contains(column_name))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and modify the same column {} "
