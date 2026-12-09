@@ -545,7 +545,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
         String uri;
         if (!value.tryGetString(&uri, /* allow_identifier= */ false))
             markSecretArgument(index, argument_is_named);
-        else if (maskURIPassword(&uri))
+        else if (maskURICredentials(uri))
             result.replaced_arguments[index] = String(prefix) + quoteString(uri);
     };
 
@@ -559,7 +559,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
         {
             String name;
             /// A collection name has no password; a backquoted uri, rejected as an unknown collection, can.
-            if (first->tryGetString(&name, /* allow_identifier= */ true) && maskURIPassword(&name))
+            if (first->tryGetString(&name, /* allow_identifier= */ true) && maskURICredentials(name))
                 result.replaced_arguments[0] = backQuoteIfNeed(name);
         }
         else if (!first_function || first_function->name() != "equals")
