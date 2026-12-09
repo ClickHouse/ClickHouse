@@ -673,11 +673,11 @@ std::vector<RemoteDescriptionShard> parseRemoteDescriptionWithFailover(
 }
 
 
-std::vector<std::pair<String, uint16_t>> parseRemoteDescriptionForExternalDatabase(
+VectorWithMemoryTracking<std::pair<String, uint16_t>> parseRemoteDescriptionForExternalDatabase(
     const String & description, size_t max_addresses, UInt16 default_port, const RemoteDescriptionCaller & caller)
 {
     auto addresses = parseRemoteDescription(description, 0, description.size(), '|', max_addresses, caller);
-    std::vector<std::pair<String, uint16_t>> result;
+    VectorWithMemoryTracking<std::pair<String, uint16_t>> result;
 
     for (const auto & address : addresses)
     {

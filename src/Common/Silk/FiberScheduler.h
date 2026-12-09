@@ -9,7 +9,8 @@
 #include <optional>
 #include <string_view>
 #include <utility>
-#include <vector>
+
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <silk/fibers/fiber.h>
 
@@ -45,7 +46,7 @@ private:
     std::optional<silk::FiberScheduler::ThreadModeScope> scope;
 };
 
-using RuntimeCounters = std::vector<std::pair<std::string_view, uint64_t>>;
+using RuntimeCounters = DB::VectorWithMemoryTracking<std::pair<std::string_view, uint64_t>>;
 
 RuntimeCounters getRuntimeCounters();
 

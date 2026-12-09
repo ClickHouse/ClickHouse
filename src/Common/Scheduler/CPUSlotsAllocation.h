@@ -8,11 +8,11 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ISlotControl.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
-#include <vector>
 
 namespace DB
 {
@@ -114,7 +114,7 @@ private:
     std::exception_ptr exception;
     SlotCount allocated = 0; // Total allocated slots including already released
     size_t waiters = 0; // Number of threads waiting on acquire() call
-    std::vector<CPUSlotRequest> requests; // Requests per every slot
+    VectorWithMemoryTracking<CPUSlotRequest> requests; // Requests per every slot
     CPUSlotRequest * current_request;
     std::optional<CurrentMetrics::Increment> scheduled_slot_increment;
     /// `wait_timer` may end on another thread after the creating one has exited, so it counts into the query's group, kept alive here.

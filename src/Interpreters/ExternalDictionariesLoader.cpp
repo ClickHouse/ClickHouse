@@ -60,7 +60,7 @@ ExternalLoader::LoadableMutablePtr ExternalDictionariesLoader::createObject(
 bool ExternalDictionariesLoader::doesConfigChangeRequiresReloadingObject(const Poco::Util::AbstractConfiguration & old_config, const String & old_key_in_config,
                                                                          const Poco::Util::AbstractConfiguration & new_config, const String & new_key_in_config) const
 {
-    std::unordered_set<std::string_view> ignore_keys;
+    UnorderedSetWithMemoryTracking<std::string_view> ignore_keys;
     ignore_keys.insert("comment"); /// We always can change the comment without reloading a dictionary.
 
     /// If the database is atomic then a dictionary can be renamed without reloading.

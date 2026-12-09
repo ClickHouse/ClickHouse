@@ -16,6 +16,8 @@
 #    include <Common/OpenSSLHelpers.h>
 #endif
 
+#include <Common/VectorWithMemoryTracking.h>
+
 #include <memory>
 
 namespace DB
@@ -28,7 +30,7 @@ class X509Certificate
     using BIO_ptr = std::unique_ptr<BIO, decltype(&BIO_free)>;
 
 public:
-    using List = std::vector<X509Certificate>;
+    using List = VectorWithMemoryTracking<X509Certificate>;
     constexpr static size_t NAME_BUFFER_SIZE = 256;
 
     explicit X509Certificate(X509 * cert_);

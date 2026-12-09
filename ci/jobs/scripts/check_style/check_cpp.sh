@@ -276,6 +276,21 @@ directories_to_lint_std_containers_usages=(
     src/AggregateFunctions
     src/BridgeHelper
     src/Columns
+    src/Common/ColumnsHashing
+    src/Common/Config
+    src/Common/Crypto
+    src/Common/Geometry
+    src/Common/HashTable
+    src/Common/JSONParsers
+    src/Common/OOMCanary
+    src/Common/Obfuscator
+    src/Common/RegexpJIT
+    src/Common/SQLDefinedHandlers
+    src/Common/Scheduler
+    src/Common/Silk
+    src/Common/Wyrd
+    src/Common/examples
+    src/Common/mysqlxx
     src/Compression
     src/Core/MySQL
     src/Core/PostgreSQL

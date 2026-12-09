@@ -11,6 +11,8 @@
 #    include <Common/OpenSSLHelpers.h>
 #endif
 
+#include <Common/VectorWithMemoryTracking.h>
+
 #include <memory>
 
 
@@ -49,8 +51,8 @@ public:
     [[nodiscard]] std::string publicKey() const;
     [[nodiscard]] std::string privateKey() const;
 
-    [[nodiscard]] std::vector<unsigned char> modulus() const;
-    [[nodiscard]] std::vector<unsigned char> encryptionExponent() const;
+    [[nodiscard]] VectorWithMemoryTracking<unsigned char> modulus() const;
+    [[nodiscard]] VectorWithMemoryTracking<unsigned char> encryptionExponent() const;
 
 private:
     EVP_PKEY * key;

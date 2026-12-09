@@ -12,6 +12,7 @@
 #include <Poco/Exception.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/randomSeed.h>
 #include <Core/Defines.h>
 #include <bit>
@@ -201,7 +202,7 @@ namespace
 
 const size_t BUF_SIZE = 1024;
 
-using Source = std::vector<UInt64>;
+using Source = DB::VectorWithMemoryTracking<UInt64>;
 
 
 void report(const char * name, size_t n, double elapsed, UInt64 tsc_diff, size_t res)

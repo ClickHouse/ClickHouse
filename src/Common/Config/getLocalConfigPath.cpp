@@ -2,9 +2,9 @@
 #include <base/pathToString.h>
 
 #include <Common/Config/getConfigPath.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <filesystem>
-#include <vector>
 
 
 namespace fs = std::filesystem;
@@ -16,7 +16,7 @@ std::optional<std::string> getLocalConfigPath(const std::string & home_path)
 {
     /// As in `getClientConfigPath`: the candidates stay `std::filesystem::path`, so that the
     /// UTF-8 home directory is not round-tripped through the Windows active code page.
-    std::vector<fs::path> names;
+    VectorWithMemoryTracking<fs::path> names;
     names.emplace_back("./clickhouse-local");
 
     if (!home_path.empty())

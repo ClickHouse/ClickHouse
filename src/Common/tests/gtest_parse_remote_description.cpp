@@ -378,7 +378,7 @@ TEST(ParseRemoteDescription, OverLimitExpansionWithLongSuffix)
 
 TEST(ParseRemoteDescription, ExternalDatabase)
 {
-    using Addresses = std::vector<std::pair<String, UInt16>>;
+    using Addresses = VectorWithMemoryTracking<std::pair<String, UInt16>>;
     const auto caller = globCaller("Table engine 'PostgreSQL'");
     EXPECT_EQ(
         parseRemoteDescriptionForExternalDatabase("host1:5432|host2:5433", 10, 5432, caller),

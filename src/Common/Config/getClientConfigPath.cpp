@@ -1,10 +1,9 @@
 #include <Common/Config/getClientConfigPath.h>
 
 #include <Common/Config/getConfigPath.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/XDGBaseDirectories.h>
 #include <base/pathToString.h>
-
-#include <vector>
 
 
 namespace DB
@@ -16,7 +15,7 @@ std::optional<std::string> getClientConfigPath(const std::string & home_path)
     /// mangles anything outside the active code page just as reading one back out does, so the
     /// UTF-8 boundary is crossed only through `pathFromString` and `pathToString`, here and in
     /// `tryGetConfigPath`.
-    std::vector<fs::path> names;
+    VectorWithMemoryTracking<fs::path> names;
     names.emplace_back("./clickhouse-client");
 
     auto xdg_config_home = XDGBaseDirectories::getConfigurationHome();

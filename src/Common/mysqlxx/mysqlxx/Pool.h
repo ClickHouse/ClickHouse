@@ -1,8 +1,8 @@
 #pragma once
 
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/Logger.h>
 
-#include <list>
 #include <memory>
 #include <mutex>
 #include <atomic>
@@ -227,7 +227,7 @@ private:
     /// Initialization flag.
     bool initialized{false};
     /// List of connections.
-    using Connections = std::list<Connection *>;
+    using Connections = DB::ListWithMemoryTracking<Connection *>;
     /// List of connections.
     Connections connections;
     /// Lock for connections list access

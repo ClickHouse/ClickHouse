@@ -3,13 +3,13 @@
 #include <base/types.h>
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Core/Names.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <vector>
 
 
 namespace DB
@@ -39,7 +39,7 @@ struct SQLDefinedHandler
     std::shared_ptr<const re2::RE2> url_regex;
 
     /// Allowed HTTP methods (uppercase), never empty. Defaults to {"GET"}.
-    std::vector<String> methods;
+    VectorWithMemoryTracking<String> methods;
 
     /// The handler type. Only "query" is supported for now.
     String type = "query";
@@ -100,7 +100,7 @@ struct SQLDefinedHandler
 using SQLDefinedHandlerPtr = std::shared_ptr<const SQLDefinedHandler>;
 
 /// Ordered by name: this defines the matching priority of SQL-defined handlers (lexicographic by name).
-using SQLDefinedHandlers = std::map<String, SQLDefinedHandlerPtr>;
+using SQLDefinedHandlers = MapWithMemoryTracking<String, SQLDefinedHandlerPtr>;
 using SQLDefinedHandlersPtr = std::shared_ptr<const SQLDefinedHandlers>;
 
 }

@@ -1,6 +1,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ReplicasReconnector.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <algorithm>
 #include <ctime>
 #include <random>
@@ -214,7 +215,7 @@ PoolWithFailover::Entry PoolWithFailover::get()
         std::string description;
     };
 
-    std::unordered_map<std::string, ErrorDetail> replica_name_to_error_detail;
+    DB::UnorderedMapWithMemoryTracking<std::string, ErrorDetail> replica_name_to_error_detail;
 
     for (size_t try_no = 0; try_no < max_tries; ++try_no)
     {

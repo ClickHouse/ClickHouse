@@ -25,6 +25,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 /// Usage example:
 /// for file in UserID URLHash RefererHash WatchID Title SearchPhrase URLDomain ClientIP RegionID; do echo -e "\n---------------------- $file ----------------------\n"; for method in 22 506 507; do ./src/Common/examples/parallel_aggregation 90000000 64 $method < src/Common/examples/${file}.bin; done; done
@@ -46,7 +47,7 @@ using SimpleThreadPool = ThreadPoolImpl<ThreadFromGlobalPoolSimple>;
 using Key = UInt64;
 using Value = UInt64;
 
-using Source = std::vector<Key>;
+using Source = DB::VectorWithMemoryTracking<Key>;
 
 using Map = HashMap<Key, Value>;
 using MapTwoLevel = TwoLevelHashMap<Key, Value>;
@@ -129,7 +130,7 @@ public:
     static constexpr size_t DEFAULT_SIZE_DEGREE = 22;  /// 4M cells default
 
 private:
-    std::vector<Cell> buf;
+    DB::VectorWithMemoryTracking<Cell> buf;
     size_t size_degree;
     size_t m_size = 0;
     Hash hash_func;
@@ -357,7 +358,7 @@ public:
     };
 
 private:
-    std::vector<Cell> buf;
+    DB::VectorWithMemoryTracking<Cell> buf;
     size_t size_degree;
     size_t m_size = 0;
     Hash hash_func;
@@ -368,9 +369,10 @@ private:
 
     void resize()
     {
-        std::vector<Cell> old_buf = std::move(buf);
+        /// Allocate before changing the state, so that a throw leaves the table intact.
+        DB::VectorWithMemoryTracking<Cell> new_buf(1ULL << (size_degree + 1));
+        DB::VectorWithMemoryTracking<Cell> old_buf = std::exchange(buf, std::move(new_buf));
         ++size_degree;
-        buf.resize(1ULL << size_degree);
         m_size = 0;
 
         for (auto & cell : old_buf)
@@ -627,8 +629,8 @@ public:
     };
 
 private:
-    std::vector<int8_t> ctrl;   /// Control bytes (metadata)
-    std::vector<Slot> slots;
+    DB::VectorWithMemoryTracking<int8_t> ctrl;   /// Control bytes (metadata)
+    DB::VectorWithMemoryTracking<Slot> slots;
     size_t size_degree;
     size_t capacity;
     size_t m_size = 0;
@@ -737,14 +739,16 @@ public:
 
     void resize()
     {
-        std::vector<int8_t> old_ctrl = std::move(ctrl);
-        std::vector<Slot> old_slots = std::move(slots);
+        /// Allocate before changing the state, so that a throw leaves the table intact.
+        const size_t new_capacity = 1ULL << (size_degree + 1);
+        DB::VectorWithMemoryTracking<int8_t> new_ctrl(new_capacity + GROUP_SIZE, CTRL_EMPTY);
+        DB::VectorWithMemoryTracking<Slot> new_slots(new_capacity);
+        DB::VectorWithMemoryTracking<int8_t> old_ctrl = std::exchange(ctrl, std::move(new_ctrl));
+        DB::VectorWithMemoryTracking<Slot> old_slots = std::exchange(slots, std::move(new_slots));
         size_t old_capacity = capacity;
 
         ++size_degree;
-        capacity = 1ULL << size_degree;
-        ctrl.assign(capacity + GROUP_SIZE, CTRL_EMPTY);
-        slots.resize(capacity);
+        capacity = new_capacity;
         m_size = 0;
 
         for (size_t i = 0; i < old_capacity; ++i)
@@ -914,7 +918,7 @@ public:
     using BucketMap = RobinHoodHashMap<Key, Mapped, Hash>;
     using Cell = typename BucketMap::Cell;
 
-    std::vector<BucketMap> impls;
+    DB::VectorWithMemoryTracking<BucketMap> impls;
 
 private:
     Hash hash_func;
@@ -985,7 +989,7 @@ public:
     using BucketMap = SwissTableHashMap<Key, Mapped, Hash>;
     using Slot = typename BucketMap::Slot;
 
-    std::vector<BucketMap> impls;
+    DB::VectorWithMemoryTracking<BucketMap> impls;
 
 private:
     Hash hash_func;
@@ -1603,7 +1607,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Then merge them together.
           */
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         Stopwatch watch;
 
@@ -1658,7 +1662,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         /** The same, but with optimization for consecutive identical values.
           */
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         Stopwatch watch;
 
@@ -1719,7 +1723,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * In practice, it is much worse.
           */
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         Stopwatch watch;
 
@@ -1749,7 +1753,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         watch.restart();
 
-        std::vector<Map::iterator> iterators(num_threads);
+        DB::VectorWithMemoryTracking<Map::iterator> iterators(num_threads);
         for (size_t i = 1; i < num_threads; ++i)
             iterators[i] = maps[i].begin();
 
@@ -1797,7 +1801,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           *  and has a performance advantage of 4 times.
           */
 
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -1851,7 +1855,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
     if (!method || method == 22)
     {
         std::cerr << "Method 22 (two-level, sequential keys optimization, parallel merge):\n";
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -1915,7 +1919,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * This method is bad - a lot of contention.
           */
 
-        std::vector<Map> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> local_maps(num_threads);
         Map global_map;
         Mutex mutex;
 
@@ -1982,7 +1986,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
          * Then we insert the data to the global hash table, protected by mutex, and continue.
          */
 
-        std::vector<Map> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> local_maps(num_threads);
         Map global_map;
         Mutex mutex;
 
@@ -2052,9 +2056,9 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * This method is not so bad with a lot of threads, but worse than the second one.
           */
 
-        std::vector<Map> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> local_maps(num_threads);
         MapTwoLevel global_map;
-        std::vector<Mutex> mutexes(MapTwoLevel::NUM_BUCKETS);
+        DB::VectorWithMemoryTracking<Mutex> mutexes(MapTwoLevel::NUM_BUCKETS);
 
         Stopwatch watch;
 
@@ -2119,7 +2123,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as method 1, but with prefetching during aggregation.
           */
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2175,7 +2179,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as method 1, but with batch prefetching and pre-computed hashes.
           */
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2231,7 +2235,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as method 2, but with prefetching during aggregation.
           */
 
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2289,7 +2293,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as method 2, but with batch prefetching during aggregation.
           */
 
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2347,7 +2351,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Batch prefetch aggregation and prefetching merge.
           */
 
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2405,7 +2409,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Two-level with prefetching and sequential keys optimization.
           */
 
-        std::vector<MapTwoLevel> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevel> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2468,7 +2472,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Then merge all local hash tables into the global one.
           */
 
-        std::vector<Map> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> local_maps(num_threads);
         /// Size the global map to handle all unique keys with good load factor
         size_t size_degree = std::max<size_t>(16, static_cast<size_t>(std::ceil(std::log2(n * 2))));
         MapSmallLocks global_map(size_degree);
@@ -2562,7 +2566,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as method 5, but uses blocking lock instead of tryLock.
           */
 
-        std::vector<Map> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> local_maps(num_threads);
         size_t size_degree = std::max<size_t>(16, static_cast<size_t>(std::ceil(std::log2(n * 2))));
         MapSmallLocks global_map(size_degree);
 
@@ -2624,7 +2628,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Independent aggregation into Robin Hood hash maps, then sequential merge.
           */
 
-        std::vector<MapRobinHood> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapRobinHood> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2680,7 +2684,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Robin Hood with prefetching during aggregation.
           */
 
-        std::vector<MapRobinHood> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapRobinHood> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2736,7 +2740,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Independent aggregation into Swiss Table hash maps, then sequential merge.
           */
 
-        std::vector<MapSwiss> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapSwiss> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2792,7 +2796,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Swiss Table with prefetching during aggregation.
           */
 
-        std::vector<MapSwiss> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapSwiss> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2848,7 +2852,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Two-level Robin Hood with parallel merge.
           */
 
-        std::vector<MapTwoLevelRobinHood> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevelRobinHood> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2905,7 +2909,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Two-level Robin Hood with prefetching and parallel merge.
           */
 
-        std::vector<MapTwoLevelRobinHood> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevelRobinHood> maps(num_threads);
 
         Stopwatch watch;
 
@@ -2962,7 +2966,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Two-level Swiss Table with parallel merge.
           */
 
-        std::vector<MapTwoLevelSwiss> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevelSwiss> maps(num_threads);
 
         Stopwatch watch;
 
@@ -3019,7 +3023,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Two-level Swiss Table with prefetching and parallel merge.
           */
 
-        std::vector<MapTwoLevelSwiss> maps(num_threads);
+        DB::VectorWithMemoryTracking<MapTwoLevelSwiss> maps(num_threads);
 
         Stopwatch watch;
 
@@ -3081,7 +3085,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           */
 
         /// Partition buffers - one per thread
-        std::vector<std::vector<Key>> partitions(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> partitions(num_threads);
         for (auto & p : partitions)
             p.reserve(data.size() / num_threads * 2);  /// Reserve with some slack
 
@@ -3108,7 +3112,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << std::endl;
 
         /// Now aggregate each partition in parallel
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         watch.restart();
 
@@ -3151,7 +3155,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           */
 
         /// Thread-local partition buffers: partitions[thread_id][partition_id]
-        std::vector<std::vector<std::vector<Key>>> thread_partitions(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> thread_partitions(num_threads);
         for (auto & tp : thread_partitions)
         {
             tp.resize(num_threads);
@@ -3186,7 +3190,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << std::endl;
 
         /// Now aggregate: each thread processes all keys destined for its partition
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         watch.restart();
 
@@ -3229,7 +3233,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
           * Same as 501 but with prefetching during aggregation.
           */
 
-        std::vector<std::vector<std::vector<Key>>> thread_partitions(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> thread_partitions(num_threads);
         for (auto & tp : thread_partitions)
         {
             tp.resize(num_threads);
@@ -3262,7 +3266,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << " (" << static_cast<double>(n) / time_partitioned << " elem/sec.)"
             << std::endl;
 
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         watch.restart();
 
@@ -3272,7 +3276,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 static constexpr size_t PREFETCH_LOOKAHEAD = 16;
 
                 /// Flatten all keys for this partition for easier prefetching
-                std::vector<Key> all_keys;
+                DB::VectorWithMemoryTracking<Key> all_keys;
                 size_t total = 0;
                 for (size_t t = 0; t < num_threads; ++t)
                     total += thread_partitions[t][i].size();
@@ -3332,7 +3336,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         Stopwatch watch;
 
         /// Phase 1: Parallel histogram computation
-        std::vector<std::vector<size_t>> histograms(num_threads, std::vector<size_t>(num_threads, 0));
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<size_t>> histograms(num_threads, DB::VectorWithMemoryTracking<size_t>(num_threads, 0));
 
         for (size_t i = 0; i < num_threads; ++i)
             pool.scheduleOrThrowOnError([&, i] {
@@ -3354,7 +3358,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         double time_histogram = watch.elapsedSeconds();
 
         /// Compute total sizes per partition and allocate
-        std::vector<std::vector<std::vector<Key>>> thread_partitions(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> thread_partitions(num_threads);
         for (size_t i = 0; i < num_threads; ++i)
         {
             thread_partitions[i].resize(num_threads);
@@ -3389,7 +3393,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << std::endl;
 
         /// Phase 3: Parallel aggregation
-        std::vector<Map> maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> maps(num_threads);
 
         watch.restart();
 
@@ -3491,8 +3495,8 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         /// Phase 1 data structures
         /// local_maps[thread_id] = small hash table for frequent keys
         /// deferred[thread_id][partition_id] = keys to process later
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
         {
             d.resize(num_threads);
@@ -3547,7 +3551,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << std::endl;
 
         /// Phase 2: Each thread aggregates deferred keys for its partition
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         watch.restart();
 
@@ -3573,7 +3577,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         /// Phase 3: Merge local maps into partitioned results
         /// Use per-partition mutexes to avoid race conditions
-        std::vector<std::mutex> partition_mutexes(num_threads);
+        DB::VectorWithMemoryTracking<std::mutex> partition_mutexes(num_threads);
 
         watch.restart();
 
@@ -3664,8 +3668,8 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
         {
             d.resize(num_threads);
@@ -3718,7 +3722,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << std::endl;
 
         /// Phase 2: Aggregate deferred (parallel)
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         watch.restart();
 
@@ -3833,8 +3837,8 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
         {
             d.resize(num_threads);
@@ -3843,7 +3847,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         }
 
         /// Pre-partitioned local entries: local_partitioned[thread][partition] = vector of (key, value)
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -3904,7 +3908,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << std::endl;
 
         /// Phase 2+3 combined: Each thread aggregates deferred + local entries for its partition
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         watch.restart();
 
@@ -3967,7 +3971,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4000,8 +4004,8 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
         {
             d.resize(num_threads);
@@ -4009,7 +4013,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 p.reserve(data.size() / (num_threads * num_threads));
         }
 
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -4067,7 +4071,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             << " local_keys=" << total_local << " deferred_keys=" << total_deferred
             << std::endl;
 
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         watch.restart();
 
@@ -4134,7 +4138,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4168,11 +4172,11 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         };
 
         /// Per-thread data structures that persist across blocks
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         /// Per-thread deferred buffers (reused between blocks)
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
             d.resize(num_threads);
 
@@ -4250,7 +4254,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         /// Final step: Merge local maps into partitioned results
         /// Pre-partition local entries for parallel merge
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -4325,7 +4329,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4358,10 +4362,10 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
-        std::vector<std::vector<std::vector<Key>>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>>> deferred(num_threads);
         for (auto & d : deferred)
             d.resize(num_threads);
 
@@ -4443,7 +4447,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -4520,7 +4524,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4553,9 +4557,9 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
-        std::vector<std::mutex> partition_mutexes(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<std::mutex> partition_mutexes(num_threads);
 
         Stopwatch watch;
 
@@ -4567,7 +4571,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
                 /// Temporary buffer for deferred keys (per partition)
-                std::vector<std::vector<Key>> deferred_buffer(num_threads);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> deferred_buffer(num_threads);
 
                 for (size_t idx = start; idx < end; ++idx)
                 {
@@ -4622,7 +4626,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge of local maps
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -4697,7 +4701,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4730,9 +4734,9 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             }
         };
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
-        std::vector<std::mutex> partition_mutexes(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<std::mutex> partition_mutexes(num_threads);
 
         Stopwatch watch;
 
@@ -4742,7 +4746,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t start = (data.size() * i) / num_threads;
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
-                std::vector<std::vector<Key>> deferred_buffer(num_threads);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> deferred_buffer(num_threads);
 
                 for (size_t idx = start; idx < end; ++idx)
                 {
@@ -4794,7 +4798,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         std::cerr << "Local map entries: " << total_local << std::endl;
 
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -4872,7 +4876,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -4908,16 +4912,16 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         /// Shared NxN deferred buffers with per-buffer mutexes
         struct DeferredBuffer
         {
-            std::vector<Key> keys;
+            DB::VectorWithMemoryTracking<Key> keys;
             std::unique_ptr<std::mutex> mutex = std::make_unique<std::mutex>();
         };
 
-        std::vector<std::vector<DeferredBuffer>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DeferredBuffer>> deferred(num_threads);
         for (auto & row : deferred)
             row.resize(num_threads);
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         std::atomic<bool> production_done{false};
 
@@ -4932,7 +4936,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
                 /// Local buffer before flushing to shared deferred
-                std::vector<std::vector<Key>> local_buffer(num_threads);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> local_buffer(num_threads);
 
                 for (size_t idx = start; idx < end; ++idx)
                 {
@@ -4990,7 +4994,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
             pool.scheduleOrThrowOnError([&, i] {
                 auto & map = partitioned_maps[i];
                 size_t buffers_processed = 0;
-                std::vector<bool> processed(num_threads, false);
+                DB::VectorWithMemoryTracking<bool> processed(num_threads, false);
 
                 /// Loop until we've processed all buffers for our partition
                 while (buffers_processed < num_threads)
@@ -5031,7 +5035,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge of local maps
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -5106,7 +5110,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -5141,16 +5145,16 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct DeferredBuffer
         {
-            std::vector<Key> keys;
+            DB::VectorWithMemoryTracking<Key> keys;
             std::unique_ptr<std::mutex> mutex = std::make_unique<std::mutex>();
         };
 
-        std::vector<std::vector<DeferredBuffer>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DeferredBuffer>> deferred(num_threads);
         for (auto & row : deferred)
             row.resize(num_threads);
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         std::atomic<size_t> producers_done{0};
 
@@ -5168,8 +5172,8 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t start = (data.size() * i) / num_threads;
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
-                std::vector<std::vector<Key>> local_buffer(num_threads);
-                std::vector<bool> consumed(num_threads, false);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> local_buffer(num_threads);
+                DB::VectorWithMemoryTracking<bool> consumed(num_threads, false);
                 size_t consume_idx = 0;
 
                 for (size_t idx = start; idx < end; ++idx)
@@ -5266,7 +5270,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge of local maps
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -5341,7 +5345,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -5376,16 +5380,16 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct DeferredBuffer
         {
-            std::vector<Key> keys;
+            DB::VectorWithMemoryTracking<Key> keys;
             std::unique_ptr<std::mutex> mutex = std::make_unique<std::mutex>();
         };
 
-        std::vector<std::vector<DeferredBuffer>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DeferredBuffer>> deferred(num_threads);
         for (auto & row : deferred)
             row.resize(num_threads);
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         Stopwatch watch;
 
@@ -5397,7 +5401,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t start = (data.size() * i) / num_threads;
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
-                std::vector<std::vector<Key>> local_buffer(num_threads);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> local_buffer(num_threads);
 
                 for (size_t idx = start; idx < end; ++idx)
                 {
@@ -5451,7 +5455,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         for (size_t i = 0; i < num_threads; ++i)
             pool.scheduleOrThrowOnError([&, i] {
                 auto & map = partitioned_maps[i];
-                std::vector<bool> processed(num_threads, false);
+                DB::VectorWithMemoryTracking<bool> processed(num_threads, false);
                 size_t buffers_processed = 0;
 
                 while (buffers_processed < num_threads)
@@ -5499,7 +5503,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 
@@ -5578,7 +5582,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct LocalMap
         {
-            std::vector<LocalEntry> entries;
+            DB::VectorWithMemoryTracking<LocalEntry> entries;
             size_t size = 0;
 
             LocalMap() : entries(LOCAL_MAP_MAX_SIZE * 2) {}
@@ -5613,16 +5617,16 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
 
         struct DeferredBuffer
         {
-            std::vector<Key> keys;
+            DB::VectorWithMemoryTracking<Key> keys;
             std::unique_ptr<std::mutex> mutex = std::make_unique<std::mutex>();
         };
 
-        std::vector<std::vector<DeferredBuffer>> deferred(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DeferredBuffer>> deferred(num_threads);
         for (auto & row : deferred)
             row.resize(num_threads);
 
-        std::vector<LocalMap> local_maps(num_threads);
-        std::vector<Map> partitioned_maps(num_threads);
+        DB::VectorWithMemoryTracking<LocalMap> local_maps(num_threads);
+        DB::VectorWithMemoryTracking<Map> partitioned_maps(num_threads);
 
         std::atomic<size_t> threads_done{0};
 
@@ -5638,7 +5642,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
                 size_t start = (data.size() * i) / num_threads;
                 size_t end = (data.size() * (i + 1)) / num_threads;
 
-                std::vector<std::vector<Key>> local_buffer(num_threads);
+                DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<Key>> local_buffer(num_threads);
 
                 size_t idx = start;
                 while (idx < end)
@@ -5729,7 +5733,7 @@ int mainEntryExampleParallelAggregation(int argc, char ** argv)
         std::cerr << "Local map entries: " << total_local << std::endl;
 
         /// Final merge of local maps
-        std::vector<std::vector<std::vector<std::pair<Key, Value>>>> local_partitioned(num_threads);
+        DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<DB::VectorWithMemoryTracking<std::pair<Key, Value>>>> local_partitioned(num_threads);
         for (auto & lp : local_partitioned)
             lp.resize(num_threads);
 

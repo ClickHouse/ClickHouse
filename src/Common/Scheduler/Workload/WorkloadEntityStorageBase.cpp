@@ -21,14 +21,17 @@
 #include <Backups/IRestoreCoordination.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Common/escapeForFileName.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/QueueWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <filesystem>
 
 #include <boost/range/algorithm/copy.hpp>
 
 #include <mutex>
-#include <queue>
-#include <unordered_set>
 #include <variant>
 
 namespace DB
@@ -132,9 +135,9 @@ String roleToString(ResourceAccessMode mode)
 }
 
 /// Returns all claim keys of an entity
-std::vector<ClaimKey> getClaimKeys(const WorkloadEntityKey & key, const ASTPtr & entity)
+VectorWithMemoryTracking<ClaimKey> getClaimKeys(const WorkloadEntityKey & key, const ASTPtr & entity)
 {
-    std::vector<ClaimKey> keys{ClaimKey{key}};
+    VectorWithMemoryTracking<ClaimKey> keys{ClaimKey{key}};
     if (auto * resource = typeid_cast<ASTCreateResourceQuery *>(entity.get()))
     {
         for (const auto & operation : resource->operations)
@@ -180,7 +183,7 @@ void forEachReference(
         if (!parent.empty())
             func({WorkloadEntityType::Workload, parent}, res->getWorkloadName());
 
-        std::unordered_set<String> resources;
+        UnorderedSetWithMemoryTracking<String> resources;
         for (const auto & [name, value, resource] : res->changes)
         {
             if (!resource.empty())
@@ -197,8 +200,8 @@ void forEachReference(
 void checkParentCycles(const WorkloadEntities & entities)
 {
     enum class State : uint8_t { OnPath, Checked };
-    std::unordered_map<std::string_view, State> states;
-    std::vector<std::string_view> path;
+    UnorderedMapWithMemoryTracking<std::string_view, State> states;
+    VectorWithMemoryTracking<std::string_view> path;
     for (const auto & [key, entity] : entities)
     {
         if (key.type != WorkloadEntityType::Workload)
@@ -230,7 +233,7 @@ void checkParentCycles(const WorkloadEntities & entities)
 }
 
 /// Helper for recursive DFS
-void topologicallySortedWorkloadsImpl(const String & name, const ASTPtr & ast, const std::unordered_map<String, ASTPtr> & workloads, std::unordered_set<String> & visited, std::vector<std::pair<String, ASTPtr>> & sorted_workloads)
+void topologicallySortedWorkloadsImpl(const String & name, const ASTPtr & ast, const UnorderedMapWithMemoryTracking<String, ASTPtr> & workloads, UnorderedSetWithMemoryTracking<String> & visited, VectorWithMemoryTracking<std::pair<String, ASTPtr>> & sorted_workloads)
 {
     if (visited.contains(name))
         return;
@@ -252,23 +255,23 @@ void topologicallySortedWorkloadsImpl(const String & name, const ASTPtr & ast, c
 }
 
 /// Returns pairs {worload_name, create_workload_ast} in order that respect child-parent relation (parent first, then children)
-std::vector<std::pair<String, ASTPtr>> topologicallySortedWorkloads(const std::unordered_map<String, ASTPtr> & workloads)
+VectorWithMemoryTracking<std::pair<String, ASTPtr>> topologicallySortedWorkloads(const UnorderedMapWithMemoryTracking<String, ASTPtr> & workloads)
 {
-    std::vector<std::pair<String, ASTPtr>> sorted_workloads;
-    std::unordered_set<String> visited;
+    VectorWithMemoryTracking<std::pair<String, ASTPtr>> sorted_workloads;
+    UnorderedSetWithMemoryTracking<String> visited;
     for (const auto & [name, ast] : workloads)
         topologicallySortedWorkloadsImpl(name, ast, workloads, visited, sorted_workloads);
     return sorted_workloads;
 }
 
-using Dependencies = std::map<WorkloadEntityKey, std::set<WorkloadEntityKey>>;
+using Dependencies = MapWithMemoryTracking<WorkloadEntityKey, SetWithMemoryTracking<WorkloadEntityKey>>;
 
 /// Helper for recursive DFS
 void topologicallySortedDependenciesImpl(
     const WorkloadEntityKey & key,
     const Dependencies & dependencies,
-    std::set<WorkloadEntityKey> & visited,
-    std::vector<WorkloadEntityKey> & result)
+    SetWithMemoryTracking<WorkloadEntityKey> & visited,
+    VectorWithMemoryTracking<WorkloadEntityKey> & result)
 {
     if (!visited.insert(key).second)
         return;
@@ -283,10 +286,10 @@ void topologicallySortedDependenciesImpl(
 }
 
 /// Returns nodes in topological order that respect `dependencies` (key is a node, value is set of its dependencies)
-std::vector<WorkloadEntityKey> topologicallySortedDependencies(const Dependencies & dependencies)
+VectorWithMemoryTracking<WorkloadEntityKey> topologicallySortedDependencies(const Dependencies & dependencies)
 {
-    std::set<WorkloadEntityKey> visited;
-    std::vector<WorkloadEntityKey> result;
+    SetWithMemoryTracking<WorkloadEntityKey> visited;
+    VectorWithMemoryTracking<WorkloadEntityKey> result;
     for (const auto & [key, _] : dependencies)
         topologicallySortedDependenciesImpl(key, dependencies, visited, result);
     return result;
@@ -305,7 +308,7 @@ struct EntityChange
         return before && after && resourceUnitChanged(before, after);
     }
 
-    [[nodiscard]] std::vector<IWorkloadEntityStorage::Event> toEvents() const
+    [[nodiscard]] VectorWithMemoryTracking<IWorkloadEntityStorage::Event> toEvents() const
     {
         if (!after)
             return {{key.type, key.name, {}}};
@@ -319,9 +322,9 @@ struct EntityChange
 /// Every intemediate state during execution will be consistent (i.e. all references will be valid)
 /// NOTE: It does not validate changes, any problem will be detected during execution.
 /// NOTE: There will be no error if valid order does not exist.
-std::vector<EntityChange> topologicallySortedChanges(const std::vector<EntityChange> & changes, const WorkloadEntities & new_entities)
+VectorWithMemoryTracking<EntityChange> topologicallySortedChanges(const VectorWithMemoryTracking<EntityChange> & changes, const WorkloadEntities & new_entities)
 {
-    std::map<WorkloadEntityKey, const EntityChange *> change_by_key;
+    MapWithMemoryTracking<WorkloadEntityKey, const EntityChange *> change_by_key;
     for (const auto & change : changes)
         change_by_key[change.key] = &change;
 
@@ -344,10 +347,10 @@ std::vector<EntityChange> topologicallySortedChanges(const std::vector<EntityCha
 
     // Returns the nearest changed workload above `key` in `new_entities`, skipping unchanged workloads. The result is
     // memoized for the unchanged workloads of the walk, so every workload is walked over once.
-    std::map<WorkloadEntityKey, std::optional<WorkloadEntityKey>> nearest_changed_above;
+    MapWithMemoryTracking<WorkloadEntityKey, std::optional<WorkloadEntityKey>> nearest_changed_above;
     auto nearest_changed_ancestor = [&](const WorkloadEntityKey & key)
     {
-        std::vector<WorkloadEntityKey> unchanged_path;
+        VectorWithMemoryTracking<WorkloadEntityKey> unchanged_path;
         std::optional<WorkloadEntityKey> result;
         WorkloadEntityKey current = key;
         while (true)
@@ -381,7 +384,7 @@ std::vector<EntityChange> topologicallySortedChanges(const std::vector<EntityCha
     Dependencies dependencies;
     for (const auto & change : changes)
     {
-        dependencies.emplace(change.key, std::set<WorkloadEntityKey>{}); // Make sure we create nodes that have no dependencies
+        dependencies.emplace(change.key, SetWithMemoryTracking<WorkloadEntityKey>{}); // Make sure we create nodes that have no dependencies
         for (const auto & event : change.toEvents())
         {
             if (!event.entity) // DROP
@@ -416,7 +419,7 @@ std::vector<EntityChange> topologicallySortedChanges(const std::vector<EntityCha
         }
     }
 
-    std::vector<EntityChange> result;
+    VectorWithMemoryTracking<EntityChange> result;
     for (const auto & key : topologicallySortedDependencies(dependencies))
         result.push_back(*change_by_key[key]);
     return result;
@@ -433,7 +436,7 @@ WorkloadEntityStorageBase::WorkloadEntityStorageBase(ContextPtr global_context_,
     if (next_storage)
     {
         subscription = next_storage->getAllEntitiesAndSubscribe(
-            [this] (const std::vector<Event> & inner_tx)
+            [this] (const VectorWithMemoryTracking<Event> & inner_tx)
             {
                 std::unique_lock lock(mutex);
 
@@ -577,6 +580,8 @@ bool WorkloadEntityStorageBase::storeEntity(
             });
 
         auto result = storeEntityImpl(current_context, entity_type, entity_name, create_entity_query, throw_if_exists, replace_if_exists, settings);
+        // The entity may be stored already, so the state in memory must follow it
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         if (result == OperationResult::Ok)
             own_entities[key] = create_entity_query;
 
@@ -625,6 +630,8 @@ bool WorkloadEntityStorageBase::removeEntity(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Workload entity '{}' cannot be dropped. It is referenced by:{}", entity_name, names);
 
         auto result = removeEntityImpl(current_context, entity_type, entity_name, throw_if_not_exists);
+        // The entity may be removed already, so the state in memory must follow it
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         if (result == OperationResult::Ok)
             own_entities.erase(key);
 
@@ -642,7 +649,7 @@ scope_guard WorkloadEntityStorageBase::getAllEntitiesAndSubscribe(const OnChange
 {
     scope_guard result;
 
-    std::vector<Event> current_state;
+    VectorWithMemoryTracking<Event> current_state;
     std::unique_lock notify_lock{notify_mutex, std::defer_lock};
     {
         std::lock_guard lock{mutex};
@@ -768,7 +775,7 @@ void WorkloadEntityStorageBase::checkLoadedReferences(const WorkloadEntities & n
 
 WorkloadEntities WorkloadEntityStorageBase::computeVisibleEntities(const WorkloadEntities & own) const
 {
-    std::set<ClaimKey> inherited_claims;
+    SetWithMemoryTracking<ClaimKey> inherited_claims;
     for (const auto & [key, entity] : inherited_entities)
     {
         for (auto & claim : getClaimKeys(key, entity))
@@ -792,7 +799,7 @@ void WorkloadEntityStorageBase::updateVisibleEntities(std::unique_lock<std::recu
     WorkloadEntities new_visible_entities = computeVisibleEntities(own_entities);
 
     // Fill vector of `changes` based on difference between current and new visible entities
-    std::vector<EntityChange> changes;
+    VectorWithMemoryTracking<EntityChange> changes;
     for (const auto & [key, entity] : visible_entities)
     {
         if (auto it = new_visible_entities.find(key); it != new_visible_entities.end())
@@ -810,7 +817,7 @@ void WorkloadEntityStorageBase::updateVisibleEntities(std::unique_lock<std::recu
     }
 
     // Sort `changes` to respect consistency of references
-    std::vector<Event> tx;
+    VectorWithMemoryTracking<Event> tx;
     for (const auto & change : topologicallySortedChanges(changes, new_visible_entities))
     {
         for (auto & event : change.toEvents())
@@ -822,6 +829,9 @@ void WorkloadEntityStorageBase::updateVisibleEntities(std::unique_lock<std::recu
             tx.push_back(std::move(event));
         }
     }
+
+    // Subscribers receive every transaction once, so an exception after the new state is applied would lose it
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     visible_entities = std::move(new_visible_entities);
 
     updateRoleResources();
@@ -831,12 +841,12 @@ void WorkloadEntityStorageBase::updateVisibleEntities(std::unique_lock<std::recu
 
 void WorkloadEntityStorageBase::unlockAndNotify(
     std::unique_lock<std::recursive_mutex> & lock,
-    const std::vector<Event> & tx)
+    const VectorWithMemoryTracking<Event> & tx)
 {
     if (tx.empty())
         return;
 
-    std::vector<HandlerEntryPtr> current_handlers;
+    VectorWithMemoryTracking<HandlerEntryPtr> current_handlers;
     {
         std::lock_guard handlers_lock{handlers->mutex};
         boost::range::copy(handlers->list, std::back_inserter(current_handlers));
@@ -870,7 +880,7 @@ std::unique_lock<std::recursive_mutex> WorkloadEntityStorageBase::getLock() cons
 void WorkloadEntityStorageBase::setOwnEntities(const ASTs & queries)
 {
     WorkloadEntities new_own_entities;
-    std::map<ClaimKey, String> claims;
+    MapWithMemoryTracking<ClaimKey, String> claims;
     for (const auto & query : queries)
     {
         ASTPtr entity = normalizeCreateWorkloadEntityQuery(*query);
@@ -933,8 +943,8 @@ WorkloadEntities WorkloadEntityStorageBase::getAllEntities() const
 bool WorkloadEntityStorageBase::isIndirectlyReferenced(const WorkloadEntityKey & target, const WorkloadEntityKey & source) const
 {
     // Shadowed own entities are walked too: they may become visible again, together with their references
-    std::queue<WorkloadEntityKey> bfs;
-    std::set<WorkloadEntityKey> visited;
+    QueueWithMemoryTracking<WorkloadEntityKey> bfs;
+    SetWithMemoryTracking<WorkloadEntityKey> visited;
     visited.insert(source);
     bfs.push(source);
     while (!bfs.empty())
@@ -958,7 +968,7 @@ bool WorkloadEntityStorageBase::isIndirectlyReferenced(const WorkloadEntityKey &
     return false;
 }
 
-std::vector<WorkloadEntityStorageBase::Event> WorkloadEntityStorageBase::orderEntities(
+VectorWithMemoryTracking<WorkloadEntityStorageBase::Event> WorkloadEntityStorageBase::orderEntities(
     const WorkloadEntities & entities,
     const std::optional<Event> & change)
 {
@@ -969,8 +979,8 @@ std::vector<WorkloadEntityStorageBase::Event> WorkloadEntityStorageBase::orderEn
         all_entities.erase({change->type, change->name});
 
     // Resources should go first because workloads could reference them
-    std::vector<Event> result;
-    std::unordered_map<String, ASTPtr> workloads;
+    VectorWithMemoryTracking<Event> result;
+    UnorderedMapWithMemoryTracking<String, ASTPtr> workloads;
     for (const auto & [key, ast] : all_entities)
     {
         if (key.type == WorkloadEntityType::Resource)
@@ -1031,7 +1041,7 @@ void WorkloadEntityStorageBase::backup(
     /// elects one host to write both entity types, so a per-host consistent snapshot is sufficient.
     const UUID backup_id = backup_entries_collector.getBackupSettings().backup_uuid.value();
 
-    std::vector<std::pair<String, BackupEntryPtr>> backup_entries;
+    VectorWithMemoryTracking<std::pair<String, BackupEntryPtr>> backup_entries;
     {
         std::lock_guard lock{mutex};
 
@@ -1042,10 +1052,9 @@ void WorkloadEntityStorageBase::backup(
         /// Re-creating a config entity from a backup would persist it as a SQL entity, which is not
         /// equivalent. Note `getAllEntities()` returns the merged view (including config entities),
         /// so it must not be used here.
-        auto [it, inserted] = entities_to_backup.try_emplace(backup_id);
-        if (inserted)
+        auto it = entities_to_backup.find(backup_id);
+        if (it == entities_to_backup.end())
         {
-            it->second = own_entities;
             /// Drop the snapshot when the backup operation ends, whether it succeeds or fails. The cleanup runs
             /// from the scope_guard's destructor, held alive by a post task, so it fires even if a later table's
             /// backupData() throws before post tasks run (post tasks run only after all backupData() calls
@@ -1056,6 +1065,8 @@ void WorkloadEntityStorageBase::backup(
                 std::lock_guard cleanup_lock{mutex};
                 entities_to_backup.erase(backup_id);
             });
+            /// Inserted after `cleanup` is created and with the snapshot copied, so an exception leaves no partial snapshot.
+            it = entities_to_backup.emplace(backup_id, own_entities).first;
             backup_entries_collector.addPostTask([cleanup]{});
         }
 
@@ -1176,6 +1187,12 @@ void WorkloadEntityStorageBase::restore(
     const bool throw_if_exists = (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kCreate);
     const bool replace_if_exists = (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kReplace);
 
+    /// Created before accumulating, so an exception while accumulating does not leave a partial accumulator either
+    auto cleanup = std::make_shared<scope_guard>([this, restore_id]
+    {
+        std::lock_guard lock{mutex};
+        entities_to_restore.erase(restore_id);
+    });
     {
         std::lock_guard lock{mutex};
         auto & accumulated = entities_to_restore[restore_id];
@@ -1194,11 +1211,6 @@ void WorkloadEntityStorageBase::restore(
     /// another table throws) does not pin these ASTs on this shared storage; a retry reusing the same restore_uuid
     /// then starts from an empty accumulator instead of mixing in the stale entities.
     auto restore_context = restorer.getContext();
-    auto cleanup = std::make_shared<scope_guard>([this, restore_id]
-    {
-        std::lock_guard lock{mutex};
-        entities_to_restore.erase(restore_id);
-    });
     restorer.addDataRestoreTask(
         [this, restore_context, restore_id, throw_if_exists, replace_if_exists, cleanup]
         { restoreEntitiesAccumulatedFromBackup(restore_context, restore_id, throw_if_exists, replace_if_exists); });

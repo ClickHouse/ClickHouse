@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Core/Types_fwd.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <mutex>
-#include <unordered_set>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -49,11 +49,11 @@ public:
     struct Usage
     {
         /// The keys that have been read or marked as used (including the absent ones).
-        std::unordered_set<String> used;
+        UnorderedSetWithMemoryTracking<String> used;
         /// The keys whose children have been enumerated with `keys`.
-        std::unordered_set<String> enumerated;
+        UnorderedSetWithMemoryTracking<String> enumerated;
         /// The keys that were present: read and found, or listed by an enumeration.
-        std::unordered_set<String> present;
+        UnorderedSetWithMemoryTracking<String> present;
     };
 
     Usage getUsage() const;

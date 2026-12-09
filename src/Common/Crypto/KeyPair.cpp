@@ -141,7 +141,7 @@ KeyPair KeyPair::generateRSA(uint32_t bits, uint32_t exponent)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "BN_set_word failed: {}", getOpenSSLErrors());
 
     size_t exp_len = BN_num_bytes(bn);
-    std::vector<unsigned char> exp_buf(exp_len);
+    VectorWithMemoryTracking<unsigned char> exp_buf(exp_len);
     BN_bn2bin(bn, exp_buf.data());
 
     OSSL_PARAM params[] = {OSSL_PARAM_int("bits", &bits), OSSL_PARAM_BN("pubexp", exp_buf.data(), exp_buf.size()), OSSL_PARAM_END};
@@ -159,27 +159,27 @@ KeyPair KeyPair::generateRSA(uint32_t bits, uint32_t exponent)
     return KeyPair(key);
 }
 
-std::vector<unsigned char> KeyPair::modulus() const
+VectorWithMemoryTracking<unsigned char> KeyPair::modulus() const
 {
     BIGNUM * raw_n = nullptr;
     if (EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &raw_n) <= 0 || !raw_n)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to get RSA modulus: {}", getOpenSSLErrors());
     BIGNUM_ptr n(raw_n, &BN_free);
 
-    std::vector<unsigned char> result(BN_num_bytes(n.get()));
+    VectorWithMemoryTracking<unsigned char> result(BN_num_bytes(n.get()));
     BN_bn2bin(n.get(), reinterpret_cast<unsigned char *>(result.data()));
 
     return result;
 }
 
-std::vector<unsigned char> KeyPair::encryptionExponent() const
+VectorWithMemoryTracking<unsigned char> KeyPair::encryptionExponent() const
 {
     BIGNUM * raw_e = nullptr;
     if (EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_E, &raw_e) <= 0 || !raw_e)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "Failed to get RSA exponent: {}", getOpenSSLErrors());
     BIGNUM_ptr e(raw_e, &BN_free);
 
-    std::vector<unsigned char> result(BN_num_bytes(e.get()));
+    VectorWithMemoryTracking<unsigned char> result(BN_num_bytes(e.get()));
     BN_bn2bin(e.get(), reinterpret_cast<unsigned char *>(result.data()));
     return result;
 }

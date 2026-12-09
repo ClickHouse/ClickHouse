@@ -13,7 +13,7 @@ namespace
 {
     void cloneImpl(Poco::Util::AbstractConfiguration & dest, const Poco::Util::AbstractConfiguration & src, const std::string & prefix = "")
     {
-        std::vector<std::string> keys;
+        std::vector<std::string> keys; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by `Poco::Util::AbstractConfiguration::keys`
         src.keys(prefix, keys);
         if (!keys.empty())
         {

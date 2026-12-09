@@ -4,6 +4,7 @@
 
 #if USE_LIBPQXX
 #include <Common/parseRemoteDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/PostgreSQL/ConnectionSSLParams.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
@@ -74,7 +75,7 @@ public:
         /// TLS/SSL parameters forwarded to libpq. Empty values keep libpq's defaults.
         postgres::ConnectionSSLParams ssl;
 
-        std::vector<std::pair<String, UInt16>> addresses; /// Failover replicas.
+        VectorWithMemoryTracking<std::pair<String, UInt16>> addresses; /// Failover replicas.
         String addresses_expr;
     };
 

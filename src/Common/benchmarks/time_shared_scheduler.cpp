@@ -52,6 +52,7 @@
 #include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <benchmark/benchmark.h>
 #include <fmt/format.h>
 
@@ -82,7 +83,7 @@ constexpr double unlimited_speed = 1e15;
 /// A request limit above the number of consumers, so it never binds.
 constexpr Int64 unbinding_max_requests = 1024;
 
-using Leaves = std::vector<ISchedulerQueue *>;
+using Leaves = VectorWithMemoryTracking<ISchedulerQueue *>;
 
 /// Builds a hierarchy under the scheduler and returns its leaf queues.
 using Build = Leaves (*)(TimeSharedScheduler & scheduler, size_t leaves);
@@ -154,7 +155,7 @@ Leaves throttlerConstraint(TimeSharedScheduler & scheduler, size_t)
     return result;
 }
 
-using WorkloadChildren = std::vector<std::pair<String, WorkloadSettings>>;
+using WorkloadChildren = VectorWithMemoryTracking<std::pair<String, WorkloadSettings>>;
 
 /// Workload `all` with the given children under the implicit anonymous root workload, as
 /// `WorkloadResourceManager` builds it for an IO resource.
@@ -265,7 +266,7 @@ void Dequeue(benchmark::State & state, Build build)
     const auto depth = static_cast<size_t>(state.range(1));
 
     /// Declared first, so they outlive the scheduler, which fails the requests still pending when destroyed.
-    std::vector<std::unique_ptr<Request>> requests;
+    VectorWithMemoryTracking<std::unique_ptr<Request>> requests;
     TimeSharedScheduler scheduler;
     EventQueue::SchedulerThread scheduler_thread(&scheduler.event_queue);
 
@@ -308,7 +309,7 @@ void Threads(benchmark::State & state, Build build)
     static std::once_flag global_pool_initialized;
     std::call_once(global_pool_initialized, [] { GlobalThreadPool::initialize(); });
 
-    std::vector<std::unique_ptr<ResourceSchedulingContext>> queries;
+    VectorWithMemoryTracking<std::unique_ptr<ResourceSchedulingContext>> queries;
     for (size_t i = 0; i < (shared_query ? 1 : consumers); ++i)
         queries.push_back(makeQuery());
 
@@ -337,7 +338,7 @@ void Threads(benchmark::State & state, Build build)
         std::atomic<bool> stop{false};
         std::atomic<UInt64> completed{0};
 
-        std::vector<std::thread> threads;
+        VectorWithMemoryTracking<std::thread> threads;
         for (size_t i = 0; i < consumers; ++i)
         {
             threads.emplace_back([&, link = makeLink(leaf_queues[i % leaf_queues.size()], *queries[i % queries.size()])]
@@ -383,7 +384,7 @@ struct Hierarchy
 
 [[maybe_unused]] const bool registered = []
 {
-    const std::vector<Hierarchy> hierarchies{
+    const VectorWithMemoryTracking<Hierarchy> hierarchies{
         {"queue_fifo", singleQueue<SchedulerAlgorithm::Fifo>, {1}, {0, 1}},
         {"queue_fair", singleQueue<SchedulerAlgorithm::Fair>, {1}, {0, 1}},
         {"queue_las", singleQueue<SchedulerAlgorithm::Las>, {1}, {0, 1}},

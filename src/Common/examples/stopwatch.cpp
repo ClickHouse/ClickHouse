@@ -1,7 +1,7 @@
-#include <vector>
 #include <thread>
 #include <iostream>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Examples/clickhouse_examples.h>
 
 
@@ -10,7 +10,7 @@ int mainEntryExampleStopwatch(int, char **)
     static constexpr size_t num_threads = 10;
     static constexpr size_t num_iterations = 3;
 
-    std::vector<std::thread> threads(num_threads);
+    DB::VectorWithMemoryTracking<std::thread> threads(num_threads);
 
     AtomicStopwatch watch;
     Stopwatch total_watch;

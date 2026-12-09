@@ -25,6 +25,9 @@
 #include <Common/Exception.h>
 #include <Common/XMLUtils.h>
 #include <Common/logger_useful.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/errnoToString.h>
 #include <base/sort.h>
 #include <IO/ReadBufferFromFile.h>
@@ -143,7 +146,7 @@ ConfigProcessor::ConfigProcessor(
     }
 }
 
-[[clang::no_destroy]] static std::unordered_map<std::string, std::string_view> embedded_configs;
+[[clang::no_destroy]] static UnorderedMapWithMemoryTracking<std::string, std::string_view> embedded_configs;
 
 void ConfigProcessor::registerEmbeddedConfig(std::string name, std::string_view content)
 {
@@ -154,7 +157,7 @@ void ConfigProcessor::registerEmbeddedConfig(std::string name, std::string_view 
 /// Vector containing the name of the element and a sorted list of attribute names and values
 /// (except substitution and substitution-format attributes, and "remove" and "replace" attributes).
 /// Serves as a unique identifier of the element contents for comparison.
-using ElementIdentifier = std::vector<std::string>;
+using ElementIdentifier = VectorWithMemoryTracking<std::string>;
 
 using NamedNodeMapPtr = Poco::AutoPtr<Poco::XML::NamedNodeMap>;
 /// NOTE getting rid of iterating over the result of Node.childNodes() call is a good idea
@@ -164,7 +167,7 @@ using NodeListPtr = Poco::AutoPtr<Poco::XML::NodeList>;
 static ElementIdentifier getElementIdentifier(Node * element)
 {
     const NamedNodeMapPtr attrs = element->attributes();
-    std::vector<std::pair<std::string, std::string>> attrs_kv;
+    VectorWithMemoryTracking<std::pair<std::string, std::string>> attrs_kv;
     for (const Node * node = attrs->item(0); node; node = node->nextSibling())
     {
         const auto & name = node->nodeName();
@@ -215,7 +218,7 @@ static bool isBlankFile(const std::string & path)
 static void deleteAttributesRecursive(Node * root)
 {
     const NodeListPtr children = root->childNodes();
-    std::vector<Node *> children_to_delete;
+    VectorWithMemoryTracking<Node *> children_to_delete;
 
     for (Node * child = children->item(0); child; child = child->nextSibling())
     {
@@ -378,7 +381,7 @@ void ConfigProcessor::hideRecursive(Poco::XML::Node * config_root)
 void ConfigProcessor::mergeRecursive(XMLDocumentPtr config, Node * config_root, const Node * with_root)
 {
     const NodeListPtr with_nodes = with_root->childNodes();
-    using ElementsByIdentifier = std::multimap<ElementIdentifier, Node *>;
+    using ElementsByIdentifier = MultiMapWithMemoryTracking<ElementIdentifier, Node *>;
     ElementsByIdentifier config_element_by_id;
     for (Node * node = config_root->firstChild(); node;)
     {
@@ -490,7 +493,7 @@ void ConfigProcessor::doIncludesRecursive(
     Node * node,
     zkutil::ZooKeeperNodeCache * zk_node_cache,
     const Coordination::EventPtr & zk_changed_event,
-    std::unordered_set<std::string> * contributing_zk_paths)
+    UnorderedSetWithMemoryTracking<std::string> * contributing_zk_paths)
 {
     if (node->nodeType() == Node::TEXT_NODE)
     {
@@ -514,7 +517,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
 
-    std::map<std::string, const Node *> attr_nodes;
+    MapWithMemoryTracking<std::string, const Node *> attr_nodes;
     NamedNodeMapPtr attributes = node->attributes();
     size_t substs_count = 0;
     for (const auto & attr_name : SUBSTITUTION_ATTRS)
@@ -773,7 +776,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     Files files;
 
     fs::path merge_dir_path = pathFromString(config_path);
-    std::set<fs::path> merge_dirs;
+    SetWithMemoryTracking<fs::path> merge_dirs;
 
     /// Add path_to_config/config_name.d dir
     merge_dir_path.replace_extension("d");
@@ -891,7 +894,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
             throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Configuration file {} doesn't exist and there is no embedded config", path);
     }
 
-    std::vector<std::string> contributing_files;
+    VectorWithMemoryTracking<std::string> contributing_files;
     contributing_files.push_back(path);
 
     for (auto & merge_file : getConfigMergeFiles(path))
@@ -931,7 +934,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
         }
     }
 
-    std::unordered_set<std::string> contributing_zk_paths;
+    UnorderedSetWithMemoryTracking<std::string> contributing_zk_paths;
 
     try
     {
@@ -1013,8 +1016,8 @@ void ConfigProcessor::processIncludes(
     bool throw_on_bad_incl,
     Poco::XML::DOMParser & dom_parser,
     const LoggerPtr & log,
-    std::unordered_set<std::string> * contributing_zk_paths,
-    std::vector<std::string> * contributing_files,
+    UnorderedSetWithMemoryTracking<std::string> * contributing_zk_paths,
+    VectorWithMemoryTracking<std::string> * contributing_files,
     zkutil::ZooKeeperNodeCache * zk_node_cache,
     const Coordination::EventPtr & zk_changed_event)
 {

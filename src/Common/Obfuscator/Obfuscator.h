@@ -15,7 +15,7 @@ namespace DB
 class Obfuscator
 {
 private:
-    std::vector<ModelPtr> models;
+    VectorWithMemoryTracking<ModelPtr> models;
 
 public:
     Obfuscator(const Block & header, UInt64 seed, MarkovModelParameters markov_model_params)

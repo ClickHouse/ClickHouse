@@ -5,7 +5,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
+
+#include <Common/VectorWithMemoryTracking.h>
 
 
 /** Intermediate representation of a regular expression that belongs to a "simple" subset,
@@ -99,7 +100,7 @@ struct Op
     OpKind kind = OpKind::Literal;
 
     /// OpKind::Literal
-    std::vector<uint8_t> literal;
+    VectorWithMemoryTracking<uint8_t> literal;
 
     /// OpKind::CharQuant
     CharSet set;
@@ -115,13 +116,13 @@ struct Op
     int capture_index = -1;
 
     /// OpKind::Optional
-    std::vector<Op> body;
+    VectorWithMemoryTracking<Op> body;
     bool optional_greedy = true;
 };
 
 struct RegexpProgram
 {
-    std::vector<Op> ops;
+    VectorWithMemoryTracking<Op> ops;
     int num_captures = 1;          /// Includes group 0 (the whole match). At least 1.
     bool anchored_start = false;   /// Whole pattern begins with `^`.
     bool anchored_end = false;     /// Whole pattern ends with `$`.
