@@ -25,7 +25,9 @@
 #include <set>
 #include <string_view>
 
+#if !defined(OS_WINDOWS)
 #include <pwd.h>
+#endif
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -867,7 +869,7 @@ private:
         return core_path.empty() ? data_path / "cores" : absolute(core_path, logDirectory());
     }
 
-    /// The same lookup as in `Server::main`: a relative path is relative to the working directory, or, if there is no
+    /// The same lookup as in `createHDFSClient`: a relative path is relative to the working directory, or, if there is no
     /// such file, to the directory of the main configuration, if the file is there.
     void addHdfsConfig()
     {
@@ -883,7 +885,7 @@ private:
         }
 
         /// The credentials of Kerberos, in `hdfs` and in the sections `hdfs_<user>` for the users of HDFS, as
-        /// `HDFSBuilderWrapper::loadFromConfig` reads them. The cache of the tickets is written to, also as a new
+        /// `createHDFSClient` reads them. The cache of the tickets is written to, also as a new
         /// file in its directory; its name can have the type of the cache in front, as in `FILE:/tmp/krb5cc`.
         std::vector<std::string> sections = {"hdfs"};
         Poco::Util::AbstractConfiguration::Keys top_level_keys;
@@ -995,6 +997,8 @@ private:
         if (const char * value = std::getenv("HOME")) // NOLINT(concurrency-mt-unsafe)
             home = value;
 
+        /// There is no user database on Windows, and the filesystem is not isolated there anyway.
+#if !defined(OS_WINDOWS)
         if (home.empty())
         {
             passwd entry{};
@@ -1003,6 +1007,7 @@ private:
             if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &result) == 0 && result && result->pw_dir)
                 home = result->pw_dir;
         }
+#endif
 
         return Poco::trim(home);
     }

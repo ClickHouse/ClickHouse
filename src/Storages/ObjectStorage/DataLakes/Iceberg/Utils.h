@@ -161,6 +161,16 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
+/// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid);
+
 String readMetadataJSONString(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
@@ -182,6 +192,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
 Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id);
+/// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
+bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
@@ -199,6 +211,9 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
 
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);
+
+/// Version in a metadata file name: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name);
 
 /// Parses the version out of a metadata file name: `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 /// Any other name gets version -1, so the metadata file written after it gets version 0.

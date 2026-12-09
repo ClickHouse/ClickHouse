@@ -1,0 +1,45 @@
+year(timestamptz)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+month(timestamptz)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+day(timestamptz)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+hour(timestamptz)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+day(timestamp)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+hour(timestamp)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+year(date)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+month(date)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]
+day(date)
+2	1	4
+1	0	5
+1	0	4
+4	[1,3,4,5]

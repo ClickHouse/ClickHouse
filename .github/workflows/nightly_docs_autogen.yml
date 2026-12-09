@@ -117,13 +117,13 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "NightlyDocsAutogenerate" --ci --timestamp
 
-  build_arm_binary:
-    runs-on: [self-hosted, arm-medium-cpu]
+  build_arm_release:
+    runs-on: [self-hosted, arm-large]
     needs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    name: "Build (arm_binary)"
+    name: "Build (arm_release)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -151,12 +151,12 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_binary)' --workflow "NightlyDocsAutogenerate" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_release)' --workflow "NightlyDocsAutogenerate" --ci --timestamp
 
   docs_autogenerate:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm

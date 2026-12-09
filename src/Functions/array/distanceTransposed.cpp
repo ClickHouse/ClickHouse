@@ -925,8 +925,8 @@ private:
     /// its sign plane instead of an untranspose of the plane into `used_dims` words followed by a distance kernel.
     template <typename YT, bool ref_is_const>
     [[nodiscard]] ColumnPtr executeOneBitAsymmetricDistanceCalculation(
-        const PaddedPODArray<YT> & ref_values,
-        const IColumn::Offsets & ref_offsets,
+        PaddedSpan<const YT> ref_values,
+        IColumn::OffsetsView ref_offsets,
         const ColumnsWithTypeAndName & planes,
         const size_t stride,
         const size_t used_dims,

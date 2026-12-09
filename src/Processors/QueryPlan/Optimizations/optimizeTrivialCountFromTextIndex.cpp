@@ -291,8 +291,8 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return {};
 
-        /// Phrase needs positions; pattern/LIKE needs a posting scan.
-        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
+        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
+        if (!query->getPatterns().empty())
             return {};
 
         if (query->getTokens().empty())
@@ -304,11 +304,13 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     return {};
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
+/// or "... (idx, phrase = ["alpha", "zeta"])".
 /// The name of the index is left out for a read whose source is hidden in `EXPLAIN`.
 String makeStepDescription(const ResolvedQuery & resolved, bool hide_index_name)
 {
-    const auto & query_tokens = resolved.query->getTokens();
+    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
+    const auto & query_tokens = is_phrase ? resolved.query->getPhraseTokens() : resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
@@ -316,13 +318,13 @@ String makeStepDescription(const ResolvedQuery & resolved, bool hide_index_name)
     if (!hide_index_name)
         description << resolved.index.index->index.name << ", ";
 
-    if (query_tokens.size() == 1)
+    if (!is_phrase && query_tokens.size() == 1)
     {
         description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
     }
     else
     {
-        description << "tokens = [";
+        description << (is_phrase ? "phrase = [" : "tokens = [");
         for (size_t i = 0; i < query_tokens.size(); ++i)
             description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
         description << "]";
