@@ -302,7 +302,12 @@ with open(os.path.join(metadata_dir, "00017-depth-first.metadata.json"), "w") as
     json.dump(metadata, f)
 PY
 cd "$WORK_DIR" || exit 1
-$CLICKHOUSE_LOCAL -q "SELECT id, n, s.z, l FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00015-initial-default.metadata.json') ORDER BY id"
+DEFAULTS="icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00015-initial-default.metadata.json')"
+$CLICKHOUSE_LOCAL -q "
+SELECT id, n, s.z, l FROM $DEFAULTS ORDER BY id;
+SELECT id, l.d FROM $DEFAULTS ORDER BY id;
+SELECT id FROM $DEFAULTS WHERE has(l.d, 9) ORDER BY id;
+"
 echo 'join runtime filter'
 # With all fields mapped, the JOIN runtime filter prunes data files by the manifest bounds of `b`.
 $CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 \
