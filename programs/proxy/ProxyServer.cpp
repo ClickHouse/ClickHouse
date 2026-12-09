@@ -290,11 +290,13 @@ void ProxyServer::resolveSSHMaxSessions()
     /// that initializes it, which is this one; the scheduler threads themselves are pinned to one CPU each later,
     /// so this cannot be computed from a connection handler. At least one thread must stay available for
     /// the rest of the blocking work: resolving backend host names, running hooks, health probes.
-    cpu_set_t cpus;
-    CPU_ZERO(&cpus);
-    if (0 != sched_getaffinity(0, sizeof(cpus), &cpus))
+    /// `cpu_set_t` holds only 1024 CPUs, and `sched_getaffinity` fails with EINVAL when the kernel mask is wider.
+    /// 8192 is the largest `NR_CPUS` of the supported architectures.
+    UInt64 mask[8192 / 64] = {};
+    auto * cpus = reinterpret_cast<cpu_set_t *>(mask);
+    if (0 != sched_getaffinity(0, sizeof(mask), cpus))
         throw ErrnoException(ErrorCodes::INVALID_CONFIG_PARAMETER, "Cannot get the CPU affinity of the proxy");
-    const size_t blocking_threads = CPU_COUNT(&cpus);
+    const size_t blocking_threads = CPU_COUNT_S(sizeof(mask), cpus);
 
     if (blocking_threads < 2)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
