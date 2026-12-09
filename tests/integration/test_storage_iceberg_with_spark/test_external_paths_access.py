@@ -588,6 +588,26 @@ def test_external_uri_userinfo_not_in_storage_name(started_cluster_iceberg_with_
     assert secret not in error, error
 
 
+def test_azure_userinfo_not_in_container_name_error(started_cluster_iceberg_with_spark):
+    instance = started_cluster_iceberg_with_spark.instances["node1"]
+
+    TABLE_NAME = f"test_azure_userinfo_container_{get_uuid_str()}"
+    secret = f"secret_{get_uuid_str()}"
+
+    create_and_upload_table(started_cluster_iceberg_with_spark, TABLE_NAME)
+    temp_dir, host_path, base_path = _download_table_for_relocation(started_cluster_iceberg_with_spark, TABLE_NAME)
+    _rewrite_manifests_and_reupload(
+        started_cluster_iceberg_with_spark, host_path, base_path,
+        lambda p: f"wasbs://reader:{secret}@account/{base_path}/data/{os.path.basename(p)}")
+    shutil.rmtree(temp_dir)
+
+    error = instance.query_and_get_error(
+        f"SELECT * FROM icebergS3({get_query_args('s3', started_cluster_iceberg_with_spark, base_path)})",
+        settings={"s3_allow_server_credentials_in_user_queries": 1})
+    assert "has a password in its authority" in error, error
+    assert secret not in error, error
+
+
 def test_reference_bound_userinfo_not_in_logs(started_cluster_iceberg_with_spark):
     instance = started_cluster_iceberg_with_spark.instances["node1"]
     spark = started_cluster_iceberg_with_spark.spark_session

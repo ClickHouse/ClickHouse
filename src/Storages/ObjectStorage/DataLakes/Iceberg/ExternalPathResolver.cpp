@@ -1057,6 +1057,18 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
     }
 
+    /// The container of an Azure path is the user information of its authority, so `user:password@` there names no container,
+    /// and would be reported in the errors about the container name.
+    if (target_scheme_normalized == "abfs" && splitAbfsAuthority(target_decomposed.authority).first.contains(':'))
+    {
+        if (access_check || for_storage_identity)
+            return std::nullopt;
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Azure path '{}' has a password in its authority, which names no container",
+            maskCredentialsInURI(path));
+    }
+
     /// Each local storage is rooted at one parent directory, so the directory must be part of its cache key.
     std::string file_dir_path;
     std::string cache_key;
