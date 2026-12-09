@@ -265,7 +265,6 @@ ASTs::iterator getFirstKeyValueArgument(ASTs & args)
 namespace
 {
 
-/// Whether `ast` calls `getMacro` or `getServerSetting`, which read the server configuration.
 bool readsServerConfiguration(const ASTPtr & ast)
 {
     if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
@@ -304,8 +303,7 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
         auto arg_name = arg_name_value.safeGet<String>();
         auto arg_value = value_literal->as<ASTLiteral>()->value;
 
-        /// A secret and a value read from the server configuration stay as written: the stored definition must not hold
-        /// them, and a changed configuration must reach the table.
+        /// Secrets and server-configuration reads stay as written: never store a secret, and follow configuration changes.
         if (!children[1]->as<ASTLiteral>() && !children[1]->as<ASTIdentifier>() && !isS3SecretKey(arg_name)
             && !readsServerConfiguration(children[1]))
             children[1] = value_literal;
