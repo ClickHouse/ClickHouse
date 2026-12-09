@@ -53,8 +53,9 @@ namespace ErrorCodes
     DECLARE(NonZeroUInt64, background_cleanup_elements_per_thread, FILECACHE_DEFAULT_BACKGROUND_CLEANUP_ELEMENTS_PER_THREAD, "One more background cleanup thread is started when the number of keys waiting for cleanup reaches this value multiplied by the number of running cleanup threads", 0) \
     DECLARE(Double, keep_free_space_size_ratio, FILECACHE_DEFAULT_FREE_SPACE_SIZE_RATIO, "A ratio of free space which cache would try to uphold in the background", 0) \
     DECLARE(Double, keep_free_space_elements_ratio, FILECACHE_DEFAULT_FREE_SPACE_ELEMENTS_RATIO, "A ratio of free elements which cache would try to uphold in the background", 0) \
-    DECLARE(UInt64, keep_free_space_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "A remove batch size of cache elements made by background thread which upholds free space/elements ratio", 0) \
+    DECLARE(UInt64, keep_free_space_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "A remove batch size of cache elements made by background thread which upholds free space/elements ratio. 0 means that a batch is not limited", 0) \
     DECLARE(NonZeroUInt64, keep_free_space_eviction_threads, FILECACHE_DEFAULT_FREE_SPACE_EVICTION_THREADS, "Number of threads which perform the actual file segment removal (filesystem deletion) for the background free space/elements ratio keeping. The single background thread collects eviction candidates and frees their priority queue entries, while these threads do the lock-free removal in parallel", 0) \
+    DECLARE(UInt64, keep_free_space_state_lock_timeout_ms, 1000, "Timeout in milliseconds to acquire the cache state lock in the background thread which upholds free space/elements ratio. When the timeout expires, the attempt is skipped and retried later. 0 means a single attempt without waiting", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_interval_ms, 10000, "Idle interval in milliseconds of the background task which purges invalidated (lazily-removed) priority queue entries", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_threshold, 1000, "Number of accumulated invalidated priority queue entries which triggers their background removal", 0) \
     DECLARE(NonZeroUInt64, invalidated_entries_cleanup_remove_batch, FILECACHE_DEFAULT_FREE_SPACE_REMOVE_BATCH, "Maximum number of invalidated priority queue entries removed under a single write lock per background iteration", 0) \
@@ -325,6 +326,19 @@ void FileCacheSettings::validate()
     if (settings[FileCacheSetting::max_size].changed && settings[FileCacheSetting::max_size] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`max_size` cannot be 0");
 
+    if (!(settings[FileCacheSetting::keep_free_space_size_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_size_ratio] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_size_ratio` must be in range [0, 1]");
+
+    if (!(settings[FileCacheSetting::keep_free_space_elements_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_elements_ratio] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_elements_ratio` must be in range [0, 1]");
+
+    if (!(settings[FileCacheSetting::check_cache_probability] >= 0 && settings[FileCacheSetting::check_cache_probability] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`check_cache_probability` must be in range [0, 1]");
+
+    if (settings[FileCacheSetting::use_split_cache]
+        && !(settings[FileCacheSetting::split_cache_ratio] > 0 && settings[FileCacheSetting::split_cache_ratio] < 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`split_cache_ratio` must be in range (0, 1)");
+
     if (settings[FileCacheSetting::overcommit_eviction_evict_step] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`overcommit_eviction_evict_step` cannot be zero");
 
@@ -376,10 +390,13 @@ void FileCacheSettings::validate()
     const auto policy = settings[FileCacheSetting::cache_policy].value;
     if (policy == FileCachePolicy::SLRU || policy == FileCachePolicy::SLRU_OVERCOMMIT)
     {
+        if (!(settings[FileCacheSetting::slru_size_ratio] > 0 && settings[FileCacheSetting::slru_size_ratio] < 1))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`slru_size_ratio` must be in range (0, 1)");
+
         /// The same rounding as in `SplitFileCachePriority` and `SLRUFileCachePriority`.
         auto get_ratio = [](size_t total, double ratio)
         {
-            return static_cast<size_t>(std::lround(static_cast<double>(total) * std::clamp(ratio, 0.0, 1.0)));
+            return static_cast<size_t>(std::lround(static_cast<double>(total) * ratio));
         };
 
         const size_t max_size = settings[FileCacheSetting::max_size];
