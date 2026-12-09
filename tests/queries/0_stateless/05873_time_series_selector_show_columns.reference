@@ -8,4 +8,7 @@ DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', 0, 1, 'histograms')
 ACCESS_DENIED
 --- SHOW COLUMNS
 DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'histograms')
+ACCESS_DENIED
+--- SELECT
+DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'histograms')
 same as for the owner
