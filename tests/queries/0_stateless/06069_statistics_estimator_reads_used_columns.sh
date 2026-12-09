@@ -99,16 +99,25 @@ $CLICKHOUSE_CLIENT -m --query "
 DETACH TABLE t2;
 ATTACH TABLE t2;
 "
-$CLICKHOUSE_CLIENT --log_comment="q9_warm_${RUN}" --query "SELECT a FROM t2 WHERE a = 1 AND toString(a) != 'x' SETTINGS use_statistics_for_part_pruning = 0 FORMAT Null"
-$CLICKHOUSE_CLIENT --log_comment="q9_small_${RUN}" --query "SELECT count() FROM t2 WHERE a = 1 AND c + 1 > 5 SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 1000000 FORMAT Null"
-
-$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
-
 echo "--- q9: statistics merged from memory, none loaded from disk"
-$CLICKHOUSE_CLIENT --query "
-SELECT ProfileEvents['SelectivityEstimatorMergedStatistics'] > 0 AND ProfileEvents['LoadedStatisticsMicroseconds'] = 0
-FROM system.query_log
-WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment = 'q9_small_${RUN}'"
+# Another test can clear the statistics cache (e.g. `CREATE TABLE ... UUID`) before the small read, which then merges
+# nothing and loads nothing (2): warm the cache and read again.
+for attempt in {1..10}; do
+    $CLICKHOUSE_CLIENT -m --query "
+    SELECT a FROM t2 WHERE a = 1 AND toString(a) != 'x' SETTINGS use_statistics_for_part_pruning = 0 FORMAT Null;
+    SELECT count() FROM t2 WHERE a = 1 AND c + 1 > 5
+    SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 1000000,
+        log_comment = 'q9_small_${RUN}_${attempt}' FORMAT Null;
+    SYSTEM FLUSH LOGS query_log;
+    "
+    q9=$($CLICKHOUSE_CLIENT --query "
+    SELECT multiIf(ProfileEvents['LoadedStatisticsMicroseconds'] > 0, 0, ProfileEvents['SelectivityEstimatorMergedStatistics'] > 0, 1, 2)
+    FROM system.query_log
+    WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase()
+        AND log_comment = 'q9_small_${RUN}_${attempt}'")
+    [ "$q9" = 2 ] || break
+done
+echo "$q9"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE t2"
 
