@@ -13,9 +13,9 @@
 #include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 
 namespace DB
@@ -137,9 +137,9 @@ struct EmbeddedQueries
 {
     /// Every string literal of the program. `.ch.sql` takes a string that is a literal, directly or through a variable,
     /// a parameter of a function, or another name of `.ch.sql`, so every embedded query is one of them.
-    std::vector<const QNode *> strings;
+    VectorWithMemoryTracking<const QNode *> strings;
     /// The ones that are passed to `.ch.sql` in place: `.ch.sql "SELECT ..."`.
-    std::unordered_set<const QNode *> direct;
+    UnorderedSetWithMemoryTracking<const QNode *> direct;
     /// The program mentions `.ch.sql`.
     bool mentioned = false;
     /// And it mentions it other than by applying it to a string literal: `.ch.sql s`, `f:.ch.sql`.

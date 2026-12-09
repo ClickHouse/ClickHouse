@@ -2,9 +2,9 @@
 
 #include <Core/Field.h>
 #include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
 
 
 namespace DB
@@ -86,7 +86,7 @@ struct QColumn
     QNodePtr expression;
 };
 
-using QColumns = std::vector<QColumn>;
+using QColumns = VectorWithMemoryTracking<QColumn>;
 
 struct QSQLTemplate
 {
@@ -117,7 +117,7 @@ struct QSQLTemplate
 
     QNodePtr from;
     /// The where phrase: the constraints are applied one after another.
-    std::vector<QNodePtr> where;
+    VectorWithMemoryTracking<QNodePtr> where;
 };
 
 struct QNode
@@ -134,12 +134,12 @@ struct QNode
     /// Literal: the type of the atoms, and whether it is a list (a one-item list `enlist 1` is distinct from the atom `1`).
     QType type = QType::Mixed;
     bool is_list = false;
-    std::vector<QAtom> atoms;
+    VectorWithMemoryTracking<QAtom> atoms;
 
     /// Name: the name; Verb: the glyph; Derived: the adverb; Assign: the assigned name.
     String name;
 
-    std::vector<QNodePtr> children;
+    VectorWithMemoryTracking<QNodePtr> children;
 
     /// Apply: whether the application is written infix, as `x f y`.
     bool infix = false;
@@ -149,7 +149,7 @@ struct QNode
     bool global = false;
 
     /// Lambda: the parameters, and the source text.
-    std::vector<String> params;
+    VectorWithMemoryTracking<String> params;
     String source;
 
     /// SQL: the template.
@@ -165,7 +165,7 @@ struct QNode
 /// A parsed q program: a sequence of statements. A `nullptr` statement is empty.
 struct QProgram
 {
-    std::vector<QNodePtr> statements;
+    VectorWithMemoryTracking<QNodePtr> statements;
 };
 
 /// The dyadic keywords that can be used infix, like `x mod y` or `10 xbar t`.

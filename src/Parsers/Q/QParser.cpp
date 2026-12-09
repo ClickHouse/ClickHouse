@@ -5,12 +5,12 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/arithmeticOverflow.h>
 
 #include <charconv>
 #include <cmath>
 #include <limits>
-#include <unordered_set>
 
 
 namespace DB
@@ -52,7 +52,7 @@ char qTypeChar(QType type)
 
 bool isQInfixKeyword(std::string_view name)
 {
-    static const std::unordered_set<std::string_view> keywords = {
+    static const UnorderedSetWithMemoryTracking<std::string_view> keywords = {
         "and", "or", "mod", "div", "xbar", "xexp", "xlog", "in", "like", "within", "except", "inter", "union", "cross",
         "each", "peach", "over", "scan", "prior", "xasc", "xdesc", "xcol", "xcols", "xkey", "xgroup", "xrank", "xprev",
         "lj", "ljf", "ij", "ijf", "uj", "ujf", "pj", "asof", "fby", "wavg", "wsum", "mavg", "msum", "mmin", "mmax",
@@ -231,7 +231,7 @@ bool parseClock(std::string_view text, Int64 & nanoseconds, int & components, in
 struct DecodedNumber
 {
     QType type = QType::Long;
-    std::vector<QAtom> atoms;
+    VectorWithMemoryTracking<QAtom> atoms;
     /// `101b` and `0x0102` are lists even though they are written as one token.
     bool is_list = false;
     /// Whether the type was given explicitly, by a suffix or by the form of the literal.
@@ -546,9 +546,9 @@ void convertAtom(QAtom & atom, QType from, QType to)
 }
 
 /// Merges the numbers of a space-separated run like `1 2 3f` into one list.
-std::shared_ptr<QNode> makeNumberList(const std::vector<const QToken *> & run)
+std::shared_ptr<QNode> makeNumberList(const VectorWithMemoryTracking<const QToken *> & run)
 {
-    std::vector<DecodedNumber> decoded;
+    VectorWithMemoryTracking<DecodedNumber> decoded;
     decoded.reserve(run.size());
     for (const auto * token : run)
         decoded.push_back(decodeNumber(token->text));
@@ -753,7 +753,7 @@ private:
     QNodePtr parseExpression(const Stop & stop)
     {
         DepthGuard guard(*this);
-        std::vector<Item> items;
+        VectorWithMemoryTracking<Item> items;
 
         while (!isStop(peek(), stop))
         {
@@ -797,7 +797,7 @@ private:
     }
 
     /// Reduces a sequence of nouns and verbs right to left.
-    QNodePtr reduce(std::vector<Item> & items)
+    QNodePtr reduce(VectorWithMemoryTracking<Item> & items)
     {
         if (items.empty())
             return nullptr;
@@ -847,7 +847,7 @@ private:
         {
             case QTokenType::Number:
             {
-                std::vector<const QToken *> run{&token};
+                VectorWithMemoryTracking<const QToken *> run{&token};
                 ++pos;
                 while (peek().type == QTokenType::Number && peek().space_before)
                 {
@@ -946,7 +946,7 @@ private:
     }
 
     /// Parses `a;b;c]` after an opening bracket. An empty argument is a `nullptr`; `f[]` has one empty argument.
-    void parseBracketArguments(std::vector<QNodePtr> & out)
+    void parseBracketArguments(VectorWithMemoryTracking<QNodePtr> & out)
     {
         DepthGuard guard(*this);
         while (true)
@@ -983,7 +983,7 @@ private:
             return makeNode(QNodeKind::List, offset);
         }
 
-        std::vector<QNodePtr> items;
+        VectorWithMemoryTracking<QNodePtr> items;
         while (true)
         {
             items.push_back(parseExpression(Stop{}));

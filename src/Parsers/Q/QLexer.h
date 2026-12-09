@@ -1,9 +1,9 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <string_view>
-#include <vector>
 
 
 namespace DB
@@ -59,7 +59,7 @@ struct QToken
     bool space_before = false;
 };
 
-using QTokens = std::vector<QToken>;
+using QTokens = VectorWithMemoryTracking<QToken>;
 
 /// Splits a q program into tokens. Throws `SYNTAX_ERROR` on malformed input.
 QTokens tokenizeQ(std::string_view text);

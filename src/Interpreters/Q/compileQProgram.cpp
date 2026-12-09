@@ -2332,7 +2332,7 @@ bool hasWindow(const ASTPtr & ast)
 
 }
 
-QTable QCompiler::applyWhere(const QTable & source, const std::vector<QNodePtr> & where, QEnvironment & env)
+QTable QCompiler::applyWhere(const QTable & source, const VectorWithMemoryTracking<QNodePtr> & where, QEnvironment & env)
 {
     QTable current = source;
     ASTs pending;
@@ -2706,7 +2706,7 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & table, 
     return makeTable(outer.build(), result_keys, result_qtypes);
 }
 
-ASTPtr QCompiler::compileConstraints(const std::vector<QNodePtr> & where, QTable & table, QEnvironment & env)
+ASTPtr QCompiler::compileConstraints(const VectorWithMemoryTracking<QNodePtr> & where, QTable & table, QEnvironment & env)
 {
     /// The aggregates and the uniform functions of a constraint apply to the rows that the previous constraints select,
     /// so they are calculated over the partition of those rows.
