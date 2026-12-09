@@ -20,6 +20,8 @@ struct SFTPURL
 {
     String host;
     UInt16 port = 22;
+    /// Whether the URL has the port.
+    bool port_is_explicit = false;
     String user;
     SecretString password;
     /// It starts with `/`. A path that starts with `/~/` is relative to the home directory of the user.
@@ -129,6 +131,7 @@ private:
 
     String host;
     UInt16 port = 22;
+    bool port_is_explicit = false;
     String user;
     /// The credentials are kept in memory that is excluded from core dumps.
     SecretString password;

@@ -38,6 +38,7 @@ namespace ErrorCodes
     extern const int FILE_DOESNT_EXIST;
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int PATH_ACCESS_DENIED;
     extern const int SFTP_ERROR;
     extern const int UNEXPECTED_END_OF_FILE;
@@ -158,10 +159,8 @@ SFTPFileAttributes convertAttributes(const sftp_attributes_struct & attributes, 
     return result;
 }
 
-}
-
-
-String SFTPConnectionParameters::getDescription() const
+/// `user@host:port`
+String describeEndpoint(const String & user, const String & host, UInt16 port)
 {
     String result;
     if (!user.empty())
@@ -169,6 +168,14 @@ String SFTPConnectionParameters::getDescription() const
     result += host.contains(':') ? "[" + host + "]" : host;
     result += ":" + std::to_string(port);
     return result;
+}
+
+}
+
+
+String SFTPConnectionParameters::getDescription() const
+{
+    return describeEndpoint(user, host, port);
 }
 
 
@@ -183,6 +190,7 @@ public:
         , parameters(client_.parameters)
         , log(client_.log)
         , index(index_)
+        , description(client_.parameters.getDescription())
     {
     }
 
@@ -252,7 +260,7 @@ public:
     {
         auto attributes = tryStat(path);
         if (!attributes)
-            throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "There is no '{}' on SFTP server {}", path, parameters.getDescription());
+            throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "There is no '{}' on SFTP server {}", path, description);
         return *attributes;
     }
 
@@ -431,7 +439,7 @@ public:
                 markBroken();
                 throw Exception(ErrorCodes::SFTP_ERROR,
                     "Cannot read '{}' from SFTP server {}: a read request of zero length was made",
-                    path, parameters.getDescription());
+                    path, description);
             }
 
             request.position = requested;
@@ -537,6 +545,10 @@ private:
     const LoggerPtr log;
     const size_t index;
 
+    /// How the server is named in messages: `user@host:port`. If the configuration files of `ssh` are read
+    /// and they lead to another host, port or user, it tells them as well. See `processSSHConfiguration`.
+    String description;
+
     ssh_session session = nullptr;
     sftp_session sftp = nullptr;
 
@@ -612,22 +624,22 @@ private:
             markBroken();
             throw Exception(ErrorCodes::NETWORK_ERROR,
                 "Cannot {} '{}' on SFTP server {}: the connection has failed: {}",
-                action, path, parameters.getDescription(), message);
+                action, path, description, message);
         }
 
         if (isNotFound(status))
             throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
                 "Cannot {} '{}' on SFTP server {}: no such file or directory",
-                action, path, parameters.getDescription());
+                action, path, description);
 
         if (status == SSH_FX_PERMISSION_DENIED)
             throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
                 "Cannot {} '{}' on SFTP server {}: permission denied",
-                action, path, parameters.getDescription());
+                action, path, description);
 
         throw Exception(ErrorCodes::SFTP_ERROR,
             "Cannot {} '{}' on SFTP server {}: {}",
-            action, path, parameters.getDescription(), message);
+            action, path, description, message);
     }
 
     /// The other read requests that were sent along with the failed one will be answered too,
@@ -641,7 +653,7 @@ private:
 
         throw Exception(has_server_status ? ErrorCodes::SFTP_ERROR : ErrorCodes::NETWORK_ERROR,
             "Cannot read '{}' from SFTP server {}: {}{}",
-            path, parameters.getDescription(), has_server_status ? "" : "the connection has failed: ", message);
+            path, description, has_server_status ? "" : "the connection has failed: ", message);
     }
 
     sftp_file getFile(UInt64 file_id, const String & path)
@@ -681,7 +693,7 @@ private:
         if (ssh_options_set(session, option, value) != SSH_OK)
             throw Exception(ErrorCodes::SFTP_ERROR,
                 "Cannot set the {} of the connection to SFTP server {}: {}",
-                name, parameters.getDescription(), ssh_get_error(session));
+                name, description, ssh_get_error(session));
     }
 
     void connect()
@@ -705,7 +717,7 @@ private:
 
             if (ssh_connect(session) != SSH_OK)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
-                    "Cannot connect to SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+                    "Cannot connect to SFTP server {}: {}", description, ssh_get_error(session));
 
             verifyHostKey();
             authenticate();
@@ -713,12 +725,12 @@ private:
             sftp = sftp_new(session);
             if (!sftp)
                 throw Exception(ErrorCodes::SFTP_ERROR,
-                    "Cannot open a channel to SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+                    "Cannot open a channel to SFTP server {}: {}", description, ssh_get_error(session));
 
             if (sftp_init(sftp) != SSH_OK)
                 throw Exception(ErrorCodes::SFTP_ERROR,
                     "Cannot start an SFTP session on {}: {}. The server may not provide SFTP access to this user",
-                    parameters.getDescription(), ssh_get_error(session));
+                    description, ssh_get_error(session));
 
             /// A server that has no limit for the length of a read request tells zero.
             /// libssh takes it for the limit and asks for nothing, so the minimum of the protocol is put instead.
@@ -751,19 +763,41 @@ private:
         last_used = std::chrono::steady_clock::now();
         connected = true;
 
-        LOG_DEBUG(log, "Opened connection {} to SFTP server {}", index, parameters.getDescription());
+        LOG_DEBUG(log, "Opened connection {} to SFTP server {}", index, description);
+    }
+
+    /// The value of an option that is a string, if the option is set.
+    std::optional<String> getOption(ssh_options_e option)
+    {
+        char * value = nullptr;
+        if (ssh_options_get(session, option, &value) != SSH_OK || !value)
+            return {};
+        SCOPE_EXIT({ ssh_string_free_char(value); });
+        return String(value);
     }
 
     void setOptions()
     {
-        /// libssh reads `~/.ssh/config` and `/etc/ssh/ssh_config` by default. These files can redirect the connection
-        /// to another host and make libssh run programs (`ProxyCommand`, `Match exec`), which is not what a query may do.
-        bool process_config = false;
-        setOption(SSH_OPTIONS_PROCESS_CONFIG, &process_config, "configuration processing");
+        description = parameters.getDescription();
+
+        if (!parameters.use_local_ssh_configuration)
+        {
+            /// libssh reads `~/.ssh/config` and `/etc/ssh/ssh_config` by default. On a server, these are the files
+            /// of the OS account of the server. They can redirect the connection to another host and tell the keys
+            /// to authenticate with, which is not what a query may get from there.
+            bool process_config = false;
+            setOption(SSH_OPTIONS_PROCESS_CONFIG, &process_config, "configuration processing");
+        }
 
         setOption(SSH_OPTIONS_HOST, parameters.host.c_str(), "host");
-        unsigned int port = parameters.port;
-        setOption(SSH_OPTIONS_PORT, &port, "port");
+
+        /// Where the configuration files of `ssh` are read, libssh takes from them only what has not been set,
+        /// so everything that is set here stays. A port that is not in the URL is not set: the files can tell one.
+        if (parameters.port_is_explicit || !parameters.use_local_ssh_configuration)
+        {
+            unsigned int port = parameters.port;
+            setOption(SSH_OPTIONS_PORT, &port, "port");
+        }
         if (!parameters.user.empty())
             setOption(SSH_OPTIONS_USER, parameters.user.c_str(), "user name");
 
@@ -779,7 +813,7 @@ private:
             setOption(SSH_OPTIONS_KNOWNHOSTS, escapeFormatString(parameters.known_hosts_file).c_str(), "known hosts file");
             setOption(SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null", "global known hosts file");
         }
-        else if (!parameters.use_local_identities)
+        else if (!parameters.use_local_ssh_configuration)
         {
             setOption(SSH_OPTIONS_KNOWNHOSTS, "/dev/null", "known hosts file");
             setOption(SSH_OPTIONS_GLOBAL_KNOWNHOSTS, "/dev/null", "global known hosts file");
@@ -800,11 +834,73 @@ private:
             setOption(SSH_OPTIONS_HOSTKEYS, algorithms.c_str(), "host key algorithms");
         }
 
+        if (parameters.use_local_ssh_configuration)
+            processSSHConfiguration();
+
         /// The same about an RSA key of the user. libssh signs with SHA-2 for a server that tells that it takes such
         /// signatures, as the current servers do. For the others it wants `ssh-rsa`, but its default list of algorithms
         /// does not have it, so it would not even try the key: an old server would take no RSA key at all.
         /// `+` adds to the default list, and in the FIPS mode it adds nothing.
-        setOption(SSH_OPTIONS_PUBLICKEY_ACCEPTED_TYPES, "+ssh-rsa", "public key algorithms");
+        /// If the configuration files of `ssh` tell the algorithms (`PubkeyAcceptedAlgorithms`), the list is theirs.
+        if (!getOption(SSH_OPTIONS_PUBLICKEY_ACCEPTED_TYPES))
+            setOption(SSH_OPTIONS_PUBLICKEY_ACCEPTED_TYPES, "+ssh-rsa", "public key algorithms");
+    }
+
+    /// `clickhouse-local` connects the way the `ssh` program of its user does, so it reads the files that `ssh` reads:
+    /// `~/.ssh/config` and `/etc/ssh/ssh_config`. They give names to servers (`Host`, `HostName`) and tell the port
+    /// and the user name for them, the keys to authenticate with (`IdentityFile`, `IdentityAgent`, `CertificateFile`),
+    /// the known hosts files and the algorithms. What the query tells explicitly has been set before, and it stays.
+    /// The programs that the files can name (`ProxyCommand`, `Match exec`) are never run: libssh is built without it.
+    void processSSHConfiguration()
+    {
+        /// Whether a server with an unknown key is accepted is told by the `sftp_strict_host_key_checking` setting,
+        /// see `verifyHostKey`. With `StrictHostKeyChecking no` in the files, libssh would report such a server
+        /// as a known one. The option is set here, so the files do not change it.
+        int strict_host_key_checking = 1;
+        setOption(SSH_OPTIONS_STRICTHOSTKEYCHECK, &strict_host_key_checking, "host key checking");
+
+        /// `LogLevel` of the files is about the messages of `ssh`. libssh takes it for the level of its own messages,
+        /// the ones of the session and the ones of this thread, and it writes them to the standard error stream
+        /// unless the thread has a callback for them. So the level is put back when the files are read,
+        /// and the messages about the rest of the files go to a callback that drops them. libssh has no way
+        /// to take a callback back, and there is no need to: the level of the thread is what it was.
+        int log_level = ssh_get_log_level();
+        if (!ssh_get_log_callback())
+            ssh_set_log_callback([](int, const char *, const char *, void *) {});
+        const int result = ssh_options_parse_config(session, nullptr);
+        setOption(SSH_OPTIONS_LOG_VERBOSITY, &log_level, "log level");
+
+        if (result != SSH_OK)
+        {
+            const char * reason = ssh_get_error(session);
+            throw Exception(ErrorCodes::SFTP_ERROR,
+                "Cannot read the configuration files of `ssh` (`~/.ssh/config` and `/etc/ssh/ssh_config`) for SFTP server {}: {}",
+                description, reason && *reason ? reason : "libssh does not tell the reason");
+        }
+
+        /// libssh makes a connection through a jump host in a thread of its own, and it has one flag for all
+        /// the sessions of the process that tells these threads to stop: closing any session would break
+        /// the connections of all the others. And a proxy command is a program to run.
+        if (const auto proxy_jump = getOption(SSH_OPTIONS_PROXYJUMP))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The configuration files of `ssh` tell to connect to SFTP server {} through another host (`ProxyJump {}`), "
+                "which is not supported", description, *proxy_jump);
+        if (getOption(SSH_OPTIONS_PROXYCOMMAND))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The configuration files of `ssh` tell to connect to SFTP server {} through a program (`ProxyCommand`), "
+                "which is not supported", description);
+
+        /// The files can lead to another host and port (`HostName`, `Port`) and tell the user name (`User`).
+        const String host = getOption(SSH_OPTIONS_HOST).value_or(parameters.host);
+        unsigned int port = 0;
+        if (ssh_options_get_port(session, &port) != SSH_OK)
+            throw Exception(ErrorCodes::SFTP_ERROR,
+                "Cannot get the port of the connection to SFTP server {}: {}", description, ssh_get_error(session));
+        const String user = getOption(SSH_OPTIONS_USER).value_or(parameters.user);
+
+        const String resolved = describeEndpoint(user, host, static_cast<UInt16>(port));
+        if (resolved != description)
+            description = fmt::format("{} ({} according to the configuration files of `ssh`)", description, resolved);
     }
 
     /// The file names are format strings for libssh, with `%`-sequences that expand to various directories.
@@ -837,7 +933,7 @@ private:
         ssh_key server_key = nullptr;
         if (ssh_get_server_publickey(session, &server_key) != SSH_OK || !server_key)
             throw Exception(ErrorCodes::SFTP_ERROR,
-                "Cannot get the host key of SFTP server {}: {}", parameters.getDescription(), ssh_get_error(session));
+                "Cannot get the host key of SFTP server {}: {}", description, ssh_get_error(session));
         SCOPE_EXIT({ ssh_key_free(server_key); });
 
         const String type = ssh_key_type_to_char(ssh_key_type(server_key));
@@ -847,12 +943,12 @@ private:
             unsigned char * hash = nullptr;
             size_t hash_size = 0;
             if (ssh_get_publickey_hash(server_key, SSH_PUBLICKEY_HASH_SHA256, &hash, &hash_size) != SSH_OK)
-                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", parameters.getDescription());
+                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", description);
             SCOPE_EXIT({ ssh_clean_pubkey_hash(&hash); });
 
             char * printable = ssh_get_fingerprint_hash(SSH_PUBLICKEY_HASH_SHA256, hash, hash_size);
             if (!printable)
-                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", parameters.getDescription());
+                throw Exception(ErrorCodes::SFTP_ERROR, "Cannot calculate the fingerprint of the host key of SFTP server {}", description);
             SCOPE_EXIT({ ssh_string_free_char(printable); });
             fingerprint = printable;
         }
@@ -864,7 +960,7 @@ private:
             {
                 char * server_key_base64 = nullptr;
                 if (ssh_pki_export_pubkey_base64(server_key, &server_key_base64) != SSH_OK || !server_key_base64)
-                    throw Exception(ErrorCodes::SFTP_ERROR, "Cannot export the host key of SFTP server {}", parameters.getDescription());
+                    throw Exception(ErrorCodes::SFTP_ERROR, "Cannot export the host key of SFTP server {}", description);
                 SCOPE_EXIT({ ssh_string_free_char(server_key_base64); });
                 matches = expected->first == type && expected->second == server_key_base64;
             }
@@ -879,11 +975,11 @@ private:
                     "The host key of SFTP server {} is not the expected one: the server has presented the {} key with the fingerprint {}. "
                     "Either it is not the server it is taken for, or its key has changed, or the server has keys of several types "
                     "and the expected key is of another type",
-                    parameters.getDescription(), type, fingerprint);
+                    description, type, fingerprint);
             return;
         }
 
-        const bool has_known_hosts = !parameters.known_hosts_file.empty() || parameters.use_local_identities;
+        const bool has_known_hosts = !parameters.known_hosts_file.empty() || parameters.use_local_ssh_configuration;
         const String how_to_trust = fmt::format(
             "To trust this key, check the fingerprint and pass `host_key = '{}'` to the `sftp` table function or to the `SFTP` table engine{}",
             fingerprint,
@@ -901,16 +997,16 @@ private:
                     throw Exception(ErrorCodes::SFTP_ERROR,
                         "The host key of SFTP server {} has changed: the known hosts file has another {} key for it, "
                         "and the server has presented the one with the fingerprint {}. It can be an attack. {}",
-                        parameters.getDescription(), type, fingerprint, how_to_trust);
+                        description, type, fingerprint, how_to_trust);
                 case SSH_KNOWN_HOSTS_OTHER:
                     throw Exception(ErrorCodes::SFTP_ERROR,
                         "The known hosts file has a key of another type for SFTP server {}, "
                         "and the server has presented the {} key with the fingerprint {}. It can be an attack. {}",
-                        parameters.getDescription(), type, fingerprint, how_to_trust);
+                        description, type, fingerprint, how_to_trust);
                 case SSH_KNOWN_HOSTS_ERROR:
                     throw Exception(ErrorCodes::SFTP_ERROR,
                         "Cannot check the host key of SFTP server {} against the known hosts file: {}",
-                        parameters.getDescription(), ssh_get_error(session));
+                        description, ssh_get_error(session));
                 case SSH_KNOWN_HOSTS_NOT_FOUND:
                 case SSH_KNOWN_HOSTS_UNKNOWN:
                     break;
@@ -920,13 +1016,13 @@ private:
         if (!parameters.strict_host_key_checking)
         {
             LOG_DEBUG(log, "The {} host key of SFTP server {} with the fingerprint {} is accepted without verification",
-                type, parameters.getDescription(), fingerprint);
+                type, description, fingerprint);
             return;
         }
 
         throw Exception(ErrorCodes::SFTP_ERROR,
             "The host key of SFTP server {} is not known: the server has presented the {} key with the fingerprint {}. {}. {}",
-            parameters.getDescription(), type, fingerprint, how_to_trust,
+            description, type, fingerprint, how_to_trust,
             parameters.strict_host_key_checking_is_forced
                 ? "A table always verifies the host key: the `sftp_strict_host_key_checking` setting is only for the table functions "
                   "that are called in a query"
@@ -944,14 +1040,14 @@ private:
             if (result == SSH_AUTH_ERROR)
                 throw Exception(ErrorCodes::SFTP_ERROR,
                     "Cannot authenticate to SFTP server {} with the method '{}': {}",
-                    parameters.getDescription(), method, ssh_get_error(session));
+                    description, method, ssh_get_error(session));
 
             /// It is what libssh returns when the answer has not arrived in time. The request is still pending,
             /// so another method cannot be tried on this connection.
             if (result == SSH_AUTH_AGAIN)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
                     "SFTP server {} has not answered the authentication request with the method '{}' in time",
-                    parameters.getDescription(), method);
+                    description, method);
             if (!tried.empty())
                 tried += ", ";
             tried += method;
@@ -992,7 +1088,7 @@ private:
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Cannot read the private key for SFTP server {}: it must be the content of a private key file "
                         "in the OpenSSH or the PEM format, and if the key is encrypted, the passphrase must be correct",
-                        parameters.getDescription());
+                        description);
                 SCOPE_EXIT({ ssh_key_free(private_key); });
 
                 result = ssh_userauth_publickey(session, nullptr, private_key);
@@ -1008,7 +1104,7 @@ private:
             /// The keys of the current user (`clickhouse-local`). If there is a password and the server takes it
             /// at this point, the password goes first: every key that the server refuses is a failed attempt,
             /// and a server closes the connection after a few of them.
-            if (parameters.use_local_identities && !has_private_key && !public_key_tried
+            if (parameters.use_local_ssh_configuration && !has_private_key && !public_key_tried
                 && can_continue(SSH_AUTH_METHOD_PUBLICKEY) && !can_try_password && !can_try_keyboard_interactive)
             {
                 public_key_tried = true;
@@ -1016,7 +1112,7 @@ private:
                 const SecretCString passphrase = toCString(parameters.private_key_passphrase);
                 result = ssh_userauth_publickey_auto(
                     session, nullptr, parameters.private_key_passphrase.empty() ? nullptr : passphrase.data());
-                if (check("publickey (the keys of ssh-agent and of the ~/.ssh directory)"))
+                if (check("publickey (the keys of ssh-agent, of the ssh configuration and of the ~/.ssh directory)"))
                     return;
                 continue;
             }
@@ -1046,7 +1142,7 @@ private:
                         if (ssh_userauth_kbdint_setanswer(session, static_cast<unsigned int>(i), password.data()) < 0)
                             throw Exception(ErrorCodes::SFTP_ERROR,
                                 "Cannot answer the authentication request of SFTP server {}: {}",
-                                parameters.getDescription(), ssh_get_error(session));
+                                description, ssh_get_error(session));
                     result = ssh_userauth_kbdint(session, nullptr, nullptr);
                 }
                 if (check("keyboard-interactive"))
@@ -1059,7 +1155,7 @@ private:
 
         throw Exception(ErrorCodes::SFTP_ERROR,
             "SFTP server {} has rejected the authentication: tried {}, and the server accepts {}",
-            parameters.getDescription(), tried, authenticationMethodsToString(ssh_userauth_list(session, nullptr)));
+            description, tried, authenticationMethodsToString(ssh_userauth_list(session, nullptr)));
     }
 };
 
