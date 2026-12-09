@@ -39,7 +39,8 @@ $CLIENT -q "GRANT TABLE ENGINE ON DataLakeCatalog TO ${NO_GRANT_USER_NAME}"
 
 DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) SETTINGS catalog_type = 'rest', warehouse = 'demo'"
 
-# Prints OK if the query `$2` of the user `$1` is denied, and the error mentions the privilege `$3`.
+# Prints OK if the query `$2` of the user `$1` is denied, and the error names the missing grant `$3`.
+# `grant NAMED COLLECTION ON` is not a part of `grant SHOW NAMED COLLECTIONS SECRETS ON`, so the checks tell the two apart.
 function check_denied()
 {
     local error
@@ -48,16 +49,16 @@ function check_denied()
 }
 
 echo "No access to the collection: CREATE DATABASE"
-check_denied "${NO_GRANT_USER_NAME}" "CREATE DATABASE" "NAMED COLLECTION"
+check_denied "${NO_GRANT_USER_NAME}" "CREATE DATABASE" "grant NAMED COLLECTION ON"
 
 echo "No access to the collection: ATTACH DATABASE"
-check_denied "${NO_GRANT_USER_NAME}" "ATTACH DATABASE" "NAMED COLLECTION"
+check_denied "${NO_GRANT_USER_NAME}" "ATTACH DATABASE" "grant NAMED COLLECTION ON"
 
 echo "Only the access to the collection: CREATE DATABASE"
-check_denied "${USER_NAME}" "CREATE DATABASE" "SHOW NAMED COLLECTIONS SECRETS"
+check_denied "${USER_NAME}" "CREATE DATABASE" "grant SHOW NAMED COLLECTIONS SECRETS ON"
 
 echo "Only the access to the collection: ATTACH DATABASE"
-check_denied "${USER_NAME}" "ATTACH DATABASE" "SHOW NAMED COLLECTIONS SECRETS"
+check_denied "${USER_NAME}" "ATTACH DATABASE" "grant SHOW NAMED COLLECTIONS SECRETS ON"
 
 # With the access to the secrets the query passes the check. The catalog is not reachable, so the database
 # is either created or the query fails for that reason, but not with `ACCESS_DENIED`.
