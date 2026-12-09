@@ -43,6 +43,8 @@ For example, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 
 These keys never reach a client.
 
+Since version 26.12, the server sends the STS calls to `AWS_ENDPOINT_URL_STS` when it is set, for example to the STS endpoint of an S3-compatible store.
+
 ### Step 3: Create the IAM role
 
 The role needs a trust policy that lets the server identity assume it:

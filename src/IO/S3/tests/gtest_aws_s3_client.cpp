@@ -1283,6 +1283,122 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
     ASSERT_EQ(result.getExpiration().Millis(), Aws::Utils::DateTime("2030-01-01T00:00:00Z", Aws::Utils::DateFormat::ISO_8601).Millis());
 }
 
+static DB::S3::PocoHTTPClientConfiguration createAssumeRoleClientConfiguration(const DB::RemoteHostFilter & remote_host_filter, const String & region)
+{
+    DB::S3::PocoHTTPClientConfiguration client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
+        region,
+        remote_host_filter,
+        /* s3_max_redirects = */ 100,
+        DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0},
+        /* s3_slow_all_threads_after_network_error = */ true,
+        /* s3_slow_all_threads_after_retryable_error = */ true,
+        /* enable_s3_requests_logging = */ false,
+        /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+        /* opt_disk_name = */ {},
+        /* request_throttler = */ {},
+        "http");
+    /// `ClientFactory::create` normally copies the region into the SDK configuration. These tests bypass it.
+    client_configuration.region = region;
+    return client_configuration;
+}
+
+TEST(IOTestAwsS3Client, AssumeRoleUsesStsEndpointFromEnvironment)
+{
+    static constexpr std::string_view role_access_key = "assume_role_env_access_key";
+    static constexpr std::string_view role_secret_key = "assume_role_env_secret_key";
+
+    TestPocoHTTPStsServer sts_http(std::string{role_access_key}, std::string{role_secret_key});
+    const Poco::URI sts_uri(sts_http.getUrl());
+
+    ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", sts_http.getUrl());
+    /// Only the STS-specific variable is honored. On-prem setups point the global one at MinIO.
+    ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
+
+    const String region = "eu-west-1";
+    const String access_key_id = "ACCESS_KEY_ID";
+    const String secret_access_key = "SECRET_ACCESS_KEY";
+    const std::string role_session_name = "session_name";
+
+    DB::RemoteHostFilter remote_host_filter;
+    auto client_configuration = createAssumeRoleClientConfiguration(remote_host_filter, region);
+    auto simple_provider = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>(Aws::String(access_key_id), Aws::String(secret_access_key));
+
+    {
+        SCOPED_TRACE("AssumeRole client without an explicit endpoint, as credential vending creates it");
+
+        auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration);
+        ASSERT_TRUE(client);
+        ASSERT_EQ(std::string(client->getEndpoint().GetURI().GetAuthority()), sts_uri.getHost());
+        ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
+
+        const std::string role_arn = "arn::role/my_role";
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), "", ""));
+        ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+        ASSERT_EQ(outcome.GetResult().getAccessKeyID(), role_access_key);
+        ASSERT_EQ(outcome.GetResult().getSecretAccessKey(), role_secret_key);
+
+        ASSERT_TRUE(sts_http.hasLastRequest());
+        validateCredential(getCredentialString(sts_http.getLastRequestHeader()), "sts", access_key_id, region);
+        validateAssumeRoleQueryParams(sts_http.getLastQueryParams(), role_arn, role_session_name);
+    }
+
+    {
+        SCOPED_TRACE("Credentials provider of an S3 client with role_arn");
+
+        sts_http.resetLastRequest();
+
+        /// A role ARN that no other test uses, so `CredentialsProviderCache` cannot return another test's provider.
+        const std::string role_arn = "arn:aws:iam::123456789012:role/clickhouse_assume_role_sts_endpoint_from_environment";
+        auto provider = DB::S3::getCredentialsProvider(
+            client_configuration,
+            Aws::Auth::AWSCredentials(Aws::String(access_key_id), Aws::String(secret_access_key)),
+            DB::S3::CredentialsConfiguration{
+                .role_arn = role_arn,
+                .role_session_name = role_session_name,
+                .forbid_implicit_credentials = false,
+            });
+        ASSERT_TRUE(provider);
+
+        const auto credentials = provider->GetAWSCredentials();
+        ASSERT_EQ(credentials.GetAWSAccessKeyId(), role_access_key);
+        ASSERT_EQ(credentials.GetAWSSecretKey(), role_secret_key);
+
+        ASSERT_TRUE(sts_http.hasLastRequest());
+        validateAssumeRoleQueryParams(sts_http.getLastQueryParams(), role_arn, role_session_name);
+    }
+
+    {
+        SCOPED_TRACE("An explicit endpoint wins over the environment variable");
+
+        sts_http.resetLastRequest();
+        ScopedEnvVarForAwsS3ClientTests unreachable_sts_endpoint_env("AWS_ENDPOINT_URL_STS", "http://127.0.0.1:1");
+
+        auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration, sts_http.getUrl());
+        ASSERT_TRUE(client);
+        ASSERT_EQ(std::string(client->getEndpoint().GetURI().GetAuthority()), sts_uri.getHost());
+        ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
+
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest("arn::role/my_role", Aws::String(role_session_name), "", ""));
+        ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+        ASSERT_TRUE(sts_http.hasLastRequest());
+    }
+}
+
+TEST(IOTestAwsS3Client, AssumeRoleDefaultStsEndpointWithoutEnvironment)
+{
+    ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
+    ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
+
+    DB::RemoteHostFilter remote_host_filter;
+    auto client_configuration = createAssumeRoleClientConfiguration(remote_host_filter, "eu-west-1");
+    auto simple_provider = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("ACCESS_KEY_ID", "SECRET_ACCESS_KEY");
+
+    /// No request is sent: the client resolves its endpoint in the constructor.
+    auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration);
+    ASSERT_TRUE(client);
+    EXPECT_EQ(client->getEndpoint().GetURL(), "http://sts.eu-west-1.amazonaws.com");
+}
+
 TEST(IOTestAwsS3Client, ClientCacheRegistryGetOrCreateCacheForKey)
 {
     auto & registry = DB::S3::ClientCacheRegistry::instance();
