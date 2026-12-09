@@ -164,6 +164,11 @@ public:
     /// depend on it are lowered through (see `MongoGroupOrder`).
     MongoGroupOrder order;
 
+    /// The sizes of the expressions translated for the stages of the pipeline so far, bounded together
+    /// (see `MongoExpressionSizeBudget`): each stage keeps what it translates, so many stages of
+    /// expressions that pass the bound one by one would otherwise make an unbounded query.
+    MongoExpressionSizeBudget budget;
+
     /// True when `order` was established by the `ORDER BY` of this select, so that its keys name the
     /// columns this select produces rather than the ones it reads.
     bool order_of_this_select = false;
@@ -339,6 +344,7 @@ void translateMatch(SelectChain & chain, const rapidjson::Value & stage, const s
     if (!condition)
         return;
 
+    chain.budget.charge(condition);
     chain.where = chain.where ? makeASTFunction("and", chain.where, condition) : condition;
 }
 
@@ -369,9 +375,11 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
     else
     {
         std::vector<MongoProjectedField> key_fields;
-        expandMongoProjectedField("_id", id_it->value, key_fields);
+        expandMongoProjectedField("_id", id_it->value, key_fields, chain.budget);
         for (auto & field : key_fields)
         {
+            /// The key is both grouped by and selected, so it is charged a second time for its copy.
+            chain.budget.charge(field.expression);
             group_by->children.push_back(field.expression->clone());
             select_list->children.push_back(withAlias(field.expression, field.name));
         }
@@ -382,7 +390,9 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
         std::string name(stringView(it->name));
         if (name == "_id")
             continue;
-        select_list->children.push_back(withAlias(parseMongoAccumulator(it->value, order), name));
+        auto accumulator = parseMongoAccumulator(it->value, order);
+        chain.budget.charge(accumulator);
+        select_list->children.push_back(withAlias(std::move(accumulator), name));
     }
 
     chain.select_list = std::move(select_list);
@@ -440,7 +450,7 @@ void translateProject(SelectChain & chain, const rapidjson::Value & stage)
             return;
         }
 
-        expandMongoProjectedField(name, value, fields);
+        expandMongoProjectedField(name, value, fields, chain.budget);
     };
 
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
@@ -497,7 +507,7 @@ void translateSet(SelectChain & chain, const rapidjson::Value & stage)
 
     std::vector<MongoProjectedField> fields;
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
-        expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields);
+        expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields, chain.budget);
 
     /// `$set` keeps every field of the document and adds its own on top, so the select it produces
     /// starts from `*`; a field it replaces is dropped from that `*` first.
@@ -854,7 +864,7 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
 
     std::vector<MongoProjectedField> fields;
     for (auto it = new_root.MemberBegin(); it != new_root.MemberEnd(); ++it)
-        expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields);
+        expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields, chain.budget);
 
     if (!chain.onlyFiltered())
         chain.wrap();
@@ -891,6 +901,7 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     else
         other_select = SelectChain(std::move(source)).build();
 
+    chain.budget.charge(other_select);
     chain.unionWith(std::move(other_select));
 }
 

@@ -13,6 +13,27 @@ namespace DB
 namespace Mongo
 {
 
+/** A running total of the sizes of translations that are kept together: the operands of one
+  * operator, the fields of one stage, the stages of one pipeline.
+  *
+  * Each translated expression is bounded on its own (see `parseMongoAggregateExpression`), but a
+  * short expression can still translate into a large one, because some operators refer to their
+  * argument several times. Many copies of such an expression next to each other - the operands of
+  * one `$add`, the fields of one `$project` - would each pass that bound and together make a
+  * translation many times larger than it before anything rejects it. So every expression is
+  * charged here as soon as it is translated, and the total is refused with `TOO_BIG_AST` before
+  * the next one is built.
+  */
+class MongoExpressionSizeBudget
+{
+public:
+    void charge(size_t size);
+    void charge(const ASTPtr & expression);
+
+private:
+    size_t total = 0;
+};
+
 /** Translates an expression of the Mongo aggregation language into a ClickHouse expression.
   *
   * An expression is a field path (`"$Referer"`, `"$_id.RegionID"`), a constant, an array, or an
@@ -75,8 +96,11 @@ struct MongoProjectedField
   *
   * A nested document becomes one column per leaf (`{"a": {"b": "$X"}}` produces the column `a.b`),
   * and `$regexFind` becomes the `match`, `idx` and `captures` fields of its result document.
+  * Every column is charged to `budget` as soon as it is translated, so that the fields of a stage
+  * are bounded together, and not only one by one.
   */
-void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result);
+void expandMongoProjectedField(
+    const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result, MongoExpressionSizeBudget & budget);
 
 }
 

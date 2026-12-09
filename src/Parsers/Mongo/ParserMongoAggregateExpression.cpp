@@ -195,8 +195,12 @@ std::vector<ASTPtr> parseArguments(const rapidjson::Value & value)
     if (value.IsArray())
     {
         arguments.reserve(value.Size());
+        MongoExpressionSizeBudget budget;
         for (const auto & element : value.GetArray())
+        {
             arguments.push_back(parseMongoAggregateExpression(element));
+            budget.charge(arguments.back());
+        }
     }
     else
         arguments.push_back(parseMongoAggregateExpression(value));
@@ -1397,10 +1401,13 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         if (!branches.IsArray() || branches.Empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'branches' of '$switch' must be a non empty array");
         std::vector<ASTPtr> arguments;
+        MongoExpressionSizeBudget budget;
         for (const auto & branch : branches.GetArray())
         {
             arguments.push_back(makeTruth(parseMongoAggregateExpression(requireMember(branch, "case", name))));
+            budget.charge(arguments.back());
             arguments.push_back(parseMongoAggregateExpression(requireMember(branch, "then", name)));
+            budget.charge(arguments.back());
         }
         auto default_it = argument.FindMember("default");
         if (default_it != argument.MemberEnd())
@@ -1747,6 +1754,22 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
 }
 
+void MongoExpressionSizeBudget::charge(size_t size)
+{
+    total += size;
+    if (total > MAX_EXPRESSION_SIZE)
+        throw Exception(
+            ErrorCodes::TOO_BIG_AST,
+            "The translation of the aggregation expressions kept together - the operands of one operator, the fields of one "
+            "stage, the stages of one pipeline - is larger than {} elements",
+            MAX_EXPRESSION_SIZE);
+}
+
+void MongoExpressionSizeBudget::charge(const ASTPtr & expression)
+{
+    charge(expression->size());
+}
+
 ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
 {
     if (value.IsString())
@@ -1806,8 +1829,12 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
     {
         std::vector<ASTPtr> elements;
         elements.reserve(value.Size());
+        MongoExpressionSizeBudget budget;
         for (const auto & element : value.GetArray())
+        {
             elements.push_back(parseMongoAggregateExpression(element));
+            budget.charge(elements.back());
+        }
         return makeFunction("array", std::move(elements));
     }
 
@@ -2058,7 +2085,8 @@ ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value)
     return makeTruth(std::move(expression));
 }
 
-void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result)
+void expandMongoProjectedField(
+    const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result, MongoExpressionSizeBudget & budget)
 {
     if (name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name of a projection must not be empty");
@@ -2079,6 +2107,7 @@ void expandMongoProjectedField(const std::string & name, const rapidjson::Value 
             auto whole_match = makeASTFunction("regexpExtract", input, pattern, makeLiteral(Field(UInt64(0))));
 
             result.push_back({name + ".match", makeASTFunction("if", matched, whole_match, makeNull())});
+            budget.charge(result.back().expression);
             /** The index of the match is the number of code points before it. Searching for the text
               * of the match would find an earlier occurrence of the same text, which the expression
               * need not match there, and count bytes. So the text before the match is extracted:
@@ -2089,6 +2118,7 @@ void expandMongoProjectedField(const std::string & name, const rapidjson::Value 
             auto prefix_pattern = makeLiteral(Field("^((?s:.*?))(?:" + pattern->as<ASTLiteral &>().value.safeGet<String>() + ")"));
             auto prefix = makeASTFunction("regexpExtract", input->clone(), std::move(prefix_pattern), makeLiteral(Field(UInt64(1))));
             result.push_back({name + ".idx", makeASTFunction("if", matched->clone(), makeASTFunction("lengthUTF8", std::move(prefix)), makeNull())});
+            budget.charge(result.back().expression);
             /** `extractGroups` refuses an expression without groups, for which Mongo answers an empty
               * array of captures. So an empty group is appended to the grouped expression - it
               * matches the empty string and changes no match - and its capture is dropped.
@@ -2122,6 +2152,7 @@ void expandMongoProjectedField(const std::string & name, const rapidjson::Value 
                     "arrayMap", makeASTFunction("lambda", std::move(parameters), std::move(body)), std::move(captures), std::move(flags));
             }
             result.push_back({name + ".captures", makeASTFunction("if", matched->clone(), std::move(captures), makeNull())});
+            budget.charge(result.back().expression);
             return;
         }
 
@@ -2130,12 +2161,13 @@ void expandMongoProjectedField(const std::string & name, const rapidjson::Value 
             /// A nested document becomes one column per leaf, which is how the dialect maps a nested
             /// field of a document onto a column.
             for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
-                expandMongoProjectedField(name + "." + std::string(stringView(it->name)), it->value, result);
+                expandMongoProjectedField(name + "." + std::string(stringView(it->name)), it->value, result, budget);
             return;
         }
     }
 
     result.push_back({name, parseMongoAggregateExpression(value)});
+    budget.charge(result.back().expression);
 }
 
 }

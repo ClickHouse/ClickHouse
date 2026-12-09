@@ -33,6 +33,8 @@ bool ParserMongoProjection::parseImpl(ASTPtr & node)
 
     auto result = make_intrusive<ASTExpressionList>();
     std::vector<std::string> excluded;
+    /// The computed fields are bounded together, not only one by one: see `MongoExpressionSizeBudget`.
+    MongoExpressionSizeBudget budget;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)
     {
         std::string name = it->name.GetString();
@@ -58,6 +60,7 @@ bool ParserMongoProjection::parseImpl(ASTPtr & node)
           * `{"$add": ["$a", 1]}`.
           */
         auto expression = parseMongoAggregateExpression(it->value);
+        budget.charge(expression);
         expression->setAlias(name);
         result->children.push_back(std::move(expression));
     }
