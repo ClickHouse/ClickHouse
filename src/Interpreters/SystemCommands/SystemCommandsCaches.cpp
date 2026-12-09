@@ -355,7 +355,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryConditionCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_ENCRYPTION_HEADERS_CACHE, AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.getContext()->clearAICallResultCache();
+    });
+
+    factory.registerSimpleCommand(Type::CLEAR_ENCRYPTION_HEADERS_CACHE,AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearEncryptionHeaderCache();
     });
