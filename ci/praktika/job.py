@@ -102,7 +102,7 @@ class Job:
 
         enable_gh_auth: bool = False
 
-        # Job-level `concurrency.group`: jobs of any workflow with the same group run one at a time.
+        # Job-level `concurrency.group` with `queue: max`: jobs of any workflow with the same group run one at a time, none is cancelled.
         concurrency_group: str = ""
 
         # If False, `actions/checkout` is generated with

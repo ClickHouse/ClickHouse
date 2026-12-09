@@ -424,7 +424,7 @@ class PullRequestPushYamlGen:
                 IF_EXPRESSION=if_expression,
                 TIMEOUT_MINUTES=timeout_minutes,
                 JOB_CONCURRENCY=(
-                    f"\n    concurrency:\n      group: {orig_job.concurrency_group}"
+                    f"\n    concurrency:\n      group: {orig_job.concurrency_group}\n      queue: max"
                     if orig_job and orig_job.concurrency_group
                     else ""
                 ),
