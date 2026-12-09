@@ -6,8 +6,10 @@
 #include <array>
 #include <bit>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -292,6 +294,78 @@ void checkMergeCorruptedRegisters()
     }
 }
 
+/// The registers of a 32-bit hash HyperLogLog after `n` distinct values, drawn from their distribution: with a Poisson number of
+/// values per register (mean n / 2^K), the register is at most r with probability exp(-n / 2^K * 2^-r) for r in [0, max_rank).
+template <UInt8 K>
+std::vector<UInt8> drawRegisters(double n, UInt64 seed)
+{
+    static constexpr int max_rank = 32 - K + 1;
+    pcg64 rng(seed);
+    const double lambda = n / (1ULL << K);
+    std::vector<UInt8> registers(1ULL << K);
+    for (auto & reg : registers)
+    {
+        const double u = static_cast<double>(rng() >> 11) * 0x1p-53;
+        int rank = 0;
+        while (rank < max_rank && std::exp(-lambda * std::ldexp(1.0, -rank)) < u)
+            ++rank;
+        reg = static_cast<UInt8>(rank);
+    }
+    return registers;
+}
+
+/// The estimate stays unbiased when many registers are at max_rank, where a 32-bit hash saturates them (n of the order of 2^32 and
+/// above), and it is the same with both kinds of denominator.
+template <UInt8 K>
+void checkLargeCardinality(double n, double tolerance)
+{
+    using Stable = Counter<K, TrivialHash, UInt32>;
+    using Compact = HyperLogLogCounter<
+        K, UInt64, TrivialHash, UInt32, double, TrivialBiasEstimator, HyperLogLogMode::FullFeatured, DenominatorMode::Compact>;
+    static constexpr int max_rank = 32 - K + 1;
+    const auto registers = drawRegisters<K>(n, K);
+
+    /// With the trivial hash, the value `bucket | 2^(K + rank - 1)` sets the register `bucket` to `rank`, and `bucket` sets it to
+    /// max_rank.
+    auto stable = std::make_unique<Stable>();
+    auto compact = std::make_unique<Compact>();
+    for (UInt64 bucket = 0; bucket < registers.size(); ++bucket)
+    {
+        const int rank = registers[bucket];
+        if (rank == 0)
+            continue;
+        const UInt64 value = rank == max_rank ? bucket : bucket | (1ULL << (K + rank - 1));
+        stable->insert(value);
+        compact->insert(value);
+    }
+
+    SCOPED_TRACE(fmt::format("K = {}, n = {}", static_cast<UInt32>(K), n));
+    expectSameState(serialize(*stable), makeState<K, UInt32>(registers));
+    EXPECT_NEAR(static_cast<double>(stable->size()) / n, 1.0, tolerance);
+    EXPECT_EQ(stable->size(), compact->size());
+}
+
+/// When every register is at max_rank the state only bounds the cardinality from below, at about 2^32 * ln(2^K). The estimate is
+/// finite and near that bound.
+template <UInt8 K>
+void checkSaturated()
+{
+    static constexpr int max_rank = 32 - K + 1;
+    using C = Counter<K, TrivialHash, UInt32>;
+    const auto state = makeState<K, UInt32>(std::vector<UInt8>(1ULL << K, max_rank));
+    auto counter = std::make_unique<C>();
+    DB::ReadBufferFromString in(state);
+    counter->read(in);
+    SCOPED_TRACE(fmt::format("K = {}", static_cast<UInt32>(K)));
+    EXPECT_NEAR(static_cast<double>(counter->size()) / (0x1p32 * K * std::numbers::ln2), 1.0, 0.02);
+
+    /// The same state built by inserts: the hash values whose bits above the bucket are zero have the maximum rank.
+    auto inserted = std::make_unique<C>();
+    for (UInt64 bucket = 0; bucket < (1ULL << K); ++bucket)
+        inserted->insert(bucket);
+    EXPECT_EQ(inserted->size(), counter->size());
+}
+
 template <UInt8 width>
 void checkMaxOfGroups()
 {
@@ -348,4 +422,20 @@ TEST(HyperLogLogCounter, MergeCorruptedRegisters)
     checkMergeCorruptedRegisters<12, UInt64>();
     checkMergeCorruptedRegisters<20, UInt32>();
     checkMergeCorruptedRegisters<20, UInt64>();
+}
+
+TEST(HyperLogLogCounter, LargeCardinality)
+{
+    /// About 21%, 90% and 99% of the registers are at max_rank. Before the improved estimator, the results were about 1%, 44% and
+    /// 70% low.
+    checkLargeCardinality<17>(1e9, 0.01);
+    checkLargeCardinality<17>(1e10, 0.02);
+    checkLargeCardinality<17>(2e10, 0.03);
+    checkLargeCardinality<12>(1e10, 0.1);
+}
+
+TEST(HyperLogLogCounter, Saturated)
+{
+    checkSaturated<12>();
+    checkSaturated<17>();
 }
