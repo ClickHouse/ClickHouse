@@ -1473,7 +1473,8 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
                 /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
-                name = getConstantNameForIndexAnalysis(*node.column, node.result_type);
+                /// The types of `Nullable` and `LowCardinality` constants are removed later where it is correct, see `RPNBuilderTreeNode::getColumnName`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
             }
             else
                 name = node.result_name;

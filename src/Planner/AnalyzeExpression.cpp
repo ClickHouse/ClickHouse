@@ -646,7 +646,7 @@ static void applyASTNamingAndAppendSourceColumns(
             && (!node.result_type || node.result_type->getTypeId() != TypeIndex::Set))
         {
             const auto & constant = assert_cast<const ColumnConst &>(*node.column);
-            const_cast<ActionsDAG::Node &>(node).result_name = getConstantNameForIndexAnalysis(constant, node.result_type);
+            const_cast<ActionsDAG::Node &>(node).result_name = getConstantNameForIndexAnalysis(constant, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
         }
         else if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base)
         {

@@ -22,9 +22,11 @@ class RPNBuilderFunctionTreeNode;
   * An array or tuple with more than 100 elements is named by the hash of its value, as `ASTLiteral` names it: `__array_<low>_<high>`.
   * A map is named `_CAST(__hash_<high>_<low>, '<type>')`.
   * The literal spelling is what the key and index column names have, as they are formatted from the AST.
-  * `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name, e.g. `toNullable(19)` is named `19`.
+  * With `remove_nullable_and_low_cardinality`, `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name,
+  * e.g. `toNullable(19)` is named `19`. Otherwise it is named `_CAST(19, 'Nullable(UInt8)')`. The removal is correct only where the
+  * function that reads the constant gives the same value for both, see `RPNBuilderTreeNode::getColumnName`.
   */
-String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type);
+String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type, bool remove_nullable_and_low_cardinality);
 
 /** The names of the nodes of `dag` that compute a function which depends on the names of its arguments
   * (see `IFunctionBase::dependsOnArgumentNames`), or that have such a node in their arguments.
@@ -45,7 +47,9 @@ public:
     /// Get DAG node
     [[nodiscard]] const ActionsDAG::Node * getDAGNode() const { return dag_node; }
 
-    /// Get column name
+    /// Get column name. A `Nullable` constant that is not NULL, and a `LowCardinality` constant, are named like the plain constant
+    /// if all functions between it and this node are transparent for them (`IExecutableFunction::isTransparentForNullableAndLowCardinality`),
+    /// e.g. `t % toNullable(19)` is named `modulo(t, 19)`.
     [[nodiscard]] std::string getColumnName() const;
 
     /** Get column name.

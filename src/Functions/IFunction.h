@@ -62,6 +62,14 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when arguments that are not NULL give the same result values with or without `Nullable` and `LowCardinality`.
+    /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
+    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions.
+    [[nodiscard]] virtual bool isTransparentForNullableAndLowCardinality() const
+    {
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -731,6 +739,12 @@ public:
       * override this when the function handles NULLs itself but still propagates them.
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+
+    /// See `IExecutableFunction::isTransparentForNullableAndLowCardinality`.
+    [[nodiscard]] virtual bool isTransparentForNullableAndLowCardinality() const
+    {
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
+    }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing

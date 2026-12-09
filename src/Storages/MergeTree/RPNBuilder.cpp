@@ -153,24 +153,24 @@ NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
     return names;
 }
 
-String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type)
+String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type, bool remove_nullable_and_low_cardinality)
 {
-    /// Name a constant by its value, as `RPNBuilderTreeNode::tryGetConstant` reads it: `LowCardinality` is only an
-    /// encoding, and a value that is not NULL is the same with or without `Nullable` (e.g. `t % toNullable(19)`
-    /// matches the index `t % 19`, and the index condition reconciles the `Nullable`).
     ColumnPtr value = constant_column.getPtr();
     DataTypePtr type = constant_type;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(value.get()))
         value = column_const->getDataColumnPtr();
-    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(value.get()))
+    if (remove_nullable_and_low_cardinality)
     {
-        value = column_low_cardinality->convertToFullColumn();
-        type = removeLowCardinality(type);
-    }
-    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(value.get()); column_nullable && !column_nullable->isNullAt(0))
-    {
-        value = column_nullable->getNestedColumnPtr();
-        type = removeNullable(type);
+        if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(value.get()))
+        {
+            value = column_low_cardinality->convertToFullColumn();
+            type = removeLowCardinality(type);
+        }
+        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(value.get()); column_nullable && !column_nullable->isNullAt(0))
+        {
+            value = column_nullable->getNestedColumnPtr();
+            type = removeNullable(type);
+        }
     }
     const IColumn & constant = *value;
 
@@ -219,7 +219,8 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
 namespace
 {
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false);
+void appendColumnNameWithoutAlias(
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false, bool remove_nullable_and_low_cardinality = true);
 
 /// Produces the lambda's column name in the AST format `lambda(tuple(args), body)`.
 /// Used both for live FUNCTION nodes wrapping `ExecutableFunctionCapture`/`FunctionCapture` and for
@@ -247,7 +248,7 @@ void appendLambdaColumnName(
     /// The lambda body is a value expression whose reconstructed name must match the original
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
-    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy);
+    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
     writeChar(')', out);
 }
 
@@ -303,7 +304,13 @@ bool tryAppendConstantFunctionColumnName(
     return true;
 }
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy)
+/// `remove_nullable_and_low_cardinality` tells if the value of `node` stays the same when its `Nullable` constants that are not NULL,
+/// and its `LowCardinality` constants, are replaced with the plain constants. It is true for the node that index analysis matches,
+/// and for the arguments of a function that is transparent for them (see `IExecutableFunction::isTransparentForNullableAndLowCardinality`), e.g. `t % toNullable(19)`
+/// gives the same values as `t % 19`. It is false below other functions: `byteSize(t % toNullable(19))` gives other values than
+/// `byteSize(t % 19)`. The constants are then named with their types, the same as in the key, so they do not match.
+void appendColumnNameWithoutAlias(
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy, bool remove_nullable_and_low_cardinality)
 {
     switch (node.type)
     {
@@ -318,15 +325,23 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
             if (tryAppendConstantFunctionColumnName(node, out, context, legacy))
                 break;
 
+            /// The predicate clone names a constant with its type (see `cloneDAGWithInversionPushDown`).
+            if (remove_nullable_and_low_cardinality && node.column && isColumnConst(*node.column)
+                && (node.result_type->isNullable() || node.result_type->lowCardinality()))
+            {
+                writeString(getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ true), out);
+                break;
+            }
+
             writeString(node.result_name, out);
             break;
         }
         case ActionsDAG::ActionType::ALIAS:
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality);
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
             writeChar(')', out);
             break;
         case ActionsDAG::ActionType::FUNCTION:
@@ -359,6 +374,9 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                 writeChar('(', out);
             }
 
+            const bool remove_in_arguments
+                = remove_nullable_and_low_cardinality && node.function && node.function->isTransparentForNullableAndLowCardinality();
+
             bool first = true;
             for (const auto * arg : node.children)
             {
@@ -366,7 +384,7 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                     writeCString(", ", out);
                 first = false;
 
-                appendColumnNameWithoutAlias(*arg, out, context, legacy);
+                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments);
             }
             writeChar(')', out);
             break;
