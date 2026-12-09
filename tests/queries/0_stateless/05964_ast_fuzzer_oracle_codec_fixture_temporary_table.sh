@@ -22,13 +22,16 @@ $CLICKHOUSE_CLIENT --query "
 
 rounds=$(for _ in $(seq 1 50); do echo "SELECT v FROM t WHERE v > 10;"; done)
 
-# The sequence number in the name of the last fixture table the codec oracle read.
+# The sequence number in the name of the last fixture table the codec oracle read in this test, or -1 (the
+# fixture statements run in the database of the caller). Older rows of `query_log` do not count: the
+# sequence starts over when the server restarts.
 last_codec_sequence()
 {
     $CLICKHOUSE_CLIENT --query "
         SYSTEM FLUSH LOGS query_log;
-        SELECT max(toUInt64OrZero(extract(query, '__oracle_fx_codec_([0-9]+)_'))) FROM system.query_log
+        SELECT if(count() = 0, -1, max(toInt64OrZero(extract(query, '__oracle_fx_codec_([0-9]+)_')))) FROM system.query_log
         WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal
+            AND current_database = currentDatabase()
             AND query LIKE 'SELECT * FROM \\\\_\\\\_oracle\\\\_fx\\\\_codec\\\\_%'"
 }
 
@@ -43,15 +46,16 @@ run_until_codec_read()
             SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
             $rounds
         " >/dev/null 2>&1
-        [[ $(last_codec_sequence) -gt $before ]] && break
+        [[ $(last_codec_sequence) -gt $before ]] && return
     done
+    echo "no codec probe ran"
 }
 
 # Find where the sequence is: after a probe that read its tables `__oracle_fx_codec_<S>_plain`
 # and `..._<S+1>_coded`, the next probe allocates S+2 and S+3.
 run_until_codec_read
 # Other fixture oracles draw from the same sequence, so shadow a range of names of both kinds.
-start=$(( $(last_codec_sequence) + 2 ))
+start=$(( $(last_codec_sequence) + 1 ))
 window=40
 
 # In one session: shadow the next fixture names with temporary tables, run the oracle, then check

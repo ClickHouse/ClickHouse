@@ -25,12 +25,15 @@ namespace DB
 class OracleFixture : private boost::noncopyable
 {
 public:
-    OracleFixture(std::string_view feature, const ContextMutablePtr & base_context);
+    /// The fixture statements run as the caller's user, but with default settings (see
+    /// `makeFixtureContext` in OracleFixture.cpp), not with the caller's settings.
+    OracleFixture(std::string_view feature, const ContextMutablePtr & caller_context);
     ~OracleFixture();
 
     [[nodiscard]] bool valid() const { return valid_; }
 
-    /// The base (fuzz) context; oracles run their comparison SELECTs through OracleExec with it.
+    /// The context of the fixture statements; oracles read the fixture tables through OracleExec
+    /// with it, so the reads run under the same settings as the writes.
     [[nodiscard]] const ContextMutablePtr & context() const { return base_context; }
 
     /// Allocate a unique table name. A CREATE naming it runs via `execute` only while the name is

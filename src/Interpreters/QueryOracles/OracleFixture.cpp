@@ -16,6 +16,8 @@ namespace Setting
 {
     extern const SettingsUInt64 readonly;
     extern const SettingsBool allow_ddl;
+    extern const SettingsUInt64 max_table_size_to_drop;
+    extern const SettingsUInt64 max_partition_size_to_drop;
 }
 
 namespace
@@ -76,10 +78,36 @@ bool environmentAllowsFixtures(const ContextMutablePtr & context)
 }
 }
 
-OracleFixture::OracleFixture(std::string_view feature_, const ContextMutablePtr & base_context_)
-    : base_context(base_context_), feature(feature_)
+namespace
 {
-    valid_ = environmentAllowsFixtures(base_context);
+/// The context of the fixture statements: the caller's user and session, but not the caller's
+/// settings. A setting of the caller can change what a fixture statement does in ways the
+/// fixture cannot foresee (`async_insert`, `create_if_not_exists`, `max_table_size_to_drop`,
+/// `ignore_drop_queries_probability`, ... each did), so instead of neutralizing them one by one the
+/// fixture starts from the default settings. Only the defaults of the user's settings profiles are
+/// applied on top, so that profile restrictions such as `readonly` or resource limits still hold;
+/// the caller's own `SET`s and `SETTINGS` are dropped. Access is computed for the same user, so the
+/// fixture never acts with more privileges than the caller (and `environmentAllowsFixtures` has
+/// already refused a read-only or DDL-less caller).
+ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
+{
+    auto context = Context::createCopy(caller);
+    Settings settings;
+    settings.applyChanges(caller->getAccess()->getDefaultSettings());
+    /// The fixture drops the tables it made, whatever their size.
+    settings[Setting::max_table_size_to_drop] = 0;
+    settings[Setting::max_partition_size_to_drop] = 0;
+    context->setSettings(settings);
+    return context;
+}
+}
+
+OracleFixture::OracleFixture(std::string_view feature_, const ContextMutablePtr & caller_context)
+    : feature(feature_)
+{
+    valid_ = environmentAllowsFixtures(caller_context);
+    if (valid_)
+        base_context = makeFixtureContext(caller_context);
 }
 
 OracleFixture::~OracleFixture()
@@ -135,16 +163,22 @@ bool OracleFixture::canCreateTables(const std::string & sql) const
     if (!isCreateStatement(sql))
         return true;
     const String database = base_context->getCurrentDatabase();
+    /// Everything the fixture does with its tables: create, seed, read and drop them. All of it is
+    /// checked for every name allocated so far before the first CREATE, so that a probe either can
+    /// run to the end or creates nothing; a statement that fails for lack of a grant would otherwise
+    /// look like a failure of the feature under test.
+    const AccessFlags needed = AccessFlags(AccessType::CREATE_TABLE) | AccessType::INSERT | AccessType::SELECT
+        | AccessType::DROP_TABLE;
     try
     {
         const auto access = base_context->getAccess();
         for (const auto & name : allocated)
+            if (!armed.contains(name) && !access->isGranted(needed, database, name))
+                return false;
+        for (const auto & name : allocated)
         {
             if (armed.contains(name) || !sqlNamesIdentifier(sql, name))
                 continue;
-            /// The destructor must be able to drop what the CREATE makes.
-            if (!access->isGranted(AccessType::DROP_TABLE, database, name))
-                return false;
             /// The name must not resolve yet, neither to a table of the database (a table left by
             /// `preserve()`) nor to a temporary table of the caller's session: the fixture's
             /// statements name their tables without a database, so they would read and write that
