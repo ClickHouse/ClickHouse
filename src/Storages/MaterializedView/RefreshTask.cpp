@@ -1685,11 +1685,12 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 object_storage && object_storage->isTransactionalRefreshTarget())
             {
                 cursor_persisted_by_target = true;
-                stream_cursor = object_storage->loadRefreshCursor(refresh_context);
+                stream_cursor = object_storage->loadRefreshCursor(refresh_context, view_storage_id.uuid);
             }
 
             auto cursor = std::make_shared<StreamingCursor>();
             cursor->tree = std::make_shared<CursorTreeNode>();
+            cursor->view_uuid = view_storage_id.uuid;
             refresh_context->setStreamingCursor(std::move(cursor));
         }
 

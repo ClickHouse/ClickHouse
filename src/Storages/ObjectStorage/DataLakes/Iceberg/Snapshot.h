@@ -3,6 +3,7 @@
 
 #if USE_AVRO
 
+#include <map>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Poco/JSON/Array.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -22,8 +23,8 @@ struct IcebergDataSnapshot
     std::optional<size_t> total_bytes;
     std::optional<size_t> total_position_delete_rows;
     std::optional<size_t> total_equality_delete_rows;
-    /// Opaque incremental refreshable-MV cursor from the snapshot summary (`clickhouse.refresh-cursor`), as stored.
-    std::optional<String> refresh_cursor;
+    /// Opaque incremental refreshable-MV cursors from the snapshot summary, as stored, by summary key (see `selectRefreshCursor`).
+    std::map<String, String> refresh_cursors;
     Poco::JSON::Array::Ptr partition_specs;
     /// The `statistics` of `metadata.json`, which hold the statistics files of all snapshots; null when absent.
     Poco::JSON::Array::Ptr statistics;

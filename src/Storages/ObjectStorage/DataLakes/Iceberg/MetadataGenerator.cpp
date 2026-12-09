@@ -1,4 +1,5 @@
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 
 #include <algorithm>
@@ -30,22 +31,56 @@ namespace DB::ErrorCodes
 namespace DB
 {
 
+String refreshCursorSummaryKey(const UUID & view_uuid)
+{
+    return fmt::format("{}.{}", Iceberg::f_refresh_cursor, toString(view_uuid));
+}
+
+bool isRefreshCursorSummaryKey(const String & key)
+{
+    const std::string_view legacy_key = Iceberg::f_refresh_cursor;
+    return key.starts_with(legacy_key) && (key.size() == legacy_key.size() || key[legacy_key.size()] == '.');
+}
+
+void carryForwardRefreshCursors(Poco::JSON::Object & summary, const Poco::JSON::Object & parent_summary)
+{
+    for (const auto & key : parent_summary.getNames())
+        if (isRefreshCursorSummaryKey(key))
+            summary.set(key, parent_summary.getValue<String>(key));
+}
+
+std::optional<String> selectRefreshCursor(const std::map<String, String> & cursors, const UUID & view_uuid)
+{
+    if (view_uuid != UUIDHelpers::Nil)
+    {
+        if (auto it = cursors.find(refreshCursorSummaryKey(view_uuid)); it != cursors.end())
+            return it->second;
+        /// The legacy cursor belongs to another view once any view has its own cursor.
+        if (std::ranges::any_of(cursors, [](const auto & entry) { return entry.first != Iceberg::f_refresh_cursor; }))
+            return std::nullopt;
+    }
+    if (auto it = cursors.find(Iceberg::f_refresh_cursor); it != cursors.end())
+        return it->second;
+    return std::nullopt;
+}
+
 namespace
 {
 
 /// Only the incremental refreshable-MV append supplies a new cursor; every other snapshot must carry the parent's forward, else the next refresh re-appends already-materialized rows.
-void carryForwardRefreshCursor(
-    Poco::JSON::Object::Ptr summary, Poco::JSON::Object::Ptr parent_snapshot, const std::optional<String> & new_cursor)
+void setRefreshCursors(
+    Poco::JSON::Object::Ptr summary, Poco::JSON::Object::Ptr parent_snapshot, const std::optional<RefreshCursorUpdate> & new_cursor)
 {
-    std::optional<String> cursor = new_cursor;
-    if (!cursor.has_value() && parent_snapshot && parent_snapshot->has(Iceberg::f_summary))
-    {
-        auto parent_summary = parent_snapshot->get(Iceberg::f_summary).extract<Poco::JSON::Object::Ptr>();
-        if (parent_summary->has(Iceberg::f_refresh_cursor))
-            cursor = parent_summary->getValue<String>(Iceberg::f_refresh_cursor);
-    }
-    if (cursor.has_value())
-        summary->set(Iceberg::f_refresh_cursor, *cursor);
+    if (parent_snapshot && parent_snapshot->has(Iceberg::f_summary))
+        carryForwardRefreshCursors(*summary, *parent_snapshot->get(Iceberg::f_summary).extract<Poco::JSON::Object::Ptr>());
+
+    if (!new_cursor.has_value())
+        return;
+
+    if (new_cursor->view_uuid != UUIDHelpers::Nil)
+        summary->set(refreshCursorSummaryKey(new_cursor->view_uuid), new_cursor->cursor);
+    /// Servers without per-view cursors read and carry forward only this key.
+    summary->set(Iceberg::f_refresh_cursor, new_cursor->cursor);
 }
 
 /// Read a numeric `total-*` field from the parent snapshot's summary, returning std::nullopt when absent or null.
@@ -226,7 +261,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     std::optional<Int64> user_defined_snapshot_id,
     std::optional<Int64> user_defined_timestamp,
     SnapshotOperation operation,
-    const std::optional<String> & refresh_cursor,
+    const std::optional<RefreshCursorUpdate> & refresh_cursor,
     const SnapshotRemovals & removals)
 {
     int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
@@ -282,7 +317,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     else if (num_deleted_rows != 0)
         operation_name = Iceberg::f_overwrite;
     summary->set(Iceberg::f_operation, operation_name);
-    carryForwardRefreshCursor(summary, parent_snapshot, refresh_cursor);
+    setRefreshCursors(summary, parent_snapshot, refresh_cursor);
     summary->set(Iceberg::f_added_data_files, std::to_string(added_files));
     summary->set(Iceberg::f_added_records, std::to_string(added_records));
     summary->set(Iceberg::f_added_files_size, std::to_string(added_files_size));
@@ -441,7 +476,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateManifestOnlySna
     /// Manifest-only rewrite: all added-* deltas are zero so `total-*` counters are inherited unchanged from the parent.
     Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
     summary->set(Iceberg::f_operation, Iceberg::f_replace);
-    carryForwardRefreshCursor(summary, parent_snapshot, std::nullopt);
+    setRefreshCursors(summary, parent_snapshot, std::nullopt);
     summary->set(Iceberg::f_added_data_files, "0");
     summary->set(Iceberg::f_added_records, "0");
     summary->set(Iceberg::f_added_files_size, "0");

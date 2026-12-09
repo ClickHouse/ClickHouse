@@ -7,6 +7,7 @@
 #include <Common/SettingsChanges.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
+#include <Core/UUID.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/ActionsDAG.h>
@@ -132,7 +133,7 @@ public:
 
     /// Reads the incremental refreshable-MV cursor persisted in the current table snapshot (as stored),
     /// or nullopt if absent/unsupported. The write path commits it atomically with the appended data.
-    [[nodiscard]] virtual std::optional<String> getRefreshCursor(ContextPtr) const { return std::nullopt; }
+    [[nodiscard]] virtual std::optional<String> getRefreshCursor(ContextPtr, const UUID & /*view_uuid*/) const { return std::nullopt; }
 
     virtual void modifyFormatSettings(FormatSettings &, const Context &) const {}
 

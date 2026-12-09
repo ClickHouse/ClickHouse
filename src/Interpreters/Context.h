@@ -359,6 +359,8 @@ struct StreamingCursor
 {
     std::mutex mutex;
     CursorTreeNodePtr tree;
+    /// The incremental refreshable view that owns the cursor.
+    UUID view_uuid = UUIDHelpers::Nil;
 };
 using QueryMetadataCachePtr = std::shared_ptr<QueryMetadataCache>;
 using QueryMetadataCacheWeakPtr = std::weak_ptr<QueryMetadataCache>;
