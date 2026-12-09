@@ -81,8 +81,6 @@ struct JoinSettings
     UInt64 max_rows_in_join;
     UInt64 max_bytes_in_join;
     UInt64 default_max_bytes_in_join;
-    /// Not serialized: a deserialized plan takes it from the query settings of the node that runs the join.
-    UInt64 max_memory_usage = 0;
 
     UInt64 max_joined_block_size_rows;
     UInt64 max_joined_block_size_bytes;
