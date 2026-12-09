@@ -1213,7 +1213,6 @@ struct TestQuery {
     bool park_requested = false;
     size_t parked_threads = 0;
 
-    // Only used if preemption is enabled
     struct ThreadStatus
     {
         bool is_active = false;
@@ -1260,10 +1259,7 @@ struct TestQuery {
         }
 
         // preemption and downscaling
-        if (cpu_lease)
-            return cpu_lease->renew();
-        else
-            return true;
+        return cpu_lease->renew();
     }
 
     void finish()
@@ -1336,7 +1332,7 @@ struct TestQuery {
     // park is released, then unpark. Master thread (0) is noncompeting and never parks here.
     void maybePark(ISlotLease * cpu_lease, size_t thread_num)
     {
-        if (!cpu_lease || thread_num == 0)
+        if (thread_num == 0)
             return;
         {
             std::unique_lock lock{mutex};
@@ -1357,7 +1353,7 @@ struct TestQuery {
     }
 
     // Returns unique thread number
-    size_t onThreadStart(ISlotLease * cpu_lease)
+    size_t onThreadStart()
     {
         std::unique_lock lock{mutex};
 
@@ -1368,39 +1364,24 @@ struct TestQuery {
         started_threads++;
         cv.notify_all();
 
-        // We could reuse thread numbers if preemption (and downscaling) are enabled, otherwise do not reuse
-        if (cpu_lease)
-        {
-            // Iterate through all thread and find the first free thread number
-            size_t thread_num = 0;
-            while (thread_num < max_threads && threads[thread_num].is_active)
-                thread_num++;
-            chassert(thread_num < max_threads);
-            threads[thread_num].is_active = true;
-            return thread_num;
-        }
-        else
-        {
-            return started_threads - 1;
-        }
+        // Thread numbers are reused after downscaling: take the first free one
+        size_t thread_num = 0;
+        while (thread_num < max_threads && threads[thread_num].is_active)
+            thread_num++;
+        chassert(thread_num < max_threads);
+        threads[thread_num].is_active = true;
+        return thread_num;
     }
 
-    void onThreadStop(ISlotLease * cpu_lease, size_t thread_num)
+    void onThreadStop(size_t thread_num)
     {
         std::scoped_lock lock{mutex};
         active_threads--;
         cv.notify_all();
-        if (cpu_lease)
-        {
-            chassert(thread_num < max_threads);
-            chassert(threads[thread_num].is_active);
-            threads[thread_num].is_active = false;
-            DBG_PRINT("Thread {} finished", thread_num);
-        }
-        else
-        {
-            DBG_PRINT("Thread {} finished (no preemption)", thread_num);
-        }
+        chassert(thread_num < max_threads);
+        chassert(threads[thread_num].is_active);
+        threads[thread_num].is_active = false;
+        DBG_PRINT("Thread {} finished", thread_num);
     }
 
     // Returns true iff query should continue execution
@@ -1440,12 +1421,12 @@ struct TestQuery {
         chassert(self_slot);
 
         ISlotLease * cpu_lease = dynamic_cast<ISlotLease *>(self_slot.get());
-        const size_t thread_num = onThreadStart(cpu_lease);
-        SCOPE_EXIT({ onThreadStop(cpu_lease, thread_num); });
+        chassert(cpu_lease);
+        const size_t thread_num = onThreadStart();
+        SCOPE_EXIT({ onThreadStop(thread_num); });
 
         // Start consumption and metrics for this thread
-        if (cpu_lease)
-            cpu_lease->startConsumption();
+        cpu_lease->startConsumption();
         metrics.start(thread_num);
 
         DB::setThreadName(DB::ThreadName::TEST_SCHEDULER);
