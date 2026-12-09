@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -61,7 +62,7 @@ public:
     void publishSnapshot(CSN csn);
     void assertLoaded() const;
 
-    /// Waits for `csn` and everything before it. False if interrupted by shutdown.
+    /// Waits for `csn` and everything before it. False if interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const;
     void sync(const GetZooKeeper & get_zookeeper) const;
 
@@ -92,6 +93,7 @@ private:
     std::optional<CSN> loadEntries(const zkutil::ZooKeeperPtr & zookeeper, Strings::const_iterator beg, Strings::const_iterator end);
     std::optional<CSN> processCSNLogs(const Strings & names, const Strings & data);
     std::optional<CSN> computeGlobalMinTailPtr(const zkutil::ZooKeeperPtr & zookeeper) const;
+    void notifySnapshotWaiters();
 
     const String zookeeper_path_log;
     const String zookeeper_path_tables;
@@ -102,6 +104,8 @@ private:
     LoggerPtr log;
 
     std::atomic<CSN> latest_snapshot;
+    mutable std::mutex latest_snapshot_mutex;
+    mutable std::condition_variable latest_snapshot_changed;
     Coordination::EventPtr log_updated_event = std::make_shared<Poco::Event>();
 
     mutable std::mutex mutex;
