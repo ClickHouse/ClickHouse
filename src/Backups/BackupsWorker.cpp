@@ -202,7 +202,7 @@ namespace
     }
 
     /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
-    void checkAccessToBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
+    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
     {
         for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
         {
@@ -1439,7 +1439,7 @@ void BackupsWorker::doRestore(
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
 
-        checkAccessToBaseBackupChain(backup, context->getProcessListElement());
+        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.
