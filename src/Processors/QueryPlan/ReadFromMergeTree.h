@@ -472,16 +472,12 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
-    /// The fewest marks a stream takes at a time when `replicas` replicas read the given parts with `threads` streams
-    /// each. A replica asks the coordinator for a task per stream at once. Its pool makes the tasks bigger than this
-    /// only while every stream of every replica still gets two of them (see `calculateMinMarksPerTask`).
-    size_t getMinMarksPerTaskForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const;
-    /// How many tasks of `min_marks_per_task` marks the read of the given parts by `replicas` replicas with `streams`
-    /// streams each has, at least. Out of order every mark is in a task. In order a request to a pool takes marks of
-    /// every part of the pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to
-    /// the number of tasks: a pool has them for as long as its biggest piece of a part lasts.
-    size_t getTasksForParallelReplicas(
-        const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas, size_t min_marks_per_task) const;
+    /// How many tasks the read of the given parts by `replicas` replicas with `streams` streams each has, at least.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as its biggest piece of a part lasts.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
