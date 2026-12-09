@@ -73,8 +73,8 @@ LimitBySortedStreamTransform::LimitBySortedStreamTransform(
     bool always_read_till_end_,
     UInt64 outer_limit_,
     UInt64 final_limit_by_offset_,
-    UInt64 coalesce_rows_)
-    : ICoalescingFilterTransform(header, coalesce_rows_)
+    ChunkCoalescer::Target coalesce_)
+    : ICoalescingFilterTransform(header, coalesce_)
     , group_offset(group_offset_)
     , group_limit_end(computeGroupLimitEnd(group_length_, group_offset_))
     , always_read_till_end(always_read_till_end_)

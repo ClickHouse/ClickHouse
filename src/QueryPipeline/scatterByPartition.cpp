@@ -128,12 +128,12 @@ void scatterByPartitionForGroupLimit(
     size_t num_partitions,
     const ColumnNumbers & key_columns,
     const std::optional<RecentKeysFilterWindow> & window,
-    UInt64 coalesce_rows)
+    ChunkCoalescer::Target coalesce)
 {
     auto stream_header = pipeline.getSharedHeader();
     auto make_scatter = [&](size_t)
     {
-        return ScatterByPartitionTransform::createForGroupLimit(stream_header, num_partitions, key_columns, window, coalesce_rows);
+        return ScatterByPartitionTransform::createForGroupLimit(stream_header, num_partitions, key_columns, window, coalesce);
     };
     scatterStreams(pipeline, num_partitions, make_scatter, {});
 }
@@ -142,7 +142,7 @@ void scatterForGroupLimit(
     QueryPipelineBuilder & pipeline,
     const ColumnNumbers & key_columns,
     const std::optional<RecentKeysFilterWindow> & window,
-    UInt64 coalesce_rows)
+    ChunkCoalescer::Target coalesce)
 {
     chassert(canScatterForGroupLimit(pipeline, key_columns));
 
@@ -151,7 +151,7 @@ void scatterForGroupLimit(
     if (!window || !RecentKeysFilter::supports(*pipeline.getSharedHeader(), key_columns, *window))
         capGroupLimitScatterStreams(pipeline);
 
-    scatterByPartitionForGroupLimit(pipeline, numGroupLimitPartitions(pipeline), key_columns, window, coalesce_rows);
+    scatterByPartitionForGroupLimit(pipeline, numGroupLimitPartitions(pipeline), key_columns, window, coalesce);
 }
 
 void scatterRoundRobin(

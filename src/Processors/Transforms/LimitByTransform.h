@@ -75,9 +75,9 @@ private:
 class LimitBySortedStreamTransform final : public ICoalescingFilterTransform
 {
 public:
-    /// A nonzero `coalesce_rows_` holds the kept rows back (see `ICoalescingFilterTransform`). A stream with
-    /// long groups keeps a few rows of every input chunk, and each of them would cost its consumer, such as a
-    /// scatter among partitions, an extra chunk.
+    /// A `coalesce_` with nonzero rows holds the kept rows back (see `ICoalescingFilterTransform`). A stream
+    /// with long groups keeps a few rows of every input chunk, and each of them would cost its consumer, such
+    /// as a scatter among partitions, an extra chunk.
     LimitBySortedStreamTransform(
         SharedHeader header,
         UInt64 group_length_,
@@ -86,7 +86,7 @@ public:
         bool always_read_till_end_,
         UInt64 outer_limit_,
         UInt64 final_limit_by_offset_,
-        UInt64 coalesce_rows_);
+        ChunkCoalescer::Target coalesce_);
 
     String getName() const override { return "LimitBySortedStreamTransform"; }
 

@@ -16,10 +16,9 @@ namespace DB
 class ICoalescingFilterTransform : public ISimpleTransform
 {
 public:
-    /// A nonzero `coalesce_rows` holds the kept rows back until they hold this many rows, or until enough
-    /// input rows were consumed since the last output (see `ChunkCoalescer`, whose guarantee the caller
-    /// gives).
-    ICoalescingFilterTransform(SharedHeader header, UInt64 coalesce_rows);
+    /// A `coalesce` with nonzero rows holds the kept rows back until they reach it, or until enough input
+    /// rows were consumed since the last output (see `ChunkCoalescer`, whose guarantee the caller gives).
+    ICoalescingFilterTransform(SharedHeader header, ChunkCoalescer::Target coalesce);
 
     Status prepare() override;
 

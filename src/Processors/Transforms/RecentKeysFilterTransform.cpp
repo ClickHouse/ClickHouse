@@ -6,8 +6,8 @@ namespace DB
 {
 
 RecentKeysFilterTransform::RecentKeysFilterTransform(
-    SharedHeader header, ColumnNumbers key_columns_, const RecentKeysFilter::Window & window, UInt64 coalesce_rows)
-    : ICoalescingFilterTransform(header, coalesce_rows)
+    SharedHeader header, ColumnNumbers key_columns_, const RecentKeysFilter::Window & window, ChunkCoalescer::Target coalesce)
+    : ICoalescingFilterTransform(header, coalesce)
     , key_columns(key_columns_)
     , recent_keys_filter(*header, std::move(key_columns_), window)
 {

@@ -47,6 +47,7 @@ struct BuildQueryPipelineSettings
     size_t max_streams_for_union_step;
     double max_streams_for_union_step_to_max_threads_ratio;
     size_t max_block_size;
+    size_t preferred_block_size_bytes;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
 

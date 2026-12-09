@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/Transforms/ChunkCoalescer.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Core/ColumnNumbers.h>
@@ -243,7 +244,9 @@ private:
     /// The number of partitions that `scatterByPartitionIfNeeded` scatters the input streams into, or 0 when
     /// it does not scatter them.
     [[nodiscard]] size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
-    void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
+    /// `limit_by_coalesce` is how the scatter of a sorting partitioned for a `LIMIT BY` holds back the rows
+    /// that it keeps (see `ChunkCoalescer`).
+    void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline, ChunkCoalescer::Target limit_by_coalesce = {});
     void updateOutputHeader() override;
 
     /// Where a sorting partitioned for a `LIMIT BY` drops rows with a `RecentKeysFilter` when it scatters its
@@ -265,8 +268,9 @@ private:
     [[nodiscard]] bool sortsStreamsBeforeScatter() const { return limit_by_input_order.size() < result_description.size(); }
 
     /// Adds the recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
-    /// `LIMIT BY`. The caller guarantees `recentKeysFilters().before_sort`.
-    void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;
+    /// `LIMIT BY`, which holds back the rows that it keeps until they reach `coalesce`. The caller guarantees
+    /// `recentKeysFilters().before_sort`.
+    void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline, ChunkCoalescer::Target coalesce) const;
 
     /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
     /// This reduces rows processed by the final merge and later pipeline steps.
@@ -299,7 +303,7 @@ private:
         const SortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
-        size_t max_threads,
+        const BuildQueryPipelineSettings & build_settings,
         bool skip_partial_sort = false);
 
     Type type;

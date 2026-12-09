@@ -39,9 +39,9 @@ DistinctTransform::DistinctTransform(
     bool skip_null_keys_,
     const UInt64 max_bytes_before_pass_through_,
     DistinctSetMemoryTracker::SharedCounter shared_set_bytes_,
-    UInt64 coalesce_rows_,
+    ChunkCoalescer::Target coalesce_,
     bool allow_spilling_)
-    : ICoalescingFilterTransform(header_, coalesce_rows_)
+    : ICoalescingFilterTransform(header_, coalesce_)
     , set_memory(shared_set_bytes_)
     , distinct_set(std::in_place, *header_, columns_, set_size_limits_, skip_null_keys_)
     , limit_hint(limit_hint_)
@@ -50,7 +50,7 @@ DistinctTransform::DistinctTransform(
 {
     chassert(!shared_set_bytes_ || (!allow_abandoning_ && !set_size_limits_.hasLimits() && max_bytes_before_pass_through == 0));
     /// Coalescing would delay the memory snapshots attached to the output chunks.
-    chassert(!shared_set_bytes_ || coalesce_rows_ == 0);
+    chassert(!shared_set_bytes_ || coalesce_.rows == 0);
     if (allow_abandoning_)
         abandon_controller.emplace();
 }

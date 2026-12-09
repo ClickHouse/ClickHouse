@@ -209,7 +209,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         const auto key_column_positions = calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns);
         if (parallel_distinct && !preserve_input_order && distinct_sort_desc.empty()
             && canScatterForGroupLimit(pipeline, key_column_positions))
-            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce_rows=*/ 0);
+            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce=*/ {});
         else
             pipeline.resize(1);
     }
@@ -296,6 +296,10 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         /// hint is set: an abandoned transform cannot count the distinct rows to stop the input early.
         const bool allow_abandoning = pre_distinct && build_settings.allow_preliminary_distinct_abandoning && limit_hint == 0;
 
+        ChunkCoalescer::Target coalesce;
+        if (coalesce_output)
+            coalesce = {.rows = settings.max_block_size, .bytes = build_settings.preferred_block_size_bytes};
+
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
@@ -305,7 +309,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                 return std::make_shared<DistinctTransform>(
                     header, local_limits, limit_hint, columns,
                     allow_abandoning, /*skip_null_keys_=*/ false, pass_through_threshold, shared_set_bytes,
-                    /*coalesce_rows_=*/ coalesce_output ? settings.max_block_size : 0,
+                    /*coalesce_=*/ coalesce,
                     /*allow_spilling_=*/ pre_distinct && limit_hint == 0);
             });
     }

@@ -35,13 +35,17 @@ struct ScatterByPartitionTransform : IProcessor
     /// Hash mode for a consumer that keeps only some rows of every key. A `window` describes them:
     /// `LIMIT n OFFSET m BY` keeps the first `m + n` rows, in the order of arrival or, after a sort, in the
     /// sort order. When a `RecentKeysFilter` supports the keys and the window, it drops the rows that the
-    /// consumer does not need. A nonzero `coalesce_rows_` holds the kept rows back until they fill that many
-    /// rows (see `ChunkCoalescer`, whose guarantee the caller gives) and scatters them together. The scatter
+    /// consumer does not need. A `coalesce_` with nonzero rows holds the kept rows back until they reach it
+    /// (see `ChunkCoalescer`, whose guarantee the caller gives) and scatters them together. The scatter
     /// cuts every chunk into a piece per output, and a step that drops rows in front of the scatter makes the
     /// chunks smaller, so the outputs would otherwise receive many small pieces, each with its own cost in
     /// the consumer: a sort merges one sorted run per piece.
     static std::shared_ptr<ScatterByPartitionTransform> createForGroupLimit(
-        SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilterWindow> & window, UInt64 coalesce_rows_);
+        SharedHeader header,
+        size_t output_size_,
+        ColumnNumbers key_columns_,
+        const std::optional<RecentKeysFilterWindow> & window,
+        ChunkCoalescer::Target coalesce_);
 
     String getName() const override { return "ScatterByPartitionTransform"; }
 

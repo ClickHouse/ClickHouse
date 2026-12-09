@@ -75,7 +75,7 @@ size_t countOutputRows(
         /*always_read_till_end_=*/false,
         outer_limit,
         limit_by_offset,
-        /*coalesce_rows_=*/0);
+        /*coalesce_=*/ ChunkCoalescer::Target{});
 
     connect(source->getPort(), transform->getInputPort());
     auto * output_port = &transform->getOutputPort();

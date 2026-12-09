@@ -324,7 +324,7 @@ void SortingStep::addPerStreamLimitBy(QueryPipelineBuilder & pipeline, const Sor
                 limit_by_always_read_till_end,
                 limit_by_outer_limit,
                 limit_by_group_offset,
-                /*coalesce_rows_=*/ 0);
+                /*coalesce_=*/ ChunkCoalescer::Target{});
         });
 }
 
@@ -396,7 +396,7 @@ SortingStep::RecentKeysFilters SortingStep::recentKeysFilters() const
     };
 }
 
-void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const
+void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline, ChunkCoalescer::Target coalesce) const
 {
     const auto window = windowBeforeSort(limit_by_group_limit_end, result_description, partition_by_description);
     /// A constant key tells no groups apart, so the filter leaves it out, as the `LIMIT BY` does.
@@ -406,7 +406,7 @@ void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline)
         {
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
-            return std::make_shared<RecentKeysFilterTransform>(stream_header, key_columns, window, sort_settings.max_block_size);
+            return std::make_shared<RecentKeysFilterTransform>(stream_header, key_columns, window, coalesce);
         });
 }
 
@@ -453,7 +453,7 @@ size_t SortingStep::numScatterPartitions(const QueryPipelineBuilder & pipeline) 
     return partitions > 1 ? partitions : 0;
 }
 
-void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
+void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline, ChunkCoalescer::Target limit_by_coalesce)
 {
     size_t threads = numScatterPartitions(pipeline);
     size_t streams = pipeline.getNumStreams();
@@ -483,7 +483,7 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
                 window = RecentKeysFilter::Window{.rows = limit_by_group_limit_end};
                 chassert(RecentKeysFilter::supports(*stream_header, key_columns, *window));
             }
-            scatterByPartitionForGroupLimit(pipeline, threads, key_columns, window, sort_settings.max_block_size);
+            scatterByPartitionForGroupLimit(pipeline, threads, key_columns, window, limit_by_coalesce);
         }
         else
         {
@@ -727,7 +727,7 @@ void SortingStep::fullSort(
     const SortDescription & result_sort_desc,
     const UInt64 limit_,
     QueryPipelineProcessorsCollector & collector,
-    const size_t max_threads,
+    const BuildQueryPipelineSettings & build_settings,
     const bool skip_partial_sort)
 {
     /// `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every sorting stream. A sorting
@@ -749,8 +749,9 @@ void SortingStep::fullSort(
     /// threads, as `parallelize_output_from_storages` does after a read, so that the sorts, the scatter and
     /// the partitions use them. Streams that come in an order would lose it, and disjoint streams their
     /// disjointness.
-    if (isPartitionedForLimitBy() && limit_by_input_order.empty() && !skip_scatter_by_partition && pipeline.getNumStreams() < max_threads)
-        pipeline.resize(max_threads);
+    if (isPartitionedForLimitBy() && limit_by_input_order.empty() && !skip_scatter_by_partition
+        && pipeline.getNumStreams() < build_settings.max_threads)
+        pipeline.resize(build_settings.max_threads);
 
     /// A sorting partitioned for a `LIMIT BY` sorts every input stream before the scatter, unless the streams
     /// come sorted, so that the scatter can count the first rows of every key (see
@@ -767,11 +768,14 @@ void SortingStep::fullSort(
     /// lookups of the filter in the scatter, which the scatter then skips. The `LIMIT BY` above limits every
     /// partition exactly, so the hint does not apply to the partitions.
     const bool scatters_sorted_streams = isPartitionedForLimitBy() && numScatterPartitions(pipeline) > 0;
+    /// The filter before the sort and the scatter release the rows that they keep in chunks of the size of a
+    /// read block, so that the sorts and the partitions get fewer, longer runs.
+    const ChunkCoalescer::Target coalesce{.rows = sort_settings.max_block_size, .bytes = build_settings.preferred_block_size_bytes};
     if (scatters_sorted_streams && sortsStreamsBeforeScatter())
     {
         const RecentKeysFilters filters = recentKeysFilters();
         if (filters.before_sort)
-            addRecentKeysFilterBeforeSort(pipeline);
+            addRecentKeysFilterBeforeSort(pipeline, coalesce);
         if (limit_by_input_order.empty())
             fullSortStreams(
                 pipeline,
@@ -792,7 +796,7 @@ void SortingStep::fullSort(
         sort_before_scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::SortBeforeScatter));
     }
 
-    scatterByPartitionIfNeeded(pipeline);
+    scatterByPartitionIfNeeded(pipeline, coalesce);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
     fullSortStreams(
@@ -919,7 +923,7 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         return;
     }
 
-    fullSort(pipeline, result_description, limit, collector, build_settings.max_threads);
+    fullSort(pipeline, result_description, limit, collector, build_settings);
     if (dataflow_cache_updater)
         pipeline.addSimpleTransform([&](const SharedHeader & header)
                                     { return std::make_shared<RuntimeDataflowStatisticsCollector>(header, dataflow_cache_updater); });

@@ -183,7 +183,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
 
                 return std::make_shared<LimitBySortedStreamTransform>(
                     header, group_length, group_offset, sorted_columns_descr, always_read_till_end,
-                    limit_hint, group_offset, 0);
+                    limit_hint, group_offset, /*coalesce_=*/ ChunkCoalescer::Target{});
             });
         return;
     }
@@ -195,11 +195,12 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     {
         const bool scatter = parallel_limit_by && canScatterForGroupLimit(pipeline, key_column_positions);
         /// Over a flowing input (see `coalesceBeforeScatter`), the rows that reach the scatter are held back
-        /// and released in chunks of this many rows. A `LIMIT` above needs the first rows as early as
-        /// possible, and an input that may never end, such as a `STREAM` read, can stop flowing while rows
+        /// and released in chunks of the size of a read block. A `LIMIT` above needs the first rows as early
+        /// as possible, and an input that may never end, such as a `STREAM` read, can stop flowing while rows
         /// wait, so they are not held back then.
-        const UInt64 coalesced_chunk_rows
-            = scatter && coalesce_before_scatter && limit_hint == 0 && !pipeline.isUnbounded() ? settings.max_block_size : 0;
+        ChunkCoalescer::Target coalesce;
+        if (scatter && coalesce_before_scatter && limit_hint == 0 && !pipeline.isUnbounded())
+            coalesce = {.rows = settings.max_block_size, .bytes = build_settings.preferred_block_size_bytes};
 
         /// Every stream sorted by the keys first keeps the first `group_limit_end` rows of each group and
         /// holds them back itself: it counts the rows that it reads, which keep flowing and bound the delay,
@@ -216,7 +217,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
 
                     return std::make_shared<LimitBySortedStreamTransform>(
                         header, group_limit_end, 0, sorted_columns_descr, always_read_till_end,
-                        limit_hint, group_offset, coalesced_chunk_rows);
+                        limit_hint, group_offset, coalesce);
                 });
         }
 
@@ -226,9 +227,9 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         if (!scatter)
             pipeline.resize(1);
         else if (recentKeysFilterInScatter())
-            scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilterWindow{.rows = group_limit_end}, coalesced_chunk_rows);
+            scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilterWindow{.rows = group_limit_end}, coalesce);
         else
-            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, sorted_streams ? 0 : coalesced_chunk_rows);
+            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, sorted_streams ? ChunkCoalescer::Target{} : coalesce);
     }
 
     /// The hash transform keeps a count per group, which can spill to disk once query memory reaches the

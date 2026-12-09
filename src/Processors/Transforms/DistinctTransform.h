@@ -62,7 +62,7 @@ public:
     /// through, giving up any remaining local limit hint. Zero disables this memory policy.
     /// `shared_set_bytes_` accounts for retained set memory across disjoint streams and attaches
     /// snapshots to output chunks for global limit accounting by `DistinctLimitsCheckingTransform`.
-    /// A nonzero `coalesce_rows_` holds the output chunks back until they hold this many rows, or until
+    /// A `coalesce_` with nonzero rows holds the output chunks back until they reach it, or until
     /// enough input rows were consumed since the last output (see `ICoalescingFilterTransform`). Preliminary
     /// deduplication of highly duplicated input emits a stream of tiny chunks, and each of them costs
     /// scheduling in the consumer. This is worst for a parallel final `DISTINCT`, which scatters every
@@ -79,7 +79,7 @@ public:
         bool skip_null_keys_ = false,
         UInt64 max_bytes_before_pass_through_ = 0,
         DistinctSetMemoryTracker::SharedCounter shared_set_bytes_ = nullptr,
-        UInt64 coalesce_rows_ = 0,
+        ChunkCoalescer::Target coalesce_ = {},
         bool allow_spilling_ = false);
 
     String getName() const override { return "DistinctTransform"; }

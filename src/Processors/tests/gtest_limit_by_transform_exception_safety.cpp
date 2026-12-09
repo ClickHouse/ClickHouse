@@ -160,7 +160,7 @@ TEST(LimitBySortedStreamTransform, ClearsOutputSlicesWhenTransformThrows)
     sort_description.push_back(SortColumnDescription("key"));
     LimitBySortedStreamTransform transform(
         makeHeader(), /*group_length_=*/ 1, /*group_offset_=*/ 0, sort_description, /*always_read_till_end_=*/ false,
-        /*outer_limit_=*/ 0, /*final_limit_by_offset_=*/ 0, /*coalesce_rows_=*/ 0);
+        /*outer_limit_=*/ 0, /*final_limit_by_offset_=*/ 0, /*coalesce_=*/ ChunkCoalescer::Target{});
 
     /// First chunk: a few large contiguous groups (already sorted by key). The sorted-stream
     /// variant has no grouping hash table, so its after-slice throw point is the chunk-sized

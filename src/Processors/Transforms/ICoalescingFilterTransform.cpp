@@ -5,11 +5,11 @@
 namespace DB
 {
 
-ICoalescingFilterTransform::ICoalescingFilterTransform(SharedHeader header, UInt64 coalesce_rows)
+ICoalescingFilterTransform::ICoalescingFilterTransform(SharedHeader header, ChunkCoalescer::Target coalesce)
     : ISimpleTransform(header, header, true)
 {
-    if (coalesce_rows)
-        coalescer.emplace(coalesce_rows);
+    if (coalesce.rows)
+        coalescer.emplace(coalesce);
 }
 
 IProcessor::Status ICoalescingFilterTransform::prepare()

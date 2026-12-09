@@ -67,13 +67,17 @@ std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::create
 }
 
 std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::createForGroupLimit(
-    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilterWindow> & window, UInt64 coalesce_rows_)
+    SharedHeader header,
+    size_t output_size_,
+    ColumnNumbers key_columns_,
+    const std::optional<RecentKeysFilterWindow> & window,
+    ChunkCoalescer::Target coalesce_)
 {
     auto transform = std::make_shared<ScatterByPartitionTransform>(header, output_size_, key_columns_);
     if (window && RecentKeysFilter::supports(*header, key_columns_, *window))
         transform->recent_keys_filter = std::make_unique<RecentKeysFilter>(*header, std::move(key_columns_), *window);
-    if (coalesce_rows_)
-        transform->coalescer.emplace(coalesce_rows_);
+    if (coalesce_.rows)
+        transform->coalescer.emplace(coalesce_);
     return transform;
 }
 

@@ -2,6 +2,7 @@
 
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType_fwd.h>
+#include <Processors/Transforms/ChunkCoalescer.h>
 #include <Processors/Transforms/RecentKeysFilterWindow.h>
 #include <QueryPipeline/Pipe.h>
 
@@ -32,14 +33,14 @@ bool canScatterForGroupLimit(const QueryPipelineBuilder & pipeline, const Column
 /// Repartitions the data by the hash of the key columns, as `scatterByPartition` does, for a consumer that
 /// keeps only some rows of every key. With a `window`, the rows of every key that the consumer keeps, the
 /// scatter of every input stream drops the rows that the consumer does not need when a `RecentKeysFilter`
-/// supports the keys and the window. A nonzero `coalesce_rows` merges the kept rows into larger pieces (see
-/// `ScatterByPartitionTransform::createForGroupLimit`, whose guarantees the caller gives).
+/// supports the keys and the window. A `coalesce` with nonzero rows merges the kept rows into larger pieces
+/// (see `ScatterByPartitionTransform::createForGroupLimit`, whose guarantees the caller gives).
 void scatterByPartitionForGroupLimit(
     QueryPipelineBuilder & pipeline,
     size_t num_partitions,
     const ColumnNumbers & key_columns,
     const std::optional<RecentKeysFilterWindow> & window,
-    UInt64 coalesce_rows);
+    ChunkCoalescer::Target coalesce);
 
 /// Hash-partitions the streams by the group keys at `key_columns` with `scatterByPartitionForGroupLimit`, so
 /// that equal keys reach one stream and a step that keeps only some rows of every group can process every
@@ -50,7 +51,7 @@ void scatterForGroupLimit(
     QueryPipelineBuilder & pipeline,
     const ColumnNumbers & key_columns,
     const std::optional<RecentKeysFilterWindow> & window,
-    UInt64 coalesce_rows);
+    ChunkCoalescer::Target coalesce);
 
 /// Spreads whole chunks round-robin over num_partitions streams: stream i carries the chunks of
 /// partition i. The scatter of input stream s starts at partition start_bucket + s.
