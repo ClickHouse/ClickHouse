@@ -4,6 +4,7 @@ import logging
 import random
 import threading
 import time
+import uuid
 import nats
 
 import pytest
@@ -3345,6 +3346,29 @@ def test_nats_stream_concurrent_publishing(nats_cluster):
     finally:
         stop.set()
         publisher.join()
+
+    # An unbounded read at the end of the stream keeps waiting through empty polls, and returns a message
+    # published only after it has been idle for many poll intervals.
+    last_seq = asyncio.run(get_stream_info(cluster, "test_stream")).state.last_seq
+    query_id = f"nats_idle_stream_{uuid.uuid4().hex}"
+    select = instance.get_query_request(
+        f"SELECT key FROM test.nats STREAM CURSOR {{'test_stream': {last_seq}}} LIMIT 1",
+        settings={"enable_streaming_queries": 1, "stream_poll_timeout_ms": 100},
+        query_id=query_id,
+        timeout=120,
+    )
+    # Wait until the query has been running for ten poll intervals without anything to read.
+    deadline = time.monotonic() + 60
+    while instance.query(
+        f"SELECT count() FROM system.processes WHERE query_id = '{query_id}' AND elapsed > 1"
+    ) != "1\n":
+        assert time.monotonic() < deadline
+        assert select.process.poll() is None, "The unbounded read finished without a new message"
+        time.sleep(0.1)
+    assert select.process.poll() is None, "The unbounded read finished without a new message"
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1000000, "value": 0})]))
+    assert select.get_answer() == "1000000\n"
 
     # The consumers created by the streaming reads are deleted, only the durable consumer of the table remains.
     deadline = time.monotonic() + 30
