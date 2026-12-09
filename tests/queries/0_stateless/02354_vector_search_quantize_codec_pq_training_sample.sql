@@ -29,8 +29,9 @@ SELECT 'insert',
     arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
--- A part of 30000 rows, more than the training sample (16384) but less than the maximum number of training vectors
--- (100000): the INSERT trains on a strided sample, and a merge with a smaller part reuses its codebook.
+-- A part of 34000 rows, more than the training sample (16384) but less than the maximum number of training vectors
+-- (100000): the INSERT trains on a strided sample, and a merge with a smaller part reuses its codebook. Each cluster has
+-- more rows than the sample, so the first 16384 rows in either sorting direction hold one cluster only.
 DROP TABLE IF EXISTS pq_inherit;
 CREATE TABLE pq_inherit (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)
@@ -39,7 +40,7 @@ SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wid
 
 INSERT INTO pq_inherit
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
-FROM (SELECT 1 + intDiv(number, 15000) AS c, number AS id FROM numbers(30000));
+FROM (SELECT 1 + intDiv(number, 17000) AS c, number AS id FROM numbers(34000));
 
 WITH (SELECT any(vec.product_quantization_codebook) FROM pq_inherit) AS cb
 SELECT 'insert_strided',
