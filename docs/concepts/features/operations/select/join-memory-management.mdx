@@ -53,16 +53,16 @@ The `ExternalJoinWritePart`, `ExternalJoinCompressedBytes`, and `ExternalJoinUnc
 
 Since version 26.12, a hash JOIN with a split hash table can stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`. To do so, it fills the parts of its hash table more densely, in the Robin Hood mode. The result of the JOIN is the same. The [`enable_robin_hood_hash_under_memory_pressure`](/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) setting controls this behavior and is enabled by default.
 
-It applies only when the hash table is split into parts, as described for the [`hash`](/concepts/features/operations/select/join-algorithms#hash) algorithm. A part normally grows when it is half full. In the Robin Hood mode, a part fills up to 90% before it grows, so the same memory holds about 1.8 times more keys. Lookups in this mode can be slower, so a part switches to it only under memory pressure.
+It applies only when the hash table is split into parts, as described for the [`hash`](/concepts/features/operations/select/join-algorithms#hash) algorithm. A part normally grows when it is half full, or 75% full if the JOIN sized it for its keys. In the Robin Hood mode, a part fills up to 90% before it grows, so the same memory holds up to 1.8 times more keys. Lookups in this mode can be slower, so a part switches to it only under memory pressure.
 
 The JOIN uses the Robin Hood mode in two ways:
 
 1. Before a part grows, the JOIN checks whether the growth would exceed its memory limit. The memory limit is the strictest of `max_memory_usage` and the memory limits of the user and the server. If so, the part switches to the Robin Hood mode in place, without allocating memory. After that, the other parts also switch instead of growing.
-2. Before the JOIN inserts the right-hand rows, it sizes its parts for their keys. If these parts do not fit under the spill threshold or the memory limit, but the keys fit in half the cells in the Robin Hood mode, the JOIN takes the smaller parts in that mode instead of spilling.
+2. Before the JOIN inserts the right-hand rows, it can size its parts for their keys. If these parts do not fit under the spill threshold or the memory limit, the JOIN takes parts with half the cells, if the keys fit in them. When the keys fit only in the Robin Hood mode, these parts use that mode.
 
 If this is not enough, the JOIN spills to disk as described in [How spilling works](#how-spilling-works), or fails with `MEMORY_LIMIT_EXCEEDED` at the memory limit.
 
-The `JoinRobinHoodSwitchesOnMemoryPressure` profile event in the `ProfileEvents` column of [`system.query_log`](/reference/system-tables/query_log) counts the parts that switched to the Robin Hood mode in place, and the parts that the JOIN sized in this mode.
+The `JoinRobinHoodSwitchesOnMemoryPressure` profile event in the `ProfileEvents` column of [`system.query_log`](/reference/system-tables/query_log) counts the parts that switched to the Robin Hood mode in place or were sized in this mode.
 
 The [`enable_robin_hood_hash_for_joins`](/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) setting switches every part to the Robin Hood mode once the part becomes large, regardless of memory pressure. A right table with more than about 8 million keys then takes up to two times less memory for its hash table. Lookups can be slower. This setting is available since versions 26.10.15 and 26.11 and is disabled by default.
 
