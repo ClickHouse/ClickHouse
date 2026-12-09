@@ -1,0 +1,19 @@
+floating-point aggregates
+1
+p	0
+all_1_1_0_2	0	Projection p_float_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_float of part all_1_1_0_2 could not be verified: its aggregate results which can differ for the same rows (floating-point numbers, sampling, approximate or order-dependent aggregate functions, aggregate states) differ from the calculation from the existing rows of the part, while its keys and its exact results match it
+p_float	0
+p_float_count	1
+results stay with their keys
+all_1_1_0_2	1	Projection p of part all_1_1_0_2 could not be verified: its aggregate results which can differ for the same rows (floating-point numbers, sampling, approximate or order-dependent aggregate functions, aggregate states) differ from the calculation from the existing rows of the part, while its keys and its exact results match it
+aggregate states
+1
+p	0
+sampling aggregate functions
+1
+p	0
+exact aggregate functions
+0
+p_bool_and	1
+p_count_if	1
+p_sum	1

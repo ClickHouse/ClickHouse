@@ -1,0 +1,15 @@
+column with a nondeterministic default
+1
+1
+1
+projection with a nondeterministic query
+all_1_1_0_2	1	Projection p of part all_1_1_0_2 could not be verified: its query uses the nondeterministic function rand64
+all_1_1_0_2	1	Projection p of part all_1_1_0_2 could not be verified: its query uses the nondeterministic function arrayReduce
+projection which reads another table
+all_1_1_0_2	1	Projection p_subquery of part all_1_1_0_2 could not be verified: its query uses a subquery\nProjection p_table of part all_1_1_0_2 could not be verified: its query reads the table t_check_proj_allowed
+session settings
+all_1_1_0_2	114	1
+1
+1
+1
+p	1	0
