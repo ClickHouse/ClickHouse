@@ -7070,41 +7070,23 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             remove_filter_column = false;
 
         ExpressionActionsSettings expression_actions_settings(context);
-        if (expression_actions_settings.enable_adaptive_short_circuit_lazy_execution)
+        auto actions = ExpressionActions::create(std::move(filter_dag), expression_actions_settings);
+        /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+        /// so every stream gets its own clone. A plain instance is shared between all the streams.
+        const bool expression_per_stream = actions->isAdaptive();
+        pipe.addSimpleTransform([actions, expression_per_stream, filter_column_name, remove_filter_column, optimize_constant_columns_after_filter](const SharedHeader & header)
         {
-            auto deferred_filter_dag = std::make_shared<ActionsDAG>(std::move(filter_dag));
-            pipe.addSimpleTransform([deferred_filter_dag, expression_actions_settings, filter_column_name, remove_filter_column, optimize_constant_columns_after_filter](const SharedHeader & header)
-            {
-                auto actions = ExpressionActions::create(deferred_filter_dag->clone(), expression_actions_settings);
-                return std::make_shared<FilterTransform>(
-                    header,
-                    std::move(actions),
-                    filter_column_name,
-                    remove_filter_column,
-                    /*on_totals_=*/ false,
-                    /*rows_filtered_=*/ nullptr,
-                    /*condition_=*/ std::nullopt,
-                    /*update_row_numbers_info_=*/ false,
-                    optimize_constant_columns_after_filter);
-            });
-        }
-        else
-        {
-            auto actions = ExpressionActions::create(std::move(filter_dag), expression_actions_settings);
-            pipe.addSimpleTransform([actions, filter_column_name, remove_filter_column, optimize_constant_columns_after_filter](const SharedHeader & header)
-            {
-                return std::make_shared<FilterTransform>(
-                    header,
-                    actions,
-                    filter_column_name,
-                    remove_filter_column,
-                    /*on_totals_=*/ false,
-                    /*rows_filtered_=*/ nullptr,
-                    /*condition_=*/ std::nullopt,
-                    /*update_row_numbers_info_=*/ false,
-                    optimize_constant_columns_after_filter);
-            });
-        }
+            return std::make_shared<FilterTransform>(
+                header,
+                expression_per_stream ? actions->clone() : actions,
+                filter_column_name,
+                remove_filter_column,
+                /*on_totals_=*/ false,
+                /*rows_filtered_=*/ nullptr,
+                /*condition_=*/ std::nullopt,
+                /*update_row_numbers_info_=*/ false,
+                optimize_constant_columns_after_filter);
+        });
     };
 
     if (deferred_row_level_filter)

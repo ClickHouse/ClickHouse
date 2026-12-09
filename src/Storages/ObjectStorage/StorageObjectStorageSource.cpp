@@ -2852,14 +2852,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             const String row_level_filter_column_name = row_level_filter_node->result_name;
 
             ExpressionActionsSettings actions_settings(context_);
-            const bool expression_per_stream = actions_settings.enable_adaptive_short_circuit_lazy_execution;
-            auto row_level_actions = ExpressionActions::create(row_level_dag.clone(), actions_settings);
+            auto row_level_actions = ExpressionActions::create(std::move(row_level_dag), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = row_level_actions->isAdaptive();
             bool is_first_stream = true;
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 auto stream_actions = row_level_actions;
                 if (expression_per_stream && !std::exchange(is_first_stream, false))
-                    stream_actions = ExpressionActions::create(row_level_dag.clone(), actions_settings);
+                    stream_actions = row_level_actions->clone();
 
                 return std::make_shared<FilterTransform>(
                     header, std::move(stream_actions),
@@ -2883,14 +2884,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
 
             ExpressionActionsSettings actions_settings(context_);
-            const bool expression_per_stream = actions_settings.enable_adaptive_short_circuit_lazy_execution;
-            auto prewhere_actions = ExpressionActions::create(prewhere_dag.clone(), actions_settings);
+            auto prewhere_actions = ExpressionActions::create(std::move(prewhere_dag), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = prewhere_actions->isAdaptive();
             bool is_first_stream = true;
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 auto stream_actions = prewhere_actions;
                 if (expression_per_stream && !std::exchange(is_first_stream, false))
-                    stream_actions = ExpressionActions::create(prewhere_dag.clone(), actions_settings);
+                    stream_actions = prewhere_actions->clone();
 
                 return std::make_shared<FilterTransform>(
                     header, std::move(stream_actions),

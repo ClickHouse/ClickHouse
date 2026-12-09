@@ -664,14 +664,15 @@ void StorageBuffer::read(
         if (query_info.row_level_filter)
         {
             ExpressionActionsSettings actions_settings(local_context);
-            const bool expression_per_stream = actions_settings.enable_adaptive_short_circuit_lazy_execution;
             auto actions = ExpressionActions::create(query_info.row_level_filter->actions.clone(), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = actions->isAdaptive();
             bool is_first_stream = true;
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
                 auto stream_actions = actions;
                 if (expression_per_stream && !std::exchange(is_first_stream, false))
-                    stream_actions = ExpressionActions::create(query_info.row_level_filter->actions.clone(), actions_settings);
+                    stream_actions = actions->clone();
 
                 return std::make_shared<FilterTransform>(
                         header,
@@ -684,14 +685,15 @@ void StorageBuffer::read(
         if (query_info.prewhere_info)
         {
             ExpressionActionsSettings actions_settings(local_context);
-            const bool expression_per_stream = actions_settings.enable_adaptive_short_circuit_lazy_execution;
             auto actions = ExpressionActions::create(query_info.prewhere_info->prewhere_actions.clone(), actions_settings);
+            /// An adaptive instance is not thread safe, so every stream gets its own clone. A plain one is shared.
+            const bool expression_per_stream = actions->isAdaptive();
             bool is_first_stream = true;
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
                 auto stream_actions = actions;
                 if (expression_per_stream && !std::exchange(is_first_stream, false))
-                    stream_actions = ExpressionActions::create(query_info.prewhere_info->prewhere_actions.clone(), actions_settings);
+                    stream_actions = actions->clone();
 
                 return std::make_shared<FilterTransform>(
                         header,

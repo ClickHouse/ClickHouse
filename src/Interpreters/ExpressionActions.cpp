@@ -392,6 +392,41 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unord
     return res;
 }
 
+/// Is the node (directly or through aliases) an argument of a short-circuit function, preceded by an argument that
+/// contains functions sensitive to the rows they are executed on (see `hasOrderSensitiveFunctions`)?
+/// A short-circuit function executes its eager arguments first, so switching such a node to eager execution would
+/// execute the preceding argument only on the rows that passed it, although it precedes it in the query.
+/// The arguments that follow it are executed on the same rows either way: those passed by all preceding arguments.
+static bool hasOrderSensitiveArgumentBefore(
+    const ActionsDAG::Node * node,
+    const ActionsDAGReverseInfo & reverse_info,
+    std::unordered_map<const ActionsDAG::Node *, bool> & has_order_sensitive_functions_cache)
+{
+    for (const auto * parent : reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents)
+    {
+        if (parent->type == ActionsDAG::ActionType::ALIAS)
+        {
+            if (hasOrderSensitiveArgumentBefore(parent, reverse_info, has_order_sensitive_functions_cache))
+                return true;
+            continue;
+        }
+
+        IFunctionBase::ShortCircuitSettings short_circuit_settings;
+        if (parent->type != ActionsDAG::ActionType::FUNCTION
+            || !parent->function_base->isShortCircuit(short_circuit_settings, parent->children.size()))
+            continue;
+
+        for (const auto * argument : parent->children)
+        {
+            if (argument == node)
+                break;
+            if (hasOrderSensitiveFunctions(argument, has_order_sensitive_functions_cache))
+                return true;
+        }
+    }
+    return false;
+}
+
 /// The column of a lazily executed function is passed through aliases as is, so the uses of an alias count instead of the alias.
 static size_t countConsumers(const ActionsDAG::Node * node, const ActionsDAGReverseInfo & reverse_info)
 {
@@ -666,7 +701,8 @@ void ExpressionActions::linearizeActions(
         /// `can_be_executed_eagerly` is only used by AdaptiveExpressionActions, so do not pay for it when the adaptive mode
         /// is disabled. The cache is shared by all nodes, so every node is checked once, even if it is shared by many parents.
         action.can_be_executed_eagerly = settings.enable_adaptive_short_circuit_lazy_execution
-            && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache);
+            && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache)
+            && !(action.is_lazy_executed && hasOrderSensitiveArgumentBefore(node, reverse_info, has_order_sensitive_functions_cache));
         if (reorderable_short_circuit_arguments.contains(node))
             action.short_circuit_argument_statistics = std::make_shared<ShortCircuitArgumentStatistics>();
         if (auto it = short_circuit_eager_arguments.find(node); it != short_circuit_eager_arguments.end())

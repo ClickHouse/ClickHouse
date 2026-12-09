@@ -129,10 +129,6 @@ void ArrayJoinStep::setElementFilter(ActionsDAG filter_dag, String filter_column
 void ArrayJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     const auto & actions_settings = settings.getActionsSettings();
-    /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
-    /// so every stream needs its own fused element filter, and therefore its own ArrayJoinAction.
-    /// A plain instance is shared between all the streams.
-    const bool filter_per_stream = element_filter.has_value() && actions_settings.enable_adaptive_short_circuit_lazy_execution;
 
     auto make_array_join_action = [&](bool with_element_filter)
     {
@@ -146,6 +142,10 @@ void ArrayJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bui
     };
 
     auto array_join_actions = make_array_join_action(element_filter.has_value());
+    /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+    /// so every stream needs its own fused element filter, and therefore its own ArrayJoinAction.
+    /// A plain instance is shared between all the streams: most filters have nothing to adapt and get a plain one.
+    const bool filter_per_stream = array_join_actions->element_filter && array_join_actions->element_filter->isAdaptive();
     /// A standalone FilterStep is a pass-through on the totals stream, so the fused filter must be too -
     /// run the totals stream through an action without the element filter.
     auto totals_actions = element_filter ? make_array_join_action(false) : array_join_actions;
