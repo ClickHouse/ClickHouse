@@ -149,10 +149,10 @@ public:
     /// A sort that finishes the order of an input read in order becomes a full sort, whose streams need no
     /// sort before the scatter. Every partition merges its sorted pieces with the merge of a full sort, which
     /// consumes all of its input: a merge that pulls from its inputs selectively would deadlock against a
-    /// scatter that must push to all its outputs (see `transformPipeline`). The conversion drops the
-    /// per-stream `LIMIT BY` hint (see `pushLimitByIntoSort`), because the `LIMIT BY` above limits every
-    /// partition exactly. The caller guarantees a full sort or a sort that finishes the order, without
-    /// partitions and without a limit, a reading below that adds no virtual rows, and a nonzero
+    /// scatter that must push to all its outputs (see `transformPipeline`). The per-stream `LIMIT BY` hint (see
+    /// `pushLimitByIntoSort`) limits the sorted streams before the scatter, and not the partitions, which the
+    /// `LIMIT BY` above limits exactly. The caller guarantees a full sort or a sort that finishes the order,
+    /// without partitions and without a limit, a reading below that adds no virtual rows, and a nonzero
     /// `group_limit_end`.
     void convertToPartitionedSortForLimitBy(SortDescription partition_by_description_, UInt64 group_limit_end);
 
@@ -243,7 +243,9 @@ private:
     /// The number of partitions that `scatterByPartitionIfNeeded` scatters the input streams into, or 0 when
     /// it does not scatter them.
     [[nodiscard]] size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
-    void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
+    /// `streams_keep_group_limit` tells that every input stream of a sorting partitioned for a `LIMIT BY` keeps
+    /// at most the first rows of every group that the `LIMIT BY` reads, so the scatter needs no filter.
+    void scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bool streams_keep_group_limit = false);
     void updateOutputHeader() override;
 
     /// The positions of the partition keys in `header`.
@@ -253,10 +255,11 @@ private:
     /// `LIMIT BY`, which compares the rows of a key by the order inside the groups, when it supports them.
     void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;
 
-    /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
+    /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one, or scattered among the
+    /// partitions of a `LIMIT BY` (see `fullSort`).
     /// This reduces rows processed by the final merge and later pipeline steps.
-    /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
-    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
+    /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`. Returns whether it was applied.
+    bool addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
 
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
@@ -279,6 +282,7 @@ private:
         const SortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
+        size_t max_threads,
         bool skip_partial_sort = false);
 
     Type type;
