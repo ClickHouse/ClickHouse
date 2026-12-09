@@ -1,0 +1,120 @@
+---
+title: '如何限制副本恢复速度'
+sidebarTitle: '限制副本恢复速度'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: '正在恢复的副本会从其他副本下载全部 parts，且不受带宽限制。了解哪些设置可用于限制网络速度和并行拉取操作的数量。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['replica recovery', 'replication', 'fetches', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+在自管理 ClickHouse 中，`ReplicatedMergeTree` 表的新副本或恢复后的副本不会重放以往的插入操作和合并，而是从另一个副本下载 (拉取) 现有的数据分区片段。默认情况下，拉取操作不受带宽限制，且最多可同时并行执行 16 个，这可能会耗尽相关副本的网络或磁盘资源。如需限制恢复速度，可以限制正在恢复的副本的拉取速度、源副本的发送速度，或并行拉取操作的数量。
+
+## 正在恢复的副本会执行哪些操作 {#what-a-recovering-replica-does}
+
+当副本以空状态创建，或在数据丢失后被恢复时 (参见[故障后恢复](/zh/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures)) ，它会针对源副本上的每个数据分片，在自身的复制队列中添加一个 `GET_PART` 条目。可在正在恢复的服务器上检查该队列：
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+在恢复期间，几乎所有条目的类型都是 `GET_PART`，也可能会出现少量 `MERGE_PARTS` 或 `MUTATE_PART` 条目。
+
+## 限制拉取操作的设置 {#settings-that-throttle-the-fetches}
+
+| 设置项                                                                                                                                                                      | 设置位置              | 限制对象                       | 默认值      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------- | -------------------------- | -------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/zh/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | 待恢复副本的服务器配置       | 该服务器所有拉取操作的总速度，单位为字节/秒     | 0 (不限制)  |
+| [`max_replicated_sends_network_bandwidth_for_server`](/zh/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | 源副本的服务器配置         | 向其他副本发送 parts 的总速度，单位为字节/秒 | 0 (不限制)  |
+| [`background_fetches_pool_size`](/zh/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | 待恢复副本的服务器配置       | 可同时运行的拉取操作数量               | 16       |
+| [`max_replicated_fetches_network_bandwidth`](/zh/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | 表级 `MergeTree` 设置 | 单个表的拉取速度，单位为字节/秒           | 0 (不限制)  |
+| [`max_replicated_sends_network_bandwidth`](/zh/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | 表级 `MergeTree` 设置 | 单个表的发送速度，单位为字节/秒           | 0 (不限制)  |
+
+服务器设置应写在服务器配置的顶层，例如 `config.d` 目录下的某个文件中。以下示例将该服务器的拉取速度限制为每秒 50 MiB，并且最多同时进行四个拉取操作：
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+服务器仅在启动时读取这两个带宽设置，且在服务器运行期间无法调低 `background_fetches_pool_size`。请在启动待恢复的服务器之前配置好这些限制，否则需要在配置后重启该服务器。
+
+表级设置可以在 `CREATE TABLE` 的 `SETTINGS` 子句中指定，也可以通过 `ALTER TABLE` 修改，或者在服务器配置的 [`merge_tree`](/zh/reference/settings/server-settings/settings/merge#merge_tree) 部分中为所有表统一设置：
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+表在加载时读取其限速值，因此修改后的值将在下一次服务器重启后生效。如果同时设置了表级限制和服务器级限制，拉取操作会同时受两者限速。这些限制的执行并非完全精确。
+
+## 无需重启即可暂停拉取操作 {#pause-the-fetches-without-a-restart}
+
+如需暂时停止拉取操作 (例如在业务高峰时段) ，可在正在恢复的副本上对单个表或所有表执行 [`SYSTEM STOP FETCHES`](/zh/reference/statements/system#stop-fetches)。队列中的条目会被保留，并在执行 `SYSTEM START FETCHES` 后继续处理：
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## 监控恢复过程 {#monitor-the-recovery}
+
+当前正在运行的拉取操作会列在 [`system.replicated_fetches`](/zh/reference/system-tables/replicated_fetches) 中：
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+因受限制而处于等待状态的条目，会在 [`system.replication_queue`](/zh/reference/system-tables/replication_queue) 的 `postpone_reason` 列中显示原因，例如：
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+当队列为空时，即表示恢复已完成：
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+拉取线程池和服务器级别的限制同样作用于新插入 parts 的常规复制。待副本追上进度后，请移除这些限制，或将其设置得足够高，以满足正常的插入速率。
+
+## 相关页面 {#related-pages}
+
+* [数据复制](/zh/reference/engines/table-engines/mergetree-family/replication)
+* [如何在存储故障后恢复副本](/zh/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/zh/reference/system-tables/replication_queue)

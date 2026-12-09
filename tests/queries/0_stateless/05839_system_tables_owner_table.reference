@@ -1,0 +1,27 @@
+Atomic:
+metrics_renamed	
+mv_renamed	
+src	
+.inner_id.metricfamilies.<uuid>	metrics_renamed
+.inner_id.recentsamples.<uuid>	metrics_renamed
+.inner_id.samples.<uuid>	metrics_renamed
+.inner_id.tags.<uuid>	metrics_renamed
+.inner_id.timeranges.<uuid>	metrics_renamed
+.inner_id.<uuid>	mv_renamed
+Ordinary:
+.inner.metrics	
+.inner.mv_to	
+.inner.src	
+.inner.tags.mv	
+.inner_id.00000000-0000-0000-0000-000000000000	
+.inner_id.11111111-2222-3333-4444-555555555555	
+metrics	
+mv	
+mv_to	
+src	
+.inner.metricfamilies.metrics	metrics
+.inner.recentsamples.metrics	metrics
+.inner.samples.metrics	metrics
+.inner.tags.metrics	metrics
+.inner.timeranges.metrics	metrics
+.inner.mv	mv

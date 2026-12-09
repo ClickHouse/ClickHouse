@@ -29,7 +29,9 @@ true の場合、IN のサブクエリは各フォロワー レプリカで実�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "1"},{"label": "並列レプリカでのmaterialized viewの使用を許可する"}]}]} />
 
-並列レプリカでのmaterialized viewの使用を許可します
+materialized view から読み取るクエリで並列レプリカを使用できるようにします。この場合、クエリは materialized view のターゲットテーブルに対して実行されます。
+
+リフレッシュ可能なマテリアライズドビューは、この設定にかかわらず並列レプリカを使用しません。
 
 ## parallel_replicas_allow_merge_tables {#parallel_replicas_allow_merge_tables}
 
@@ -133,6 +135,16 @@ table function エンジンを、対応する -Cluster の代替に置き換え�
 
 true の場合、ClickHouse はレプリケートされていない MergeTree テーブルに対しても並列レプリカアルゴリズムを使用します
 
+## parallel_replicas_for_object_storage_tables {#parallel_replicas_for_object_storage_tables}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "オブジェクトストレージエンジンを使用するテーブルを並列レプリカで読み取るための新しい設定。"}]}]} />
+
+対応する `-Cluster` テーブル関数が存在するオブジェクトストレージエンジン (`S3`、`AzureBlobStorage`、`HDFS`、`Iceberg`、`IcebergS3`、`IcebergAzure`、`IcebergHDFS`、`IcebergLocal`、`DeltaLake`、`DeltaLakeS3`、`DeltaLakeAzure`、`Hudi`、`Paimon`、`PaimonS3`、`PaimonAzure`、`PaimonHDFS`) を使用するテーブルを、`cluster_for_parallel_replicas` のレプリカ間で分散して読み取ります。これは、`parallel_replicas_for_cluster_engines` がテーブル関数に対して行う処理と同じです。`parallel_replicas_for_cluster_engines` が無効の場合、この設定は効果を持ちません。
+
+読み取りに参加するのは、そのテーブルが存在するレプリカのみです。また、テーブルはすべてのレプリカで同一の定義である必要があります。
+
 ## parallel_replicas_for_queries_with_multiple_tables {#parallel_replicas_for_queries_with_multiple_tables}
 
 <BetaBadge />
@@ -161,7 +173,9 @@ true の場合、ClickHouse はレプリケートされていない MergeTree �
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.9"},{"label": "0"},{"label": "並列レプリカを使用するクエリで、ローカルレプリカに対してローカルプランを使用する"}]}, {"id": "row-2","items": [{"label": "24.11"},{"label": "1"},{"label": "並列レプリカを使用するクエリで、ローカルレプリカに対してローカルプランを使用する"}]}, {"id": "row-3","items": [{"label": "24.10"},{"label": "1"},{"label": "並列レプリカを使用するクエリで、ローカルレプリカに対してローカルプランを使用する"}]}]} />
 
-ローカルレプリカ向けにローカルプランを構築します
+並列レプリカを使用するクエリでは、イニシエーターはネットワーク経由で自分自身にクエリを送信する代わりに、ローカルで構築したクエリプランを用いて、自身が担当する読み取り処理を実行します。これにより、ネットワークの往復によるオーバーヘッドを回避できます。`parallel_replicas_prefer_local_replica` が有効な場合にのみ使用されます。
+
+並列レプリカを使用するかどうかの自動判定 (`automatic_parallel_replicas_mode` を参照) は、この設定が有効な場合にのみ行われます。
 
 ## parallel_replicas_mark_segment_size {#parallel_replicas_mark_segment_size}
 
