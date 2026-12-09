@@ -1,0 +1,8 @@
+clickhouse_add_executable (http_request_fuzzer http_request_fuzzer.cpp)
+target_link_libraries (http_request_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (mysql_handshake_fuzzer mysql_handshake_fuzzer.cpp)
+target_link_libraries (mysql_handshake_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (postgresql_startup_fuzzer postgresql_startup_fuzzer.cpp)
+target_link_libraries (postgresql_startup_fuzzer PRIVATE dbms)
