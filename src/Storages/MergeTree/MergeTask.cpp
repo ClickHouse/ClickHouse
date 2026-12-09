@@ -916,7 +916,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         }
     }
 
-    global_ctx->rows_reduction = getRowsReduction(*global_ctx, *ctx, has_due_ttl);
+    global_ctx->rows_reduction = getRowsReduction(*global_ctx, *ctx);
 
     /// If every source part of a TTLDrop merge has a calculated rows TTL that has expired, all rows are dropped.
     /// Skip creating the read pipeline to avoid opening source parts
@@ -1560,8 +1560,7 @@ static bool hasPartOffsetOrIndexColumn(const ColumnsDescription & columns)
     return columns.has("_part_offset") || columns.has("_part_index");
 }
 
-/// `has_due_ttl` is set even if TTL merges are stopped, because column TTL rewrites the expired values anyway.
-MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext & global_ctx, const ExecuteAndFinalizeHorizontalPartRuntimeContext & ctx, bool has_due_ttl)
+MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext & global_ctx, const ExecuteAndFinalizeHorizontalPartRuntimeContext & ctx)
 {
     const auto & metadata = *global_ctx.metadata_snapshot;
     const auto mode = global_ctx.merging_params.mode;
@@ -1581,6 +1580,7 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 
     /// Other modes synthesize rows, patch parts and column TTL rewrite values, GROUP BY TTL aggregates rows,
     /// and the TTL step recomputes `MATERIALIZED` columns that read the columns missing from all source parts.
+    /// A merge that applies no TTL, e.g. with TTL merges stopped, runs no TTL algorithm and only fills the missing columns.
     bool is_supported_mode = mode == MergeTreeData::MergingParams::Ordinary
         || mode == MergeTreeData::MergingParams::Replacing
         || mode == MergeTreeData::MergingParams::Collapsing
@@ -1588,8 +1588,8 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 
     if (!is_supported_mode
         || !global_ctx.future_part->patch_parts.empty()
-        || (has_due_ttl && (metadata.hasAnyGroupByTTL() || metadata.hasAnyColumnTTL()))
-        || !global_ctx.new_data_part->expired_columns.empty()
+        || (ctx.need_remove_expired_values
+            && (metadata.hasAnyGroupByTTL() || metadata.hasAnyColumnTTL() || !global_ctx.new_data_part->expired_columns.empty()))
         || hasPartOffsetOrIndexColumn(metadata.getColumns()))
         return RowsReduction::Any;
 

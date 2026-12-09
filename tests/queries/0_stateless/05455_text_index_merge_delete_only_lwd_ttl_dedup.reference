@@ -26,13 +26,19 @@ column TTL falls back to rebuild
 4000
 4000
 0	1
-column TTL with stopped TTL merges falls back to rebuild
-['fresh','fresh']
+column TTL with stopped TTL merges merges indexes
+['old','old']
 2
-['fresh']
-['fresh','fresh']
-0	1	0	1
-MATERIALIZED column reading a column missing from every part falls back to rebuild
+['old']
+['old','old']
+1	0	1	0
+MATERIALIZED column reading a column missing from every part without a due TTL merges indexes
+['old','old']
+2
+['old']
+['old','old']
+1	0	1	0
+MATERIALIZED column reading a column missing from every part with a due TTL falls back to rebuild
 ['fresh','fresh']
 2
 ['fresh']

@@ -180,7 +180,7 @@ ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE t_text_column_ttl;
 
-SELECT 'column TTL with stopped TTL merges falls back to rebuild';
+SELECT 'column TTL with stopped TTL merges merges indexes';
 
 DROP TABLE IF EXISTS t_text_column_ttl_stopped;
 
@@ -201,13 +201,13 @@ SYSTEM STOP TTL MERGES t_text_column_ttl_stopped;
 INSERT INTO t_text_column_ttl_stopped VALUES (1, '2001-01-01 00:00:00', 'old');
 INSERT INTO t_text_column_ttl_stopped VALUES (2, '2001-01-01 00:00:00', 'old');
 
--- A column missing from every part adds the TTL step to the merge, which applies the expired column TTL.
+-- A column missing from every part adds the TTL step to the merge, which only fills that column while TTL merges are stopped.
 ALTER TABLE t_text_column_ttl_stopped ADD COLUMN missing UInt64;
 
 OPTIMIZE TABLE t_text_column_ttl_stopped FINAL;
 
 SELECT groupArray(text) FROM (SELECT text FROM t_text_column_ttl_stopped ORDER BY id);
-SELECT count() FROM t_text_column_ttl_stopped WHERE hasToken(text, 'fresh') SETTINGS force_data_skipping_indices = 'idx_text', optimize_use_projections = 0;
+SELECT count() FROM t_text_column_ttl_stopped WHERE hasToken(text, 'old') SETTINGS force_data_skipping_indices = 'idx_text', optimize_use_projections = 0;
 SELECT groupArray(token) FROM (SELECT DISTINCT token FROM mergeTreeTextIndex(currentDatabase(), t_text_column_ttl_stopped, idx_text) ORDER BY token);
 SELECT groupArray(text) FROM (SELECT text FROM mergeTreeProjection(currentDatabase(), t_text_column_ttl_stopped, p) ORDER BY id);
 
@@ -220,7 +220,7 @@ ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE t_text_column_ttl_stopped;
 
-SELECT 'MATERIALIZED column reading a column missing from every part falls back to rebuild';
+SELECT 'MATERIALIZED column reading a column missing from every part without a due TTL merges indexes';
 
 DROP TABLE IF EXISTS t_text_missing_dependency;
 
@@ -238,14 +238,14 @@ SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, m
 INSERT INTO t_text_missing_dependency VALUES (1, 'old');
 INSERT INTO t_text_missing_dependency VALUES (2, 'old');
 
--- No TTL: the TTL step that the missing column `a` adds to the merge recomputes `text` from it.
+-- No TTL: the TTL step that the missing column `a` adds to the merge only fills `a` and does not recompute `text`.
 ALTER TABLE t_text_missing_dependency ADD COLUMN a UInt64;
 ALTER TABLE t_text_missing_dependency MODIFY COLUMN text String MATERIALIZED if(a = 0, 'fresh', 'old');
 
 OPTIMIZE TABLE t_text_missing_dependency FINAL;
 
 SELECT groupArray(text) FROM (SELECT text FROM t_text_missing_dependency ORDER BY id);
-SELECT count() FROM t_text_missing_dependency WHERE hasToken(text, 'fresh') SETTINGS force_data_skipping_indices = 'idx_text', optimize_use_projections = 0;
+SELECT count() FROM t_text_missing_dependency WHERE hasToken(text, 'old') SETTINGS force_data_skipping_indices = 'idx_text', optimize_use_projections = 0;
 SELECT groupArray(token) FROM (SELECT DISTINCT token FROM mergeTreeTextIndex(currentDatabase(), t_text_missing_dependency, idx_text) ORDER BY token);
 SELECT groupArray(text) FROM (SELECT text FROM mergeTreeProjection(currentDatabase(), t_text_missing_dependency, p) ORDER BY id);
 
@@ -257,6 +257,46 @@ WHERE database = currentDatabase() AND table = 't_text_missing_dependency' AND e
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE t_text_missing_dependency;
+
+SELECT 'MATERIALIZED column reading a column missing from every part with a due TTL falls back to rebuild';
+
+DROP TABLE IF EXISTS t_text_missing_dependency_ttl;
+
+CREATE TABLE t_text_missing_dependency_ttl
+(
+    id UInt64,
+    d DateTime,
+    text String,
+    INDEX idx_text (text) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
+    PROJECTION p (SELECT id, text, _part_offset ORDER BY text)
+)
+ENGINE = ReplacingMergeTree ORDER BY id
+TTL d
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1,
+    enable_vertical_merge_algorithm = 0, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_text_missing_dependency_ttl VALUES (1, '2101-01-01 00:00:00', 'old');
+INSERT INTO t_text_missing_dependency_ttl VALUES (2, '2101-01-01 00:00:00', 'old'), (3, '2001-01-01 00:00:00', 'old');
+
+-- The TTL step that deletes the expired row 3 also recomputes `text` from the missing column `a`.
+ALTER TABLE t_text_missing_dependency_ttl ADD COLUMN a UInt64;
+ALTER TABLE t_text_missing_dependency_ttl MODIFY COLUMN text String MATERIALIZED if(a = 0, 'fresh', 'old');
+
+OPTIMIZE TABLE t_text_missing_dependency_ttl FINAL;
+
+SELECT groupArray(text) FROM (SELECT text FROM t_text_missing_dependency_ttl ORDER BY id);
+SELECT count() FROM t_text_missing_dependency_ttl WHERE hasToken(text, 'fresh') SETTINGS force_data_skipping_indices = 'idx_text', optimize_use_projections = 0;
+SELECT groupArray(token) FROM (SELECT DISTINCT token FROM mergeTreeTextIndex(currentDatabase(), t_text_missing_dependency_ttl, idx_text) ORDER BY token);
+SELECT groupArray(text) FROM (SELECT text FROM mergeTreeProjection(currentDatabase(), t_text_missing_dependency_ttl, p) ORDER BY id);
+
+SYSTEM FLUSH LOGS part_log;
+
+SELECT ProfileEvents['MergedTextIndexes'], ProfileEvents['RebuiltTextIndexes'], ProfileEvents['MergedProjections'], ProfileEvents['RebuiltProjections']
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_text_missing_dependency_ttl' AND event_type = 'MergeParts' AND error = 0 AND part_name NOT LIKE '%.proj'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
+DROP TABLE t_text_missing_dependency_ttl;
 
 SELECT 'OPTIMIZE DEDUPLICATE';
 
