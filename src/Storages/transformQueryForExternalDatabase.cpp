@@ -1901,7 +1901,9 @@ String transformMutationPredicateForExternalDatabase(
 
     /// Fold constant expressions (`now()` was already replaced with a literal by the interpreter,
     /// but e.g. `toDate('2026-01-01')` was not) so that more predicates have an external SQL form.
-    replaceConstantExpressions(where, context, available_columns);
+    /// The mutation path has no `ExternalDatabaseLiteralConverter`, so do not keep time-zone-carrying
+    /// constants unfolded: fold them as the predicate grammar here is already scalar-only and validated.
+    replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false);
 
     /// Replace e.g. `x AND 1` with `x AND 1 = 1`: a bare integer is not a boolean for the external database.
     ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
@@ -1916,7 +1918,8 @@ String transformMutationPredicateForExternalDatabase(
     }
 
     if (!isCompatible(where, literal_escaping_style, available_columns, RowValueContext::BooleanPredicate,
-                      /*unsupported_functions=*/ {}, /*require_dialect_neutral_literals=*/ false))
+                      /*unsupported_functions=*/ {}, /*require_dialect_neutral_literals=*/ false,
+                      /*literal_converter=*/ {}))
         throw Exception(ErrorCodes::INCORRECT_QUERY,
             "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
             predicate.formatForErrorMessage());
