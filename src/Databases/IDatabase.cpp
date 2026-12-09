@@ -238,6 +238,11 @@ void IDatabase::renameDatabase(ContextPtr, const String & /*new_name*/)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: RENAME DATABASE is not supported", getEngineName());
 }
 
+void IDatabase::exchangeDatabase(ContextPtr, IDatabase & /*other_database*/)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
+}
+
 void IDatabase::applySettingsChanges(const SettingsChanges &, ContextPtr)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED,

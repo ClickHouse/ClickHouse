@@ -112,6 +112,9 @@ private:
     // We only update after processing a batch of queries to avoid sending too many requests to Keeper.
     // Because each update calls `getClusterImpl`, which sends a request to Keeper.
     bool need_update_cached_cluster{false};
+
+    /// Held by the main thread from parsing a log entry until it is executed, see `DatabaseReplicated::replay_mutex`.
+    std::unique_lock<std::mutex> replay_lock;
 };
 
 }

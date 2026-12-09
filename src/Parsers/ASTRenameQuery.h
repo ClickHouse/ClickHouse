@@ -46,8 +46,8 @@ public:
 
     using Elements = std::vector<Element>;
 
-    bool exchange{false};   /// For EXCHANGE TABLES
-    bool database{false};   /// For RENAME DATABASE
+    bool exchange{false};   /// For EXCHANGE TABLES, EXCHANGE DICTIONARIES and EXCHANGE DATABASES
+    bool database{false};   /// For RENAME DATABASE and EXCHANGE DATABASES
     bool dictionary{false};   /// For RENAME DICTIONARY
 
     /// Special flag for CREATE OR REPLACE. Do not throw if the second table does not exist.
@@ -172,7 +172,7 @@ protected:
     {
         if (database)
         {
-            ostr << "RENAME DATABASE ";
+            ostr << (exchange ? "EXCHANGE DATABASES " : "RENAME DATABASE ");
 
             if (elements.at(0).if_exists)
                 ostr << "IF EXISTS ";
@@ -181,7 +181,7 @@ protected:
             /// getRewrittenASTWithoutOnCluster fills any missing one), so these are never null.
             chassert(elements.at(0).from.database);
             elements.at(0).from.database->format(ostr, settings, state, frame);
-            ostr << " TO ";
+            ostr << (exchange ? " AND " : " TO ");
             chassert(elements.at(0).to.database);
             elements.at(0).to.database->format(ostr, settings, state, frame);
             formatOnCluster(ostr, settings);
