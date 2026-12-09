@@ -11,8 +11,7 @@ relative location, manifest list outside the table directory
 2
 3
 a path in another storage
-Code: 36
-message ok
+error
 position deletes of one data file in the default file system
 equal bounds	1
 [1,3]

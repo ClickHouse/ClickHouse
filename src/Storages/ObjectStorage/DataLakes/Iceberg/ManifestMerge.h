@@ -6,6 +6,7 @@
 
 #include <functional>
 
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
@@ -75,6 +76,7 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     const String & file_format,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context);
 
 void mergeManifests(

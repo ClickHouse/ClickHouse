@@ -4,6 +4,8 @@
 
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Common/Exception.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/StringUtils.h>
@@ -66,7 +68,8 @@ std::string_view componentOf(std::string_view path, std::pair<size_t, size_t> co
     return path.substr(component.first, component.second - component.first);
 }
 
-IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesystem)
+/// The storage space of `path` and where its components start, without splitting them.
+IcebergPathResolver::ParsedPath parseSpace(std::string_view path)
 {
     IcebergPathResolver::ParsedPath parsed;
     size_t pos = 0;
@@ -77,7 +80,13 @@ IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesys
         pos = scheme_length + 1;
         if (scheme == "file")
         {
-            /// `file:/x`, `file://x` and `file:///x` all name `/x`.
+            /// `file:/x`, `file://x`, `file:///x` and `file://localhost/x` all name `/x`.
+            if (path.substr(pos).starts_with("//"))
+            {
+                size_t authority_end = std::min(path.find('/', pos + 2), path.size());
+                if (Poco::toLower(String(path.substr(pos + 2, authority_end - pos - 2))) == "localhost")
+                    pos = authority_end;
+            }
             while (pos < path.size() && path[pos] == '/')
                 ++pos;
         }
@@ -101,7 +110,13 @@ IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesys
         pos = 1;
     }
     parsed.path_begin = pos;
-    parsed.components = splitComponents(path, pos, is_filesystem);
+    return parsed;
+}
+
+IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesystem)
+{
+    auto parsed = parseSpace(path);
+    parsed.components = splitComponents(path, parsed.path_begin, is_filesystem);
     return parsed;
 }
 
@@ -223,6 +238,19 @@ String IcebergPathResolver::parseNamespace(std::string_view path)
     return {};
 }
 
+bool IcebergPathResolver::mapsIntoStorage(std::string_view table_location, std::string_view path)
+{
+    if (!hasIcebergURIScheme(path))
+        return true;
+    const auto location = parseSpace(table_location);
+    const auto parsed_path = parseSpace(path);
+    if (isSameSpace(location, parsed_path))
+        return true;
+    /// A `location` without a scheme is in the default file system of its writer: a local one, which `isSameSpace` covers, or HDFS.
+    /// Object storages and other schemes are always spelled with their scheme.
+    return !location.has_scheme && parsed_path.family == magic_enum::enum_name(DataLake::StorageType::HDFS);
+}
+
 bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const
 {
     if ((!blob_storage.allow_foreign_namespaces && !blob_storage.reject_foreign_namespaces) || blob_storage.namespace_name.empty())
@@ -240,6 +268,21 @@ bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const
 
     const String path_namespace(qualified->object_namespace);
     return path_namespace != blob_storage.namespace_name && path_namespace != table_location_namespace;
+}
+
+IcebergPathFromMetadata IcebergPathFromMetadata::makeStorageIdentity(const ObjectStoragePtr & storage, const String & key)
+{
+    const auto type = storage->getType();
+    /// All local storages share one filesystem, where symlinks name one file by many paths, so a local file is named
+    /// by its canonical path, which has no NUL byte unlike the identities of other storages.
+    if (type == ObjectStorageType::Local)
+        return IcebergPathFromMetadata(std::filesystem::weakly_canonical(
+            std::filesystem::absolute(resolvePathRelativelyToBase(key, storage->getCommonKeyPrefix()))).string());
+    /// A filesystem names `a/./b`, `a//b` and `a/b/` as `a/b`; an object key is a byte string.
+    const String object_key = type == ObjectStorageType::HDFS
+        ? String(trimTrailingSlashes(std::filesystem::path(key).lexically_normal().string()))
+        : key;
+    return IcebergPathFromMetadata(storage->getDescription() + '\0' + storage->getObjectsNamespace() + '\0' + object_key);
 }
 
 IcebergPathResolver::IcebergPathResolver(String table_location_, String table_root_, BlobStorageDescription blob_storage_)
@@ -272,8 +315,9 @@ IcebergPathResolver::ParsedPath IcebergPathResolver::parse(std::string_view path
     return parsePath(path, blob_storage.isFilesystem());
 }
 
-std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) const
+std::optional<String> IcebergPathResolver::tryResolve(const IcebergPathFromMetadata & metadata_path) const
 {
+    const auto & raw_path = metadata_path.serialize();
     if (relative_location_not_under_root && !raw_path.starts_with('/') && !hasIcebergURIScheme(raw_path))
         return raw_path;
 
@@ -348,39 +392,15 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
         ErrorCodes::BAD_ARGUMENTS,
         "Cannot resolve the path '{}' of an Iceberg table file: it is outside the table location '{}' and is not under the table "
         "path '{}'",
-        metadata_path.serialize(),
+        metadata_path,
         table_location,
         table_root);
 }
 
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
 {
-    if (auto resolved = resolveImpl(metadata_path.serialize()))
+    if (auto resolved = tryResolve(metadata_path))
         return std::move(*resolved);
-    throwUnresolvable(metadata_path);
-}
-
-std::optional<String> IcebergPathResolver::tryStorageIdentity(const IcebergPathFromMetadata & metadata_path) const
-{
-    auto path = resolveImpl(metadata_path.serialize());
-    if (!path)
-        return std::nullopt;
-    /// A filesystem names `a/./b`, `a//b` and `a/b/` as `a/b`; an object key is a byte string.
-    if (blob_storage.isFilesystem())
-        return String(trimTrailingSlashes(std::filesystem::path(*path).lexically_normal().string()));
-    /// As in `S3ObjectStorage::splitBucketAndKey`, a fully qualified path names its bucket whatever its scheme.
-    if (blob_storage.type_name == "s3")
-    {
-        if (auto qualified = trySplitFullyQualifiedObjectPath(*path))
-            return fmt::format("{}/{}", qualified->object_namespace, qualified->key);
-    }
-    return fmt::format("{}/{}", blob_storage.namespace_name, *path);
-}
-
-String IcebergPathResolver::storageIdentity(const IcebergPathFromMetadata & metadata_path) const
-{
-    if (auto identity = tryStorageIdentity(metadata_path))
-        return std::move(*identity);
     throwUnresolvable(metadata_path);
 }
 
@@ -396,12 +416,27 @@ std::optional<std::string_view> IcebergPathResolver::canonicalPrefix(std::string
     return path.substr(0, parsed.path_begin);
 }
 
-PositionDeleteMatchKey IcebergPathResolver::positionDeleteMatchKey(const IcebergPathFromMetadata & path) const
+PositionDeleteMatchKey IcebergPathResolver::positionDeleteMatchKey(const IcebergPathFromMetadata & path, std::optional<String> identity)
 {
-    PositionDeleteMatchKey key{.identity = tryStorageIdentity(path), .canonical_prefix = std::nullopt};
+    PositionDeleteMatchKey key{.identity = std::move(identity), .canonical_prefix = std::nullopt};
     if (auto prefix = canonicalPrefix(path.serialize()))
         key.canonical_prefix = String(*prefix);
     return key;
+}
+
+std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey> IcebergPathResolver::positionDeleteBoundKeys(
+    const std::optional<IcebergPathFromMetadata> & lower,
+    const std::optional<IcebergPathFromMetadata> & upper,
+    const StorageIdentityFunction & storage_identity)
+{
+    if (lower && lower == upper)
+    {
+        auto key = positionDeleteMatchKey(*lower, storage_identity(*lower));
+        return {key, key};
+    }
+    auto bound_key = [](const std::optional<IcebergPathFromMetadata> & bound)
+    { return bound ? positionDeleteMatchKey(*bound, std::nullopt) : PositionDeleteMatchKey{}; };
+    return {bound_key(lower), bound_key(upper)};
 }
 
 PositionDeleteScope IcebergPathResolver::matchPositionDeleteBounds(

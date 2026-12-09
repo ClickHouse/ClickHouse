@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -36,6 +37,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <fmt/format.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -52,6 +54,7 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FILE_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
+    extern const int CANNOT_UNLINK;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
@@ -85,7 +88,7 @@ struct DataFilePlan
     DataFileStatistics statistics;
     UInt64 new_records_count = 0;
     UInt64 new_bytes_count = 0;
-    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
+    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path, set once the file is resolved
 };
 
 struct ManifestFilePlan
@@ -124,8 +127,10 @@ struct Plan
     std::unordered_map<Iceberg::IcebergPathFromMetadata, std::vector<Iceberg::IcebergPathFromMetadata>> manifest_list_to_manifest_files;
     std::unordered_map<Int64, std::vector<std::shared_ptr<DataFilePlan>>> snapshot_id_to_data_files;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, std::shared_ptr<DataFilePlan>> path_to_data_file;
+    std::vector<Iceberg::IcebergPathFromMetadata> external_files;
     FileNamesGenerator generator;
     Poco::JSON::Object::Ptr initial_metadata_object;
+    String initial_metadata_path;
     Poco::JSON::Array::Ptr current_schema_fields;
     /// The storage paths of the files that the metadata being replaced references. The rewrite removes only them, because
     /// the other files in the directories of the table may belong to a concurrent write that has not committed yet.
@@ -169,6 +174,7 @@ static bool isCurrentManifestListAboveThreshold(
     Poco::JSON::Object::Ptr metadata_object,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context,
     size_t threshold)
 {
@@ -195,8 +201,11 @@ static bool isCurrentManifestListAboveThreshold(
         return false;
 
     auto filename = IcebergPathFromMetadata::deserialize(current_manifest_list_path);
-    RelativePathWithMetadata object_info(persistent_table_components.path_resolver.resolve(filename));
-    auto manifest_list_buf = createReadBuffer(object_info, object_storage, context, log);
+    auto [storage_to_use, key_in_storage] = resolveObjectStorageForPath(
+        persistent_table_components.table_location, current_manifest_list_path, object_storage,
+        external_storages, context, persistent_table_components.path_resolver);
+    RelativePathWithMetadata object_info(key_in_storage);
+    auto manifest_list_buf = createReadBuffer(object_info, storage_to_use, context, log);
     AvroForIcebergDeserializer manifest_list_deserializer(
         std::move(manifest_list_buf), filename, getFormatSettings(context));
     return manifest_list_deserializer.rows() > threshold;
@@ -207,6 +216,7 @@ static Plan getPlan(
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     const String & write_format,
     ContextPtr context,
     CompressionMethod compression_method)
@@ -261,33 +271,44 @@ static Plan getPlan(
         }
     }
     plan.initial_metadata_object = initial_metadata_object;
+    plan.initial_metadata_path = metadata_file_path;
     plan.current_schema_fields = current_schema;
 
-    const auto & resolver = persistent_table_components.path_resolver;
+    std::unordered_set<Iceberg::IcebergPathFromMetadata> referenced_file_paths;
     if (const auto statistics = initial_metadata_object->getArray(Iceberg::f_statistics))
         for (UInt32 i = 0; i < statistics->size(); ++i)
-            plan.replaced_files.insert(resolver.resolve(
-                Iceberg::IcebergPathFromMetadata::deserialize(statistics->getObject(i)->getValue<String>(Iceberg::f_statistics_path))));
+            referenced_file_paths.insert(
+                Iceberg::IcebergPathFromMetadata::deserialize(statistics->getObject(i)->getValue<String>(Iceberg::f_statistics_path)));
 
     /// A snapshot's manifest list also lists the manifests of the earlier snapshots.
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
     std::unordered_set<String> seen_position_delete_files;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, size_t> data_manifest_indexes;
-    std::unordered_map<Int64, std::unordered_set<String>> snapshot_id_to_live_files;
+    std::unordered_map<Int64, std::unordered_set<Iceberg::IcebergPathFromMetadata>> snapshot_id_to_live_files;
+    /// A manifest is listed by every later snapshot of an append-only history; read and authorize it once.
+    std::unordered_map<Iceberg::IcebergPathFromMetadata, Iceberg::ManifestFileIterator::ManifestFileEntriesHandle> manifest_file_handles;
     for (const auto & snapshot : snapshots_info)
     {
-        auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log);
-        plan.replaced_files.insert(resolver.resolve(snapshot.manifest_list_path));
+        referenced_file_paths.insert(snapshot.manifest_list_path);
+        auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log, external_storages);
         for (const auto & manifest_file : manifest_list)
         {
-            plan.replaced_files.insert(resolver.resolve(manifest_file.manifest_file_path));
             plan.manifest_list_to_manifest_files[snapshot.manifest_list_path].push_back(manifest_file.manifest_file_path);
             if (!plan.manifest_file_to_first_snapshot.contains(manifest_file.manifest_file_path))
                 plan.manifest_file_to_first_snapshot[manifest_file.manifest_file_path] = snapshot.snapshot_id;
+            referenced_file_paths.insert(manifest_file.manifest_file_path);
             if (!plan.manifest_file_lineage.contains(manifest_file.manifest_file_path))
                 plan.manifest_file_lineage[manifest_file.manifest_file_path] = {manifest_file.added_snapshot_id};
-            auto files_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
+            auto handle_it = manifest_file_handles.find(manifest_file.manifest_file_path);
+            if (handle_it == manifest_file_handles.end())
+                handle_it = manifest_file_handles
+                                .emplace(
+                                    manifest_file.manifest_file_path,
+                                    getManifestFileEntriesHandle(
+                                        object_storage, persistent_table_components, context, log, manifest_file,
+                                        static_cast<Int32>(current_schema_id), external_storages))
+                                .first;
+            const auto & files_handle = handle_it->second;
 
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
@@ -295,13 +316,20 @@ static Plan getPlan(
             auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
             {
-                auto identity = resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key);
-                live_files.insert(identity);
-                if (seen_position_delete_files.insert(std::move(identity)).second)
-                {
+                const auto & delete_file_path = pos_delete_file->parsed_entry->file_path_key;
+                referenced_file_paths.insert(delete_file_path);
+                live_files.insert(delete_file_path);
+                auto [delete_file_storage, delete_file_key] = resolveObjectStorageForPath(
+                    persistent_table_components.table_location,
+                    delete_file_path.serialize(),
+                    object_storage,
+                    external_storages,
+                    context,
+                    persistent_table_components.path_resolver);
+                if (seen_position_delete_files
+                        .insert(IcebergPathFromMetadata::makeStorageIdentity(delete_file_storage, delete_file_key).serialize())
+                        .second)
                     all_positional_delete_files.push_back(pos_delete_file);
-                    plan.replaced_files.insert(resolver.resolve(pos_delete_file->parsed_entry->file_path_key));
-                }
             }
 
             for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
@@ -310,29 +338,23 @@ static Plan getPlan(
                 if (plan.partitions.size() <= partition_index)
                     plan.partitions.push_back({});
 
-                plan.replaced_files.insert(resolver.resolve(data_file->parsed_entry->file_path_key));
-                live_files.insert(resolver.storageIdentity(data_file->parsed_entry->file_path_key));
-                IcebergDataObjectInfoPtr data_object_info = std::make_shared<IcebergDataObjectInfo>(
-                    data_file,
-                    resolver.resolve(data_file->parsed_entry->file_path_key),
-                    0,
-                    Iceberg::getIdentityPartitionColumnValues(*data_file, *persistent_table_components.schema_processor));
-                /// One DataFilePlan per source *data file*, keyed by the data file's own path.
-                /// Keying by the manifest path made every data file after the first in a
-                /// manifest reuse the first file's plan, so writeDataFiles rewrote only one
-                /// file per manifest and the rest of the manifest's data silently disappeared
-                /// from the compacted table. The map still deduplicates the same data file
-                /// referenced from multiple snapshots' manifest lists.
-                const auto & data_file_path = data_file->parsed_entry->file_path_key;
                 std::shared_ptr<DataFilePlan> data_file_ptr;
+                /// Keyed by the metadata path rather than the physical file: position deletes match a data file by that spelling.
+                const auto & data_file_path = data_file->parsed_entry->file_path_key;
+                live_files.insert(data_file_path);
                 if (!plan.path_to_data_file.contains(data_file_path))
                 {
+                    IcebergDataObjectInfoPtr data_object_info = std::make_shared<IcebergDataObjectInfo>(
+                        data_file,
+                        data_file_path.serialize(),
+                        0,
+                        Iceberg::getIdentityPartitionColumnValues(*data_file, *persistent_table_components.schema_processor));
                     data_file_ptr = std::make_shared<DataFilePlan>(DataFilePlan{
                         .data_object_info = data_object_info,
                         .partition_specification = data_file->common_partition_specification,
                         .patched_path = plan.generator.generateDataFileName(),
                         .statistics = DataFileStatistics(current_schema),
-                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key)});
+                        .match_key = {}});
                     plan.path_to_data_file[data_file_path] = data_file_ptr;
                     plan.partitions[partition_index].push_back(data_file_ptr);
                 }
@@ -350,14 +372,69 @@ static Plan getPlan(
         }
     }
 
-    for (const auto & snapshot : snapshots_info)
+    plan.history = std::move(snapshots_info);
+    plan.need_optimize = !all_positional_delete_files.empty();
+
+    /// Without position deletes nothing is rewritten or deleted, so the files are neither opened nor checked for being external.
+    if (!plan.need_optimize)
+        return plan;
+
+    /// The storage object that each file names, so that different spellings of one file compare equal.
+    std::unordered_map<Iceberg::IcebergPathFromMetadata, String> storage_identities;
+
+    for (const auto & [data_file_path, data_file] : plan.path_to_data_file)
+    {
+        auto [resolved_storage, resolved_key] = resolveObjectStorageForPath(
+            persistent_table_components.table_location,
+            data_file_path.serialize(),
+            object_storage,
+            external_storages,
+            context,
+            persistent_table_components.path_resolver);
+
+        const auto & identity
+            = storage_identities.emplace(data_file_path, IcebergPathFromMetadata::makeStorageIdentity(resolved_storage, resolved_key).serialize())
+                  .first->second;
+        data_file->match_key = Iceberg::IcebergPathResolver::positionDeleteMatchKey(data_file_path, identity);
+        if (isObjectInTableDirectory(
+                resolved_storage, resolved_key, object_storage, persistent_table_components.table_path))
+            plan.replaced_files.insert(resolved_key);
+        else
+            plan.external_files.push_back(data_file_path);
+
+        data_file->data_object_info->setResolvedStorage(std::move(resolved_storage));
+        data_file->data_object_info->relative_path_with_metadata.relative_path = std::move(resolved_key);
+    }
+
+    for (const auto & raw_path : referenced_file_paths)
+    {
+        auto [storage_to_use, key_in_storage] = resolveObjectStorageForPath(
+            persistent_table_components.table_location,
+            raw_path.serialize(),
+            object_storage,
+            external_storages,
+            context,
+            persistent_table_components.path_resolver);
+
+        storage_identities.emplace(raw_path, IcebergPathFromMetadata::makeStorageIdentity(storage_to_use, key_in_storage).serialize());
+        if (isObjectInTableDirectory(
+                storage_to_use, key_in_storage, object_storage, persistent_table_components.table_path))
+            plan.replaced_files.insert(key_in_storage);
+        else
+            plan.external_files.push_back(raw_path);
+    }
+
+    for (const auto & snapshot : plan.history)
     {
         const auto parent_live_files = snapshot_id_to_live_files.find(snapshot.parent_id);
         if (parent_live_files == snapshot_id_to_live_files.end())
             continue;
-        const auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
+        std::unordered_set<String> live_identities;
+        if (const auto live_files = snapshot_id_to_live_files.find(snapshot.snapshot_id); live_files != snapshot_id_to_live_files.end())
+            for (const auto & file : live_files->second)
+                live_identities.insert(storage_identities.at(file));
         for (const auto & file : parent_live_files->second)
-            if (!live_files.contains(file))
+            if (!live_identities.contains(storage_identities.at(file)))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Iceberg compaction does not support a table history with a snapshot that removes files, such as `DROP PARTITION`: "
@@ -379,8 +456,15 @@ static Plan getPlan(
         /// so a data file outside them has no deleted rows recorded in this delete file.
         const auto & lower = delete_file->parsed_entry->lower_reference_data_file_path;
         const auto & upper = delete_file->parsed_entry->upper_reference_data_file_path;
-        const auto lower_key = lower ? persistent_table_components.path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
-        const auto upper_key = upper ? persistent_table_components.path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{};
+        const auto [lower_key, upper_key] = Iceberg::IcebergPathResolver::positionDeleteBoundKeys(
+            lower,
+            upper,
+            [&](const Iceberg::IcebergPathFromMetadata & path)
+            {
+                return tryResolveStorageIdentity(
+                    persistent_table_components.table_location, path, object_storage, external_storages, context,
+                    persistent_table_components.path_resolver);
+            });
         const auto & delete_file_specification = *delete_file->common_partition_specification;
 
         for (auto & data_file : plan.partitions[partition_index])
@@ -412,12 +496,11 @@ static Plan getPlan(
 
             data_file->data_object_info->addPositionDeleteFile(
                 delete_file,
-                persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key),
+                delete_file->parsed_entry->file_path_key.serialize(),
                 scope == Iceberg::PositionDeleteScope::ThisFile);
         }
     }
-    plan.history = std::move(snapshots_info);
-    plan.need_optimize = !all_positional_delete_files.empty();
+
     return plan;
 }
 
@@ -429,6 +512,7 @@ static void writeDataFiles(
     const std::optional<FormatSettings> & format_settings,
     ContextPtr context,
     const String & write_format,
+    std::shared_ptr<ExternalStorageCache> external_storages,
     IcebergColumnSketches * column_sketches)
 {
     ColumnMapperPtr column_mapper;
@@ -464,15 +548,17 @@ static void writeDataFiles(
                 iceberg_format_settings,
                 // todo make compaction using same FormatParserSharedResources
                 std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), 1),
-                context);
+                context,
+                external_storages);
 
+        ObjectStoragePtr storage_to_use = data_file->data_object_info->getResolvedStorage(object_storage);
         RelativePathWithMetadata relative_path(data_file->data_object_info->getPath());
         /// A data file may be Parquet/ORC/Avro; only the ones that will actually seek to a footer at
         /// the tail should skip the generic from-start prefetch.
         auto read_settings = context->getReadSettings();
         read_settings.remote_fs_settings.random_access = FormatFactory::instance().checkIfFormatIsRandomAccessInput(
             data_file->data_object_info->getFileFormat().value_or(write_format), context);
-        auto read_buffer = createReadBuffer(relative_path, object_storage, context, getLogger("IcebergCompaction"), read_settings);
+        auto read_buffer = createReadBuffer(relative_path, storage_to_use, context, getLogger("IcebergCompaction"), read_settings);
 
         const Settings & settings = context->getSettingsRef();
         auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(
@@ -548,13 +634,13 @@ static void writeDataFiles(
 /// Whether any entry of the manifest has per-file `key_metadata` (an encrypted data file), which a manifest-only rewrite cannot preserve.
 static bool manifestHasKeyMetadata(
     const IcebergPathFromMetadata & manifest_path,
-    const IcebergPathResolver & path_resolver,
-    ObjectStoragePtr object_storage,
+    ObjectStoragePtr manifest_storage,
+    const String & manifest_key,
     ContextPtr context,
     LoggerPtr log)
 {
-    RelativePathWithMetadata object_info(path_resolver.resolve(manifest_path));
-    auto buf = createReadBuffer(object_info, object_storage, context, log);
+    RelativePathWithMetadata object_info(manifest_key);
+    auto buf = createReadBuffer(object_info, manifest_storage, context, log);
     AvroForIcebergDeserializer deserializer(std::move(buf), manifest_path, getFormatSettings(context));
     return manifestHasKeyMetadata(deserializer);
 }
@@ -570,7 +656,8 @@ static bool writeConsolidatedManifestFile(
     CompressionMethod compression_method,
     const DataLakeStorageSettings & data_lake_settings,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & table_id)
+    const StorageID & table_id,
+    ExternalStorageCache & external_storages)
 {
     auto log = getLogger("IcebergManifestConsolidation");
 
@@ -677,7 +764,8 @@ static bool writeConsolidatedManifestFile(
     std::vector<IcebergPathFromMetadata> data_manifest_paths;
 
     auto current_manifest_list = getManifestList(
-        object_storage, persistent_table_components, context, IcebergPathFromMetadata::deserialize(current_manifest_list_path), log);
+        object_storage, persistent_table_components, context, IcebergPathFromMetadata::deserialize(current_manifest_list_path), log,
+        external_storages);
 
     for (const auto & manifest_file : current_manifest_list)
     {
@@ -689,13 +777,14 @@ static bool writeConsolidatedManifestFile(
         const Int32 source_partition_spec_id = manifest_file.partition_spec_id;
 
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
+            object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id),
+            external_storages);
 
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
         if (std::ranges::any_of(data_files, [](const auto & data_file) { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
         {
             LOG_INFO(log, "Manifest file {} has a schema without `schema-id` that is not a schema of the table metadata; it is kept as is",
-                     manifest_file.manifest_file_path.serialize());
+                     manifest_file.manifest_file_path);
             carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
             continue;
         }
@@ -749,11 +838,16 @@ static bool writeConsolidatedManifestFile(
     /// rewrite at all - in particular an emptied one, whose deleted-only manifests are never read again - there
     /// is no encryption metadata to lose and reporting success must not turn into a hard error.
     for (const auto & data_manifest_path : data_manifest_paths)
-        if (manifestHasKeyMetadata(data_manifest_path, path_resolver, object_storage, context, log))
+    {
+        auto [key_metadata_storage, key_metadata_key] = resolveObjectStorageForPath(
+            persistent_table_components.table_location, data_manifest_path.serialize(), object_storage,
+            external_storages, context, path_resolver);
+        if (manifestHasKeyMetadata(data_manifest_path, key_metadata_storage, key_metadata_key, context, log))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "OPTIMIZE TABLE ... MANIFEST is not supported for Iceberg tables with per-file key_metadata "
                 "(encrypted data files): preserving the encryption metadata across a manifest rewrite is not implemented");
+    }
 
     // Create file name generator for new metadata files
     FileNamesGenerator generator(
@@ -865,13 +959,13 @@ static bool writeConsolidatedManifestFile(
                  consolidated_manifest_paths.size(), path_resolver.resolve(new_snapshot.manifest_list_path));
 
         snapshot.carryOverParentManifests(carried_forward_manifest_paths);
-        snapshot.writeManifestListToObjectStorage(object_storage, path_resolver, context);
+        snapshot.writeManifestListToObjectStorage(object_storage, external_storages, path_resolver, context);
 
         /// A manifest-only rewrite keeps every row.
         if (write_statistics)
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, metadata_object, new_snapshot.snapshot, generator,
-                path_resolver, object_storage, context);
+                path_resolver, object_storage, external_storages, context);
 
         // Commit: write metadata file with If-None-Match + ETag-based CAS version hint; returns false if another writer claimed this version, so the caller retries.
         {
@@ -993,6 +1087,7 @@ static bool writeMetadataFiles(
     Plan & plan,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context,
     SharedHeader sample_block_,
     String write_format,
@@ -1129,7 +1224,7 @@ static bool writeMetadataFiles(
                     "Iceberg compaction does not support this table history: live manifest {} is first referenced "
                     "by snapshot {} which produced no rewritten snapshot (e.g. a delete-only snapshot). "
                     "The table is left unchanged.",
-                    data_manifest.path.serialize(),
+                    data_manifest.path,
                     snapshot_id);
 
             Iceberg::Manifest manifest(
@@ -1245,7 +1340,7 @@ static bool writeMetadataFiles(
             }
             snapshot.addManifest(std::move(list_entry));
         }
-        snapshot.writeManifestListToObjectStorage(object_storage, path_resolver, context);
+        snapshot.writeManifestListToObjectStorage(object_storage, external_storages, path_resolver, context);
     }
 
     /// The current snapshot holds every rewritten row.
@@ -1256,7 +1351,7 @@ static bool writeMetadataFiles(
             current != snapshot_id_to_snapshot.end())
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 column_sketches, /*union_with_parent=*/ false, metadata_object, current->second, plan.generator, path_resolver,
-                object_storage, context);
+                object_storage, external_storages, context);
 
     {
         std::string json_representation = stringifyJSON(metadata_object, 4);
@@ -1280,7 +1375,7 @@ static bool writeMetadataFiles(
                     tryLogCurrentException(log, "Failed to remove orphaned statistics file during cleanup");
                 }
             }
-            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Metadata file {} already exists", generated_metadata_info.path.serialize());
+            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Metadata file {} already exists", generated_metadata_info.path);
         }
 
         return tryWriteVersionHintFile(
@@ -1294,8 +1389,17 @@ static bool writeMetadataFiles(
     }
 }
 
-static std::vector<String> getOldFiles(ObjectStoragePtr object_storage, const String & table_path, const Plan & plan)
+struct OldFiles
 {
+    std::vector<String> metadata_files;
+    std::vector<String> data_files;
+};
+
+/// Remove the old head after other metadata, then its dependencies, so a partial failure leaves it readable.
+static OldFiles getOldFiles(ObjectStoragePtr object_storage, const String & table_path, const Plan & plan)
+{
+    constexpr std::string_view metadata_suffix = ".metadata.json";
+
     /// A filesystem names `a//b` and `a/./b` as `a/b`; an object key is a byte string.
     const auto storage_type = object_storage->getType();
     const bool is_filesystem = storage_type == ObjectStorageType::Local || storage_type == ObjectStorageType::HDFS;
@@ -1313,24 +1417,89 @@ static std::vector<String> getOldFiles(ObjectStoragePtr object_storage, const St
     for (const auto & file : plan.replaced_files)
         replaced_files.insert(normalize(file));
 
-    auto old_files = listFilesNonRecursive(*object_storage, table_path, "metadata", "");
-    std::erase_if(old_files, [&](const String & file)
+    auto metadata_prefix_files = listFilesNonRecursive(*object_storage, table_path, "metadata", "");
+    std::erase_if(metadata_prefix_files, [&](const String & file)
     {
-        return !file.ends_with(".metadata.json") && !replaced_files.contains(normalize(file));
+        return !file.ends_with(metadata_suffix) && !replaced_files.contains(normalize(file));
     });
+
+    /// A configured metadata path may differ from the listing key; compare filenames.
+    const String head_file_name = std::filesystem::path(plan.initial_metadata_path).filename();
+    auto is_head = [&](const String & key) { return std::filesystem::path(key).filename() == head_file_name; };
+
+    std::vector<String> ordered;
+    ordered.reserve(metadata_prefix_files.size());
+    auto append_matching = [&](const auto & predicate)
+    {
+        for (const auto & key : metadata_prefix_files)
+            if (predicate(key))
+                ordered.push_back(key);
+    };
+
+    append_matching([&](const String & key) { return !is_head(key) && key.ends_with(metadata_suffix); });
+    append_matching([&](const String & key) { return is_head(key); });
+    append_matching([&](const String & key) { return !is_head(key) && !key.ends_with(metadata_suffix); });
+
+    std::vector<String> data_files;
     for (auto && data_file : listFiles(*object_storage, table_path, "data", ""))
         if (replaced_files.contains(normalize(data_file)))
-            old_files.push_back(data_file);
+            data_files.push_back(data_file);
 
-    return old_files;
+    return {std::move(ordered), std::move(data_files)};
 }
 
-static void clearOldFiles(ObjectStoragePtr object_storage, const std::vector<String> & old_files)
+/// The replacement is `v0.metadata.json`, so the old head remains current until higher versions are removed.
+/// Stop on metadata deletion failures to preserve its dependencies.
+static void clearOldFiles(ObjectStoragePtr object_storage, const OldFiles & old_files)
 {
-    for (const auto & metadata_file : old_files)
+    auto log = getLogger("IcebergCompaction");
+
+    for (const auto & key : old_files.metadata_files)
     {
-        object_storage->removeObjectIfExists(StoredObject(metadata_file));
+        LOG_DEBUG(log, "Removing old file during compaction: {}", key);
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(key));
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "while removing '{}', one of the metadata files the compaction replaced. The table is still at its "
+                "previous state and its data is intact; the compacted files written next to it are orphaned and the "
+                "old files that were not reached are left in place",
+                key);
+            throw;
+        }
     }
+
+    std::vector<String> not_removed;
+    for (const auto & key : old_files.data_files)
+    {
+        LOG_DEBUG(log, "Removing old file during compaction: {}", key);
+        try
+        {
+            object_storage->removeObjectIfExists(StoredObject(key));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Failed to remove the old file " + key);
+            not_removed.push_back(key);
+        }
+    }
+
+    if (not_removed.empty())
+        return;
+
+    const size_t total = not_removed.size();
+    if (total > 10)
+        not_removed.resize(10);
+
+    throw Exception(
+        ErrorCodes::CANNOT_UNLINK,
+        "The table has been compacted, but {} of the files it replaced could not be removed and have to be deleted "
+        "by hand (the log names all of them): {}",
+        total,
+        fmt::join(not_removed, ", "));
 }
 
 void compactIcebergManifests(
@@ -1341,7 +1510,8 @@ void compactIcebergManifests(
     ContextPtr context_,
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & table_id)
+    const StorageID & table_id,
+    ExternalStorageCache & external_storages)
 {
     auto log = getLogger("IcebergManifestCompaction");
     LOG_INFO(log, "Starting manifest-only compaction for Iceberg table");
@@ -1391,7 +1561,7 @@ void compactIcebergManifests(
 
         /// Cheap pre-check: read just the current manifest list to decide whether the table is above the configured threshold.
         if (!isCurrentManifestListAboveThreshold(
-                metadata_object, persistent_table_components, object_storage_, context_, min_count_to_compact))
+                metadata_object, persistent_table_components, object_storage_, external_storages, context_, min_count_to_compact))
         {
             LOG_INFO(log, "Manifest compaction is not needed (manifest list is within threshold {})",
                      min_count_to_compact);
@@ -1410,7 +1580,8 @@ void compactIcebergManifests(
                 persistent_table_components.metadata_compression_method,
                 data_lake_settings,
                 catalog,
-                table_id))
+                table_id,
+                external_storages))
         {
             // Invalidate metadata cache so the next reader picks up the new state
             if (persistent_table_components.metadata_cache)
@@ -1432,6 +1603,7 @@ void compactIcebergTable(
     IcebergHistory snapshots_info,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage_,
+    std::shared_ptr<ExternalStorageCache> external_storages_,
     const DataLakeStorageSettings & data_lake_settings,
     const std::optional<FormatSettings> & format_settings_,
     SharedHeader sample_block_,
@@ -1445,9 +1617,28 @@ void compactIcebergTable(
         data_lake_settings,
         persistent_table_components,
         object_storage_,
+        *external_storages_,
         write_format,
         context_,
         persistent_table_components.metadata_compression_method);
+
+    if (!plan.external_files.empty())
+    {
+        constexpr size_t max_files_to_name = 10;
+        auto named = plan.external_files;
+        if (named.size() > max_files_to_name)
+            named.resize(max_files_to_name);
+
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "OPTIMIZE is not supported for Iceberg tables that reference files outside the table's base "
+            "directory (found {} such file(s), including: {}): compaction deletes the files it replaces, "
+            "and a file outside the table location may be owned or shared by something else. "
+            "Aborting to avoid deleting it",
+            plan.external_files.size(),
+            fmt::join(named, ", "));
+    }
+
     if (plan.need_optimize)
     {
         /// Every data file is rewritten under the default partition spec, so its partition tuple must have that spec's arity.
@@ -1489,11 +1680,13 @@ void compactIcebergTable(
             format_settings_,
             context_,
             write_format,
+            external_storages_,
             column_sketches ? &*column_sketches : nullptr);
         if (writeMetadataFiles(
                 plan,
                 persistent_table_components.path_resolver,
                 object_storage_,
+                *external_storages_,
                 context_,
                 sample_block_,
                 write_format,

@@ -222,10 +222,12 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     const String & file_format,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context)
 {
     auto log = getLogger("IcebergManifestMerge");
-    auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
+    auto manifest_file = getManifestFile(
+        object_storage, persistent_table_components, context, log, manifest.manifest_file_path, external_storages);
     if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
         return std::nullopt;
     auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
@@ -250,7 +252,7 @@ void mergeManifests(Manifest & target, const ManifestsToMerge & manifests)
     {
         for (const auto & file : data_files)
             target.addEntry(makeExistingManifestEntry(*file, manifest));
-        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), data_files.size(), target.getPath().serialize());
+        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path, data_files.size(), target.getPath());
     }
 }
 
