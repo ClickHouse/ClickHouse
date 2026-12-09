@@ -13,6 +13,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -51,13 +53,42 @@ namespace Setting
 namespace
 {
 
-void collectLambdaArguments(const ASTPtr & ast, NameSet & names)
+bool isBoundByLambda(const String & name, const NameSet & lambda_arguments)
 {
-    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
-        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-            names.insert(name);
+    for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+        if (lambda_arguments.contains(name.substr(0, pos)))
+            return true;
+    return lambda_arguments.contains(name);
+}
+
+void collectFreeIdentifiers(const ASTPtr & ast, NameSet lambda_arguments, Names & names)
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (!isBoundByLambda(identifier->name(), lambda_arguments))
+            names.push_back(identifier->name());
+        return;
+    }
+    if (ast->as<ASTSubquery>())
+        return;
+
+    size_t first_child = 0;
+    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        if (function->name == "lambda")
+        {
+            for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+                lambda_arguments.insert(name);
+            first_child = 1;
+        }
+        else if (function->name.starts_with("dict") && !function->arguments->children.empty())
+            first_child = 1;
+        for (size_t i = first_child; i < function->arguments->children.size(); ++i)
+            collectFreeIdentifiers(function->arguments->children[i], lambda_arguments, names);
+        return;
+    }
     for (const auto & child : ast->children)
-        collectLambdaArguments(child, names);
+        collectFreeIdentifiers(child, lambda_arguments, names);
 }
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
@@ -577,15 +608,9 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
 
         /// A default that reads an unread column is never evaluated by a query that succeeds.
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column.default_desc.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        const auto required_columns = columns_context.requiredColumns();
-        NameSet lambda_arguments;
-        collectLambdaArguments(expression, lambda_arguments);
-        auto is_unread = [&](const String & input)
-        { return !available.findColumnOrSubcolumnByName(input) && !lambda_arguments.contains(input.substr(0, input.find('.'))); };
-        if (std::ranges::any_of(required_columns, is_unread))
+        Names required_columns;
+        collectFreeIdentifiers(column.default_desc.expression, {}, required_columns);
+        if (std::ranges::any_of(required_columns, [&](const String & input) { return !available.findColumnOrSubcolumnByName(input); }))
             continue;
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
