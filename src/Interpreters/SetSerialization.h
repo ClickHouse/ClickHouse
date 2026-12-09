@@ -27,6 +27,9 @@ struct SerializedSetsRegistry
     /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
     /// expression (see the `folded_constants` of `ActionsDAG::updateHash`).
     const QueryFoldedConstantsCache * folded_constants = nullptr;
+    /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
+    /// of `ActionsDAG::updateHash`.
+    bool for_autopr_plan_matching = false;
 };
 
 class ColumnSet;

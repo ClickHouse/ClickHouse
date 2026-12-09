@@ -1,0 +1,137 @@
+---
+title: 'Comment acheminer les messages Kafka mal formés vers un topic dead-letter avec le table engine Kafka'
+sidebarTitle: 'Topic dead-letter avec le table engine Kafka'
+slug: /resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic
+description: 'Utilisez kafka_handle_error_mode = stream et deux vues matérialisées pour insérer les messages Kafka bien formés dans une table et envoyer vers un topic dead-letter les messages dont l’analyse échoue.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Data Sources', 'Errors and Exceptions']
+keywords: ['Kafka', 'Kafka table engine', 'dead-letter topic', 'dead letter queue', 'kafka_handle_error_mode', '_raw_message', '_error', 'malformed messages']
+---
+
+Créez la table [`Kafka`](/fr/reference/engines/table-engines/integrations/kafka) avec `kafka_handle_error_mode = 'stream'`. Un message impossible à analyser n’interrompt alors plus la consommation : il est transmis sous forme de ligne dont les colonnes virtuelles `_raw_message` et `_error` contiennent respectivement le message d’origine et l’erreur d’analyse. Une première vue matérialisée insère les lignes sans erreur dans votre table, tandis qu’une seconde écrit les messages en échec dans un autre topic Kafka via une deuxième table `Kafka`.
+
+## Configuration {#setup}
+
+Les exemples utilisent un broker à l&#39;adresse `kafka:9092`, un topic source `events` contenant des messages JSON et un topic dead-letter `events_dead_letter`.
+
+1. Créez la table qui consomme le topic source, en définissant le mode de gestion des erreurs sur `stream` :
+
+```sql
+CREATE TABLE events_queue
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events',
+    kafka_group_name = 'clickhouse_events',
+    kafka_format = 'JSONEachRow',
+    kafka_handle_error_mode = 'stream';
+```
+
+2. Arrêtez la table avant de lui associer une vue :
+
+```sql
+SYSTEM STOP events_queue;
+```
+
+Une table `Kafka` commence à consommer des messages dès que sa première vue matérialisée existe. Sans cette étape, la vue de l’étape 3 consommerait seule les messages en attente dans le topic ou arrivant pendant la configuration : son filtre supprime un message mal formé, la position est validée et la vue dead-letter de l’étape 5 ne reçoit jamais ce message.
+
+3. Créez la table de destination et une vue matérialisée qui ne conserve que les lignes correctement analysées :
+
+```sql
+CREATE TABLE events
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = MergeTree
+ORDER BY (user_id, event_time);
+
+CREATE MATERIALIZED VIEW events_mv TO events AS
+SELECT
+    event_time,
+    user_id,
+    action
+FROM events_queue
+WHERE length(_error) = 0;
+```
+
+4. Créez une seconde table `Kafka` sur le topic dead-letter. Elle sert uniquement à l&#39;écriture : chaque ligne insérée dans cette table est produite sous la forme d&#39;un message, au format de la table.
+
+```sql
+CREATE TABLE events_dead_letter_out
+(
+    topic String,
+    partition UInt64,
+    offset UInt64,
+    raw_message String,
+    error String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events_dead_letter',
+    kafka_group_name = 'clickhouse_events_dead_letter',
+    kafka_format = 'JSONEachRow';
+```
+
+5. Créez la vue matérialisée qui y envoie les messages en échec, ainsi que leur position dans le topic source :
+
+```sql
+CREATE MATERIALIZED VIEW events_dead_letter_mv TO events_dead_letter_out AS
+SELECT
+    _topic AS topic,
+    _partition AS partition,
+    _offset AS offset,
+    _raw_message AS raw_message,
+    _error AS error
+FROM events_queue
+WHERE length(_error) > 0;
+```
+
+6. Les deux vues étant désormais créées, démarrez la consommation :
+
+```sql
+SYSTEM START events_queue;
+```
+
+<Note>
+  `SYSTEM STOP` et `SYSTEM START` fonctionnent pour les tables `Kafka` à partir de ClickHouse 26.7. Consultez [Gestion de l&#39;activité en arrière-plan](/fr/reference/statements/system#managing-background-activity). L&#39;état d&#39;arrêt n&#39;est pas conservé après un redémarrage du serveur. Sur une version antérieure, ignorez les étapes 2 et 6. La consommation démarre alors dès la création de la vue de l&#39;étape 3, et un message mal formé consommé avant que la vue de l&#39;étape 5 n&#39;existe n&#39;atteint pas le topic dead-letter. Par défaut, un groupe de consommateurs sans offsets validés lit le topic depuis le début, ce qui inclut des messages mal formés produits bien avant la configuration.
+</Note>
+
+## Résultat {#result}
+
+Prenons ces deux messages du topic `events` :
+
+```json
+{"event_time": "2026-01-15 10:00:00", "user_id": 1, "action": "login"}
+{"event_time": "not a date", "user_id": 2, "action": "login"}
+```
+
+Le premier est inséré dans `events`. La valeur `event_time` du second ne peut pas être analysée en tant que `DateTime` : le message n&#39;est donc pas inséré. Le topic `events_dead_letter` reçoit à la place un message JSON contenant les clés `topic`, `partition`, `offset`, `raw_message` (le message original complet) et `error` (le texte de l&#39;exception levée lors de l&#39;analyse). Un consommateur de ce topic peut ainsi comptabiliser les échecs, ou bien corriger les messages et les republier.
+
+## Fonctionnement {#how-it-works}
+
+* Avec la valeur par défaut `kafka_handle_error_mode = 'default'`, un message qui ne peut pas être analysé lève une exception et la table reste bloquée sur ce message, sauf si `kafka_skip_broken_messages` permet de l’ignorer.
+* Avec `stream`, un message en échec produit tout de même une ligne. Toutes ses colonnes de données prennent leurs valeurs par défaut, `_raw_message` contient le message et `_error` le message d’exception. Pour un message analysé avec succès, ces deux colonnes virtuelles sont vides. C’est pourquoi `events_mv` a besoin du filtre `WHERE length(_error) = 0` : sans lui, une ligne de valeurs par défaut serait insérée pour chaque message en échec.
+* `_raw_message` et `_error` n’existent que si la table est créée avec `kafka_handle_error_mode = 'stream'`. Dans le cas contraire, la création des vues échoue avec l’erreur `Unknown expression identifier`.
+* Seules les erreurs d’analyse sont signalées de cette manière. Un message JSON dont une clé est manquante ou inconnue n’est pas considéré comme une erreur : les colonnes manquantes reçoivent leurs valeurs par défaut.
+* Le table engine `Kafka` garantit une livraison au moins une fois ; un message en échec peut donc parfois être écrit plusieurs fois dans le topic dead-letter. Les champs `topic`, `partition` et `offset` permettent d’identifier le message d’origine.
+* Une vue ne reçoit que les messages consommés après sa création. C’est pourquoi la procédure de configuration met la table `Kafka` à l’arrêt jusqu’à ce que les deux vues soient créées.
+
+## Alternatives {#alternatives}
+
+* Pour conserver les messages en échec dans ClickHouse plutôt que dans Kafka, faites pointer la seconde vue matérialisée vers une table `MergeTree` dotée des mêmes cinq colonnes.
+* Avec `kafka_handle_error_mode = 'dead_letter_queue'`, aucune vue matérialisée n&#39;est nécessaire pour les erreurs : ClickHouse écrit les messages en échec dans la table [`system.dead_letter_queue`](/fr/reference/system-tables/dead_letter_queue). Cette table doit être activée dans la section `dead_letter_queue` de la configuration du serveur, faute de quoi `CREATE TABLE` échoue. Dans ce mode, un message en échec ne produit aucune ligne : la vue principale n&#39;a donc besoin d&#39;aucun filtre.
+
+## Pages connexes {#related-pages}
+
+* [Table engine `Kafka`](/fr/reference/engines/table-engines/integrations/kafka), y compris la liste des [colonnes virtuelles](/fr/reference/engines/table-engines/integrations/kafka#virtual-columns)
+* [Utiliser le table engine Kafka](/fr/integrations/connectors/data-ingestion/kafka/kafka-table-engine)
+* [`system.dead_letter_queue`](/fr/reference/system-tables/dead_letter_queue)

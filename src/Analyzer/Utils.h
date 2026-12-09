@@ -49,11 +49,14 @@ bool isNameOfLocalInFunction(const std::string & function_name);
 /// Returns true if function name is name of global IN function or its variations, false otherwise
 bool isNameOfGlobalInFunction(const std::string & function_name);
 
+/// Returns true if the function returns only 0, 1 or NULL; `with_index_functions` adds the index predicates (`has`, `startsWith`, ...)
+bool isBooleanFunction(const std::string & function_name, bool with_index_functions = false);
+
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
-/// Add unique suffix to names of duplicate columns in block
-void makeUniqueColumnNamesInBlock(Block & block);
+/// Add unique suffix to names of duplicate columns in block, and of those that carry a name in `taken_names`
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names = {});
 
 /// Returns true, if node is allowed to be a part of expression
 bool isExpressionNodeType(QueryTreeNodeType node_type);
@@ -284,7 +287,9 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
+/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
+/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.
