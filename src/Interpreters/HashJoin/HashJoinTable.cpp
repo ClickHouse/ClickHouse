@@ -183,6 +183,14 @@ size_t HashJoinTable::cellSize() const
         maps);
 }
 
+size_t HashJoinTable::mapKeySize() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::key_type); }); },
+        maps);
+}
+
 /// The keys are reinterpreted signed values, so the range is computed in wrapping unsigned arithmetic.
 template <bool is_signed, typename Key, typename Maps>
 NO_SANITIZE_UNSIGNED_OVERFLOW

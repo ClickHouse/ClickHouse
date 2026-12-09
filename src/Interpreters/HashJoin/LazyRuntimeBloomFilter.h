@@ -110,7 +110,7 @@ private:
     RuntimeBloomFilterOfKeyColumn key_column_filter;
     const size_t keys;
     const size_t filter_bytes;
-    const double share_of_cores;
+    const double check_units;
     const double unmatched_probe_units;
 
     std::atomic<State> state = State::Deciding;
@@ -118,7 +118,8 @@ private:
     std::mutex counters_mutex;
     size_t probed_rows TSA_GUARDED_BY(counters_mutex) = 0;
     size_t probed_found_keys TSA_GUARDED_BY(counters_mutex) = 0;
-    std::atomic<size_t> next_decision_rows;
+    /// The first batch with rows decides.
+    std::atomic<size_t> next_decision_rows = 1;
 
     std::mutex decision_mutex;
     size_t rows_at_last_decision TSA_GUARDED_BY(decision_mutex) = 0;
