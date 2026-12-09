@@ -11,9 +11,9 @@ SELECT contentDefinedChunkOffsets('abcdefghijklmnop', 4, 1000);
 SELECT length(contentDefinedChunks('abcdefghijklmnop', 4, 1000)) = length(contentDefinedChunkOffsets('abcdefghijklmnop', 4, 1000));
 
 SELECT '--- UTF8 variants';
-SELECT contentDefinedChunksUTF8('привет', 2, 1000);
-SELECT contentDefinedChunkOffsetsUTF8('привет', 2, 1000);
-SELECT length(contentDefinedChunksUTF8('привет', 2, 1000)) = length(contentDefinedChunkOffsetsUTF8('привет', 2, 1000));
+SELECT contentDefinedChunksUTF8('привет', 3, 1000);
+SELECT contentDefinedChunkOffsetsUTF8('привет', 3, 1000);
+SELECT length(contentDefinedChunksUTF8('привет', 3, 1000)) = length(contentDefinedChunkOffsetsUTF8('привет', 3, 1000));
 
 SELECT '--- deterministic boundaries';
 SELECT contentDefinedChunkOffsets('abcdefghijklmnop', 4, 5);

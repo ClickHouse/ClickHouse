@@ -18,5 +18,5 @@ SELECT contentDefinedChunkOffsetsUTF8('abcdefghijklmnop', toUInt128(4), 1000); -
 
 -- The UTF-8 variants reject malformed input, preserving their whole-code-point contract.
 SELECT '--- malformed UTF-8 is rejected';
-SELECT contentDefinedChunksUTF8(unhex('418042'), 1, 941); -- { serverError BAD_ARGUMENTS }
-SELECT contentDefinedChunkOffsetsUTF8(unhex('418042'), 1, 941); -- { serverError BAD_ARGUMENTS }
+SELECT contentDefinedChunksUTF8(unhex('418042'), 3, 941); -- { serverError BAD_ARGUMENTS }
+SELECT contentDefinedChunkOffsetsUTF8(unhex('418042'), 3, 941); -- { serverError BAD_ARGUMENTS }

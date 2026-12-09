@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 
 namespace DB
 {
@@ -161,6 +162,30 @@ UInt64 getReverseProbability(const ColumnsWithTypeAndName & arguments, const cha
     return p;
 }
 
+/// A window of `window_size` bytes takes at most 2^(8 * window_size) distinct values, so its hash takes at most that
+/// many values, too. When `reverse_probability` is comparable to that number, it is likely that no value at all is
+/// divisible by it: e.g. a one-byte window hashes to one of the 256 table entries, none of which is divisible by 4096.
+/// Then no content-defined boundary is ever found, and every chunk is cut by the maximum chunk size at a fixed distance
+/// from the start of the input, which defeats the purpose of content-defined chunking. Require the window to carry at
+/// least twice as many bits as the cut predicate consumes: `reverse_probability <= 2^(4 * window_size)`.
+void validateReverseProbabilityForWindowSize(const char * func_name, size_t window_size, UInt64 reverse_probability)
+{
+    const size_t max_bits = 4 * window_size;
+    if (max_bits >= 64)
+        return;
+    const UInt64 max_reverse_probability = 1ULL << max_bits;
+    if (reverse_probability > max_reverse_probability)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Third argument (reverse_probability) of function {} must not exceed 2^(4 * window_size) = {} for window_size = {}, got {}: "
+            "a window this short does not have enough distinct hash values to find content-defined boundaries. "
+            "Use a larger window_size or a smaller reverse_probability",
+            func_name,
+            max_reverse_probability,
+            window_size,
+            reverse_probability);
+}
+
 void contentDefinedCdcOneRow(
     ColumnString * out_strings,
     ColumnUInt64 * out_offsets,
@@ -206,10 +231,14 @@ void validateContentDefinedCdcArguments(const ColumnsWithTypeAndName & arguments
     validateFunctionArguments(func_name, arguments, mandatory_args);
 
     /// Value-range checks (only possible when the constants are already known).
+    std::optional<size_t> window_size;
+    std::optional<UInt64> reverse_probability;
     if (arguments[1].column)
-        getWindowSize(arguments, func_name);
+        window_size = getWindowSize(arguments, func_name);
     if (arguments[2].column)
-        getReverseProbability(arguments, func_name);
+        reverse_probability = getReverseProbability(arguments, func_name);
+    if (window_size && reverse_probability)
+        validateReverseProbabilityForWindowSize(func_name, *window_size, *reverse_probability);
 }
 
 }
@@ -246,6 +275,7 @@ ColumnPtr executeContentDefinedCdcImpl(
 {
     size_t window_size = getWindowSize(arguments, func_name);
     UInt64 reverse_probability = getReverseProbability(arguments, func_name);
+    validateReverseProbabilityForWindowSize(func_name, window_size, reverse_probability);
 
     const ColumnPtr & column = arguments[0].column;
 
@@ -391,7 +421,7 @@ Hash boundaries are only considered after at least `window_size` bytes of the cu
         {"string", "Input string or binary data.", {"String", "FixedString"}},
         {"window_size", "Sliding window size in bytes. Must be a constant native unsigned integer in range [1, 32].", {"const UInt8/16/32/64"}},
         {"reverse_probability",
-         "Unsigned divisor: cut when `(buzhash % reverse_probability) == 0`. Must be a constant native unsigned integer >= 2. Typical values: 256–65536.",
+         "Unsigned divisor: cut when `(buzhash % reverse_probability) == 0`. Must be a constant native unsigned integer >= 2 and at most `2^(4 * window_size)` (no upper limit for `window_size` >= 16), so that the window has enough distinct hash values to find content-defined boundaries. Typical values: 256–65536.",
          {"const UInt8/16/32/64"}},
     };
     FunctionDocumentation::Arguments cdc_utf8_args = cdc_args;
