@@ -44,8 +44,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     /// The areas of a part of the window, one per strategy, and the number of samples in it. All three areas are kept,
     /// because a summary is calculated once and then read by several grid points, which can ask for different strategies.
-    /// The compensation keeps the result from depending on how the two-stacks queue groups the buckets, as long as
-    /// no partial sum overflows (see `merge`).
+    /// The compensation makes the result nearly independent of how the two-stacks queue groups the buckets
+    /// (see `merge` for where it is not).
     /// No `unmerge`: a floating-point subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     /// NOTE: Calculating only the strategies the grid asks for was measured: it saves a few percent of the query time and
     /// no memory, and needs the state when the aggregator is created, so all three are always calculated.
@@ -61,9 +61,12 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// window give a result.
         UInt64 sample_count = 0;
 
-        /// Known limit: with values near the largest floating-point number the result can be infinite where the sum
-        /// in the order of time is finite, because the two-stacks queue adds the summaries in groups and a group can
-        /// overflow. `timeSeriesSumToGrid` has the same limit.
+        /// Known limits, both because the two-stacks queue adds the summaries in groups and not in the order of time:
+        /// - when several values that are far larger than the rest cancel out, the same window can give two results
+        ///   on two grids, and neither has to be the one of Prometheus;
+        /// - with values near the largest floating-point number a group can overflow, so the result can be infinite
+        ///   or NaN where the sum in the order of time is finite, or is another one of the two.
+        /// `timeSeriesSumToGrid` has the same overflow limit.
         void merge(const Summary & added)
         {
             left_point_area.add(added.left_point_area);
