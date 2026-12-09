@@ -8012,6 +8012,8 @@ Before it scatters its rows, every thread drops rows that `LIMIT BY` does not ne
 Without `ORDER BY`, the rows are not scattered when `LIMIT BY` has a single input stream. With `ORDER BY`, an input with fewer streams than threads, such as a single file, is first spread over all threads. The rows are not scattered when `max_threads` is 1, because one thread would run the partitions one after another. They are not scattered either when a `LIMIT` follows `ORDER BY ... LIMIT BY`, because the ordinary sorting then stops merging as soon as the `LIMIT` has its rows, or when the table is read in an order that starts with the `LIMIT BY` columns, because every thread then limits its own rows exactly, and the merge of the threads holds only a few rows of each.
 
 Without `ORDER BY`, it is not defined which rows `LIMIT BY` keeps from each group, or in which order it returns them, so this optimization may return other rows of a group, or the same rows in a different order.
+
+With `ORDER BY`, the expressions that the query computes from the sorted rows, such as those of the `SELECT` list, run after `LIMIT BY`, as they run after a `LIMIT`. So they see only the rows that `LIMIT BY` keeps: a function that throws on a row that `LIMIT BY` drops, such as `throwIf`, does not throw.
 )", 0, \
         {"26.12", false, true, "New setting to evaluate `LIMIT BY` in parallel using hash partitioning."}) \
     DECLARE(Bool, allow_window_partitions_independently, true, R"(
