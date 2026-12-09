@@ -116,6 +116,11 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
         { "latest_fail_time",             make_intrusive<DataTypeDateTime>(), "The date and time of the most recent part mutation failure."},
         { "latest_fail_reason",           make_intrusive<DataTypeString>(), "The exception message that caused the most recent part mutation failure."},
         { "latest_fail_error_code_name",  make_intrusive<DataTypeString>(), "The error code of the exception that caused the most recent part mutation failure."},
+        { "affected_rows",                make_intrusive<DataTypeUInt64>(),
+            "The number of rows of `MergeTree` and `ReplicatedMergeTree` tables affected by the command in the parts mutated so far: deleted by a `DELETE` command or updated by an `UPDATE` command. "
+            "A row is counted for the first command that deletes it, and for each command that updates it, even if its values do not change. "
+            "The value is best effort and tracked in memory: `0` can also mean that the rows were not counted."
+        },
     };
 }
 
@@ -280,6 +285,8 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
                 res_columns[res_index++]->insert(status.latest_fail_reason);
             if (columns_mask[src_index++])
                 res_columns[res_index++]->insert(status.latest_fail_error_code_name);
+            if (columns_mask[src_index++])
+                res_columns[res_index++]->insert(status.affected_rows);
         }
     }
 }

@@ -210,6 +210,9 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);
 
+/// Version in a metadata file name: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name);
+
 /// Parses the version out of a metadata file name: `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 /// Any other name gets version -1, so the metadata file written after it gets version 0.
 MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path);

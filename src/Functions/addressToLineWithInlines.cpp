@@ -40,7 +40,7 @@ protected:
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
-    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
     {
         auto result_strings_column = ColumnString::create();
         auto result_offsets_column = ColumnArray::ColumnOffsets::create();

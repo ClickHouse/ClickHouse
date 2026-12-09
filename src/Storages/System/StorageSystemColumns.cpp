@@ -144,6 +144,11 @@ protected:
             const std::string table_name = (*tables)[db_table_num].safeGet<std::string>();
             ++db_table_num;
 
+            /// A shortcut: if we don't allow to list this table in SHOW TABLES, also exclude it from system.columns.
+            /// Checked before the storage is touched: resolving an `Alias` may contact the remote server of its target.
+            if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+                continue;
+
             ColumnsDescription columns;
             Names cols_required_for_partition_key;
             Names cols_required_for_sorting_key;
@@ -212,10 +217,6 @@ protected:
                         serialization_hints = std::move(*hints);
                 }
             }
-
-            /// A shortcut: if we don't allow to list this table in SHOW TABLES, also exclude it from system.columns.
-            if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-                continue;
 
             bool need_to_check_access_for_columns = need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name);
 

@@ -332,8 +332,8 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorConstant(
         size_t rows,
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         const std::string_view & replace,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
@@ -448,8 +448,8 @@ private:
     void constantVector(
         size_t rows,
         const std::string_view & input,
-        const ColumnString::Chars & replace_data,
-        const ColumnString::Offsets & replace_offsets,
+        ColumnString::CharsView replace_data,
+        ColumnString::OffsetsView replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,
@@ -559,10 +559,10 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorVector(
         size_t rows,
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
-        const ColumnString::Chars & replace_data,
-        const ColumnString::Offsets & replace_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
+        ColumnString::CharsView replace_data,
+        ColumnString::OffsetsView replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,

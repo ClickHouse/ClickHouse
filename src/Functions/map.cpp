@@ -546,7 +546,7 @@ private:
         const ColumnPtr & elements_argument,
         const DataTypePtr & element_type_argument,
         const ColumnWithTypeAndName & needle_argument,
-        const IColumn::Offsets & offsets,
+        IColumn::OffsetsView offsets,
         size_t num_entries) const
     {
         if (num_entries == 0)

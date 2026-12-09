@@ -94,6 +94,19 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Int256 &) const
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const UInt512 &) const
+{
+    return make_intrusive<DataTypeUInt512>();
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Int512 &) const
+{
+    return make_intrusive<DataTypeInt512>();
+}
+
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UUID &) const
 {
     return make_intrusive<DataTypeUUID>();
@@ -146,6 +159,13 @@ DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal256
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal512> & x) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
+}
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal32 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal32>;
@@ -170,6 +190,13 @@ template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal256 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal256>;
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Decimal512 &, UInt32 scale) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
     return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
 }
 

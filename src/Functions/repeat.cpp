@@ -48,8 +48,8 @@ struct RepeatImpl
 
     template <typename T>
     static void vectorStrConstRepeat(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         T repeat_time)
@@ -58,7 +58,7 @@ struct RepeatImpl
         checkRepeatTime(repeat_time);
 
         UInt64 data_size = 0;
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
         for (UInt64 i = 0; i < offsets.size(); ++i)
         {
             /// Note that accessing -1th element is valid for PaddedPODArray.
@@ -80,14 +80,14 @@ struct RepeatImpl
 
     template <typename T>
     static void vectorStrVectorRepeat(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         const PaddedPODArray<T> & col_num)
     {
         UInt64 data_size = 0;
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
         for (UInt64 i = 0; i < col_num.size(); ++i)
         {
             T repeat_time = col_num[i] < 0 ? static_cast<T>(0) : col_num[i];
@@ -195,12 +195,14 @@ class FunctionRepeat final : public IFunction
             DataTypeInt64,
             DataTypeInt128,
             DataTypeInt256,
+            DataTypeInt512,
             DataTypeUInt8,
             DataTypeUInt16,
             DataTypeUInt32,
             DataTypeUInt64,
             DataTypeUInt128,
-            DataTypeUInt256>(type, std::forward<F>(f));
+            DataTypeUInt256,
+            DataTypeUInt512>(type, std::forward<F>(f));
     }
 
 public:

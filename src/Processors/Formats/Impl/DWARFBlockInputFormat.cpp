@@ -1007,7 +1007,7 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
                 }
                 auto index = ColumnVector<UInt8>::create();
                 index->insertValue(value_index);
-                auto indices = index->replicate({num_rows});
+                auto indices = index->replicate(IColumn::Offsets{num_rows});
                 cols.push_back(ColumnLowCardinality::create(
                     ColumnUnique<ColumnString>::create(std::move(dict), /*is_nullable*/ false), indices, /*is_shared*/ false));
                 break;
@@ -1024,7 +1024,7 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
                 }
                 auto index = ColumnVector<UInt8>::create();
                 index->insertValue(value_index);
-                auto indices = index->replicate({num_rows});
+                auto indices = index->replicate(IColumn::Offsets{num_rows});
                 cols.push_back(ColumnLowCardinality::create(
                     ColumnUnique<ColumnVector<UInt64>>::create(std::move(dict), /*is_nullable*/ false), indices, /*is_shared*/ false));
                 break;

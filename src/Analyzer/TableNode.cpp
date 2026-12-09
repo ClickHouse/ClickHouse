@@ -154,9 +154,6 @@ void TableNode::updateStorage(StoragePtr storage_value, const ContextPtr & conte
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
 
-    if (table_expression_modifiers)
-        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
-
     parameterized_view_query_hash = getParameterizedViewQueryHash(storage, storage_snapshot);
 }
 
@@ -170,9 +167,6 @@ void TableNode::replaceStorage(StoragePtr storage_value, StorageSnapshotPtr stor
 void TableNode::setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value)
 {
     table_expression_modifiers = std::move(table_expression_modifiers_value);
-
-    if (storage_snapshot)
-        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
 }
 
 void TableNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const

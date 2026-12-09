@@ -30,18 +30,21 @@ namespace
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
-    M(Int256)
+    M(Int256) \
+    M(Int512)
 
 #define FOR_DECIMAL_TYPES(M) \
     M(Decimal32) \
     M(Decimal64) \
     M(Decimal128) \
-    M(Decimal256)
+    M(Decimal256) \
+    M(Decimal512)
 
 /// The data of a `ColumnVector` or a `ColumnDecimal` with the elements of the specified type,
 /// or nullptr if the column is something else.
@@ -206,6 +209,7 @@ TypeIndex getNativeType(TypeIndex type)
         case TypeIndex::Decimal64: return TypeIndex::Int64;
         case TypeIndex::Decimal128: return TypeIndex::Int128;
         case TypeIndex::Decimal256: return TypeIndex::Int256;
+        case TypeIndex::Decimal512: return TypeIndex::Int512;
         default: return type;
     }
 }
@@ -235,6 +239,7 @@ Converter getConverter(TypeIndex from, TypeIndex result)
         case TypeIndex::Decimal64: return getConverterTo<Int64>(native_from);
         case TypeIndex::Decimal128: return getConverterTo<Int128>(native_from);
         case TypeIndex::Decimal256: return getConverterTo<Int256>(native_from);
+        case TypeIndex::Decimal512: return getConverterTo<Int512>(native_from);
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of result of a decimal arithmetic kernel: {}", result);
     }
@@ -398,8 +403,8 @@ ColumnPtr executeDecimalKernels(
     const auto & loops = check_overflow ? kernels.with_overflow_check : kernels.without_overflow_check;
 
     /// A constant is converted once. The buffers are large enough for the widest native type.
-    alignas(Int256) char left_constant[sizeof(Int256)];
-    alignas(Int256) char right_constant[sizeof(Int256)];
+    alignas(Int512) char left_constant[sizeof(Int512)];
+    alignas(Int512) char right_constant[sizeof(Int512)];
 
     auto convert_constants = [&]
     {
@@ -479,7 +484,7 @@ ColumnPtr executeDecimalKernels(
     static constexpr size_t block_size = 1024;
 
     const size_t buffer_rows = std::min(size, block_size);
-    PODArray<Int256> buffers((2 * buffer_rows * native_size + sizeof(Int256) - 1) / sizeof(Int256));
+    PODArray<Int512> buffers((2 * buffer_rows * native_size + sizeof(Int512) - 1) / sizeof(Int512));
     char * left_buffer = reinterpret_cast<char *>(buffers.data());
     char * right_buffer = left_buffer + buffer_rows * native_size;
 

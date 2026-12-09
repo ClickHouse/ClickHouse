@@ -51,7 +51,7 @@ bool checkQuantileFunctionArguments(
                 return false;
 
             const WhichDataType which_weight(argument_types[1]);
-            return which_weight.isUInt128() || which_weight.isUInt256();
+            return which_weight.isUInt128() || which_weight.isUInt256() || which_weight.isUInt512();
         }
         case QuantileSecondArgument::Float:
         {
@@ -123,9 +123,13 @@ ssize_t getQuantileAccuracyParameter(const char * name, const Array & params)
 void checkQuantileWeightFitsInUInt64(const IColumn & column, size_t row_num, const char * name)
 {
     const Field weight = column[row_num];
-    const bool fits = weight.getType() == Field::Types::UInt128
-        ? weight.safeGet<UInt128>() <= std::numeric_limits<UInt64>::max()
-        : weight.safeGet<UInt256>() <= std::numeric_limits<UInt64>::max();
+    bool fits = false;
+    if (weight.getType() == Field::Types::UInt128)
+        fits = weight.safeGet<UInt128>() <= std::numeric_limits<UInt64>::max();
+    else if (weight.getType() == Field::Types::UInt256)
+        fits = weight.safeGet<UInt256>() <= std::numeric_limits<UInt64>::max();
+    else
+        fits = weight.safeGet<UInt512>() <= std::numeric_limits<UInt64>::max();
     if (!fits)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The weight {} of function {} is too large: weights are at most the maximum of UInt64",
             weight.dump(), name);
@@ -285,6 +289,8 @@ createAggregateFunctionQuantile(const std::string & name, const DataTypes & argu
         return Function<Decimal128, false>::create(argument_types, params);
     if (which.idx == TypeIndex::Decimal256)
         return Function<Decimal256, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal512)
+        return Function<Decimal512, false>::create(argument_types, params);
     if (which.idx == TypeIndex::DateTime64)
         return Function<DateTime64, false>::create(argument_types, params);
 
@@ -296,6 +302,10 @@ createAggregateFunctionQuantile(const std::string & name, const DataTypes & argu
         return Function<Int256, true>::create(argument_types, params);
     if (which.idx == TypeIndex::UInt256)
         return Function<UInt256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int512)
+        return Function<Int512, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt512)
+        return Function<UInt512, true>::create(argument_types, params);
 
     throw Exception(
         ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}", argument_type->getName(), name);

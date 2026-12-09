@@ -81,6 +81,7 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(make_intrusive<DataTypeDecimal64>(3, 6));
     check(make_intrusive<DataTypeDecimal128>(3, 6));
     check(make_intrusive<DataTypeDecimal256>(3, 6));
+    check(make_intrusive<DataTypeDecimal512>(3, 6));
     check(make_intrusive<DataTypeUUID>());
     check(DataTypeFactory::instance().get("Array(UInt32)"));
     check(DataTypeFactory::instance().get("Array(Array(Array(UInt32)))"));

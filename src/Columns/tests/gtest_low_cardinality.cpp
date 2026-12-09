@@ -44,6 +44,7 @@ TEST(ColumnLowCardinality, Insert)
     testLowCardinalityNumberInsert<UInt64>(DB::make_intrusive<DataTypeUInt64>());
     testLowCardinalityNumberInsert<UInt128>(DB::make_intrusive<DataTypeUInt128>());
     testLowCardinalityNumberInsert<UInt256>(DB::make_intrusive<DataTypeUInt256>());
+    testLowCardinalityNumberInsert<UInt512>(DB::make_intrusive<DataTypeUInt512>());
 
     testLowCardinalityNumberInsert<Int8>(DB::make_intrusive<DataTypeInt8>());
     testLowCardinalityNumberInsert<Int16>(DB::make_intrusive<DataTypeInt16>());
@@ -51,6 +52,7 @@ TEST(ColumnLowCardinality, Insert)
     testLowCardinalityNumberInsert<Int64>(DB::make_intrusive<DataTypeInt64>());
     testLowCardinalityNumberInsert<Int128>(DB::make_intrusive<DataTypeInt128>());
     testLowCardinalityNumberInsert<Int256>(DB::make_intrusive<DataTypeInt256>());
+    testLowCardinalityNumberInsert<Int512>(DB::make_intrusive<DataTypeInt512>());
 
     testLowCardinalityNumberInsert<BFloat16>(DB::make_intrusive<DataTypeBFloat16>());
     testLowCardinalityNumberInsert<Float32>(DB::make_intrusive<DataTypeFloat32>());

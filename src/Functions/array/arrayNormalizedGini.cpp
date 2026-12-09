@@ -31,7 +31,7 @@ struct Impl
     template <typename T1, typename T2>
     static void vectorConst(
         const PaddedPODArray<T1> & array_predicted_data,
-        const ColumnArray::Offsets & array_predicted_offsets,
+        ColumnArray::OffsetsView array_predicted_offsets,
         const PaddedPODArray<T2> & array_labels_const,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
@@ -67,9 +67,9 @@ struct Impl
     template <typename T1, typename T2>
     static void vectorVector(
         const PaddedPODArray<T1> & array_predicted_data,
-        const ColumnArray::Offsets & array_predicted_offsets,
+        ColumnArray::OffsetsView array_predicted_offsets,
         const PaddedPODArray<T2> & array_labels_data,
-        const ColumnArray::Offsets & array_labels_offsets,
+        ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)
@@ -102,7 +102,7 @@ struct Impl
     static void constVector(
         const PaddedPODArray<T1> & array_predicted_const,
         const PaddedPODArray<T2> & array_labels_data,
-        const ColumnArray::Offsets & array_labels_offsets,
+        ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)

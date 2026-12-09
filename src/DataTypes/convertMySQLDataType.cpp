@@ -120,6 +120,8 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support,
             res = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
         else if (precision <= DataTypeDecimalBase<Decimal256>::maxPrecision())
             res = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
+        else if (precision <= DataTypeDecimalBase<Decimal512>::maxPrecision())
+            res = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
     }
     else if (type_name == "point")
     {

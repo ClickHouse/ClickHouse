@@ -78,7 +78,7 @@ ColumnPtr ColumnConst::convertToFullColumnIfLowCardinality() const
     return ColumnConst::create(data->convertToFullColumnIfLowCardinality(), s);
 }
 
-ColumnPtr ColumnConst::filter(const Filter & filt, ssize_t /*result_size_hint*/) const
+ColumnPtr ColumnConst::filter(FilterView filt, ssize_t /*result_size_hint*/) const
 {
     if (s != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
@@ -88,7 +88,7 @@ ColumnPtr ColumnConst::filter(const Filter & filt, ssize_t /*result_size_hint*/)
     return ColumnConst::create(data, new_size);
 }
 
-void ColumnConst::filter(const Filter & filt)
+void ColumnConst::filter(FilterView filt)
 {
     if (s != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
@@ -97,7 +97,7 @@ void ColumnConst::filter(const Filter & filt)
     s = countBytesInFilter(filt);
 }
 
-void ColumnConst::expand(const Filter & mask, bool inverted)
+void ColumnConst::expand(FilterView mask, bool inverted)
 {
     if (mask.size() < s)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -115,7 +115,7 @@ void ColumnConst::expand(const Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnConst::replicate(const Offsets & offsets) const
+ColumnPtr ColumnConst::replicate(OffsetsView offsets) const
 {
     if (s != offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets ({}) doesn't match size of column ({})",
@@ -125,7 +125,7 @@ ColumnPtr ColumnConst::replicate(const Offsets & offsets) const
     return ColumnConst::create(data, replicated_size);
 }
 
-ColumnPtr ColumnConst::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnConst::permute(PermutationView perm, size_t limit) const
 {
     limit = getLimitForPermutation(size(), perm.size(), limit);
     return ColumnConst::create(data, limit);
@@ -143,7 +143,7 @@ ColumnPtr ColumnConst::index(const IColumn & indexes, size_t limit) const
     return ColumnConst::create(data, limit);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnConst::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnConst::scatter(size_t num_columns, SelectorView selector) const
 {
     if (s != selector.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of selector ({}) doesn't match size of column ({})",

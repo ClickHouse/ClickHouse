@@ -2,7 +2,7 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Databases/IDatabase.h>
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnNullable.h>
@@ -50,7 +50,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"num_rebalance_assignments", make_intrusive<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
         {"is_currently_used", make_intrusive<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
         {"last_used", make_intrusive<DataTypeDateTime64>(6), "The last time this consumer was in use."},
-        {"rdkafka_stat", make_intrusive<DataTypeString>(), "Library internal statistic. Set statistics_interval_ms to 0 disable, default is 3000 (once in three seconds)."},
+        {"rdkafka_stat", make_intrusive<DataTypeString>(), "The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds)."},
         {"dependencies", make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())), "Transitive database dependencies."},
         {"missing_dependencies", make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())), "Missing transitive database dependencies."},
     };
