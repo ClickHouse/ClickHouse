@@ -738,6 +738,53 @@ def test_expire_snapshots_branch_min_keep_override(started_cluster_iceberg_with_
     assert_data_intact(instance, TABLE_NAME, 5)
 
 
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_snapshot_ref_clickhouse_spark_roundtrip(started_cluster_iceberg_with_spark, storage_type):
+    """Read a Spark tag with `iceberg_ref`, and a ClickHouse branch from Spark with `VERSION AS OF`."""
+    instance = started_cluster_iceberg_with_spark.instances["node1"]
+    spark = started_cluster_iceberg_with_spark.spark_session
+    table_name = make_table_name("test_snapshot_ref_interop", storage_type)
+
+    create_and_populate(
+        started_cluster_iceberg_with_spark, instance, storage_type, table_name, 2
+    )
+    first_snapshot = get_snapshot_ids(instance, table_name)[0]
+
+    spark_alter_table(
+        started_cluster_iceberg_with_spark,
+        spark,
+        storage_type,
+        table_name,
+        f"CREATE TAG `spark_tag` AS OF VERSION {first_snapshot}",
+    )
+
+    ref_settings = {"allow_experimental_iceberg_snapshot_refs": 1}
+    assert instance.query(
+        f"SELECT count() FROM {table_name}",
+        settings={**ref_settings, "iceberg_ref": "spark_tag"},
+    ) == "1\n"
+    assert instance.query(f"SELECT count() FROM {table_name}") == "2\n"
+
+    instance.query(
+        f"ALTER TABLE {table_name} EXECUTE create_snapshot_ref(name = 'ch_branch')",
+        settings={**ICEBERG_SETTINGS, **ref_settings},
+    )
+    instance.query(f"INSERT INTO {table_name} VALUES (3);", settings=ICEBERG_SETTINGS)
+
+    assert instance.query(
+        f"SELECT count() FROM {table_name}",
+        settings={**ref_settings, "iceberg_ref": "ch_branch"},
+    ) == "2\n"
+
+    table_dir = f"/var/lib/clickhouse/user_files/iceberg_data/default/{table_name}/"
+    default_download_directory(started_cluster_iceberg_with_spark, storage_type, table_dir, table_dir)
+    _fix_version_hint_for_spark(table_name)
+    spark.sql(f"REFRESH TABLE {table_name}")
+
+    assert spark.sql(f"SELECT count(*) AS c FROM {table_name} VERSION AS OF 'ch_branch'").collect()[0].c == 2
+    assert spark.sql(f"SELECT count(*) AS c FROM {table_name}").collect()[0].c == 3
+
+
 # ---------------------------------------------------------------------------
 # Tests requiring manual metadata patching
 # These cannot use Spark SQL because:

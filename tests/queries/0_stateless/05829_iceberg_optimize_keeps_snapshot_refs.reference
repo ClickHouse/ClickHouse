@@ -1,3 +1,7 @@
+optimize_main_ref
+NOT_IMPLEMENTED
+optimize_main_metadata_unchanged
+1
 tag_before
 3
 main_after_delete

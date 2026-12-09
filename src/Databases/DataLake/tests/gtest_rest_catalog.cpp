@@ -1173,6 +1173,115 @@ TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
     }
 }
 
+/// `drop_snapshot_ref` sends `remove-snapshot-ref` and asserts the ref still points at the snapshot that was read.
+/// `UnityV2Catalog::removeSnapshotRef` forwards to this method, so the request is the same.
+TEST(RestCatalog, RemoveSnapshotRefAssertsTheCurrentSnapshot)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto base_metadata = Poco::JSON::Parser()
+        .parse(
+            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
+            R"("refs":{"probe":{"snapshot-id":42,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+    ASSERT_FALSE(catalog->removeSnapshotRef("namespace", "commit_table", base_metadata, "probe").isNull());
+
+    std::string body;
+    {
+        std::lock_guard lock(counters.commit_bodies_mutex);
+        ASSERT_EQ(counters.commit_bodies.size(), 1u);
+        body = counters.commit_bodies.back();
+    }
+
+    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+    auto requirements = request->getArray("requirements");
+    ASSERT_TRUE(requirements);
+
+    Poco::JSON::Object::Ptr uuid_requirement;
+    Poco::JSON::Object::Ptr ref_requirement;
+    for (unsigned i = 0; i < requirements->size(); ++i)
+    {
+        auto requirement = requirements->getObject(i);
+        if (!requirement)
+            continue;
+        const auto type = requirement->getValue<std::string>("type");
+        if (type == "assert-table-uuid")
+            uuid_requirement = requirement;
+        else if (type == "assert-ref-snapshot-id")
+            ref_requirement = requirement;
+    }
+    ASSERT_TRUE(uuid_requirement) << body;
+    EXPECT_EQ(uuid_requirement->getValue<std::string>("uuid"), "11111111-2222-3333-4444-555555555555") << body;
+    ASSERT_TRUE(ref_requirement) << body;
+    EXPECT_EQ(ref_requirement->getValue<std::string>("ref"), "probe") << body;
+    ASSERT_TRUE(ref_requirement->has("snapshot-id")) << body;
+    EXPECT_EQ(ref_requirement->getValue<Int64>("snapshot-id"), 42) << body;
+
+    auto updates = request->getArray("updates");
+    ASSERT_TRUE(updates);
+    ASSERT_EQ(updates->size(), 1u);
+    auto update = updates->getObject(0);
+    EXPECT_EQ(update->getValue<std::string>("action"), "remove-snapshot-ref");
+    EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
+}
+
+/// The test catalog answers 409 when a commit asserts `main` at another snapshot.
+/// `removeSnapshotRef` must return null so the caller reloads metadata and retries.
+TEST(RestCatalog, RemoveSnapshotRefReturnsNullWhenTheAssertedSnapshotMoved)
+{
+    RequestCounters counters;
+    counters.main_snapshot_id = 11;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto stale = Poco::JSON::Parser()
+        .parse(
+            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
+            R"("refs":{"main":{"snapshot-id":10,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+    EXPECT_TRUE(catalog->removeSnapshotRef("namespace", "commit_table", stale, "main").isNull());
+
+    auto current = Poco::JSON::Parser()
+        .parse(
+            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
+            R"("refs":{"main":{"snapshot-id":11,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+    ASSERT_FALSE(catalog->removeSnapshotRef("namespace", "commit_table", current, "main").isNull());
+
+    std::vector<std::string> bodies;
+    {
+        std::lock_guard lock(counters.commit_bodies_mutex);
+        ASSERT_EQ(counters.commit_bodies.size(), 2u);
+        bodies = counters.commit_bodies;
+    }
+
+    auto asserted_snapshot = [](const std::string & body) -> Int64
+    {
+        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+        auto requirements = request->getArray("requirements");
+        for (unsigned i = 0; i < requirements->size(); ++i)
+        {
+            auto requirement = requirements->getObject(i);
+            if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
+                continue;
+            if (requirement->getValue<std::string>("ref") != "main")
+                continue;
+            return requirement->getValue<Int64>("snapshot-id");
+        }
+        ADD_FAILURE() << "no assert-ref-snapshot-id for main: " << body;
+        return -1;
+    };
+
+    EXPECT_EQ(asserted_snapshot(bodies[0]), 10) << bodies[0];
+    EXPECT_EQ(asserted_snapshot(bodies[1]), 11) << bodies[1];
+}
+
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
 TEST(RestCatalog, TryGetTableMetadataChecksTheSchemas)
 {

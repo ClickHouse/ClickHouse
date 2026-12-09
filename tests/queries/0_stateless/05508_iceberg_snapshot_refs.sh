@@ -51,8 +51,10 @@ $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'missing'" 2>&1
 echo "ref_and_snapshot_id"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_snapshot_id = 1" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 
+# The timestamp has to be after every snapshot. `iceberg_timestamp_ms = 1` is older than all of them,
+# so the query throws `BAD_ARGUMENTS` for a missing snapshot even when the mutual-exclusion check is absent.
 echo "ref_and_timestamp"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_timestamp_ms = 1" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_timestamp_ms = 4102444800000" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 
 $CH --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"

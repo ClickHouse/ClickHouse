@@ -17,8 +17,18 @@ $CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')" > /
 
 metadata_file="$($CH --format TSVRaw --query "SELECT file FROM system.iceberg_metadata_log_entries WHERE database = currentDatabase() AND table = '${TABLE}' ORDER BY toUInt32(extract(basename(file), '^v?([0-9]+)')) DESC LIMIT 1")"
 
-echo "metadata_log_has_s3_uri"
+# The last log entry must be the metadata file just written, and the log must not repeat a path.
+# A prefix check alone still passes when the log records the previous file twice and omits this one.
+echo "metadata_log"
 $CH --query "SELECT line FROM s3(s3_conn, filename = '${metadata_file}', structure = 'line String', format = 'LineAsString')" \
-    | python3 -c "import json, sys; metadata = json.load(sys.stdin); print(int(metadata['metadata-log'][-1]['metadata-file'].startswith('s3://')))"
+    | python3 -c '
+import json, os, sys
+metadata = json.load(sys.stdin)
+log = [entry["metadata-file"] for entry in metadata["metadata-log"]]
+current = os.path.basename(sys.argv[1])
+print(int(bool(log) and log[-1].startswith("s3://")))
+print(int(bool(log) and os.path.basename(log[-1]) == current))
+print(int(len(log) == len(set(log))))
+' "${metadata_file}"
 
 $CH --query "DROP TABLE ${TABLE}"

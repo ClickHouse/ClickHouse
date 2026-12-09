@@ -42,10 +42,12 @@ copy_files metadata '*.avro'
 copy_object "${SOURCE_PATH}/metadata/v2.metadata.json" "${TABLE_PATH}/metadata/v2-${UUID_A}.metadata.json"
 copy_object "${SOURCE_PATH}/metadata/v3.metadata.json" "${TABLE_PATH}/metadata/v3-${UUID_B}.metadata.json"
 
-# Attach to the copied table using its current metadata file. The engine setting pins this table object
-# to that version, so read the committed reference below through an unpinned table function.
+# Attach to the copied table. An explicit column list would call `createInitial` and throw
+# `TABLE_ALREADY_EXISTS`, because v3 already has metadata. v3 is the metadata after both inserts.
+# The engine setting pins this table object to that version, so read the committed reference below
+# through an unpinned table function.
 $CH --query "
-    CREATE TABLE ${TABLE} (x Int32)
+    CREATE TABLE ${TABLE}
     ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
     SETTINGS iceberg_metadata_file_path = 'metadata/v3-${UUID_B}.metadata.json'"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" > /dev/null
