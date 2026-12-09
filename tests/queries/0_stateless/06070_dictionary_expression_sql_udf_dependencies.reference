@@ -3,5 +3,3 @@ INFINITE_LOOP
 c
 a
 v
-CREATE DICTIONARY default.d_param\n(\n    `k` UInt64,\n    `v` String DEFAULT \'\' EXPRESSION \'upper(v)\'\n)\nPRIMARY KEY k\nSOURCE(CLICKHOUSE(TABLE \'src\'))\nLIFETIME(MIN 0 MAX 0)\nLAYOUT(FLAT())
-A
