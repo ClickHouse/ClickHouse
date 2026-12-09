@@ -1228,6 +1228,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         /// and the cancel callback below share this one answer.
         const bool replay_safe_before_pipeline = insert_deduplicates && replayAfterAbortIsSafe(queue_context);
         auto block_io = interpreter.execute();
+        /// A sink takes whether it deduplicates when the pipeline is built (`MergeTreeSink` reads
+        /// `non_replicated_deduplication_window` in its constructor). If a dependent target started
+        /// deduplicating after the probe above, a sink in this pipeline may deduplicate by the content
+        /// of the blocks, while this batch sends no tokens: identical chunks of different files would be
+        /// dropped as duplicates. Nothing has been read yet, so build the pipeline again in the mode the
+        /// graph asks for now. The opposite change is harmless: a token nobody consults costs nothing.
+        if (!is_deduplication_v2 && dependentViewsDeduplicateBlocks(queue_context))
+        {
+            LOG_DEBUG(log, "A dependent table started deduplicating inserts while the insert pipeline was built, will build it again");
+            block_io.resetPipeline(/*cancel=*/ true);
+            continue;
+        }
         const bool replay_after_abort_is_safe = replay_safe_before_pipeline && replayAfterAbortIsSafe(queue_context);
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
