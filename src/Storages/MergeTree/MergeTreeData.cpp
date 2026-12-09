@@ -171,6 +171,7 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/PartitionPruner.h>
 #include <Storages/MutationCommands.h>
+#include <Storages/ReplaceAliasByExpressionVisitor.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -7766,12 +7767,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         backQuoteIfNeed(index.name));
 
             for (const auto & projection : old_metadata.getProjections())
-                if (new_metadata.getProjections().has(projection.name) && usesColumnInExpression(*projection.query_ast, command.column_name))
+            {
+                if (!new_metadata.getProjections().has(projection.name))
+                    continue;
+                /// The query of a projection names the ALIAS columns it reads: expand them to the columns they read.
+                ASTPtr projection_query = projection.query_ast->clone();
+                ReplaceAliasByExpressionMatcher::Data alias_data{old_metadata.getColumns(), {}};
+                ReplaceAliasByExpressionMatcher::Visitor{alias_data}.visit(projection_query);
+                if (usesColumnInExpression(*projection_query, command.column_name))
                     throw Exception(
                         ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                         "ALTER of column {} is forbidden because projection {} computes an expression from it. Drop the projection first",
                         backQuoteIfNeed(command.column_name),
                         backQuoteIfNeed(projection.name));
+            }
 
             /// Old parts keep their TTL infos, so a TTL that reads the whole column would act on stale values.
             TTLDescriptions ttls = old_metadata.getRowsWhereTTLs();
