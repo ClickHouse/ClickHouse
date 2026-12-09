@@ -1537,8 +1537,9 @@ private:
     /// their staged positions. The fields then give a slot aggregate the row of its slot's base, which is no
     /// better in its group and, on a tie, a later row of the record, so a function that selects the best row
     /// keeps the row of its slot, as it keeps the earlier of two tied rows. Only a tie with the fields of an
-    /// earlier record that carries no slot fields of the slot keeps the later row, as a tie between the states
-    /// of two producers may.
+    /// earlier record that carries no slot fields of the slot keeps the later row, also within one producer.
+    /// `argMin` and `argMax` do not define which row of a tie they return, and a tie between the states of two
+    /// producers may keep the later row as well.
     void executeStagedSlotArguments(
         Arena * arena,
         const PaddedPODArray<AggregateDataPtr> & places,
