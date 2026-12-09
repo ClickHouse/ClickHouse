@@ -17,6 +17,7 @@ class WriteBuffer;
 void renderChartSVG(const ChartScene & scene, WriteBuffer & out);
 
 /// The properties of the image for the layout of a chart, for the given size in pixels.
-ChartMetrics getChartMetricsSVG(size_t width, size_t height, bool auto_height);
+/// `grid_size` is the number of tiles of a heatmap along the horizontal axis, or zero to choose it by the size of a tile.
+ChartMetrics getChartMetricsSVG(size_t width, size_t height, bool auto_height, size_t grid_size);
 
 }

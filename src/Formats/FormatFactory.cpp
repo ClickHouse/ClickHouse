@@ -497,9 +497,11 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.chart.x = settings[Setting::chart_x];
     format_settings.chart.y = settings[Setting::chart_y];
     format_settings.chart.series = settings[Setting::chart_series];
+    format_settings.chart.value = settings[Setting::chart_value];
     format_settings.chart.title = settings[Setting::chart_title];
     format_settings.chart.width = settings[Setting::chart_width];
     format_settings.chart.height = settings[Setting::chart_height];
+    format_settings.chart.grid_size = settings[Setting::chart_grid_size];
     format_settings.chart.max_rows = settings[Setting::chart_max_rows];
     format_settings.client_protocol_version = context->getClientProtocolVersion();
     format_settings.allow_special_bool_values_inside_variant = settings[Setting::allow_special_bool_values_inside_variant];

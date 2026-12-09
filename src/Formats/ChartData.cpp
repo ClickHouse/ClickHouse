@@ -43,6 +43,9 @@ constexpr size_t MAX_SERIES = 100;
 /// Unlike lines and points, whose number is limited by the resolution of the image, every bar is drawn separately.
 constexpr size_t MAX_BARS = 10000;
 
+/// Every row of a heatmap takes at least a line of text.
+constexpr size_t MAX_HEATMAP_ROWS = 1000;
+
 constexpr Float64 SECONDS_PER_DAY = 86400;
 
 /// The numbers of a larger magnitude are not drawn, as well as the infinite ones:
@@ -168,6 +171,278 @@ bool isSorted(const VectorWithMemoryTracking<Float64> & values)
     return std::is_sorted(values.begin(), values.end());
 }
 
+String describeColumn(const Block & header, size_t position)
+{
+    return fmt::format("`{}` of type {}", header.getByPosition(position).name, header.getByPosition(position).type->getName());
+}
+
+/// The roles of the columns in a heatmap. It has one or two coordinates, and it shows how much there is
+/// in every place: the number of the rows of the result, or the sum of the values.
+ChartColumns resolveHeatmapColumns(const Block & header, const FormatSettings & settings)
+{
+    const auto & chart = settings.chart;
+    size_t num_columns = header.columns();
+
+    ChartColumns res;
+    VectorWithMemoryTracking<UInt8> has_role(num_columns, 0);
+
+    auto assign_role = [&](size_t position, const char * setting_name)
+    {
+        if (has_role[position])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column `{}` is used more than once in the settings `chart_x`, `chart_y`, `chart_series`, `chart_value` (the last time in `{}`)",
+                header.getByPosition(position).name, setting_name);
+        has_role[position] = 1;
+    };
+
+    if (!chart.x.empty())
+    {
+        res.x = findColumn(header, "chart_x", chart.x);
+        assign_role(*res.x, "chart_x");
+        if (getAxisKind(header.getByPosition(*res.x).type) == ChartAxisKind::Category)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column {} cannot be the X axis of a heatmap (setting `chart_x`): it is not a number, a date or a time. "
+                "To draw a row for every value of it, name it in the setting `chart_y`",
+                describeColumn(header, *res.x));
+    }
+
+    if (!chart.y.empty())
+    {
+        res.y.push_back(findColumn(header, "chart_y", chart.y));
+        assign_role(res.y.front(), "chart_y");
+    }
+
+    if (!chart.series.empty())
+    {
+        res.series = findColumn(header, "chart_series", chart.series);
+        assign_role(*res.series, "chart_series");
+    }
+
+    if (!chart.value.empty())
+    {
+        res.values = findColumns(header, "chart_value", chart.value);
+        for (size_t position : res.values)
+        {
+            assign_role(position, "chart_value");
+            if (!isNumericColumn(header, position))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The column {} cannot be the value of a heatmap (setting `chart_value`): it is not numeric",
+                    describeColumn(header, position));
+        }
+    }
+
+    /// X is the first column that can be a coordinate.
+    if (!res.x)
+    {
+        for (size_t i = 0; i < num_columns; ++i)
+        {
+            if (!has_role[i] && getAxisKind(header.getByPosition(i).type) != ChartAxisKind::Category)
+            {
+                res.x = i;
+                has_role[i] = 1;
+                break;
+            }
+        }
+
+        if (!res.x)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "A heatmap needs a column of numbers, dates or times for the X axis. The columns of the result: {}",
+                header.dumpStructure());
+    }
+
+    /// The other roles are chosen in the order of the columns of the result, as X is.
+    /// Y is the next column: the second coordinate if it is numeric, and a row for each of its values otherwise.
+    /// So `time, host, count()` is a row for every host, and `x, y, category` is a mix of the colors of the categories.
+    bool need_y = chart.y.empty();
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        if (has_role[i])
+            continue;
+
+        if (need_y)
+        {
+            res.y.push_back(i);
+            need_y = false;
+        }
+        else if (isNumericColumn(header, i))
+        {
+            /// Of the rest of the columns, the numeric ones are the values.
+            if (!chart.value.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The column {} has no role in the heatmap: the columns of its values are named in the setting `chart_value`. "
+                    "Add the column to the setting, or remove it from the query",
+                    describeColumn(header, i));
+            res.values.push_back(i);
+        }
+        else if (!res.series)
+        {
+            /// And the other one is the series: every series has a color, and the colors are mixed in the tiles.
+            res.series = i;
+        }
+        else
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The column {} has no role in the heatmap: it is not numeric, and the series are the values of the column `{}`. "
+                "Remove it from the query, or name the columns in the settings `chart_y` and `chart_series`",
+                describeColumn(header, i), header.getByPosition(*res.series).name);
+    }
+
+    if (res.series && res.values.size() > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Every series of a heatmap has a color, and the series are either the values of a column (here it is `{}`) "
+            "or the columns of the values, of which there are {}. Leave one column of the values in the setting `chart_value`, "
+            "or remove the column of the series from the query",
+            header.getByPosition(*res.series).name, res.values.size());
+
+    if (res.values.size() > MAX_SERIES)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `Chart` format cannot draw {} columns as separate series: the maximum is {}", res.values.size(), MAX_SERIES);
+
+    res.x_kind = getAxisKind(header.getByPosition(*res.x).type);
+    if (!res.y.empty() && !isNumericColumn(header, res.y.front()))
+        res.y_kind = ChartAxisKind::Category;
+    return res;
+}
+
+/// The points of a heatmap: a series for every color.
+void fillHeatmapData(
+    ChartData & data, const Block & header, const ChartColumns & columns,
+    const VectorWithMemoryTracking<Chunk> & chunks, const FormatSettings & settings, Float64 x_multiplier)
+{
+    data.type = FormatSettings::ChartType::Heatmap;
+    data.has_y = !columns.y.empty();
+    data.y_kind = columns.y_kind;
+
+    DataTypePtr y_type;
+    if (data.has_y)
+    {
+        const auto & y_column = header.getByPosition(columns.y.front());
+        data.y_name = sanitizeChartText(y_column.name);
+        y_type = y_column.type;
+    }
+    const bool has_rows = data.has_y && data.y_kind == ChartAxisKind::Category;
+
+    /// The series are the values of the series column, or the columns of the values, or the only one.
+    const bool weighted = !columns.values.empty();
+    if (!columns.series)
+    {
+        if (!weighted)
+            data.series.emplace_back().name = "count";
+        for (size_t position : columns.values)
+            data.series.emplace_back().name = sanitizeChartText(header.getByPosition(position).name);
+    }
+
+    UnorderedMapWithMemoryTracking<String, size_t> series_indices;
+    UnorderedMapWithMemoryTracking<String, size_t> row_indices;
+    VectorWithMemoryTracking<Float64> weights(columns.values.size());
+
+    for (const auto & chunk : chunks)
+    {
+        const auto & chunk_columns = chunk.getColumns();
+        size_t num_rows = chunk.getNumRows();
+
+        NumericColumn x_values(chunk_columns[*columns.x]);
+
+        std::optional<NumericColumn> y_values;
+        std::optional<TextColumn> y_texts;
+        if (has_rows)
+            y_texts.emplace(chunk_columns[columns.y.front()], y_type);
+        else if (data.has_y)
+            y_values.emplace(chunk_columns[columns.y.front()]);
+
+        std::optional<TextColumn> series_texts;
+        if (columns.series)
+            series_texts.emplace(chunk_columns[*columns.series], header.getByPosition(*columns.series).type);
+
+        VectorWithMemoryTracking<NumericColumn> values;
+        values.reserve(columns.values.size());
+        for (size_t position : columns.values)
+            values.emplace_back(chunk_columns[position]);
+
+        for (size_t row = 0; row < num_rows; ++row)
+        {
+            Float64 x = x_values.get(row) * x_multiplier;
+            if (!canBeDrawn(x))
+                continue;
+
+            Float64 y = 0;
+            if (y_values)
+            {
+                y = y_values->get(row);
+                if (!canBeDrawn(y))
+                    continue;
+            }
+
+            /// A row without a value adds nothing, and it does not start a series or a row of the heatmap.
+            bool has_value = !weighted;
+            for (size_t i = 0; i < values.size(); ++i)
+            {
+                weights[i] = values[i].get(row);
+                if (!canBeDrawn(weights[i]))
+                    continue;
+                if (weights[i] < 0)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The values of a heatmap are added up in its tiles and shown as shares of the largest sum, "
+                        "so they cannot be negative, but the column `{}` has the value {}",
+                        header.getByPosition(columns.values[i]).name, weights[i]);
+                has_value = true;
+            }
+            if (!has_value)
+                continue;
+
+            if (y_texts)
+            {
+                auto [it, inserted] = row_indices.try_emplace(y_texts->get(row, settings), data.y_categories.size());
+                if (inserted)
+                {
+                    if (data.y_categories.size() >= MAX_HEATMAP_ROWS)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The column `{}` has more than {} distinct values, and each of them is a row of the heatmap. "
+                            "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
+                            header.getByPosition(columns.y.front()).name, MAX_HEATMAP_ROWS);
+                    data.y_categories.push_back(it->first);
+                }
+                y = static_cast<Float64>(it->second);
+            }
+
+            size_t first_series = 0;
+            if (series_texts)
+            {
+                auto [it, inserted] = series_indices.try_emplace(series_texts->get(row, settings), data.series.size());
+                if (inserted)
+                {
+                    if (data.series.size() >= MAX_SERIES)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The column `{}` splits the chart into more than {} series. "
+                            "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
+                            header.getByPosition(*columns.series).name, MAX_SERIES);
+                    data.series.emplace_back().name = it->first;
+                }
+                first_series = it->second;
+            }
+
+            if (!weighted)
+            {
+                auto & series = data.series[first_series];
+                series.x.push_back(x);
+                series.y.push_back(y);
+                continue;
+            }
+
+            for (size_t i = 0; i < values.size(); ++i)
+            {
+                if (!canBeDrawn(weights[i]))
+                    continue;
+
+                /// With the series column, there is one column of the values.
+                auto & series = data.series[columns.series ? first_series : i];
+                series.x.push_back(x);
+                series.y.push_back(y);
+                series.weight.push_back(weights[i]);
+            }
+        }
+    }
+}
+
 void sortByX(ChartSeries & series)
 {
     if (isSorted(series.x))
@@ -237,6 +512,14 @@ ChartColumns resolveChartColumns(const Block & header, const FormatSettings & se
     size_t num_columns = header.columns();
     if (num_columns == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `Chart` format needs at least one column");
+
+    if (chart.type == FormatSettings::ChartType::Heatmap)
+        return resolveHeatmapColumns(header, settings);
+
+    if (!chart.value.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting `chart_value` names the columns of the values of a heatmap, but the chart is not a heatmap. "
+            "Set `chart_type = 'heatmap'`, or name the columns in the setting `chart_y`");
 
     ChartColumns res;
     VectorWithMemoryTracking<UInt8> has_role(num_columns, 0);
@@ -366,6 +649,12 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             data.x_has_time_of_day = true;
             data.x_scale = type.getScale();
         }
+    }
+
+    if (settings.chart.type == FormatSettings::ChartType::Heatmap)
+    {
+        fillHeatmapData(data, header, columns, chunks, settings, x_multiplier);
+        return data;
     }
 
     VectorWithMemoryTracking<String> y_names;

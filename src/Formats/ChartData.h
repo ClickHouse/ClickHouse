@@ -16,7 +16,7 @@ namespace DB
 
 class Block;
 
-/// What the values along the X axis are.
+/// What the values along an axis are.
 enum class ChartAxisKind : uint8_t
 {
     Numeric,
@@ -34,6 +34,12 @@ struct ChartColumns
     VectorWithMemoryTracking<size_t> y;
     std::optional<size_t> series;
     ChartAxisKind x_kind = ChartAxisKind::Numeric;
+
+    /// Only for a heatmap. There, `y` is at most one column: the second coordinate if `y_kind` is `Numeric`,
+    /// or the column whose values are the rows of the heatmap if it is `Category`.
+    /// The `values` are the columns that are added up in the tiles; without them, the rows of the result are counted.
+    VectorWithMemoryTracking<size_t> values;
+    ChartAxisKind y_kind = ChartAxisKind::Numeric;
 };
 
 /// Throws an exception if the settings name columns that do not exist, or if the roles cannot be determined.
@@ -45,6 +51,9 @@ struct ChartSeries
     /// The points. `y` is never NaN or infinite: rows without a value are skipped.
     VectorWithMemoryTracking<Float64> x;
     VectorWithMemoryTracking<Float64> y;
+    /// Only for a heatmap: what every point adds to its tile. It is never negative.
+    /// If empty, every point adds one.
+    VectorWithMemoryTracking<Float64> weight;
 };
 
 /// The data of a chart, extracted from the result.
@@ -60,6 +69,14 @@ struct ChartData
     const DateLUTImpl * time_zone = nullptr;
     bool x_has_time_of_day = false; /// False for dates.
     UInt32 x_scale = 0;             /// The number of digits in the fraction of a second.
+
+    /// Only for a heatmap: what is along the vertical axis. The second coordinate if `y_kind` is `Numeric`;
+    /// a row for every one of `y_categories` if it is `Category`, and then `y` of a point is the index of its row.
+    /// Without the vertical axis, the heatmap is a single stripe, and `y` of every point is zero.
+    bool has_y = false;
+    ChartAxisKind y_kind = ChartAxisKind::Numeric;
+    String y_name;
+    VectorWithMemoryTracking<String> y_categories;
 
     VectorWithMemoryTracking<ChartSeries> series;
 };

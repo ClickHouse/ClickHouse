@@ -331,7 +331,8 @@ IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", FormatSettings::ChartType::Auto},
      {"line", FormatSettings::ChartType::Line},
      {"bar", FormatSettings::ChartType::Bar},
-     {"scatter", FormatSettings::ChartType::Scatter}})
+     {"scatter", FormatSettings::ChartType::Scatter},
+     {"heatmap", FormatSettings::ChartType::Heatmap}})
 
 IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", FormatSettings::ChartOutput::Auto},

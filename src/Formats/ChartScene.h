@@ -55,6 +55,20 @@ struct ChartMetrics
     bool cells = false;
     /// The device can show a text when a mark is pointed at.
     bool tooltips = false;
+    /// The texts that the layout adds by itself are of ASCII characters only.
+    bool ascii = false;
+
+    /// The size of a tile of a heatmap, unless the number of the tiles is requested or follows from the data.
+    Float64 tile_size = 1;
+    /// The requested number of tiles of a heatmap along the horizontal axis, or zero.
+    size_t grid_size = 0;
+    /// The height of a row of a heatmap whose rows are categories, when the height of the chart is chosen
+    /// by the number of the rows; the same for a heatmap that is a single stripe; and the distance between the rows.
+    Float64 stripe_thickness = 1;
+    Float64 single_stripe_thickness = 1;
+    Float64 stripe_gap = 0;
+    /// The width of the key of a heatmap of a single series: of its colors from the smallest value to the largest one.
+    Float64 ramp_width = 1;
 };
 
 
@@ -99,6 +113,9 @@ struct ChartScene
         Float64 begin = 0;
         Float64 end = 0;
         VectorWithMemoryTracking<Float64> ticks; /// Positions along the axis.
+        /// The ticks of a vertical axis continue across the plot as the lines of a grid, where the device can draw them.
+        /// It is not so if the plot is covered with marks, as in a heatmap.
+        bool grid = true;
     };
 
     /// The key of a legend item: a mark of the color of the series.
@@ -144,6 +161,41 @@ struct ChartScene
         String tooltip;
     };
 
+    /// The tiles of a heatmap: a grid of rectangles of the same size.
+    /// The color of a tile is the mix of the colors of the series in proportion to their shares in it,
+    /// and the larger the shares are, the stronger the color is. A tile without the shares is empty.
+    struct Tiles
+    {
+        Float64 left = 0;
+        Float64 top = 0;
+        Float64 tile_width = 0;
+        Float64 tile_height = 0;
+        /// The distance between the tops of the adjacent rows: more than the height of a tile if the rows are apart.
+        Float64 row_pitch = 0;
+        size_t columns = 0;
+        size_t rows = 0;
+        size_t num_series = 0;
+        /// For every tile (row by row from the top, from the left to the right) and for every series:
+        /// the sum of the series in the tile as a share of the largest of its sums, from 0 to 1.
+        VectorWithMemoryTracking<Float32> shares;
+        /// For every tile, or nothing.
+        VectorWithMemoryTracking<String> tooltips;
+
+        [[nodiscard]] const Float32 * sharesOfTile(size_t row, size_t column) const
+        {
+            return shares.data() + (row * columns + column) * num_series;
+        }
+    };
+
+    /// The key of the tiles of a single series: its colors from the smallest share to the largest one.
+    struct Ramp
+    {
+        Float64 x = 0;
+        Float64 y = 0; /// The top of the line of text.
+        Float64 width = 0;
+        size_t series = 0;
+    };
+
     Float64 width = 0;
     Float64 height = 0;
 
@@ -161,6 +213,8 @@ struct ChartScene
     VectorWithMemoryTracking<Bar> bars;
     VectorWithMemoryTracking<Polyline> polylines;
     VectorWithMemoryTracking<Dot> dots;
+    VectorWithMemoryTracking<Tiles> tiles;
+    VectorWithMemoryTracking<Ramp> ramps;
     VectorWithMemoryTracking<Key> keys;
     VectorWithMemoryTracking<Text> texts;
 };

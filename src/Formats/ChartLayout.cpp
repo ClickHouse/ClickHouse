@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <optional>
+#include <string_view>
 
 
 namespace DB
@@ -41,22 +44,157 @@ constexpr Float64 EPSILON = 1e-6;
 /// that close to its place among the evenly spaced ones, as a share of the distance.
 constexpr Float64 MAX_DEVIATION_OF_UNIFORM_TICKS = 0.01;
 
+/// With more tiles than that, a heatmap has no tooltips: they would only make it larger.
+constexpr size_t MAX_TILE_TOOLTIPS = 4096;
+/// More distinct values of a coordinate of a heatmap than that are not looked at as at the nodes of a grid.
+constexpr size_t MAX_LATTICE_SIZE = 4096;
+/// The values of a coordinate are at the nodes of a grid if every one of them is that close to its node, as a share of the step.
+constexpr Float64 MAX_DEVIATION_FROM_LATTICE = 0.25;
+/// The same, if the values are only about at the same distance from each other, as the beginnings of months are:
+/// February is shorter than the average month by a tenth.
+constexpr Float64 MAX_DEVIATION_FROM_UNEVEN_LATTICE = 0.1;
+/// A bin of a heatmap is a whole number of the steps of the lattice of its values, unless it has at least that many of them:
+/// then a bin with one step more than the other has only a few percent more values, which is not visible.
+constexpr Float64 MIN_STEPS_IN_BIN_TO_SPLIT_STEP = 16;
+/// The differences of the whole numbers below 2^53 are exact.
+constexpr Float64 MAX_EXACT_WHOLE_NUMBER = 9007199254740992.0;
+
 size_t widthInCharacters(const String & text)
 {
     return UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
 }
 
 /// Cuts a text to the width of `max_width` characters, with an ellipsis in place of the cut part.
-String truncateText(const String & text, size_t max_width)
+String truncateText(const String & text, size_t max_width, bool ascii)
 {
     if (widthInCharacters(text) <= max_width)
         return text;
-    if (max_width == 0)
+
+    std::string_view ellipsis = ascii ? "..." : "…";
+    size_t ellipsis_width = ascii ? 3 : 1;
+    if (max_width < ellipsis_width)
         return {};
 
-    size_t bytes = UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size(), 0, max_width - 1);
-    return text.substr(0, bytes) + "…";
+    size_t bytes = UTF8::computeBytesBeforeWidth(
+        reinterpret_cast<const UInt8 *>(text.data()), text.size(), 0, max_width - ellipsis_width);
+    return text.substr(0, bytes) + String(ellipsis);
 }
+
+/// The values of a coordinate of a heatmap that are at the nodes of a regular grid: at equal distances from each other.
+/// Such are the values that are already made round by the query: the hours of a day, the beginnings of days or months.
+/// Then every value has a bin of its own. Otherwise the bins would not match the values:
+/// with more bins than values, there would be empty stripes between them.
+struct Lattice
+{
+    Float64 first = 0;
+    Float64 step = 0; /// Zero if there is a single value.
+    size_t count = 1;
+    /// If not empty: the values of the nodes, which are not exactly at the multiples of the step.
+    VectorWithMemoryTracking<Float64> values;
+
+    [[nodiscard]] Float64 valueOfNode(size_t index) const
+    {
+        return values.empty() ? first + step * static_cast<Float64>(index) : values[index];
+    }
+
+    /// Where the value would be if the nodes were exactly at the multiples of the step.
+    /// So a year is twelve steps of a lattice of months, although the months are of different length.
+    [[nodiscard]] Float64 toRegular(Float64 value) const
+    {
+        if (values.size() < 2)
+            return value;
+
+        /// The values between two nodes are between them; the values outside continue the nearest pair of the nodes.
+        auto next = static_cast<size_t>(std::upper_bound(values.begin(), values.end(), value) - values.begin());
+        size_t node = std::clamp<size_t>(next, 1, values.size() - 1) - 1;
+        Float64 share = (value - values[node]) / (values[node + 1] - values[node]);
+        return first + (static_cast<Float64>(node) + share) * step;
+    }
+};
+
+/// `values` are distinct and in ascending order.
+std::optional<Lattice> findLattice(const VectorWithMemoryTracking<Float64> & values)
+{
+    if (values.empty())
+        return {};
+    if (values.size() == 1)
+        return Lattice{.first = values.front(), .step = 0, .count = 1, .values = {}};
+
+    Float64 first = values.front();
+    Float64 range = values.back() - first;
+
+    /// Whether the values are at the nodes: at the consecutive ones, or at any of them.
+    auto fits = [&](Float64 step, bool consecutive)
+    {
+        Float64 max_deviation = consecutive ? MAX_DEVIATION_FROM_UNEVEN_LATTICE : MAX_DEVIATION_FROM_LATTICE;
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            Float64 position = (values[i] - first) / step;
+            Float64 node = consecutive ? static_cast<Float64>(i) : std::round(position);
+            /// Also false for NaN.
+            if (!(std::abs(position - node) <= max_deviation))
+                return false;
+        }
+        return true;
+    };
+
+    /// The values at about the same distance from each other, such as the beginnings of months.
+    Float64 mean_step = range / static_cast<Float64>(values.size() - 1);
+    if (mean_step > 0 && fits(mean_step, true))
+        return Lattice{.first = first, .step = mean_step, .count = values.size(), .values = values};
+
+    /// The values at the multiples of the smallest distance, where some of the nodes have no value.
+    Float64 min_step = range;
+    for (size_t i = 1; i < values.size(); ++i)
+        min_step = std::min(min_step, values[i] - values[i - 1]);
+
+    Float64 count = std::round(range / min_step) + 1;
+    if (min_step > 0 && count <= static_cast<Float64>(MAX_LATTICE_SIZE) && fits(min_step, false))
+        return Lattice{.first = first, .step = min_step, .count = static_cast<size_t>(count), .values = {}};
+
+    return {};
+}
+
+/// The division of an axis of a heatmap into bins of the same size.
+struct Bins
+{
+    Float64 min = 0;   /// The value at the beginning of the first bin.
+    Float64 width = 1; /// The size of a bin in the units of the values.
+    size_t count = 1;
+    Float64 size = 1;  /// The size of a bin in the units of the device.
+    /// If set, the values are at the nodes of the lattice, and a bin is a whole number of its steps,
+    /// so that every bin has the same number of the nodes. Otherwise the bins with more nodes would look
+    /// as if they had more data. The values are counted in the steps of the lattice: see `Lattice::toRegular`.
+    const Lattice * lattice = nullptr;
+
+    [[nodiscard]] Float64 toRegular(Float64 value) const
+    {
+        return lattice ? lattice->toRegular(value) : value;
+    }
+
+    /// The distance of a value from the beginning of the axis, in the units of the device.
+    [[nodiscard]] Float64 position(Float64 value) const
+    {
+        return (toRegular(value) - min) / width * size;
+    }
+
+    [[nodiscard]] Float64 length() const
+    {
+        return size * static_cast<Float64>(count);
+    }
+
+    /// The bin of a value. A value at the boundary of two bins is in the second one, and the last bin includes its end.
+    [[nodiscard]] size_t index(Float64 value) const
+    {
+        Float64 bin = std::floor((toRegular(value) - min) / width + EPSILON);
+        /// Also for NaN: a range that is tiny relative to its values is lost in the precision of floating point numbers.
+        if (!(bin > 0))
+            return 0;
+        if (bin >= static_cast<Float64>(count))
+            return count - 1;
+        return static_cast<size_t>(bin);
+    }
+};
 
 /// The place of a value in a range as a share from 0 to 1.
 /// The values of a chart are inside the ranges of its axes. But a range that is tiny relative to its values
@@ -73,20 +211,29 @@ Float64 shareOfRange(Float64 value, Float64 min, Float64 max)
 /// The distance between the adjacent ticks if they are at the same distance from each other, and zero otherwise.
 /// The ticks at the boundaries of years are: a leap day is a quarter of a percent of a year, and it is not visible.
 /// The ticks at the boundaries of months are not: February is shorter than January by a tenth.
-Float64 uniformStep(const VectorWithMemoryTracking<ChartTick> & ticks)
+Float64 uniformStep(const VectorWithMemoryTracking<Float64> & values)
 {
-    if (ticks.size() < 2)
+    if (values.size() < 2)
         return 0;
 
-    Float64 first = ticks.front().value;
-    Float64 step = (ticks.back().value - first) / static_cast<Float64>(ticks.size() - 1);
+    Float64 first = values.front();
+    Float64 step = (values.back() - first) / static_cast<Float64>(values.size() - 1);
     if (!(step > 0))
         return 0;
 
-    for (size_t i = 1; i + 1 < ticks.size(); ++i)
-        if (std::abs(ticks[i].value - first - step * static_cast<Float64>(i)) > step * MAX_DEVIATION_OF_UNIFORM_TICKS)
+    for (size_t i = 1; i + 1 < values.size(); ++i)
+        if (std::abs(values[i] - first - step * static_cast<Float64>(i)) > step * MAX_DEVIATION_OF_UNIFORM_TICKS)
             return 0;
     return step;
+}
+
+Float64 uniformStep(const VectorWithMemoryTracking<ChartTick> & ticks)
+{
+    VectorWithMemoryTracking<Float64> values;
+    values.reserve(ticks.size());
+    for (const auto & tick : ticks)
+        values.push_back(tick.value);
+    return uniformStep(values);
 }
 
 /// Leaves at most four points for every unit of the width: the first, the lowest, the highest and the last one.
@@ -146,6 +293,8 @@ public:
 
         if (num_points == 0)
             layoutEmpty(top);
+        else if (data.type == ChartType::Heatmap)
+            layoutHeatmap(top);
         else if (data.type == ChartType::Bar && data.x_kind == ChartAxisKind::Category)
             layoutHorizontalBars(top);
         else
@@ -163,9 +312,17 @@ private:
     ChartScene scene;
     bool with_tooltips = false;
 
+    /// The place in the caption for the key of a heatmap of a single series, after its name.
+    std::optional<ChartScene::Point> ramp_place;
+
     [[nodiscard]] Float64 textWidth(const String & text) const
     {
         return static_cast<Float64>(widthInCharacters(text)) * m.char_width;
+    }
+
+    [[nodiscard]] String truncate(const String & text, size_t max_width) const
+    {
+        return truncateText(text, max_width, m.ascii);
     }
 
     void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role)
@@ -210,7 +367,7 @@ private:
         if (!data.title.empty())
         {
             scene.title = data.title;
-            addText(left, y, truncateText(data.title, max_characters), Anchor::Start, TextRole::Title);
+            addText(left, y, truncate(data.title, max_characters), Anchor::Start, TextRole::Title);
             y += m.title_height;
         }
 
@@ -221,7 +378,7 @@ private:
             Float64 x = left;
             for (size_t i = 0; i < data.series.size(); ++i)
             {
-                String name = truncateText(data.series[i].name, max_name_characters);
+                String name = truncate(data.series[i].name, max_name_characters);
                 Float64 item_width = m.legend_key_width + textWidth(name);
                 if (x > left && x + item_width > right)
                 {
@@ -238,7 +395,15 @@ private:
         else if (data.series.size() == 1 && !data.series.front().name.empty())
         {
             /// A single series needs no legend: its name is enough.
-            addText(left, y, truncateText(data.series.front().name, max_characters), Anchor::Start, TextRole::Label);
+            String name = data.series.front().name;
+            if (data.type == ChartType::Heatmap)
+            {
+                /// It is followed by the key of the colors with the smallest and the largest value at its ends.
+                auto reserved = static_cast<size_t>((m.ramp_width + 2 * m.label_gap) / m.char_width) + 10;
+                name = truncate(name, std::max<size_t>(max_characters, reserved + 8) - reserved);
+                ramp_place = ChartScene::Point{.x = left + textWidth(name) + m.char_width, .y = y};
+            }
+            addText(left, y, truncate(name, max_characters), Anchor::Start, TextRole::Label);
             y += m.line_height;
         }
 
@@ -280,7 +445,7 @@ private:
         Float64 label_width = 0;
         for (const auto & category : data.categories)
         {
-            labels.push_back(truncateText(category, max_label_characters));
+            labels.push_back(truncate(category, max_label_characters));
             label_width = std::max(label_width, textWidth(labels.back()));
         }
 
@@ -364,10 +529,19 @@ private:
                 if (with_values)
                 {
                     Float64 y = m.cells ? bar_top : bar_top + (thickness - m.line_height) / 2;
+
+                    /// The end of the bar as it is drawn. In a grid of cells, the last cell of a bar is filled partially,
+                    /// or, if there are only the characters of ASCII, the bar is a whole number of cells, at least one.
+                    Float64 tip = bar.tip;
+                    if (m.ascii && value != 0)
+                        tip = value < 0 ? std::min(std::round(tip), bar.base - 1) : std::max(std::round(tip), bar.base + 1);
+                    else if (m.cells)
+                        tip = value < 0 ? std::floor(tip) : std::ceil(tip);
+
                     if (value < 0)
-                        addText((m.cells ? std::floor(bar.tip) : bar.tip) - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value);
+                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value);
                     else
-                        addText((m.cells ? std::ceil(bar.tip) : bar.tip) + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value);
+                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value);
                 }
 
                 scene.bars.push_back(std::move(bar));
@@ -375,7 +549,7 @@ private:
         }
 
         Float64 bottom = top + band * static_cast<Float64>(num_categories) - (m.cells ? group_gap : 0);
-        scene.axes.push_back({.vertical = true, .position = base, .begin = top, .end = bottom, .ticks = {}});
+        scene.axes.push_back({.vertical = true, .position = base, .begin = top, .end = bottom, .ticks = {}, .grid = true});
 
         scene.plot_left = values_left;
         scene.plot_top = top;
@@ -401,6 +575,544 @@ private:
                 res = distance;
         }
         return res;
+    }
+
+    /// The horizontal axis under the plot: the line, the ticks at the `positions` with their labels, and the name of X.
+    /// A label that does not fit next to the previous one is omitted with its tick. Returns the position below all of that.
+    Float64 layoutHorizontalAxis(
+        const VectorWithMemoryTracking<ChartTick> & ticks, const VectorWithMemoryTracking<Float64> & positions,
+        Float64 plot_left, Float64 plot_right, Float64 plot_bottom, size_t label_lines, bool has_title)
+    {
+        ChartScene::Axis axis{
+            .vertical = false, .position = plot_bottom, .begin = plot_left, .end = plot_right, .ticks = {}, .grid = true};
+        Float64 labels_top = plot_bottom + m.axis_thickness + m.tick_length + m.axis_label_gap;
+        Float64 leftmost = m.padding;
+        Float64 rightmost = std::max(m.width, plot_right) - m.padding;
+        Float64 previous_right = -std::numeric_limits<Float64>::infinity();
+        for (size_t i = 0; i < ticks.size(); ++i)
+        {
+            const auto & tick = ticks[i];
+            Float64 x = positions[i];
+            Float64 width = std::max(textWidth(tick.label), textWidth(tick.sublabel));
+
+            /// The place of the label is reserved by its widest line.
+            Float64 left = std::clamp(x - width / 2, leftmost, std::max(leftmost, rightmost - width));
+            if (left < previous_right + m.char_width)
+                continue;
+            previous_right = left + width;
+
+            axis.ticks.push_back(x);
+
+            /// Every line is under the tick by itself, and it is moved inside the chart only if it does not fit.
+            /// So a short time is under its tick even if the date under it is not.
+            auto add_line = [&](const String & line, Float64 y)
+            {
+                Float64 line_width = textWidth(line);
+                if (x - line_width / 2 < leftmost)
+                    addText(leftmost, y, line, Anchor::Start, TextRole::Label);
+                else if (x + line_width / 2 > rightmost)
+                    addText(rightmost, y, line, Anchor::End, TextRole::Label);
+                else
+                    addText(x, y, line, Anchor::Middle, TextRole::Label);
+            };
+
+            add_line(tick.label, labels_top);
+            if (label_lines > 1)
+                add_line(tick.sublabel, labels_top + m.line_height);
+        }
+        scene.axes.push_back(std::move(axis));
+
+        Float64 bottom = labels_top + m.line_height * static_cast<Float64>(label_lines);
+        if (has_title)
+        {
+            auto max_characters = static_cast<size_t>(std::max((plot_right - plot_left) / m.char_width, 1.0));
+            addText((plot_left + plot_right) / 2, bottom, truncate(data.x_name, max_characters), Anchor::Middle, TextRole::Label);
+            bottom += m.line_height;
+        }
+        return bottom;
+    }
+
+    /// The lattice of the values of a coordinate of the points, if they are at the nodes of one.
+    [[nodiscard]] std::optional<Lattice> findLatticeOfValues(bool vertical) const
+    {
+        UnorderedSetWithMemoryTracking<Float64> distinct;
+        bool few = true;
+        bool whole = true;
+        Float64 min = std::numeric_limits<Float64>::infinity();
+        Float64 max = -std::numeric_limits<Float64>::infinity();
+
+        for (const auto & series : data.series)
+        {
+            for (Float64 value : vertical ? series.y : series.x)
+            {
+                if (few && distinct.insert(value).second && distinct.size() > MAX_LATTICE_SIZE)
+                    few = false;
+                whole = whole && value == std::floor(value);
+                min = std::min(min, value);
+                max = std::max(max, value);
+            }
+        }
+
+        if (few)
+        {
+            VectorWithMemoryTracking<Float64> values(distinct.begin(), distinct.end());
+            std::sort(values.begin(), values.end());
+            if (auto lattice = findLattice(values))
+                return lattice;
+        }
+
+        /// Many whole numbers, such as the times in seconds: they are at the multiples of their greatest common divisor.
+        /// The times that are rounded to minutes in the query are at the multiples of 60, whatever their number is.
+        if (whole && max > min && max - min < MAX_EXACT_WHOLE_NUMBER)
+        {
+            UInt64 divisor = 0;
+            for (const auto & series : data.series)
+                for (Float64 value : vertical ? series.y : series.x)
+                    divisor = std::gcd(divisor, static_cast<UInt64>(value - min));
+
+            auto step = static_cast<Float64>(divisor);
+            return Lattice{.first = min, .step = step, .count = static_cast<size_t>((max - min) / step) + 1, .values = {}};
+        }
+
+        return {};
+    }
+
+    /// Divides an axis of a heatmap with the values from `min` to `max` into at most `max_count` bins,
+    /// for which there is `available` space on the device. There can be more of them, up to `limit`,
+    /// if otherwise the ticks would not be at the boundaries of the bins.
+    [[nodiscard]] Bins chooseBins(
+        Float64 min, Float64 max, const std::optional<Lattice> & lattice, const VectorWithMemoryTracking<ChartTick> & ticks,
+        Float64 available, size_t max_count, size_t limit, Float64 unit) const
+    {
+        /// The size of a bin on the device is a whole number of cells or pixels, so that all the tiles are the same.
+        auto size_of_bin = [&](Float64 count)
+        {
+            Float64 size = available / count;
+            return size >= 1 ? std::floor(size + EPSILON) : size;
+        };
+        auto max_bins = static_cast<Float64>(max_count);
+        const Lattice * nodes = lattice ? &*lattice : nullptr;
+
+        /// A bin for every value, with the value in its middle.
+        if (nodes && nodes->count <= max_count)
+        {
+            Float64 step = nodes->step > 0 ? nodes->step : unit;
+            return {
+                .min = nodes->first - step / 2, .width = step, .count = nodes->count,
+                .size = size_of_bin(static_cast<Float64>(nodes->count)), .lattice = nodes};
+        }
+
+        /// There are more values than bins. If the values are at the nodes of a lattice, a bin is a whole number of its steps.
+        Float64 node_step = 0;
+        if (nodes)
+        {
+            node_step = nodes->step;
+            min = nodes->first;
+            max = nodes->first + node_step * static_cast<Float64>(nodes->count - 1);
+        }
+
+        /// A whole number of bins between the adjacent ticks, and the ticks at the boundaries of the bins.
+        /// So the distance between the ticks is a whole number of bins, and a tick is at the first bin of its value.
+        /// The checks are also false for NaN and for the infinity, if the range is lost in the precision of its values.
+        VectorWithMemoryTracking<Float64> tick_values;
+        tick_values.reserve(ticks.size());
+        for (const auto & tick : ticks)
+            tick_values.push_back(nodes ? nodes->toRegular(tick.value) : tick.value);
+
+        Float64 step = uniformStep(tick_values);
+        if (step > 0 && max > min)
+        {
+            Float64 origin = tick_values.front();
+            Float64 bins_in_tick_step = std::floor(max_bins * step / (max - min));
+            /// No bins for NaN: the range is lost in the precision of its values.
+            size_t most_bins_in_step
+                = std::isnan(bins_in_tick_step) ? 0 : static_cast<size_t>(std::clamp(bins_in_tick_step, 1.0, max_bins));
+            for (size_t number_of_bins = most_bins_in_step; number_of_bins >= 1; --number_of_bins)
+            {
+                auto bins_in_step = static_cast<Float64>(number_of_bins);
+                Float64 width = step / bins_in_step;
+                if (nodes)
+                {
+                    Float64 steps_in_bin = width / node_step;
+                    bool whole = std::round(steps_in_bin) >= 1 && std::abs(steps_in_bin - std::round(steps_in_bin)) <= EPSILON * steps_in_bin;
+                    if (!whole && !(steps_in_bin >= MIN_STEPS_IN_BIN_TO_SPLIT_STEP))
+                        continue;
+                }
+
+                Float64 first = std::floor((min - origin) / width + EPSILON);
+                Float64 last = std::floor((max - origin) / width + EPSILON);
+                Float64 count = last - first + 1;
+                /// A bin between every pair of the adjacent ticks is the last resort.
+                if (count >= 1 && count <= (bins_in_step > 1 ? max_bins : static_cast<Float64>(std::max(limit, max_count))))
+                    return {
+                        .min = origin + first * width, .width = width, .count = static_cast<size_t>(count),
+                        .size = size_of_bin(count), .lattice = nodes};
+            }
+        }
+
+        /// The ticks are at different distances from each other, as the beginnings of months are, or between the nodes
+        /// of the lattice: the bins cannot follow them.
+        if (nodes && static_cast<Float64>(nodes->count) < max_bins * MIN_STEPS_IN_BIN_TO_SPLIT_STEP)
+        {
+            Float64 nodes_in_bin = std::ceil(static_cast<Float64>(nodes->count) / max_bins);
+            Float64 count = std::ceil(static_cast<Float64>(nodes->count) / nodes_in_bin);
+            return {
+                .min = min - node_step / 2, .width = node_step * nodes_in_bin, .count = static_cast<size_t>(count),
+                .size = size_of_bin(count), .lattice = nodes};
+        }
+
+        if (!(max > min))
+            return {.min = min - unit / 2, .width = unit, .count = 1, .size = size_of_bin(1), .lattice = nullptr};
+
+        return {.min = min, .width = (max - min) / max_bins, .count = max_count, .size = size_of_bin(max_bins), .lattice = nodes};
+    }
+
+    /// A text for a bin of a heatmap: its boundaries, or its values if they are at the nodes of a lattice.
+    template <typename Format>
+    [[nodiscard]] String describeBin(const Bins & bins, size_t index, Format && format) const
+    {
+        Float64 begin = bins.min + bins.width * static_cast<Float64>(index);
+        Float64 end = begin + bins.width;
+        if (!bins.lattice)
+            return fmt::format("{} – {}", format(begin), format(end));
+
+        const auto & lattice = *bins.lattice;
+        if (!(lattice.step > 0))
+            return format(lattice.first);
+
+        /// The nodes from the beginning of the bin to its end, not including the end.
+        auto last_node = static_cast<Float64>(lattice.count - 1);
+        Float64 first_in_bin = std::clamp(std::ceil((begin - lattice.first) / lattice.step - EPSILON), 0.0, last_node);
+        Float64 last_in_bin = std::clamp(std::ceil((end - lattice.first) / lattice.step - EPSILON) - 1, first_in_bin, last_node);
+
+        String res = format(lattice.valueOfNode(static_cast<size_t>(first_in_bin)));
+        if (last_in_bin > first_in_bin)
+            res = fmt::format("{} – {}", res, format(lattice.valueOfNode(static_cast<size_t>(last_in_bin))));
+        return res;
+    }
+
+    /// A heatmap: the plot is divided into tiles, and the color of a tile shows how many points are in it,
+    /// or what the sum of their values is. Along X there is a coordinate. Along Y there is another coordinate,
+    /// or a row for every category, or nothing: then the heatmap is a single stripe.
+    void layoutHeatmap(Float64 top)
+    {
+        const bool has_rows = data.has_y && data.y_kind == ChartAxisKind::Category;
+        const bool has_y_axis = data.has_y && !has_rows;
+        const size_t num_series = data.series.size();
+
+        Float64 x_min = std::numeric_limits<Float64>::infinity();
+        Float64 x_max = -std::numeric_limits<Float64>::infinity();
+        Float64 y_min = std::numeric_limits<Float64>::infinity();
+        Float64 y_max = -std::numeric_limits<Float64>::infinity();
+        for (const auto & series : data.series)
+        {
+            for (size_t i = 0; i < series.x.size(); ++i)
+            {
+                x_min = std::min(x_min, series.x[i]);
+                x_max = std::max(x_max, series.x[i]);
+                y_min = std::min(y_min, series.y[i]);
+                y_max = std::max(y_max, series.y[i]);
+            }
+        }
+
+        const Float64 left_edge = m.padding;
+        const Float64 right_edge = m.width - m.padding;
+
+        /// The name of what is along the vertical axis is above it.
+        if (data.has_y && !data.y_name.empty())
+        {
+            auto max_characters = static_cast<size_t>(std::max((right_edge - left_edge) / m.char_width, 1.0));
+            addText(left_edge, top, truncate(data.y_name, max_characters), Anchor::Start, TextRole::Label);
+            top += m.line_height;
+        }
+
+        const bool has_x_title = data.x_kind == ChartAxisKind::Numeric && !data.x_name.empty();
+        const Float64 x_label_characters = data.x_kind == ChartAxisKind::Time ? 12 : 8;
+        Float64 x_unit = 1;
+        if (data.x_kind == ChartAxisKind::Time)
+            x_unit = data.x_has_time_of_day ? 3600 : SECONDS_PER_DAY;
+
+        const auto x_lattice = findLatticeOfValues(false);
+        std::optional<Lattice> y_lattice;
+        if (has_y_axis)
+            y_lattice = findLatticeOfValues(true);
+
+        /// The names of the rows take at most 40% of the width.
+        VectorWithMemoryTracking<String> row_labels;
+        Float64 row_label_width = 0;
+        if (has_rows)
+        {
+            auto max_label_characters = std::min(
+                MAX_LABEL_WIDTH, static_cast<size_t>(std::max((right_edge - left_edge) * 0.4 / m.char_width, 1.0)));
+            row_labels.reserve(data.y_categories.size());
+            for (const auto & category : data.y_categories)
+            {
+                row_labels.push_back(truncate(category, max_label_characters));
+                row_label_width = std::max(row_label_width, textWidth(row_labels.back()));
+            }
+        }
+        const size_t num_stripes = has_rows ? data.y_categories.size() : 1;
+
+        /// The width of the labels of the vertical axis defines the width of the plot, which defines the ticks of the
+        /// horizontal axis, whose labels (one or two lines) define the height of the plot, which defines the ticks of the
+        /// vertical axis. Start from the smallest margins and let them grow until they are enough.
+        Float64 left_margin = left_edge;
+        if (has_rows)
+            left_margin += row_label_width + m.label_gap + m.axis_thickness;
+        else if (has_y_axis)
+            left_margin += m.char_width + m.label_gap + m.axis_thickness;
+        size_t x_label_lines = 1;
+
+        Float64 plot_left = 0;
+        Bins x_bins;
+        Bins y_bins;
+        VectorWithMemoryTracking<ChartTick> x_ticks;
+        VectorWithMemoryTracking<ChartTick> y_ticks;
+        size_t num_tile_rows = 1;
+        Float64 tile_height = 0;
+        Float64 row_pitch = 0;
+
+        for (size_t iteration = 0; iteration < 4; ++iteration)
+        {
+            plot_left = left_margin;
+            Float64 available_width = std::max(right_edge - plot_left, 8 * m.char_width);
+
+            /// A tile is not smaller than a cell, or than a pixel.
+            auto x_bins_limit = std::clamp<size_t>(static_cast<size_t>(available_width), 1, MAX_LATTICE_SIZE);
+            auto max_x_bins = static_cast<size_t>(available_width / m.tile_size);
+            if (m.grid_size)
+            {
+                max_x_bins = m.grid_size;
+                x_bins_limit = m.grid_size;
+            }
+            max_x_bins = std::clamp<size_t>(max_x_bins, 1, x_bins_limit);
+
+            /// Not more ticks than there are tiles, or values.
+            auto max_x_ticks = static_cast<size_t>(available_width / (x_label_characters * m.char_width));
+            max_x_ticks = std::min(max_x_ticks, max_x_bins);
+            if (x_lattice)
+                max_x_ticks = std::min(max_x_ticks, x_lattice->count);
+            max_x_ticks = std::max<size_t>(max_x_ticks, 2);
+
+            x_ticks = data.x_kind == ChartAxisKind::Time
+                ? makeTimeTicks(x_min, x_max, max_x_ticks, *data.time_zone, data.x_has_time_of_day)
+                : makeNumericTicks(x_min, x_max, max_x_ticks);
+            x_bins = chooseBins(x_min, x_max, x_lattice, x_ticks, available_width, max_x_bins, x_bins_limit, x_unit);
+
+            size_t needed_x_label_lines = 1;
+            for (const auto & tick : x_ticks)
+                if (!tick.sublabel.empty())
+                    needed_x_label_lines = 2;
+
+            Float64 below = m.axis_thickness + m.tick_length + m.axis_label_gap
+                + m.line_height * static_cast<Float64>(x_label_lines + has_x_title) + m.padding;
+            Float64 available_height = std::max(m.height - top - below, 2 * m.line_height);
+
+            Float64 needed_left_margin = left_margin;
+            if (has_y_axis)
+            {
+                /// The tiles are about squares, if the device can draw them.
+                auto y_bins_limit = std::clamp<size_t>(static_cast<size_t>(available_height), 1, MAX_LATTICE_SIZE);
+                auto max_y_bins = static_cast<size_t>(available_height / (m.cells ? 1 : std::max(x_bins.size, m.tile_size / 8)));
+                max_y_bins = std::clamp<size_t>(max_y_bins, 1, y_bins_limit);
+
+                auto max_y_ticks = static_cast<size_t>(available_height / m.min_tick_spacing) + 1;
+                max_y_ticks = std::min(max_y_ticks, max_y_bins);
+                if (y_lattice)
+                    max_y_ticks = std::min(max_y_ticks, y_lattice->count);
+                max_y_ticks = std::max<size_t>(max_y_ticks, 2);
+
+                y_ticks = makeNumericTicks(y_min, y_max, max_y_ticks);
+                y_bins = chooseBins(y_min, y_max, y_lattice, y_ticks, available_height, max_y_bins, y_bins_limit, 1);
+                num_tile_rows = y_bins.count;
+                tile_height = y_bins.size;
+                row_pitch = tile_height;
+
+                Float64 y_label_width = 0;
+                for (const auto & tick : y_ticks)
+                    y_label_width = std::max(y_label_width, textWidth(tick.label));
+                needed_left_margin = left_edge + y_label_width + m.label_gap + m.axis_thickness;
+            }
+            else
+            {
+                num_tile_rows = num_stripes;
+                tile_height = has_rows ? m.stripe_thickness : m.single_stripe_thickness;
+                if (!m.auto_height)
+                {
+                    /// Fit the stripes into the requested height.
+                    Float64 pitch = (available_height + m.stripe_gap) / static_cast<Float64>(num_stripes);
+                    tile_height = std::max(pitch - m.stripe_gap, 1.0);
+                    if (m.cells)
+                        tile_height = std::floor(tile_height);
+                }
+                row_pitch = tile_height + m.stripe_gap;
+            }
+
+            if (needed_left_margin <= left_margin && needed_x_label_lines <= x_label_lines)
+                break;
+            left_margin = std::max(left_margin, needed_left_margin);
+            x_label_lines = std::max(x_label_lines, needed_x_label_lines);
+        }
+
+        const size_t num_columns = x_bins.count;
+        const Float64 plot_right = plot_left + x_bins.length();
+        const Float64 plot_bottom = top + row_pitch * static_cast<Float64>(num_tile_rows) - (has_y_axis ? 0 : m.stripe_gap);
+
+        /// The sums of the values in the tiles.
+        VectorWithMemoryTracking<Float64> sums(num_tile_rows * num_columns * num_series);
+        for (size_t series_index = 0; series_index < num_series; ++series_index)
+        {
+            const auto & series = data.series[series_index];
+            for (size_t i = 0; i < series.x.size(); ++i)
+            {
+                size_t column = x_bins.index(series.x[i]);
+                size_t row = has_y_axis
+                    ? num_tile_rows - 1 - y_bins.index(series.y[i])
+                    : std::min(static_cast<size_t>(series.y[i]), num_tile_rows - 1);
+                sums[(row * num_columns + column) * num_series + series_index] += series.weight.empty() ? 1 : series.weight[i];
+            }
+        }
+
+        /// The sums of every series are shown relative to the largest of them.
+        VectorWithMemoryTracking<Float64> largest(num_series);
+        size_t num_filled_tiles = 0;
+        for (size_t tile = 0; tile < num_tile_rows * num_columns; ++tile)
+        {
+            bool filled = false;
+            for (size_t series_index = 0; series_index < num_series; ++series_index)
+            {
+                Float64 sum = sums[tile * num_series + series_index];
+                largest[series_index] = std::max(largest[series_index], sum);
+                filled |= sum > 0;
+            }
+            num_filled_tiles += filled;
+        }
+
+        ChartScene::Tiles tiles;
+        tiles.left = plot_left;
+        tiles.top = top;
+        tiles.tile_width = x_bins.size;
+        tiles.tile_height = tile_height;
+        tiles.row_pitch = row_pitch;
+        tiles.columns = num_columns;
+        tiles.rows = num_tile_rows;
+        tiles.num_series = num_series;
+        tiles.shares.resize(sums.size());
+        for (size_t i = 0; i < sums.size(); ++i)
+        {
+            Float64 share = sums[i] / largest[i % num_series];
+            /// Also for NaN, if the series has only zeros.
+            tiles.shares[i] = share > 0 ? static_cast<Float32>(std::min(share, 1.0)) : 0;
+        }
+
+        if (m.tooltips && num_filled_tiles <= MAX_TILE_TOOLTIPS)
+        {
+            auto format_x = [&](Float64 value) { return formatX(value); };
+            auto format_y = [](Float64 value) { return formatChartNumber(value); };
+
+            tiles.tooltips.resize(num_tile_rows * num_columns);
+            for (size_t row = 0; row < num_tile_rows; ++row)
+            {
+                String place_along_y;
+                if (has_rows)
+                    place_along_y = data.y_categories[row];
+                else if (has_y_axis)
+                    place_along_y = describeBin(y_bins, num_tile_rows - 1 - row, format_y);
+                if (!place_along_y.empty() && !data.y_name.empty())
+                    place_along_y = fmt::format("{}: {}", data.y_name, place_along_y);
+
+                for (size_t column = 0; column < num_columns; ++column)
+                {
+                    size_t tile = row * num_columns + column;
+                    String values;
+                    for (size_t series_index = 0; series_index < num_series; ++series_index)
+                    {
+                        Float64 sum = sums[tile * num_series + series_index];
+                        if (sum > 0)
+                            values += fmt::format("\n{}: {}", data.series[series_index].name, formatChartNumber(sum));
+                    }
+                    if (values.empty())
+                        continue;
+
+                    String place = describeBin(x_bins, column, format_x);
+                    if (!data.x_name.empty())
+                        place = fmt::format("{}: {}", data.x_name, place);
+                    if (!place_along_y.empty())
+                        place = fmt::format("{}\n{}", place, place_along_y);
+
+                    tiles.tooltips[tile] = place + values;
+                }
+            }
+        }
+        scene.tiles.push_back(std::move(tiles));
+
+        /// The key of a single series: its colors, with zero and the largest sum at the ends.
+        if (ramp_place && num_series == 1)
+        {
+            Float64 x = ramp_place->x;
+            addText(x, ramp_place->y, "0", Anchor::Start, TextRole::Label);
+            x += textWidth("0") + m.label_gap;
+            scene.ramps.push_back({.x = x, .y = ramp_place->y, .width = m.ramp_width, .series = 0});
+            x += m.ramp_width + m.label_gap;
+            addText(x, ramp_place->y, formatChartNumber(largest.front()), Anchor::Start, TextRole::Label);
+        }
+
+        /// The vertical axis.
+        if (data.has_y)
+        {
+            ChartScene::Axis y_axis{
+                .vertical = true, .position = plot_left - m.axis_thickness, .begin = top, .end = plot_bottom, .ticks = {}, .grid = false};
+            Float64 labels_right = plot_left - m.axis_thickness - m.label_gap;
+
+            if (has_rows)
+            {
+                /// If the rows are thinner than a line of text, not every one of them has place for a label.
+                auto label_period = static_cast<size_t>(std::max(std::ceil(m.line_height / row_pitch), 1.0));
+                for (size_t row = 0; row < num_stripes; row += label_period)
+                {
+                    Float64 y = top + row_pitch * static_cast<Float64>(row) + (tile_height - m.line_height) / 2;
+                    addText(labels_right, m.cells ? std::floor(y + EPSILON) : y, row_labels[row], Anchor::End, TextRole::Label);
+                }
+            }
+            else
+            {
+                Float64 previous_top = std::numeric_limits<Float64>::infinity();
+                for (const auto & tick : y_ticks)
+                {
+                    Float64 y = plot_bottom - y_bins.position(tick.value);
+                    Float64 label_top = y - m.line_height / 2;
+                    if (m.cells)
+                    {
+                        /// The tick is at the line of the bin of its value: the one above the boundary.
+                        label_top = std::clamp(std::ceil(y - EPSILON) - 1, top, plot_bottom - 1);
+                        y = label_top + 0.5;
+                    }
+
+                    /// The ticks go from the bottom to the top. A label that does not fit above the previous one is omitted.
+                    if (label_top + m.line_height > previous_top + EPSILON)
+                        continue;
+                    previous_top = label_top;
+
+                    y_axis.ticks.push_back(y);
+                    addText(labels_right, label_top, tick.label, Anchor::End, TextRole::Label);
+                }
+            }
+            scene.axes.push_back(std::move(y_axis));
+        }
+
+        /// The horizontal axis.
+        VectorWithMemoryTracking<Float64> x_tick_positions;
+        x_tick_positions.reserve(x_ticks.size());
+        for (const auto & tick : x_ticks)
+            x_tick_positions.push_back(plot_left + x_bins.position(tick.value));
+        Float64 bottom = layoutHorizontalAxis(x_ticks, x_tick_positions, plot_left, plot_right, plot_bottom, x_label_lines, has_x_title);
+
+        scene.plot_left = plot_left;
+        scene.plot_top = top;
+        scene.plot_right = plot_right;
+        scene.plot_bottom = plot_bottom;
+        scene.width = std::max(m.width, plot_right + m.padding);
+        scene.height = bottom + m.padding;
     }
 
     /// Lines, points and vertical bars: X goes to the right, Y goes up, with an axis for each.
@@ -550,7 +1262,7 @@ private:
                     for (size_t i = 0; i < data.categories.size(); ++i)
                         x_ticks.push_back({
                             .value = static_cast<Float64>(i),
-                            .label = truncateText(data.categories[i], MAX_TICK_LABEL_WIDTH),
+                            .label = truncate(data.categories[i], MAX_TICK_LABEL_WIDTH),
                             .sublabel = {}});
                     break;
                 }
@@ -636,7 +1348,8 @@ private:
         };
 
         /// The vertical axis.
-        ChartScene::Axis y_axis{.vertical = true, .position = plot_left - m.axis_thickness, .begin = top, .end = plot_bottom, .ticks = {}};
+        ChartScene::Axis y_axis{
+            .vertical = true, .position = plot_left - m.axis_thickness, .begin = top, .end = plot_bottom, .ticks = {}, .grid = true};
         for (const auto & tick : y_ticks)
         {
             Float64 y = map_y(tick.value);
@@ -647,56 +1360,18 @@ private:
         }
         scene.axes.push_back(std::move(y_axis));
 
-        /// The horizontal axis. A label that does not fit next to the previous one is omitted with its tick.
-        ChartScene::Axis x_axis{.vertical = false, .position = plot_bottom, .begin = plot_left, .end = plot_right, .ticks = {}};
-        Float64 labels_top = plot_bottom + m.axis_thickness + m.tick_length + m.axis_label_gap;
-        Float64 leftmost = m.padding;
-        Float64 rightmost = std::max(m.width, plot_right) - m.padding;
-        Float64 previous_right = -std::numeric_limits<Float64>::infinity();
+        /// The horizontal axis.
+        VectorWithMemoryTracking<Float64> x_tick_positions;
+        x_tick_positions.reserve(x_ticks.size());
         for (size_t i = 0; i < x_ticks.size(); ++i)
         {
-            const auto & tick = x_ticks[i];
             /// The ticks that are at the same distance from each other are at the same number of cells from each other,
             /// whatever the rounding of their positions is.
-            Float64 x = tick_distance > 0
+            x_tick_positions.push_back(tick_distance > 0
                 ? map_x(x_ticks.front().value) + tick_distance * static_cast<Float64>(i)
-                : map_x(tick.value);
-            Float64 width = std::max(textWidth(tick.label), textWidth(tick.sublabel));
-
-            /// The place of the label is reserved by its widest line.
-            Float64 left = std::clamp(x - width / 2, leftmost, std::max(leftmost, rightmost - width));
-            if (left < previous_right + m.char_width)
-                continue;
-            previous_right = left + width;
-
-            x_axis.ticks.push_back(x);
-
-            /// Every line is under the tick by itself, and it is moved inside the chart only if it does not fit.
-            /// So a short time is under its tick even if the date under it is not.
-            auto add_line = [&](const String & line, Float64 y)
-            {
-                Float64 line_width = textWidth(line);
-                if (x - line_width / 2 < leftmost)
-                    addText(leftmost, y, line, Anchor::Start, TextRole::Label);
-                else if (x + line_width / 2 > rightmost)
-                    addText(rightmost, y, line, Anchor::End, TextRole::Label);
-                else
-                    addText(x, y, line, Anchor::Middle, TextRole::Label);
-            };
-
-            add_line(tick.label, labels_top);
-            if (x_label_lines > 1)
-                add_line(tick.sublabel, labels_top + m.line_height);
+                : map_x(x_ticks[i].value));
         }
-        scene.axes.push_back(std::move(x_axis));
-
-        Float64 bottom = labels_top + m.line_height * static_cast<Float64>(x_label_lines);
-        if (has_x_title)
-        {
-            auto max_characters = static_cast<size_t>(std::max(plot_width / m.char_width, 1.0));
-            addText((plot_left + plot_right) / 2, bottom, truncateText(data.x_name, max_characters), Anchor::Middle, TextRole::Label);
-            bottom += m.line_height;
-        }
+        Float64 bottom = layoutHorizontalAxis(x_ticks, x_tick_positions, plot_left, plot_right, plot_bottom, x_label_lines, has_x_title);
 
         /// The marks.
         if (bars)

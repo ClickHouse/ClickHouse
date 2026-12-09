@@ -1,5 +1,6 @@
 #include <Formats/ChartUnicode.h>
 
+#include <Formats/ChartColor.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Common/UTF8Helpers.h>
@@ -23,6 +24,23 @@ using TextRole = ChartScene::TextRole;
 /// to the colors of the vector image. Unlike the first 16 colors, they are the same in every terminal.
 constexpr UInt8 SERIES_COLORS[] = {33, 166, 36, 172, 168, 34, 105, 203};
 
+/// The same colors as they are defined in that palette. The tiles of a heatmap are of the colors between them
+/// and the color of the surface, and there are too few of such colors in the palette, so they are 24-bit.
+constexpr ChartColor SERIES_COLORS_RGB[] = {
+    {0x00, 0x87, 0xff}, {0xd7, 0x5f, 0x00}, {0x00, 0xaf, 0x87}, {0xd7, 0x87, 0x00},
+    {0xd7, 0x5f, 0x87}, {0x00, 0xaf, 0x00}, {0x87, 0x87, 0xff}, {0xff, 0x5f, 0x5f}};
+
+/// The color of an empty tile of a heatmap. The background of a terminal is not known,
+/// so a heatmap brings its own surface: the colors of its tiles are chosen for it.
+constexpr ChartColor HEATMAP_SURFACE = {0x10, 0x12, 0x16};
+
+/// The number of cells in the key of the colors of a heatmap.
+constexpr size_t COLOR_RAMP_WIDTH = 10;
+
+/// Without colors, the tiles of a heatmap are filled with the characters of different density.
+constexpr char32_t UNICODE_SHADES[] = {U'░', U'▒', U'▓', U'█'};
+constexpr char32_t ASCII_SHADES[] = {U'.', U':', U'-', U'=', U'+', U'*', U'#', U'%', U'@'};
+
 constexpr char32_t FULL_BLOCK = U'█';
 constexpr char32_t LOWER_ONE_EIGHTH_BLOCK = U'▁'; /// Followed by the taller ones, up to seven eighths.
 constexpr char32_t LEFT_ONE_EIGHTH_BLOCK = U'▏';  /// Preceded by the wider ones, up to seven eighths.
@@ -34,6 +52,7 @@ constexpr char32_t BRAILLE_PATTERN_BLANK = U'⠀';
 
 /// The dots of a Braille pattern, by the row and the column of the dot.
 constexpr UInt8 BRAILLE_DOTS[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
+constexpr UInt8 BRAILLE_UPPER_DOTS = 0x01 | 0x08 | 0x02 | 0x10;
 
 /// The positions are compared with the edges of the cells, and are not exact.
 constexpr Float64 EPSILON = 1e-6;
@@ -46,16 +65,31 @@ struct Cell
     UInt8 color = 0;        /// Zero: the default color; otherwise the number of the series plus one.
     bool bold = false;
     bool continuation = false; /// The right half of a wide character.
+    bool has_background = false;
+    ChartColor background = {};
 
-    [[nodiscard]] bool empty() const { return character == 0 && dots == 0; }
+    [[nodiscard]] bool empty() const { return character == 0 && dots == 0 && !has_background; }
 };
+
+/// In place of a Braille pattern, if there are only the characters of ASCII:
+/// the dots in the upper half of the cell, in the lower half of it, or in both.
+char toASCII(UInt8 dots)
+{
+    bool upper = dots & BRAILLE_UPPER_DOTS;
+    bool lower = dots & ~BRAILLE_UPPER_DOTS;
+    if (upper && lower)
+        return ':';
+    return upper ? '\'' : '.';
+}
 
 class Canvas
 {
 public:
-    Canvas(Int64 width_, Int64 height_)
+    Canvas(Int64 width_, Int64 height_, bool use_color_, bool ascii_)
         : width(width_)
         , height(height_)
+        , use_color(use_color_)
+        , ascii(ascii_)
         , cells(static_cast<size_t>(width_ * height_))
     {
     }
@@ -141,6 +175,22 @@ public:
         /// The bar grows towards the greater coordinate: to the right or down.
         bool forward = bar.tip > bar.base;
 
+        if (ascii)
+        {
+            /// There are no characters for a part of a cell, so the bar is a whole number of cells, at least one.
+            auto first = static_cast<Int64>(std::round(from));
+            auto end = static_cast<Int64>(std::round(to));
+            if (forward)
+                end = std::max(end, first + 1);
+            else
+                first = std::min(first, end - 1);
+
+            for (Int64 band = band_begin; band < band_end; ++band)
+                for (Int64 along = first; along < end; ++along)
+                    putAlong(bar.horizontal, along, band, U'#', color);
+            return;
+        }
+
         auto first_full = static_cast<Int64>(std::ceil(from - EPSILON));
         auto end_full = static_cast<Int64>(std::floor(to + EPSILON));
 
@@ -209,15 +259,68 @@ public:
         auto end = static_cast<Int64>(std::round(axis.end));
         Int64 position = toIndex(axis.position, axis.vertical ? width : height);
 
+        char32_t line_character = axis.vertical ? U'│' : U'─';
+        char32_t tick_character = axis.vertical ? U'┤' : U'┬';
+        if (ascii)
+        {
+            line_character = axis.vertical ? U'|' : U'-';
+            tick_character = U'+';
+        }
+
         for (Int64 along = begin; along < end; ++along)
-            putAlong(!axis.vertical, along, position, axis.vertical ? U'│' : U'─');
+            putAlong(!axis.vertical, along, position, line_character);
 
         for (Float64 tick : axis.ticks)
         {
             auto along = static_cast<Int64>(std::floor(tick + EPSILON));
             if (along >= begin && along < end)
-                putAlong(!axis.vertical, along, position, axis.vertical ? U'┤' : U'┬');
+                putAlong(!axis.vertical, along, position, tick_character);
         }
+    }
+
+    /// The corner where the axes meet.
+    void corner(Float64 x, Float64 y)
+    {
+        put(static_cast<Int64>(std::floor(x + EPSILON)), static_cast<Int64>(std::floor(y + EPSILON)), ascii ? U'+' : U'└');
+    }
+
+    /// The key of a legend item.
+    void key(const ChartScene::Key & key, UInt8 color)
+    {
+        put(static_cast<Int64>(std::round(key.x)), static_cast<Int64>(std::floor(key.y + EPSILON)), ascii ? U'#' : U'■', color);
+    }
+
+    /// A tile is a whole number of cells, at least one.
+    void tiles(const ChartScene::Tiles & tiles)
+    {
+        for (size_t row = 0; row < tiles.rows; ++row)
+        {
+            Float64 y = tiles.top + tiles.row_pitch * static_cast<Float64>(row);
+            auto top = static_cast<Int64>(std::round(y));
+            auto bottom = std::max(static_cast<Int64>(std::round(y + tiles.tile_height)), top + 1);
+
+            for (size_t column = 0; column < tiles.columns; ++column)
+            {
+                auto left = static_cast<Int64>(std::round(tiles.left + tiles.tile_width * static_cast<Float64>(column)));
+                auto right = std::max(static_cast<Int64>(std::round(tiles.left + tiles.tile_width * static_cast<Float64>(column + 1))), left + 1);
+
+                auto tile = mixChartTileColor(
+                    tiles.sharesOfTile(row, column), tiles.num_series, SERIES_COLORS_RGB, std::size(SERIES_COLORS_RGB));
+                shade(left, top, right, bottom, tile.share, tile.color);
+            }
+        }
+    }
+
+    void ramp(const ChartScene::Ramp & ramp)
+    {
+        auto left = static_cast<Int64>(std::round(ramp.x));
+        auto row = static_cast<Int64>(std::floor(ramp.y + EPSILON));
+        auto size = std::max(static_cast<Int64>(std::round(ramp.width)), Int64(1));
+
+        for (Int64 i = 0; i < size; ++i)
+            shade(
+                left + i, row, left + i + 1, row + 1,
+                static_cast<Float64>(i + 1) / static_cast<Float64>(size), SERIES_COLORS_RGB[ramp.series % std::size(SERIES_COLORS_RGB)]);
     }
 
     void text(const ChartScene::Text & text)
@@ -281,7 +384,7 @@ public:
         }
     }
 
-    void write(WriteBuffer & out, bool use_color) const
+    void write(WriteBuffer & out) const
     {
         for (Int64 row = 0; row < height; ++row)
         {
@@ -293,6 +396,8 @@ public:
 
             UInt8 current_color = 0;
             bool current_bold = false;
+            bool current_has_background = false;
+            ChartColor current_background;
             Int64 next_filled = 0; /// The first cell that is not empty, starting from the current one.
             for (Int64 column = 0; column < line_width; ++column)
             {
@@ -305,20 +410,36 @@ public:
                 while (line[next_filled].empty())
                     ++next_filled;
 
-                if (use_color && (cell.color != current_color || cell.bold != current_bold))
+                if (use_color)
                 {
-                    if (current_color || current_bold)
-                        writeCString("\033[0m", out);
-                    if (cell.bold)
-                        writeCString("\033[1m", out);
-                    if (cell.color)
+                    bool same_background = cell.has_background == current_has_background
+                        && (!cell.has_background || cell.background == current_background);
+
+                    if (cell.color != current_color || cell.bold != current_bold || (current_has_background && !cell.has_background))
                     {
-                        writeCString("\033[38;5;", out);
-                        writeIntText(static_cast<UInt32>(SERIES_COLORS[(cell.color - 1) % std::size(SERIES_COLORS)]), out);
-                        writeChar('m', out);
+                        if (current_color || current_bold || current_has_background)
+                            writeCString("\033[0m", out);
+                        if (cell.bold)
+                            writeCString("\033[1m", out);
+                        if (cell.color)
+                        {
+                            writeCString("\033[38;5;", out);
+                            writeIntText(static_cast<UInt32>(SERIES_COLORS[(cell.color - 1) % std::size(SERIES_COLORS)]), out);
+                            writeChar('m', out);
+                        }
+                        if (cell.has_background)
+                            writeBackground(cell.background, out);
                     }
+                    else if (!same_background)
+                    {
+                        /// The adjacent tiles of a heatmap differ only in this.
+                        writeBackground(cell.background, out);
+                    }
+
                     current_color = cell.color;
                     current_bold = cell.bold;
+                    current_has_background = cell.has_background;
+                    current_background = cell.background;
                 }
 
                 if (cell.character)
@@ -328,8 +449,13 @@ public:
                         writeString(combining_characters[cell.combining - 1], out);
                 }
                 else if (cell.dots)
-                    writeCodePoint(static_cast<char32_t>(static_cast<UInt32>(BRAILLE_PATTERN_BLANK) + static_cast<UInt32>(cell.dots)), out);
-                else if (line[next_filled].dots)
+                {
+                    if (ascii)
+                        writeChar(toASCII(cell.dots), out);
+                    else
+                        writeCodePoint(static_cast<char32_t>(static_cast<UInt32>(BRAILLE_PATTERN_BLANK) + static_cast<UInt32>(cell.dots)), out);
+                }
+                else if (!ascii && !cell.has_background && line[next_filled].dots)
                 {
                     /// An empty cell before a Braille pattern is a blank Braille pattern rather than a space.
                     /// Where the text is shown with a font that has no Braille patterns (a web page, a chat),
@@ -342,7 +468,7 @@ public:
                     writeChar(' ', out);
             }
 
-            if (current_color || current_bold)
+            if (current_color || current_bold || current_has_background)
                 writeCString("\033[0m", out);
             writeChar('\n', out);
         }
@@ -351,6 +477,8 @@ public:
 private:
     Int64 width;
     Int64 height;
+    bool use_color;
+    bool ascii;
     VectorWithMemoryTracking<Cell> cells;
     VectorWithMemoryTracking<String> combining_characters;
 
@@ -361,6 +489,42 @@ private:
             put(along, across, character, color);
         else
             put(across, along, character, color);
+    }
+
+    /// Fills the cells with what shows the share, from 0 to 1, of the largest value of a heatmap:
+    /// with the color between the surface and the `color` or, if there are no colors, with a character.
+    void shade(Int64 left, Int64 top, Int64 right, Int64 bottom, Float64 share, ChartColor color)
+    {
+        Cell cell;
+        if (use_color)
+        {
+            cell.has_background = true;
+            cell.background = blendChartColors(HEATMAP_SURFACE, color, getChartTileStrength(share));
+        }
+        else if (share > 0)
+        {
+            size_t num_shades = ascii ? std::size(ASCII_SHADES) : std::size(UNICODE_SHADES);
+            auto shade_index = static_cast<size_t>(
+                std::clamp(std::ceil(share * static_cast<Float64>(num_shades) - EPSILON), 1.0, static_cast<Float64>(num_shades)) - 1);
+            cell.character = ascii ? ASCII_SHADES[shade_index] : UNICODE_SHADES[shade_index];
+        }
+        else
+            return;
+
+        for (Int64 row = std::max(top, Int64(0)); row < std::min(bottom, height); ++row)
+            for (Int64 column = std::max(left, Int64(0)); column < std::min(right, width); ++column)
+                cells[row * width + column] = cell;
+    }
+
+    static void writeBackground(ChartColor color, WriteBuffer & out)
+    {
+        writeCString("\033[48;2;", out);
+        writeIntText(static_cast<UInt32>(color.red), out);
+        writeChar(';', out);
+        writeIntText(static_cast<UInt32>(color.green), out);
+        writeChar(';', out);
+        writeIntText(static_cast<UInt32>(color.blue), out);
+        writeChar('m', out);
     }
 
     static void writeCodePoint(char32_t code_point, WriteBuffer & out)
@@ -379,11 +543,12 @@ UInt8 colorOfSeries(size_t series)
 }
 
 
-void renderChartUnicode(const ChartScene & scene, bool color, WriteBuffer & out)
+void renderChartUnicode(const ChartScene & scene, bool color, bool ascii, WriteBuffer & out)
 {
     Canvas canvas(
         std::max(static_cast<Int64>(std::ceil(scene.width - EPSILON)), Int64(1)),
-        std::max(static_cast<Int64>(std::ceil(scene.height - EPSILON)), Int64(1)));
+        std::max(static_cast<Int64>(std::ceil(scene.height - EPSILON)), Int64(1)),
+        color, ascii);
 
     const ChartScene::Axis * vertical_axis = nullptr;
     const ChartScene::Axis * horizontal_axis = nullptr;
@@ -393,12 +558,11 @@ void renderChartUnicode(const ChartScene & scene, bool color, WriteBuffer & out)
         (axis.vertical ? vertical_axis : horizontal_axis) = &axis;
     }
 
-    /// The corner where the axes meet.
     if (vertical_axis && horizontal_axis)
-        canvas.put(
-            static_cast<Int64>(std::floor(vertical_axis->position + EPSILON)),
-            static_cast<Int64>(std::floor(horizontal_axis->position + EPSILON)),
-            U'└');
+        canvas.corner(vertical_axis->position, horizontal_axis->position);
+
+    for (const auto & tiles : scene.tiles)
+        canvas.tiles(tiles);
 
     for (const auto & bar : scene.bars)
         canvas.bar(bar, colorOfSeries(bar.series));
@@ -411,18 +575,19 @@ void renderChartUnicode(const ChartScene & scene, bool color, WriteBuffer & out)
         if (dot.visible)
             canvas.dot(dot.x, dot.y, colorOfSeries(dot.series));
 
+    for (const auto & ramp : scene.ramps)
+        canvas.ramp(ramp);
+
     for (const auto & key : scene.keys)
-        canvas.put(
-            static_cast<Int64>(std::round(key.x)), static_cast<Int64>(std::floor(key.y + EPSILON)),
-            U'■', colorOfSeries(key.series));
+        canvas.key(key, colorOfSeries(key.series));
 
     for (const auto & text : scene.texts)
         canvas.text(text);
 
-    canvas.write(out, color);
+    canvas.write(out);
 }
 
-ChartMetrics getChartMetricsUnicode(size_t width, size_t height, bool auto_height)
+ChartMetrics getChartMetricsUnicode(size_t width, size_t height, bool auto_height, bool color, bool ascii)
 {
     ChartMetrics metrics;
     metrics.width = static_cast<Float64>(width);
@@ -445,6 +610,16 @@ ChartMetrics getChartMetricsUnicode(size_t width, size_t height, bool auto_heigh
     metrics.bar_thickness = 1;
     metrics.cells = true;
     metrics.tooltips = false;
+    metrics.ascii = ascii;
+    metrics.tile_size = 1;
+    metrics.stripe_thickness = 1;
+    metrics.single_stripe_thickness = 2;
+    metrics.stripe_gap = 0;
+    /// A cell of the key for every shade.
+    if (color)
+        metrics.ramp_width = static_cast<Float64>(COLOR_RAMP_WIDTH);
+    else
+        metrics.ramp_width = static_cast<Float64>(ascii ? std::size(ASCII_SHADES) : std::size(UNICODE_SHADES));
     return metrics;
 }
 

@@ -38,6 +38,9 @@ constexpr size_t MIN_WIDTH_SVG = 100;
 constexpr size_t MIN_HEIGHT_SVG = 60;
 constexpr size_t MAX_SIZE_SVG = 16384;
 
+/// The number of tiles of a heatmap along the horizontal axis.
+constexpr size_t MAX_GRID_SIZE = 1000;
+
 void checkSize(const char * setting_name, UInt64 value, size_t min, size_t max, const char * unit)
 {
     if (value && (value < min || value > max))
@@ -72,6 +75,11 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
     width = chart.width;
     height = chart.height;
     auto_height = height == 0;
+
+    if (chart.grid_size > MAX_GRID_SIZE)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The value {} of the setting `chart_grid_size` is out of range: it must be at most {} tiles",
+            chart.grid_size, MAX_GRID_SIZE);
 
     if (unicode)
     {
@@ -141,11 +149,13 @@ void ChartOutputFormat::finalizeImpl()
     if (unicode)
     {
         bool color = format_settings.pretty.color == 1 || (format_settings.pretty.color == 2 && format_settings.is_writing_to_terminal);
-        renderChartUnicode(layoutChart(data, getChartMetricsUnicode(width, height, auto_height)), color, out);
+        /// The same setting as for the `Pretty` formats: the client sets it if the terminal is not in UTF-8.
+        bool ascii = format_settings.pretty.charset == FormatSettings::Pretty::Charset::ASCII;
+        renderChartUnicode(layoutChart(data, getChartMetricsUnicode(width, height, auto_height, color, ascii)), color, ascii, out);
     }
     else
     {
-        renderChartSVG(layoutChart(data, getChartMetricsSVG(width, height, auto_height)), out);
+        renderChartSVG(layoutChart(data, getChartMetricsSVG(width, height, auto_height, format_settings.chart.grid_size)), out);
     }
 }
 
@@ -188,7 +198,7 @@ void registerOutputFormatChart(FormatFactory & factory)
 
 ## Description {#description}
 
-Draws the result of a query as a chart: a line chart, a bar chart, or a scatter plot.
+Draws the result of a query as a chart: a line chart, a bar chart, a scatter plot, or a heatmap.
 
 The chart is written in one of two representations:
 
@@ -200,6 +210,7 @@ the roles of the columns, the type of the chart, and its representation are chos
 
 The format draws the rows that it gets and calculates nothing.
 Aggregation, the buckets of a histogram, the top N values, or a moving average belong to the query.
+The only exception is a heatmap, which adds up the rows that fall into the same tile.
 
 ## Roles of the columns {#roles-of-the-columns}
 
@@ -233,6 +244,8 @@ The type of the X column defines the horizontal axis:
 Rows with `NULL`, `NaN`, or infinity as the value of X are skipped, and so are the values of Y of that kind.
 The same applies to the numbers with a magnitude above 1e300.
 
+The roles of the columns of a heatmap are different: see [Heatmaps](#heatmaps).
+
 ## Types of charts {#types-of-charts}
 
 The type is set by `chart_type`. With the default value `auto`, it is chosen by the X column:
@@ -248,6 +261,54 @@ The type is set by `chart_type`. With the default value `auto`, it is chosen by 
 - `bar` draws a bar from zero to every value. If X is a category, the bars are horizontal, with the names
   of the categories at the left and the values at the ends of the bars. Otherwise the bars are vertical.
 - `scatter` draws a point for every row.
+- `heatmap` divides the plot into tiles and shows with the color of every tile how many rows are in it,
+  or what the sum of their values is. It is never chosen by `auto`.
+
+## Heatmaps {#heatmaps}
+
+A heatmap (`chart_type = 'heatmap'`) has one or two coordinates. The columns get their roles in the order of the result:
+
+| Role   | Setting        | Default                                                                                          |
+|--------|----------------|--------------------------------------------------------------------------------------------------|
+| X      | `chart_x`      | The first column that is a number, a date or a time.                                             |
+| Y      | `chart_y`      | The first of the other columns. Without it, the heatmap is a single horizontal stripe.           |
+| Values | `chart_value`  | The numeric columns among the rest. Without them, a tile shows the number of the rows in it.     |
+| Series | `chart_series` | The column among the rest that is not numeric.                                                   |
+
+What a heatmap shows depends on the columns of the result:
+
+| Columns                             | Heatmap                                                                              |
+|-------------------------------------|--------------------------------------------------------------------------------------|
+| `x`                                 | A stripe with the density of the rows along X.                                       |
+| `x, y`                              | The density of the rows on the plane.                                                |
+| `x, y, value`                       | The sum of the value in every tile.                                                  |
+| `x, y, first, second`               | The sums of every value in its own color. The colors are mixed in the tiles.         |
+| `x, y, category`                    | The density of the rows of every category in its own color, mixed in the tiles.      |
+| `x, category`                       | A row for every category, with the density of the rows along X.                      |
+| `x, category, value`                | A row for every category, with the sums of the value.                                |
+
+If the Y column is not numeric, every distinct value of it is a row of the heatmap, in the order of the result.
+A heatmap with a single coordinate and a value needs `chart_value`, for example, `SELECT hour, count()` with
+`chart_value = 'count()'`: otherwise the second column is the second coordinate.
+
+The color of a tile shows its sum as a share of the largest sum among the tiles, on a linear scale.
+A tile that has any rows differs from an empty one, however small its share is. With one series, the key of the colors
+with zero and the largest sum at its ends is shown above the plot. With several series, the share is calculated
+for every series separately, the color of a tile is the mix of the colors of the series in proportion to their shares,
+and the legend shows the colors of the series. The values cannot be negative: the query throws an exception if they are.
+
+The tiles are chosen by the data:
+
+- If the values of a coordinate are at equal distances from each other, as the hours of a day or the beginnings of months
+  are, every value has a tile of its own, and the tiles are as large as the size of the chart allows.
+- Otherwise the range of the coordinate is divided into equal bins with boundaries at round numbers, so the ticks of the axis
+  are at the boundaries of the tiles. In the text, a tile is a character. In the image, a tile is about a square
+  of about 10 pixels, and `chart_grid_size` sets the largest number of the tiles along the horizontal axis instead.
+- If there are more values than tiles, and the values are whole numbers of some unit, as the times in seconds or
+  the times rounded to hours are, a tile is a whole number of such units, so that every tile has the same number of the values.
+  Otherwise the tiles with one value more would look as if they had more data.
+
+For the boundaries of the tiles to be at round numbers, the plot can be narrower and lower than the chart.
 
 ## Representations {#representations}
 
@@ -257,6 +318,12 @@ The representation is set by `chart_output`:
   The series differ by color, which is done with ANSI escape sequences under the control of the setting
   [`output_format_pretty_color`](/reference/settings/formats/output-format#output_format_pretty_color):
   by default, they are used only if the output is a terminal.
+  The tiles of a heatmap are spaces with a background of a 24-bit color over a dark surface, so they need a terminal
+  with 24-bit colors. Without colors, the tiles are the block elements of four densities: `░▒▓█`.
+  If the setting [`output_format_pretty_grid_charset`](/reference/settings/formats/output-format#output_format_pretty_grid_charset)
+  is `ASCII`, which the client sets if the terminal is not in UTF-8, the chart is made of ASCII characters only:
+  the axes of `|`, `-` and `+`, the lines and the points of `.`, `'` and `:`, the bars of `#`,
+  and the tiles of a heatmap without colors of nine characters from the lightest to the heaviest one: `.:-=+*#%@`.
   The text is made for a terminal, where all characters have the same width.
   Where the text is shown with a font whose Braille patterns are not as wide as its other characters,
   which happens on web pages, the plot is not as wide as the axis and the labels under it.
@@ -273,14 +340,14 @@ The size is set by `chart_width` and `chart_height`: in characters and lines for
 By default, the text takes the width of the terminal, and the image is 800 by 400 pixels.
 In the text, the distance between the ticks of an axis is a whole number of characters or lines, so the ticks are at equal distances
 from each other. For that, the chart can take a few characters and lines less than requested.
-A chart of horizontal bars is as high as the number of its bars requires.
+A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap with a row for every category.
 
 ## Limits {#limits}
 
 The format keeps the whole result in memory until the end of the query.
 If the result has more rows than `chart_max_rows` (1,000,000 by default), the query throws an exception
 rather than draws a part of the data.
-A chart has at most 100 series and at most 10,000 bars.
+A chart has at most 100 series and at most 10,000 bars. A heatmap has at most 1,000 rows of categories.
 The values of `Nullable` and `LowCardinality` types are supported. The totals and extremes of the query are not drawn.
 
 ## Example usage {#example-usage}
@@ -327,6 +394,67 @@ ClickHouse │██████████████████████
        ORC │███▎ 9
 ```
 
+### A heatmap in the terminal {#heatmap-in-the-terminal}
+
+The first column is X, the next one is not numeric, so it gives a row for each of its values, and the last one is the value.
+With colors, which is the default in a terminal, the tiles are solid rectangles of 24-bit colors.
+Here the colors are turned off, and the tiles are the block elements of different density:
+
+```sql
+SELECT
+    number % 24 AS hour,
+    ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][intDiv(number, 24) + 1] AS day,
+    round(100 * exp(-pow(hour - 14, 2) / 30) * if(number >= 120, 0.5, 1)) AS visits
+FROM numbers(168)
+FORMAT Chart
+SETTINGS chart_type = 'heatmap', chart_output = 'unicode', chart_width = 60, output_format_pretty_color = 0
+```
+
+```text
+visits 0 ░▒▓█ 100
+day
+Mon │    ░░░░░░░░░░░░▒▒▒▒▓▓▓▓██████████▓▓▓▓▒▒▒▒░░░░░░
+Tue │    ░░░░░░░░░░░░▒▒▒▒▓▓▓▓██████████▓▓▓▓▒▒▒▒░░░░░░
+Wed │    ░░░░░░░░░░░░▒▒▒▒▓▓▓▓██████████▓▓▓▓▒▒▒▒░░░░░░
+Thu │    ░░░░░░░░░░░░▒▒▒▒▓▓▓▓██████████▓▓▓▓▒▒▒▒░░░░░░
+Fri │    ░░░░░░░░░░░░▒▒▒▒▓▓▓▓██████████▓▓▓▓▒▒▒▒░░░░░░
+Sat │      ░░░░░░░░░░░░░░▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░
+Sun │      ░░░░░░░░░░░░░░▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░
+    └─┬─────────┬─────────┬─────────┬─────────┬──────
+      0         5        10        15        20
+                           hour
+```
+
+The same with `output_format_pretty_grid_charset = 'ASCII'`:
+
+```text
+visits 0 .:-=+*#%@ 100
+day
+Mon |    ........::::--==**##%%@@@@@@%%##**==--::::..
+Tue |    ........::::--==**##%%@@@@@@%%##**==--::::..
+Wed |    ........::::--==**##%%@@@@@@%%##**==--::::..
+Thu |    ........::::--==**##%%@@@@@@%%##**==--::::..
+Fri |    ........::::--==**##%%@@@@@@%%##**==--::::..
+Sat |      ..........::::--====++++++====--::::......
+Sun |      ..........::::--====++++++====--::::......
+    +-+---------+---------+---------+---------+------
+      0         5        10        15        20
+                           hour
+```
+
+### A heatmap of the density of points as an image {#heatmap-of-density-as-an-image}
+
+```sql
+SELECT duration, size
+FROM requests
+INTO OUTFILE 'requests.svg'
+FORMAT Chart
+SETTINGS chart_type = 'heatmap', chart_grid_size = 100
+```
+
+Both columns are numeric, so they are the coordinates, and the color of a tile shows the number of the requests in it.
+The plot is 100 tiles wide instead of about 70 tiles of 10 pixels.
+
 ### A time series with several series as an image {#time-series-as-an-image}
 
 ```sql
@@ -358,15 +486,17 @@ SETTINGS chart_x = 'day', chart_y = 'avg(duration)', chart_series = 'region'
 
 | Setting          | Description                                                                 | Default   |
 |------------------|-----------------------------------------------------------------------------|-----------|
-| `chart_type`     | The type of the chart: `auto`, `line`, `bar`, `scatter`.                    | `auto`    |
-| `chart_output`   | The representation: `auto`, `unicode`, `svg`.                               | `auto`    |
-| `chart_x`        | The column for the X axis.                                                  | `` (empty)|
-| `chart_y`        | The columns for the Y axis, separated by commas.                            | `` (empty)|
-| `chart_series`   | The column that splits the rows into series.                                | `` (empty)|
-| `chart_title`    | The title of the chart.                                                     | `` (empty)|
-| `chart_width`    | The width: in characters for `unicode`, in pixels for `svg`. 0 means auto.  | `0`       |
-| `chart_height`   | The height: in lines for `unicode`, in pixels for `svg`. 0 means auto.      | `0`       |
-| `chart_max_rows` | The maximum number of rows in the result. 0 means no limit.                 | `1000000` |
+| `chart_type`      | The type of the chart: `auto`, `line`, `bar`, `scatter`, `heatmap`.                   | `auto`    |
+| `chart_output`    | The representation: `auto`, `unicode`, `svg`.                                         | `auto`    |
+| `chart_x`         | The column for the X axis.                                                            | `` (empty)|
+| `chart_y`         | The columns for the Y axis, separated by commas. For a heatmap, a single column.      | `` (empty)|
+| `chart_series`    | The column that splits the rows into series.                                          | `` (empty)|
+| `chart_value`     | The columns of the values of a heatmap, separated by commas.                          | `` (empty)|
+| `chart_title`     | The title of the chart.                                                               | `` (empty)|
+| `chart_width`     | The width: in characters for `unicode`, in pixels for `svg`. 0 means auto.            | `0`       |
+| `chart_height`    | The height: in lines for `unicode`, in pixels for `svg`. 0 means auto.                | `0`       |
+| `chart_grid_size` | The number of tiles along the horizontal axis of a heatmap for `svg`. 0 means auto.   | `0`       |
+| `chart_max_rows`  | The maximum number of rows in the result. 0 means no limit.                           | `1000000` |
 
 These settings are accepted with any format, so an application that draws charts by itself
 can take the result in another format, such as `JSON`, and let the query define the chart with the same settings.

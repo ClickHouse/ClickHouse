@@ -131,13 +131,14 @@ struct FormatSettingsEnums
         Line,
         Bar,
         Scatter,
+        Heatmap, /// Never chosen automatically.
     };
 
     /// The representation of a chart written by the `Chart` output format.
     enum class ChartOutput : uint8_t
     {
         Auto, /// `Unicode` if the output is a terminal, `SVG` otherwise.
-        Unicode, /// Text made of Unicode block and Braille characters, colored with ANSI escape sequences if enabled.
+        Unicode, /// Text made of Unicode block and Braille characters (or of ASCII characters, if the charset of Pretty formats is ASCII), colored with ANSI escape sequences if enabled.
         SVG, /// A standalone SVG document.
     };
 };

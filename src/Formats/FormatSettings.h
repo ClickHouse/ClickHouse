@@ -616,9 +616,11 @@ struct FormatSettings : FormatSettingsEnums
         String x;
         String y;
         String series;
+        String value;
         String title;
         UInt64 width = 0;
         UInt64 height = 0;
+        UInt64 grid_size = 0;
         UInt64 max_rows = 1000000;
     } chart{};
 
