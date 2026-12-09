@@ -134,7 +134,7 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    const ColumnEstimator * findColumnEstimator(const String & column_name, const StorageMetadataPtr & metadata) const;
+    [[nodiscard]] const ColumnEstimator * findColumnEstimator(const String & column_name, const StorageMetadataPtr & metadata) const;
     bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
