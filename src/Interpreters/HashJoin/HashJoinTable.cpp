@@ -195,12 +195,12 @@ void HashJoinTable::freezeForProbing()
 
 void HashJoinTable::computeBucketPrefixes()
 {
-    auto number = []<typename Table>(const std::shared_ptr<Table> & table)
+    auto compute = []<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (table)
             table->computeBucketPrefix();
     };
-    std::visit([&](auto & maps_) { maps_.visit(key_type, number); }, maps);
+    std::visit([&](auto & maps_) { maps_.visit(key_type, compute); }, maps);
 }
 
 size_t HashJoinTable::bufferBytes() const

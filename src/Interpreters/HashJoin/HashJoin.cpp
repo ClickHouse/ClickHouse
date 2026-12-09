@@ -1288,16 +1288,16 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 .must_keep_right_blocks = mustKeepRightBlocks(),
                 .asof_type = getAsofType(),
                 .asof_inequality = getAsofInequality()};
-            ArenaReservation arena_hold;
+            ArenaReservation arena_reservation;
             const auto add_bytes = [&](size_t bytes, bool buffers)
             {
                 data->addBytes(data->bucket_bytes, bytes);
                 if (buffers)
                     accountInsertedMapBytes(bytes, /*buffers=*/true);
                 else
-                    settleArenaBytes(arena_hold, bytes);
+                    settleArenaBytes(arena_reservation, bytes);
             };
-            const auto reserve_arena = [&](size_t bytes) { return reserveArenaBytes(arena_hold, bytes); };
+            const auto reserve_arena = [&](size_t bytes) { return reserveArenaBytes(arena_reservation, bytes); };
             const BuildResult result = data->tables[clause]->insert<Maps>(
                 settings,
                 {key_columns,

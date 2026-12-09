@@ -327,7 +327,7 @@ public:
     {
         const HashJoin * source = nullptr;
         StoredBlocksList node;
-        /// Releases the block's share of the spill budget.
+        /// Releases the block's charge to the spill budget.
         scope_guard budget_charge;
 
         explicit operator bool() const { return !node.empty(); }
@@ -389,7 +389,7 @@ public:
     /// Inserts waiting blocks early when repeated keys can free memory; returns freed bytes if `>= at_least_bytes`, else `0`.
     size_t tryFreeByEarlyRound(size_t at_least_bytes);
 
-    /// Takes one `StoredBlock` from the build streams (starting at `next_stream`), moving its budget share into `TakenStoredBlock`.
+    /// Takes one `StoredBlock` from the build streams (starting at `next_stream`), moving its budget charge into `TakenStoredBlock`.
     TakenStoredBlock takeStoredBlock(size_t & next_stream);
     /// Materializes the first block of `taken` and removes it from the list.
     Block materializeTakenBlock(StoredBlocksList & taken) const;
@@ -1029,10 +1029,10 @@ private:
         size_t from_reserve = 0;
         size_t acquired = 0;
     };
-    /// Makes `hold` at least `bytes`, unless the arena is counted only after the insert. False if the spill budget has no room.
-    bool reserveArenaBytes(ArenaReservation & hold, size_t bytes);
-    /// Counts the `grown` bytes of the arena, out of `hold` first, and frees the rest of `hold`.
-    void settleArenaBytes(ArenaReservation & hold, size_t grown);
+    /// Makes `reservation` at least `bytes`, unless the arena is counted only after the insert. False if the spill budget has no room.
+    bool reserveArenaBytes(ArenaReservation & reservation, size_t bytes);
+    /// Counts the `grown` bytes of the arena, out of `reservation` first, and frees the rest of `reservation`.
+    void settleArenaBytes(ArenaReservation & reservation, size_t grown);
     size_t getJoinBudgetBytes() const;
     bool earlyRoundMayFree() const;
     size_t cellFlagsBytes(size_t cells) const;

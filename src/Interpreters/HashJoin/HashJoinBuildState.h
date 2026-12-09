@@ -70,8 +70,8 @@ struct HashJoinBuildState
         /// its blocks after `joins_up_to`.
         std::atomic<bool> stopped{false};
         size_t joins_up_to = std::numeric_limits<size_t>::max();
-        /// The period of `known_key_filter_period` in which a block of this stream had more than half of its rows with new keys: the
-        /// stream stores its blocks whole until the next period. Only the stream touches it, and the match words of its lookups.
+        /// The `known_key_filter_period` in which a block of this stream had more than half of its rows with new keys: the stream
+        /// stores its blocks whole until the next period. Only the stream touches it, and the match words of its lookups.
         size_t known_key_filter_skipped_period = 0;
         PaddedPODArray<UInt64> known_key_words;
 
@@ -192,7 +192,7 @@ struct HashJoinBuildState
     /// such keys. A round decides from the new keys it inserted, and each refresh from the sketch. 0 when it is off, else the
     /// number of the period since it came on, see `Stream::known_key_filter_skipped_period`.
     std::atomic<size_t> known_key_filter_period{0};
-    size_t known_key_filter_periods = 0;
+    size_t known_key_filter_period_count = 0;
     /// The rows dropped before they were stored, which `Stream::sketched_rows` does not count.
     std::atomic<size_t> rows_dropped_before_store{0};
     /// The estimated keys and the rows seen, the rows dropped before they were stored included, at the last decision of the

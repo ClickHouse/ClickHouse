@@ -389,8 +389,8 @@ public:
 
     /// Computes the cell prefix sums and the min/max bounds of a direct-addressed map. Call it after the last insert.
     void freezeForProbing();
-    /// Numbers the cells of a two-level map, which a lookup of the probe reads, without the rest of `freezeForProbing`. Call it
-    /// after a round, while no insert runs.
+    /// Computes the bucket prefixes of a two-level map, which number its cells for a lookup of the probe, without the rest of
+    /// `freezeForProbing`. Call it after a round, while no insert runs.
     void computeBucketPrefixes();
 
     size_t bufferBytes() const;

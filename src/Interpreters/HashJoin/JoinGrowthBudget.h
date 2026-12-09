@@ -55,7 +55,7 @@ public:
 private:
     /// The buckets that are about to grow from a size with log2 `size_degree`.
     [[nodiscard]] size_t bucketsToGrowFrom(size_t size_degree) const;
-    /// Whether a growth that needs `peak_bytes`, old buffers included, crosses a limit. Latches on yes.
+    /// Whether a growth that needs `peak_bytes`, old buffers included, reaches the memory limit. Latches on yes.
     bool reachesMemoryLimit(size_t peak_bytes);
 
     size_t cell_size = 0;

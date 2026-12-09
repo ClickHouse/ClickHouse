@@ -173,31 +173,31 @@ size_t takeReserve(std::atomic<size_t> & reserve, size_t bytes)
 
 void checkNewKeyRate(HashJoinBuildState & state, size_t keys, size_t sketched_rows, size_t waiting_rows)
 {
-    auto & test = state.new_key_rate_check;
-    if (!test.started)
+    auto & check = state.new_key_rate_check;
+    if (!check.started)
     {
-        test = {.started = true, .keys = keys, .rows = sketched_rows};
+        check = {.started = true, .keys = keys, .rows = sketched_rows};
         return;
     }
-    if (sketched_rows <= test.rows)
+    if (sketched_rows <= check.rows)
         return;
-    const size_t window_rows = sketched_rows - test.rows;
-    const size_t new_keys = keys > test.keys ? keys - test.keys : 0;
+    const size_t window_rows = sketched_rows - check.rows;
+    const size_t new_keys = keys > check.keys ? keys - check.keys : 0;
     const bool low_rate = new_keys * new_key_rate_check_rows_per_new_key < window_rows;
-    test.low_rate_windows = low_rate ? test.low_rate_windows + 1 : 0;
-    test.low_rate_rows = low_rate ? test.low_rate_rows + window_rows : 0;
-    test.keys = keys;
-    test.rows = sketched_rows;
+    check.low_rate_windows = low_rate ? check.low_rate_windows + 1 : 0;
+    check.low_rate_rows = low_rate ? check.low_rate_rows + window_rows : 0;
+    check.keys = keys;
+    check.rows = sketched_rows;
     if (state.streams.size() > 1 && state.finished_streams.load(std::memory_order_relaxed) * 2 >= state.streams.size())
         return;
     const size_t min_waiting_rows = std::max(new_key_rate_check_min_waiting_rows, state.rows_taken.load(std::memory_order_relaxed));
     /// With many streams a refresh takes as long as dozens of blocks, so as many rows in windows with few new keys as the keys
     /// count as well.
-    const bool stopped = test.low_rate_windows >= new_key_rate_check_low_rate_windows
-        || test.low_rate_rows >= std::max(keys, new_key_rate_check_min_waiting_rows);
-    if (stopped && waiting_rows >= min_waiting_rows)
+    const bool few_new_keys = check.low_rate_windows >= new_key_rate_check_low_rate_windows
+        || check.low_rate_rows >= std::max(keys, new_key_rate_check_min_waiting_rows);
+    if (few_new_keys && waiting_rows >= min_waiting_rows)
     {
-        test.fired = true;
+        check.fired = true;
         state.early_round_requested.store(true, std::memory_order_relaxed);
     }
 }
@@ -250,29 +250,29 @@ void HashJoin::accountInsertedMapBytes(size_t bytes, bool buffers)
     build_state->maps_acquired_bytes.fetch_add(bytes, std::memory_order_relaxed);
 }
 
-bool HashJoin::reserveArenaBytes(ArenaReservation & hold, size_t bytes)
+bool HashJoin::reserveArenaBytes(ArenaReservation & reservation, size_t bytes)
 {
-    const size_t held = hold.from_reserve + hold.acquired;
+    const size_t held = reservation.from_reserve + reservation.acquired;
     if (bytes <= held || !build_state->reserve_arena_before_insert.load(std::memory_order_relaxed))
         return true;
     size_t more = bytes - held;
     const size_t taken = takeReserve(build_state->unconsumed_arena_reserve, more);
-    hold.from_reserve += taken;
+    reservation.from_reserve += taken;
     more -= taken;
     if (more == 0)
         return true;
     if (!spill_budget->tryAcquire(more))
         return false;
-    hold.acquired += more;
+    reservation.acquired += more;
     build_state->maps_acquired_bytes.fetch_add(more, std::memory_order_relaxed);
     return true;
 }
 
-void HashJoin::settleArenaBytes(ArenaReservation & hold, size_t grown)
+void HashJoin::settleArenaBytes(ArenaReservation & reservation, size_t grown)
 {
     /// The growth takes the acquired bytes first, so that the rest of the reserve stays for the later inserts of the round.
-    const size_t acquired = std::exchange(hold.acquired, 0);
-    const size_t from_reserve = std::exchange(hold.from_reserve, 0);
+    const size_t acquired = std::exchange(reservation.acquired, 0);
+    const size_t from_reserve = std::exchange(reservation.from_reserve, 0);
     const size_t used_acquired = std::min(grown, acquired);
     const size_t used_reserve = std::min(grown - used_acquired, from_reserve);
     if (const size_t unused = acquired - used_acquired)
@@ -374,7 +374,7 @@ std::optional<HashJoin::RoundPlan> HashJoin::planWithSmallerBuckets(size_t keys,
     if (keys_per_bucket <= max_keys_per_bucket(/*robin_hood=*/false))
         return planRound(keys, cells);
     /// The Robin Hood mode holds more keys in the same cells, but its lookups can be slower. It is taken only if the fullest
-    /// bucket fits, with up to 4 standard deviations over the share.
+    /// bucket fits, with up to 4 standard deviations over `keys_per_bucket`.
     if (!table.robinHoodOnMemoryPressure()
         || keys_per_bucket + (buckets > 1 ? 4 * std::sqrt(keys_per_bucket) : 0) > max_keys_per_bucket(/*robin_hood=*/true))
         return {};
@@ -586,7 +586,7 @@ void HashJoin::setKnownKeyFilter(size_t rows, size_t new_keys, double table_shar
     const bool on = known_share >= 0.5;
     if (on == (state.known_key_filter_period.load(std::memory_order_relaxed) != 0))
         return;
-    state.known_key_filter_period.store(on ? ++state.known_key_filter_periods : 0, std::memory_order_relaxed);
+    state.known_key_filter_period.store(on ? ++state.known_key_filter_period_count : 0, std::memory_order_relaxed);
     LOG_TRACE(
         log,
         "{}The known-key filter is {}: {} new keys in {} rows, {:.2f} of the keys in the tables",
@@ -600,21 +600,21 @@ void HashJoin::setKnownKeyFilter(size_t rows, size_t new_keys, double table_shar
 void HashJoin::refreshKnownKeyFilter(size_t keys, size_t sketched_rows)
 {
     auto & state = *build_state;
-    auto & window = state.counts_at_last_refresh;
+    auto & last_refresh = state.counts_at_last_refresh;
     const size_t rows = sketched_rows + state.rows_dropped_before_store.load(std::memory_order_relaxed);
     /// The first refresh after a round only starts the window: the estimate before the round may miss the keys of the blocks
     /// added while it waited for its lock.
-    if (!window)
+    if (!last_refresh)
     {
-        window = HashJoinBuildState::KeyAndRowCounts{.keys = keys, .rows = rows};
+        last_refresh = HashJoinBuildState::KeyAndRowCounts{.keys = keys, .rows = rows};
         return;
     }
-    if (rows <= window->rows)
+    if (rows <= last_refresh->rows)
         return;
     const size_t table_keys = data->tables.front()->keys();
     const double table_share = keys ? std::min(1.0, static_cast<double>(table_keys) / static_cast<double>(keys)) : 0.0;
-    setKnownKeyFilter(rows - window->rows, keys > window->keys ? keys - window->keys : 0, table_share);
-    window = HashJoinBuildState::KeyAndRowCounts{.keys = keys, .rows = rows};
+    setKnownKeyFilter(rows - last_refresh->rows, keys > last_refresh->keys ? keys - last_refresh->keys : 0, table_share);
+    last_refresh = HashJoinBuildState::KeyAndRowCounts{.keys = keys, .rows = rows};
 }
 
 bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream)
@@ -862,7 +862,7 @@ bool HashJoin::tryAddWaitingBlock(
     const size_t waiting_rows = state.waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
     /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on.
     const size_t rows_at_refresh = state.rows_at_refresh.load(std::memory_order_relaxed);
-    /// Not once a round is wanted: the refresh would keep the round waiting for this block.
+    /// Not once an early round is requested: the refresh would keep the round waiting for this block.
     if (waiting_rows > rows_at_refresh + rows_at_refresh / 16 && !state.early_round_requested.load(std::memory_order_relaxed)
         && !state.refreshing.exchange(true, std::memory_order_acquire))
     {
@@ -1076,7 +1076,7 @@ HashJoin::OpenLastRoundResult HashJoin::openLastRound(SpillCheck spill_check)
     if (state.early_round_did_not_fit)
     {
         if (spill_check == SpillCheck::CountOnly)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot finish an unchecked last round after an early round overflowed");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot finish an unchecked last round after an early round did not fit");
         return {.status = LastRoundStatus::Refused};
     }
 
@@ -1616,11 +1616,12 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
     /// The lookups of `findNewKeyRows` read the cell numbers of a two-level map.
     if (!round.last && canFilterKnownKeys())
         data->tables.front()->computeBucketPrefixes();
-    /// A full round hands its waiting blocks over. After a `break` limit the hand-over must not take the blocks that the join
-    /// does not read: each stream that has not stopped joins its first block that waits, as the round would have, and none after.
-    const bool full = round.capacity_limit_reached.load(std::memory_order_relaxed) || stopped_externally;
+    /// A round that stopped early hands its waiting blocks over. After a `break` limit the hand-over must not take the blocks that
+    /// the join does not read: each stream that has not stopped joins its first block that waits, as the round would have, and none
+    /// after.
+    const bool stopped_early = round.capacity_limit_reached.load(std::memory_order_relaxed) || stopped_externally;
     const bool limit_reached = state.limit_reached.load(std::memory_order_relaxed);
-    if (full && limit_reached && state.limit_stops_each_stream)
+    if (stopped_early && limit_reached && state.limit_stops_each_stream)
         for (size_t i = 0; i < round.blocks.size(); ++i)
             if (auto & stream_state = state.streams[round.blocks[i].stream];
                 round.block_states[i] == Round::BlockState::Waiting && !stream_state.stopped.load(std::memory_order_relaxed))
@@ -1634,7 +1635,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
         const size_t rows = waiting.block->selector.size();
         round_rows += rows;
         const bool not_read = round.block_states[i] == Round::BlockState::Waiting
-            && (!full
+            && (!stopped_early
                 || (limit_reached
                     && (!state.limit_stops_each_stream || waiting.block->block_no > state.streams[waiting.stream].joins_up_to)));
         if (not_read)
@@ -1647,7 +1648,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
         ++dropped;
         data->build_streams[waiting.stream].columns.erase(waiting.block);
     }
-    if (full)
+    if (stopped_early)
     {
         releaseUnconsumedReserves();
         if (!stopped_externally && limit_reached && !state.limit_stops_each_stream)

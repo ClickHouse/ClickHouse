@@ -144,7 +144,7 @@ public:
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
-    /// Scatters a block taken from the `HashJoin` of `SpillingHashJoin`, releasing its budget share right before inserting
+    /// Scatters a block taken from the `HashJoin` of `SpillingHashJoin`, releasing its budget charge right before inserting
     /// bucket 0's slice.
     void addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context);
 

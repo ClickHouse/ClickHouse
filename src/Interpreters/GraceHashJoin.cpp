@@ -1393,9 +1393,9 @@ void GraceHashJoin::addBlockToJoinImpl(
         /// A split that failed meanwhile may have left no join.
         throwIfFailed();
         /// A bucket whose rows share one scatter hash takes the path below, which knows that a split cannot separate them.
-        const UInt64 in_memory = bucket_scatter_hash.load(std::memory_order_relaxed);
+        const UInt64 scatter_hash = bucket_scatter_hash.load(std::memory_order_relaxed);
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !stop_after_current_bucket
-            && (in_memory == no_scatter_hash || in_memory == mixed_scatter_hashes) && !overflows())
+            && (scatter_hash == no_scatter_hash || scatter_hash == mixed_scatter_hashes) && !overflows())
         {
             const auto spill_check = buckets_snapshot.size() * 2 <= max_num_buckets && (!spill_budget || splitCanMakeRoom())
                 ? HashJoin::SpillCheck::RefuseIfNoRoom
@@ -1452,8 +1452,8 @@ void GraceHashJoin::addBlockToJoinImpl(
         /// help with a spill budget that the empty tables fill, and it may not free memory: in those cases the block goes in
         /// unchecked, and its size after the insert decides.
         const auto block_hash = commonScatterHash(current_block);
-        const UInt64 in_memory = bucket_scatter_hash.load(std::memory_order_relaxed);
-        const bool split_cannot_separate = block_hash && (in_memory == no_scatter_hash || in_memory == *block_hash);
+        const UInt64 scatter_hash = bucket_scatter_hash.load(std::memory_order_relaxed);
+        const bool split_cannot_separate = block_hash && (scatter_hash == no_scatter_hash || scatter_hash == *block_hash);
         const bool can_split
             = !split_cannot_separate && current_buckets.size() * 2 <= max_num_buckets && (!spill_budget || splitCanMakeRoom());
         const auto spill_check = can_split ? HashJoin::SpillCheck::RefuseIfNoRoom : HashJoin::SpillCheck::CountOnly;
