@@ -33,6 +33,7 @@ SELECT id, v FROM t_top_k_dist WHERE id NOT IN (119078, 116345) ORDER BY v DESC 
 SETTINGS use_skip_indexes_for_top_k = 1, log_comment = '05978_where';
 SELECT id, v FROM t_top_k_dist WHERE id NOT IN (119078, 116345) ORDER BY v DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 0;
 
+SET make_distributed_plan = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- The rows the worker tasks read, found by the initiator's query id.
