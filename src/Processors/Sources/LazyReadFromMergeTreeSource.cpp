@@ -307,11 +307,12 @@ Chunk LazyReadFromMergeTreeSource::joinColumnGroups(size_t range)
     return Chunk(std::move(columns), *num_rows);
 }
 
-IProcessor::PipelineUpdate LazyReadFromMergeTreeSource::updatePipeline()
+void LazyReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyReadFromMergeTreeSource: No lazy materializing rows");
-    auto processors = buildReaders();
+    auto & processors = update.to_add;
+    processors = buildReaders();
     lazy_materializing_rows.reset();
     for (auto & processor : processors)
     {
@@ -347,7 +348,6 @@ IProcessor::PipelineUpdate LazyReadFromMergeTreeSource::updatePipeline()
 
     next_input_to_process = inputs.begin();
     chunks.resize(processors.size());
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 VectorWithMemoryTracking<Names> LazyReadFromMergeTreeSource::splitColumnsIntoGroups(const RangesInDataParts & parts_with_ranges) const

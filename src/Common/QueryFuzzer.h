@@ -405,6 +405,7 @@ private:
     void fuzz(ASTs & asts);
     void fuzz(ASTPtr & ast);
     void fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member);
+    void fuzzChildrenAndUpdatePointers(IAST & parent);
     String nextFuzzedTableName(const String & full_name);
     void collectFuzzInfoMain(ASTPtr ast);
     void addTableLike(ASTPtr ast);

@@ -403,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-默认情况下，自管理版本的 ClickHouse 使用 `lz4` 压缩，ClickHouse Cloud 则使用 `zstd`。您还可以在 `CREATE TABLE` 查询中为每一列指定压缩方法：
+默认情况下，ClickHouse 使用 `ZSTD(3)` 压缩数据。对于 `MergeTree` 表，写入时小于 100 MiB 的 parts 会使用速度更快的 `LZ4` 压缩；当这些 parts 在合并中变大后，会使用 `ZSTD(3)` 重新压缩 (参见 [compression](/zh/reference/settings/server-settings/settings/other#compression) 服务端设置) 。您还可以在 `CREATE TABLE` 查询中为每一列指定压缩方法：
 
 ```sql
 CREATE TABLE codec_example
