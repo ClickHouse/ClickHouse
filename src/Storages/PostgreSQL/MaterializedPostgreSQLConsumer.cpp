@@ -1494,16 +1494,26 @@ void MaterializedPostgreSQLConsumer::setSetting(const SettingChange & setting)
 }
 
 /// Read binary changes from replication slot via COPY command (starting from current lsn in a slot).
-bool MaterializedPostgreSQLConsumer::consume()
+void MaterializedPostgreSQLConsumer::throwIfBroken() const
 {
     if (broken)
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
             "The coordinated replication consumer stopped because a table cannot be replicated any more "
             "or the connection does not lead to the recorded source PostgreSQL cluster");
+}
+
+bool MaterializedPostgreSQLConsumer::consume()
+{
+    throwIfBroken();
 
     if (!tables_to_sync.empty())
     {
         syncTables();
+
+        /// `syncTables` swallows the exceptions of `updateLsn`, so the consumer may have been marked broken there
+        /// (e.g. the source verification of `getVerifiedConnection` failed). The broken state is terminal: do not
+        /// read another batch, even if a retried verification would succeed.
+        throwIfBroken();
     }
 
     bool slot_empty = true;

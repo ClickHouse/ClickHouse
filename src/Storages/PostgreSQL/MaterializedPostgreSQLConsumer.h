@@ -125,6 +125,9 @@ private:
 
     void updateLsn();
 
+    /// Throws if the consumer is `broken` (a terminal state).
+    void throwIfBroken() const;
+
     String advanceLSN(std::shared_ptr<pqxx::nontransaction> ntx);
 
     /// The connection to read and advance the slot through. When `verify_source` is set, every newly opened
