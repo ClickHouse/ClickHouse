@@ -103,6 +103,7 @@ enum class SegmentType : uint32_t
     GNURelocationsReadOnly = PT_GNU_RELRO,
     GNUStack = PT_GNU_STACK,
     GNUExceptionFrame = PT_GNU_EH_FRAME,
+    GNUProperty = 0x6474e553,     /// PT_GNU_PROPERTY: the ".note.gnu.property" note (e.g. the AArch64 BTI marking).
 };
 
 /// Program header permission flags (the "p_flags" field).

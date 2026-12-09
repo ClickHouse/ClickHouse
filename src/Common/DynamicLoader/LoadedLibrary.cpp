@@ -111,8 +111,78 @@ namespace
         return roundDownToPage(value + pageSize() - 1);
     }
 
-    /// Translate ELF segment permission flags into the mmap/mprotect protection bits.
-    int segmentProtection(uint32_t segment_flags)
+    /// The largest alignment of a loadable segment we honor. Real objects use at most 64 KiB (the largest page
+    /// size of AArch64), sometimes 2 MiB for huge pages.
+    constexpr uint64_t MAX_SEGMENT_ALIGNMENT = 1ULL << 30;
+
+#if defined(__aarch64__)
+    /// Branch target identification (BTI) on AArch64: the protection bit marking guarded pages, the hardware
+    /// capability bit, and the GNU property that marks an object compiled with BTI landing pads.
+    constexpr int PROTECTION_BRANCH_TARGET_IDENTIFICATION = 0x10;   /// PROT_BTI
+    constexpr unsigned long HARDWARE_CAPABILITY_2_BTI = 1UL << 17;  /// HWCAP2_BTI
+    constexpr uint32_t NOTE_GNU_PROPERTY_TYPE = 5;                  /// NT_GNU_PROPERTY_TYPE_0
+    constexpr uint32_t GNU_PROPERTY_AARCH64_FEATURE_1_AND = 0xc0000000;
+    constexpr uint32_t GNU_PROPERTY_AARCH64_FEATURE_1_BTI = 1U << 0;
+    constexpr uint64_t MAX_GNU_PROPERTY_NOTE_SIZE = 1ULL << 16;
+
+    bool systemSupportsBranchTargetIdentification()
+    {
+        static const bool supported = (::getauxval(AT_HWCAP2) & HARDWARE_CAPABILITY_2_BTI) != 0;
+        return supported;
+    }
+
+    template <typename T>
+    T readUnaligned(const std::byte * data)
+    {
+        T value;
+        std::memcpy(&value, data, sizeof(value));
+        return value;
+    }
+
+    /// Whether the `PT_GNU_PROPERTY` note (read from the file into `note`) marks the object as BTI-compatible.
+    bool noteHasBranchTargetIdentification(std::span<const std::byte> note)
+    {
+        size_t position = 0;
+        while (note.size() - position >= 12)
+        {
+            uint32_t name_size = readUnaligned<uint32_t>(note.data() + position);
+            uint32_t descriptor_size = readUnaligned<uint32_t>(note.data() + position + 4);
+            uint32_t note_type = readUnaligned<uint32_t>(note.data() + position + 8);
+            position += 12;
+
+            /// In a `PT_GNU_PROPERTY` note, the descriptor and the next note start at offsets aligned to 8 bytes.
+            uint64_t name_end = (position + uint64_t{name_size} + 7) & ~uint64_t{7};
+            uint64_t descriptor_end = (name_end + uint64_t{descriptor_size} + 7) & ~uint64_t{7};
+            if (descriptor_end > note.size())
+                return false;
+
+            bool is_gnu = name_size == 4 && std::memcmp(note.data() + position, "GNU", 4) == 0;
+            if (is_gnu && note_type == NOTE_GNU_PROPERTY_TYPE)
+            {
+                /// A sequence of properties: type, data size, data padded to 8 bytes.
+                size_t property_position = name_end;
+                size_t properties_end = name_end + descriptor_size;
+                while (properties_end - property_position >= 8)
+                {
+                    uint32_t property_type = readUnaligned<uint32_t>(note.data() + property_position);
+                    uint32_t property_size = readUnaligned<uint32_t>(note.data() + property_position + 4);
+                    property_position += 8;
+                    if (property_size > properties_end - property_position)
+                        return false;
+                    if (property_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND && property_size >= 4)
+                        return (readUnaligned<uint32_t>(note.data() + property_position) & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
+                    property_position += (uint64_t{property_size} + 7) & ~uint64_t{7};
+                }
+            }
+            position = descriptor_end;
+        }
+        return false;
+    }
+#endif
+
+    /// Translate ELF segment permission flags into the mmap/mprotect protection bits. `guard_branches` adds the
+    /// branch target identification protection to executable pages (AArch64 only).
+    int segmentProtection(uint32_t segment_flags, [[maybe_unused]] bool guard_branches)
     {
         int protection = 0;
         if (segment_flags & SEGMENT_READABLE)
@@ -120,7 +190,13 @@ namespace
         if (segment_flags & SEGMENT_WRITABLE)
             protection |= PROT_WRITE;
         if (segment_flags & SEGMENT_EXECUTABLE)
+        {
             protection |= PROT_EXEC;
+#if defined(__aarch64__)
+            if (guard_branches)
+                protection |= PROTECTION_BRANCH_TARGET_IDENTIFICATION;
+#endif
+        }
         return protection;
     }
 
@@ -258,8 +334,31 @@ void LoadedLibrary::mapAndParse()
         != static_cast<ssize_t>(program_headers_bytes))
         throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "Cannot read program headers of '{}'", file_path);
 
+    /// On AArch64, executable pages of an object built with branch target identification landing pads are
+    /// mapped as guarded pages, as the system dynamic linker does, so that the protection is not lost.
+    bool guard_branches = false;
+#if defined(__aarch64__)
+    if (systemSupportsBranchTargetIdentification())
+    {
+        for (const auto & segment : program_headers)
+        {
+            if (segment.type != static_cast<uint32_t>(SegmentType::GNUProperty))
+                continue;
+            if (segment.file_size > MAX_GNU_PROPERTY_NOTE_SIZE)
+                throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                    "Shared object '{}' has a GNU property note of {} bytes, the maximum is {}",
+                    file_path, segment.file_size, MAX_GNU_PROPERTY_NOTE_SIZE);
+            std::vector<std::byte> note(segment.file_size);
+            if (::pread(file_descriptor, note.data(), note.size(), segment.file_offset) != static_cast<ssize_t>(note.size()))
+                throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "Cannot read the GNU property note of '{}'", file_path);
+            guard_branches = noteHasBranchTargetIdentification(note);
+            break;
+        }
+    }
+#endif
+
     /// Map the loadable segments into memory.
-    mapSegments(file_descriptor, static_cast<uint64_t>(file_status.st_size), program_headers.data(), program_headers.size());
+    mapSegments(guard_branches, file_descriptor, static_cast<uint64_t>(file_status.st_size), program_headers.data(), program_headers.size());
 
     /// Locate the dynamic section, the thread-local template, and the read-only-relocations region.
     const DynamicEntry * dynamic_section = nullptr;
@@ -318,12 +417,13 @@ void LoadedLibrary::mapAndParse()
 
 
 void LoadedLibrary::mapSegments(
-    int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count)
+    bool guard_branches, int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count)
 {
     /// Find the address span covered by all PT_LOAD segments.
     bool any_load = false;
     uint64_t lowest_address = 0;
     uint64_t highest_address = 0;
+    uint64_t max_alignment = pageSize();
     for (size_t i = 0; i < program_header_count; ++i)
     {
         const ProgramHeader & segment = program_headers[i];
@@ -352,6 +452,13 @@ void LoadedLibrary::mapSegments(
                 "Shared object '{}' has a loadable segment at offset {} of {} bytes, past the end of the file ({} bytes)",
                 file_path, segment.file_offset, segment.file_size, file_size);
 
+        /// The object may require its segments to be aligned stricter than a page (e.g. a variable declared
+        /// with a large alignment, or an object linked for 64 KiB pages and loaded on a 4 KiB system).
+        if (segment.alignment > MAX_SEGMENT_ALIGNMENT || (segment.alignment & (segment.alignment - 1)) != 0)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Shared object '{}' has a loadable segment with an invalid alignment {}", file_path, segment.alignment);
+        max_alignment = std::max(max_alignment, segment.alignment);
+
         uint64_t segment_begin = roundDownToPage(segment.virtual_address);
         uint64_t segment_end = roundUpToPage(segment.virtual_address + segment.memory_size);
         if (!any_load)
@@ -371,13 +478,30 @@ void LoadedLibrary::mapSegments(
         throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "Shared object '{}' has no loadable segments", file_path);
 
     /// Reserve one contiguous region for the whole object, so segment offsets stay consistent.
+    /// The link-time addresses are congruent to the run-time ones modulo the segment alignment only if the load
+    /// bias is a multiple of it. `mmap` aligns to a page only, so for a stricter alignment, reserve more and trim
+    /// the excess on both sides, as the system dynamic linker does.
     mapped_size = highest_address - lowest_address;
-    void * reservation = ::mmap(nullptr, mapped_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    size_t reservation_size = mapped_size + (max_alignment - pageSize());
+    void * reservation = ::mmap(nullptr, reservation_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reservation == MAP_FAILED)
         throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY,
-            "Cannot reserve {} bytes of address space for '{}'", mapped_size, file_path);
+            "Cannot reserve {} bytes of address space for '{}'", reservation_size, file_path);
 
-    load_address = static_cast<std::byte *>(reservation);
+    uint64_t reservation_begin = reinterpret_cast<uint64_t>(reservation);
+    /// The smallest address within the reservation that makes the load bias a multiple of the alignment.
+    /// The arithmetic is modulo 2^64, which is consistent because the alignment is a power of two.
+    uint64_t misalignment = (lowest_address - reservation_begin) & (max_alignment - 1);
+    uint64_t aligned_begin = reservation_begin + misalignment;
+    uint64_t reservation_end = reservation_begin + reservation_size;
+    uint64_t aligned_end = aligned_begin + mapped_size;
+    /// Unmapping a part of our own fresh anonymous reservation cannot fail.
+    if (aligned_begin > reservation_begin)
+        ::munmap(reservation, aligned_begin - reservation_begin);
+    if (reservation_end > aligned_end)
+        ::munmap(reinterpret_cast<void *>(aligned_end), reservation_end - aligned_end);
+
+    load_address = reinterpret_cast<std::byte *>(aligned_begin);
     /// The load bias turns link-time (relative) addresses into run-time addresses.
     load_bias = reinterpret_cast<uint64_t>(load_address) - lowest_address;
 
@@ -388,7 +512,7 @@ void LoadedLibrary::mapSegments(
         if (segment.type != static_cast<uint32_t>(SegmentType::Load))
             continue;
 
-        int protection = segmentProtection(segment.flags);
+        int protection = segmentProtection(segment.flags, guard_branches);
 
         /// Memory that is writable and executable at once is how an attacker turns a memory corruption into
         /// code execution. No sane toolchain emits such segments, so refuse them instead of mapping them.
@@ -920,7 +1044,7 @@ VersionRequirement LoadedLibrary::importedSymbolVersion(uint32_t symbol_index) c
 }
 
 
-ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver) const
+ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver)
 {
     const Symbol & symbol = symbolAt(symbol_index);
     const char * name = symbolName(symbol);
@@ -936,7 +1060,12 @@ ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const 
 
     ResolvedSymbol resolved = resolver(name, importedSymbolVersion(symbol_index));
     if (resolved)
+    {
+        /// The binding stays in this object (in its GOT, or as copied data), so the defining object must outlive it.
+        if (resolved.library != nullptr && resolved.library != this)
+            relocation_dependencies.insert(resolved.library);
         return resolved;
+    }
 
     /// A definition present here but absent from the scope resolves to itself.
     if (symbol.isDefined())

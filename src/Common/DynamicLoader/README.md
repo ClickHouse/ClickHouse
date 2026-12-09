@@ -52,7 +52,9 @@ For each object it loads, the loader:
 
 1. **Maps the segments.** It reads the ELF header and *program headers*, reserves one contiguous region, and
    maps every `PT_LOAD` segment into it with the right permissions, zero-filling the `.bss` tail. A segment
-   that is both writable and executable is refused. The
+   that is both writable and executable is refused. The region is aligned to the largest segment alignment, even
+   when it exceeds the page size. On AArch64, the executable segments of an object marked as compatible with
+   branch target identification (BTI) are mapped as guarded pages when the CPU supports it. The
    *load bias* — the difference between where the object was mapped and its link-time base address — is added to
    every link-time address afterwards.
 2. **Parses the dynamic section.** It locates the string table, symbol table, symbol hash table (GNU or the
@@ -72,8 +74,9 @@ For each object it loads, the loader:
    (`IRELATIVE`, or any reference to a `STT_GNU_IFUNC` symbol) are applied in a second phase, after every object
    being loaded has its ordinary relocations in place, because the resolver is code of the defining object.
 5. **Hardens and initializes.** It makes the `PT_GNU_RELRO` region read-only, then runs `DT_INIT` and the
-   `DT_INIT_ARRAY` functions with dependencies first. On `close`, once the last reference is gone, finalizers
-   run and the address space is unmapped, dependents before their dependencies. Destroying the loader tears
+   `DT_INIT_ARRAY` functions with dependencies first. On `close`, every object that is neither open nor
+   reachable from an open object - through `DT_NEEDED` or through an object its relocations are bound to - has
+   its finalizers run and its address space unmapped, dependents before their dependencies. Destroying the loader tears
    down whatever is still open in the same order.
 
 `open` is transactional: if any step fails, every object mapped by that call is unloaded again, so the loader is

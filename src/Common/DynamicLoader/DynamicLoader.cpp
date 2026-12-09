@@ -364,9 +364,8 @@ LoadedLibrary * DynamicLoader::loadAndLink(const std::string & path, std::vector
     for (LoadedLibrary * library : new_in_dependency_order)
         library->runInitializers();
 
-    /// Account for this open in the reference count of every object of the scope.
-    for (LoadedLibrary * library : scope)
-        library->incrementReferenceCount();
+    /// The handle keeps the object loaded, and with it everything reachable from it, see `close`.
+    root->incrementOpenCount();
 
     return root;
 }
@@ -453,14 +452,36 @@ void DynamicLoader::close(LoadedLibrary * library)
     enter("close");
     SCOPE_EXIT(is_busy = false);
 
-    if (library->referenceCount() == 0)
+    if (library->openCount() == 0)
         throw Exception(ErrorCodes::CANNOT_DLSYM, "Closing a library '{}' that is not open", library->path());
 
-    /// Recompute the same scope the matching `open` used, and drop one reference from each object.
+    library->decrementOpenCount();
+
+    /// An object stays loaded while it is open, or reachable from an open object through its `DT_NEEDED`
+    /// dependencies or through the objects its relocations are bound to. The latter matters when a relocation
+    /// binds outside of the dependency closure of the object: a dependency of an opened object may bind to that
+    /// object, and the dependency may also be open by itself. Every other object is unloaded.
+    std::unordered_set<const LoadedLibrary *> live;
+    std::vector<const LoadedLibrary *> stack;
+    for (const auto & [_, current] : libraries_by_real_path)
+        if (current->openCount() != 0 && live.insert(current.get()).second)
+            stack.push_back(current.get());
+    while (!stack.empty())
+    {
+        const LoadedLibrary * current = stack.back();
+        stack.pop_back();
+        for (const LoadedLibrary * dependency : current->dependencyList())
+            if (live.insert(dependency).second)
+                stack.push_back(dependency);
+        for (const LoadedLibrary * dependency : current->relocationDependencies())
+            if (live.insert(dependency).second)
+                stack.push_back(dependency);
+    }
+
     std::vector<LoadedLibrary *> to_unload;
-    for (LoadedLibrary * current : breadthFirstScope(library))
-        if (current->decrementReferenceCount() == 0)
-            to_unload.push_back(current);
+    for (const auto & [_, current] : libraries_by_real_path)
+        if (!live.contains(current.get()))
+            to_unload.push_back(current.get());
 
     unload(to_unload);
 }

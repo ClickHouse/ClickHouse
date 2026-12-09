@@ -87,7 +87,9 @@ public:
         return reinterpret_cast<Pointer>(getSymbol(library, name));
     }
 
-    /// The counterpart of dlclose: drop one reference; when the last is gone, run finalizers and unmap.
+    /// The counterpart of dlclose: release one handle returned by `open`. Every object that is neither open nor
+    /// reachable from an open object (through its dependencies or the objects its relocations are bound to) then
+    /// has its finalizers run and is unmapped.
     void close(LoadedLibrary * library);
 
 private:

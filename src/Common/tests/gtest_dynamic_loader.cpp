@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1150,5 +1151,156 @@ TEST(DynamicLoader, InitializerReceivesProcessArguments)
 
     loader.close(library);
 }
+
+
+/// A dependency may bind to the opened object, which comes first in the scope. If the dependency is also open by
+/// itself, closing the opened object must not unmap what the relocations of the dependency are bound to.
+TEST(DynamicLoader, RelocationTargetStaysLoadedWhileBoundObjectIsOpen)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_relocation_target";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string dependency_source = R"(
+        int shared_value = 2;
+        int read_value(void) { return shared_value; }
+    )";
+    if (!compileSharedObject(compiler, directory, "bound_dependency", dependency_source, "-Wl,-soname,bound_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string root_source = R"(
+        extern int read_value(void);
+        int shared_value = 1;
+        int call_dependency(void) { return read_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "bound_root", root_source,
+            "-Wl,-soname,bound_root.so", (directory / "bound_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * root = loader.open((directory / "bound_root.so").string());
+    LoadedLibrary * dependency = loader.open((directory / "bound_dependency.so").string());
+
+    auto read_value = loader.getSymbol<int (*)()>(dependency, "read_value");
+    ASSERT_NE(read_value, nullptr);
+    /// The reference of the dependency to `shared_value` is preempted by the root object.
+    EXPECT_EQ(read_value(), 1);
+
+    /// The root object is not open anymore, but the dependency, which is, is bound to it.
+    loader.close(root);
+    EXPECT_EQ(read_value(), 1);
+
+    loader.close(dependency);
+}
+
+
+/// The load bias must be a multiple of the largest alignment of a loadable segment, even when it exceeds a page.
+TEST(DynamicLoader, SegmentAlignmentLargerThanPage)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_segment_alignment";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    constexpr uintptr_t alignment = 1 << 20;
+    const std::string source = R"(
+        __attribute__((aligned(1048576))) int aligned_value = 7;
+        int read_aligned_value(void) { return aligned_value; }
+    )";
+    if (!compileSharedObject(compiler, directory, "aligned", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// Keep several instances mapped at once (one loader each), so that they cannot all happen to be aligned.
+    std::vector<std::unique_ptr<DynamicLoader>> loaders;
+    for (size_t i = 0; i < 8; ++i)
+    {
+        auto & loader = loaders.emplace_back(std::make_unique<DynamicLoader>());
+        LoadedLibrary * library = loader->open((directory / "aligned.so").string());
+        auto * value = loader->getSymbol<int *>(library, "aligned_value");
+        ASSERT_NE(value, nullptr);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(value) % alignment, 0);
+        EXPECT_EQ(*value, 7);
+        auto read_aligned_value = loader->getSymbol<int (*)()>(library, "read_aligned_value");
+        ASSERT_NE(read_aligned_value, nullptr);
+        EXPECT_EQ(read_aligned_value(), 7);
+    }
+}
+
+
+#if defined(__aarch64__)
+/// The executable pages of an object marked as compatible with branch target identification are guarded pages.
+TEST(DynamicLoader, BranchTargetIdentificationOnAArch64)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bti";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        int value(void) { return 7; }
+    )";
+    if (!compileSharedObject(compiler, directory, "bti", source, "-mbranch-protection=standard -Wl,-z,force-bti"))
+        GTEST_SKIP() << "cannot compile a shared object with branch target identification";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "bti.so").string());
+    auto value = loader.getSymbol<int (*)()>(library, "value");
+    ASSERT_NE(value, nullptr);
+    EXPECT_EQ(value(), 7);
+
+    bool system_supports_bti = false;
+    {
+        std::ifstream cpu_information("/proc/cpuinfo");
+        std::string line;
+        while (std::getline(cpu_information, line))
+            if (line.starts_with("Features") && (" " + line + " ").find(" bti ") != std::string::npos)
+                system_supports_bti = true;
+    }
+
+    /// Find the mapping that contains the function and check its flags.
+    std::ifstream maps("/proc/self/smaps");
+    std::string line;
+    bool in_mapping = false;
+    bool found = false;
+    bool guarded = false;
+    uintptr_t address = reinterpret_cast<uintptr_t>(value);
+    while (std::getline(maps, line))
+    {
+        uintptr_t begin = 0;
+        uintptr_t end = 0;
+        char dash = 0;
+        std::istringstream header(line);
+        if (header >> std::hex >> begin >> dash >> end && dash == '-' && line.find(':') > line.find(' '))
+        {
+            in_mapping = address >= begin && address < end;
+            continue;
+        }
+        if (in_mapping && line.starts_with("VmFlags:"))
+        {
+            found = true;
+            guarded = (line + " ").find(" bt ") != std::string::npos;
+            break;
+        }
+    }
+
+    loader.close(library);
+
+    if (!found)
+        GTEST_SKIP() << "cannot read the flags of the mapping from /proc/self/smaps";
+    EXPECT_EQ(guarded, system_supports_bti);
+}
+#endif
 
 #endif

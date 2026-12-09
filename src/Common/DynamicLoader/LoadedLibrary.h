@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/DynamicLoader/ElfTypes.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <cstddef>
 #include <functional>
@@ -117,14 +118,23 @@ public:
     [[nodiscard]] uint64_t threadLocalStorageModuleID() const { return tls_module_id; }
     [[nodiscard]] uint64_t threadLocalStorageSize() const { return tls_memory_size; }
 
-    /// Reference counting so a shared dependency is torn down only once its last user closes it.
-    void incrementReferenceCount() { ++reference_count; }
-    size_t decrementReferenceCount() { return --reference_count; }
-    [[nodiscard]] size_t referenceCount() const { return reference_count; }
+    /// The number of handles returned by `DynamicLoader::open` for this object that are not closed yet.
+    /// An object stays loaded while it is open itself or reachable from an open object, see `DynamicLoader::close`.
+    void incrementOpenCount() { ++open_count; }
+    void decrementOpenCount() { --open_count; }
+    [[nodiscard]] size_t openCount() const { return open_count; }
 
     /// The object's direct dependencies (one per DT_NEEDED). Filled in by DynamicLoader.
     std::vector<LoadedLibrary *> & dependencyList() { return dependency_list; }
     [[nodiscard]] const std::vector<LoadedLibrary *> & dependencyList() const { return dependency_list; }
+
+    /// Every other object that a relocation of this object was bound to. A relocation may bind to an object
+    /// outside of the dependency closure of this object (e.g. to the object that was opened, if it comes first in
+    /// the scope), so this object must keep each of them loaded for as long as it is loaded itself.
+    [[nodiscard]] const UnorderedSetWithMemoryTracking<const LoadedLibrary *> & relocationDependencies() const
+    {
+        return relocation_dependencies;
+    }
 
 private:
     std::string file_path;              /// Absolute path we loaded from.
@@ -192,6 +202,7 @@ private:
     std::vector<std::string> needed_libraries;
     std::vector<std::string> run_paths;
     std::vector<LoadedLibrary *> dependency_list;
+    UnorderedSetWithMemoryTracking<const LoadedLibrary *> relocation_dependencies;
 
     /// Relocations against an indirect function, left by `applyRelocations` for `applyIndirectRelocations`.
     std::vector<const RelocationWithAddend *> deferred_indirect_relocations;
@@ -199,10 +210,11 @@ private:
     bool text_relocations = false;      /// DT_TEXTREL: relocations write into read-only code.
     bool initializers_ran = false;      /// Every initializer has completed.
     bool finalizers_ran = false;
-    size_t reference_count = 0;
+    size_t open_count = 0;
 
     /// Helpers used by mapAndParse().
-    void mapSegments(int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count);
+    /// `guard_branches`: map executable segments as guarded pages for branch target identification (AArch64).
+    void mapSegments(bool guard_branches, int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count);
     void parseDynamicSection(const DynamicEntry * dynamic_section, size_t dynamic_entries_count);
     void buildVersionIndex(
         const void * version_definitions, uint16_t definitions_count,
@@ -229,7 +241,8 @@ private:
     [[nodiscard]] const char * versionNameOfSymbol(uint32_t symbol_index) const;
 
     /// Relocation helpers.
-    [[nodiscard]] ResolvedSymbol resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver) const;
+    /// Also records the defining object in `relocation_dependencies`.
+    [[nodiscard]] ResolvedSymbol resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver);
     /// Returns false if the relocation needs an indirect function resolver while `allow_indirect` is not set.
     bool applyOneRelocation(const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect);
     void applyCompactRelativeRelocations();
