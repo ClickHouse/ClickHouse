@@ -114,7 +114,7 @@ struct SHA224Impl
 
 };
 
-/// SHA256Impl moved to FunctionSHA256.cpp (multi-buffer implementation).
+/// SHA256 is in FunctionSHA256.cpp.
 
 struct SHA384Impl
 {
@@ -323,7 +323,7 @@ REGISTER_FUNCTION(HashFixedStrings)
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
-    /// SHA256 is registered separately in FunctionSHA256.cpp (multi-buffer implementation).
+    /// SHA256 is registered separately in FunctionSHA256.cpp (calls the OpenSSL assembly directly).
     using FunctionSHA224 = FunctionStringHashFixedString<OpenSSLProvider<SHA224Impl>>;
     using FunctionSHA384 = FunctionStringHashFixedString<OpenSSLProvider<SHA384Impl>>;
     using FunctionSHA512 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl>>;
@@ -415,8 +415,6 @@ SELECT HEX(SHA224('abc'));
     FunctionDocumentation documentation_SHA224 = {description_SHA224, syntax_SHA224, arguments_SHA224, {}, returned_value_SHA224, example_SHA224, introduced_in_SHA224, category_SHA224};
 
     factory.registerFunction<FunctionSHA224>(documentation_SHA224);
-
-    /// SHA256 registration moved to FunctionSHA256.cpp (multi-buffer implementation).
 
     FunctionDocumentation::Description description_SHA384 = R"(
 Calculates the SHA384 hash of the given string.

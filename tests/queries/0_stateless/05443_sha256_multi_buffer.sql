@@ -1,5 +1,5 @@
--- Test SIMD / SHA-NI / multi-buffer SHA-256 implementation for correctness.
--- Must also run in FIPS builds (no no-openssl-fips): FIPS mode dispatches to OpenSSL EVP_sha256.
+-- `SHA256` on the padding boundaries, on batches of rows with different lengths and on every argument type.
+-- Runs in FIPS builds too, where it hashes through the FIPS provider.
 
 -- FIPS 180-4 test vectors
 SELECT hex(SHA256(''));
@@ -52,3 +52,8 @@ SELECT hex(SHA256('single'));
 
 -- Large batch: many full batches plus partial trailing batch
 SELECT sum(reinterpretAsUInt64(substring(SHA256(toString(number)), 1, 8))) FROM numbers(10000);
+
+-- Batches of eight rows where only some rows have full 64-byte blocks, at different positions and counts.
+SELECT groupArray(hex(SHA256(s))) FROM (SELECT if(number < 4, 'short', repeat('z', 64 + number)) AS s FROM numbers(8));
+SELECT groupArray(hex(SHA256(s))) FROM (SELECT if(number = 3, repeat('z', 130), 'short') AS s FROM numbers(8));
+SELECT groupArray(hex(SHA256(s))) FROM (SELECT repeat('z', number * 37) AS s FROM numbers(11));
