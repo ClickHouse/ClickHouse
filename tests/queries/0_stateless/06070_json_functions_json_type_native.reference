@@ -71,6 +71,9 @@ case insensitive dotted	3	0	0	0	0
 case insensitive overlap	1	2	2	2
 case insensitive overlap	2	0	0	0
 case insensitive overlap	3	0	0	0
+case insensitive split	1	2	2	2	2	2	0	0	3	3
+case insensitive split	2	0	0	0	0	0	0	0	4	4
+case insensitive split	3	0	0	0	0	0	0	0	0	0
 -- (b) return types
 Dynamic	Array(Dynamic)	Array(Tuple(String, Dynamic))	Dynamic
 Dynamic	Array(Dynamic)
@@ -98,6 +101,11 @@ stored	3	0	0	1970-01-01	1970-01-01 00:00:00	0	00000000-0000-0000-0000-0000000000
 stored wrapped	1	2020-01-01	2020-01-01	[1,2,3]	1.23	\N
 stored wrapped	2	1970-01-01	1970-01-01	[]	0	\N
 stored wrapped	3	1970-01-01	1970-01-01	[]	0	\N
+variant strict	1	1.23	Float64	1.23	Float64
+variant strict	2	0	Int64	0	Float64
+variant strict	3	0	Int64	0	Float64
+variant strict text	{"v":1.23}	1.23	Float64	1.23	Float64
+variant strict text	{"v":0.0}	0	Int64	0	Float64
 -- (d) principle 1: only the subcolumn of the path is read
 subcolumn	1
 subcolumn	1
@@ -163,6 +171,9 @@ skip null keys shared	3	0	0	0	0	0	0	0	\N	0	0	\N
 skip null keys case insensitive	1	1	1	7	7
 skip null keys case insensitive	2	2	2	0	0
 skip null keys case insensitive	3	0	0	0	0
+skip null keys case insensitive split	1	1	1
+skip null keys case insensitive split	2	2	2
+skip null keys case insensitive split	3	0	0
 -- shared data and the shared variant
 shared data strings	1	1	20
 shared data	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
@@ -176,6 +187,9 @@ case insensitive dotted shared	3	0
 case insensitive overlap shared	1	2	2
 case insensitive overlap shared	2	0	0
 case insensitive overlap shared	3	0	0
+case insensitive split shared	1	2	2
+case insensitive split shared	2	0	0
+case insensitive split shared	3	0	0
 case insensitive overlap object	['z']	['z']	3	3
 -- Nullable(JSON)
 nullable	1	1	1	1	[1,2]	[1,2]	Object
