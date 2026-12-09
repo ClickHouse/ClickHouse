@@ -17,6 +17,32 @@ namespace DB
 
 namespace
 {
+
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+bool maskFailoverURLCredentials(String & url)
+{
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
+    {
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
+    }
+    if (masked)
+        url = std::move(result);
+    return masked;
+}
+
+}
+
+namespace
+{
     /// Masks credential material embedded in an S3 URL itself: the userinfo part and the values of
     /// presigned-URL query parameters. The parameter set mirrors `BackupInfo::removeCredentialsFromS3URL`
     /// (which strips the same fields from persisted backup metadata). Returns true if anything was masked.
@@ -479,7 +505,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
     }
 
     chassert(result.count == 0);
-    maskURIPassword(&uri);
+    maskURICredentials(uri);
     result.count = 1;
     result.replacement = std::move(uri);
 }
@@ -901,7 +927,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
                 String url;
                 if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                 {
-                    if (maskURIPassword(&url))
+                    if (maskFailoverURLCredentials(url))
                         result.replaced_arguments[i] = "url = " + quoteString(url);
                 }
                 else
@@ -920,7 +946,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
     if (tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
     {
         /// A readable url literal: mask only its userinfo password, keeping the host and path visible.
-        if (maskURIPassword(&uri))
+        if (maskFailoverURLCredentials(uri))
             result.replaced_arguments[url_offset] = quoteString(uri);
     }
     else
