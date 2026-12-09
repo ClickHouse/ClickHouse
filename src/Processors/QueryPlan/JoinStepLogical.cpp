@@ -2817,6 +2817,17 @@ void JoinStepLogical::buildPhysicalJoin(
         if (join_step->right_relation.estimated_rows)
             join_step->join_algorithm_params->rhs_size_estimation = join_step->right_relation.estimated_rows;
 
+        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
+        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+        const auto & probe = join_step->left_relation;
+        const auto & build = join_step->right_relation;
+        const auto & op = join_step->getJoinOperator();
+        join_step->join_algorithm_params->keep_probe_width = (probe.estimated_rows
+            && (*probe.estimated_rows <= 1
+                || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
+                    && *probe.estimated_rows <= join_settings.max_block_size)))
+            || (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness));
+
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;
 
@@ -3154,7 +3165,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     join_settings.updatePlanSettings(settings, version, join_operator);
-    sorting_settings.updatePlanSettings(settings);
+    sorting_settings.updatePlanSettings(settings, version);
 }
 
 static void serializeNodeList(

@@ -161,6 +161,16 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
+/// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid);
+
 String readMetadataJSONString(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
@@ -264,6 +274,9 @@ FileCategory inspectFileCategory(const String & relative_path);
 
 /// The fields of the table's default sort order; null if it has none.
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object);
+
+/// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform.
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
 
 /// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
