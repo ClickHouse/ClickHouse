@@ -35,7 +35,7 @@ from ci.jobs.scripts.dataset_download import (
     download_and_extract_datasets,
     iceberg_database_queries,
 )
-from ci.jobs.scripts.perf import s3_service, test_discovery
+from ci.jobs.scripts.perf import code_layout, s3_service, test_discovery
 from ci.praktika._environment import _Environment
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -2620,6 +2620,7 @@ def build_dashboard_results_children(regressions):
                 f"{DASHBOARD_GATE_METRIC} {row['old']} -> {row['new']} "
                 f"({row['diff_percent'] * 100:+.1f}%), {row['tier']}: {row['reason']}"
                 + (f". {row['confirmation']}" if row.get("confirmation") else "")
+                + (f". {row['layout']}" if row.get("layout") else "")
             ),
         )
         sub.set_label(
@@ -3708,13 +3709,12 @@ def main():
         )
         res = results[-1].is_ok()
 
-    # A PR run builds `amd_release` without ThinLTO, PGO and BOLT when it skips the AMD
-    # performance comparison (`configure_amd_release_thinlto` in `filter_job.py`).
-    # CI does not run this job on such a build, but a local run (`praktika run ... --pr N
-    # --sha SHA`) downloads the variant that the run at that commit built. Comparing a
-    # non-ThinLTO binary with the ThinLTO reference would report bogus changes, so
-    # refuse it, unless the run compares with its own `--reference-path` binary or opts
-    # out explicitly. This does not depend on the stages: a run resumed at any stage
+    # The AMD performance comparison must measure a ThinLTO (PGO/BOLT) `amd_release` binary.
+    # A local run (`praktika run ... --pr N --sha SHA`) can download or be pointed at a
+    # differently optimized binary. Comparing a non-ThinLTO binary with the ThinLTO
+    # reference would report bogus changes, so refuse it, unless the run compares with its
+    # own `--reference-path` binary or opts out with `--allow-non-thinlto`. This does not
+    # depend on the stages: a run resumed at any stage
     # (`--param restart`) can measure the binary that was downloaded for it. Even the
     # `report` and `check_results` stages run the changed queries again to confirm them
     # (`confirm_changes` in `compare.sh`).
@@ -4425,6 +4425,13 @@ def main():
                     dashboard_regressions = confirm_dashboard_regressions(
                         dashboard_regressions, info.pr_number, perf_wd, end
                     )
+                    if get_perf_arch() == "amd":
+                        blocking = [row for row in dashboard_regressions if not row["confirmation_passed"]]
+                        notes = code_layout.branch_alias_notes(
+                            perf_wd, [(row["test"], row["query_index"]) for row in blocking]
+                        )
+                        for row in blocking:
+                            row["layout"] = notes.get((row["test"], row["query_index"]))
                 except PerfDashboardUnavailable as e:
                     print(f"ERROR: {e}")
                     slower = shared = None
