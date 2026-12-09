@@ -1,0 +1,141 @@
+-- (a) the value model
+has	1	1	1	1	0	1	1	0	1
+has	2	1	1	1	0	1	1	0	1
+has	3	1	0	0	0	1	1	0	0
+valid	1	1
+valid	2	1
+valid	3	1
+length	1	25	2	3	2	2	3	0
+length	2	16	1	2	0	2	0	0
+length	3	13	0	0	0	2	0	0
+key	1		a	b		Kc	c	b	x
+key	2		a	b		a		b	x
+key	3					t1		b	x
+type	1	Object	Object	Array	String	Double	Bool	Null	UInt64	Int64
+type	2	Object	Object	Array	String	Null	Null	Null	Null	Null
+type	3	Object	Null	Null	Null	Null	Null	Null	Null	Null
+type typed	1	Int64	String	Null	Array	Object	String	Double	Object	Object	Double	String	String
+type typed	2	Int64	String	Int64	Array	Object	String	Double	Object	Object	Double	String	String
+type typed	3	Int64	String	Null	Array	Object	String	Double	Object	Object	Double	String	String
+int	1	5	1	1	0	123	1	-5	1	3	0
+int	2	7	2	2	0	0	0	0	0	1	0
+int	3	0	0	0	0	0	0	0	0	0	0
+uint float bool	1	18446744073709551615	0	1.5	5	1	1	0
+uint float bool	2	0	0	0	7	0	1	0
+uint float bool	3	0	0	0	0	0	0	0
+string	1	str	123	5	{"b":1,"c":"x"}	[1,2,3]		lc
+string	2	y		7	{"b":2}	["a",1]		
+string	3			0				
+keys	1	['Kc','a','arr','big','bo','dup','f','k','kc','neg','objs','s','t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	['b','c']	['k','x.y']	['a','b']	[]
+keys	2	['a','arr','s','t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	['b']	[]	['a','b']	[]
+keys	3	['t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	[]	[]	['a','b']	[]
+kv	1	[('b','1'),('c','x')]	[('k',1),('x.y',2)]
+kv	2	[('b','2')]	[]
+kv	3	[]	[]
+raw	1	{"b":1,"c":"x"}	[1,2,3]	str	\N	\N	[1,2,3]	{"x":3}	{"x":2}
+raw	2	{"b":2}	['a',1]	y	\N	4	[]	{"x":4}	\N
+raw	3	\N	\N	\N	\N	\N	[]	{"x":0}	\N
+raw root	1	{"Kc":1,"a":{"b":1,"c":"x"},"arr":[1,2,3],"big":18446744073709551615,"bo":true,"dup":1,"dup":{"q":2},"f":1.5,"k":{"d":10},"kc":2,"neg":-5,"objs":[{"x":1},{"x":2}],"s":"str","t1":5,"ta":[1,2,3],"tbig":170141183460469231731687303715884105727,"td":"2020-01-01","tdec":1.23,"tdyn":{"x":1},"tj":{"x":3},"tlc":"lc","tm":{"k":1,"x.y":2},"tn":null,"ts":"123","tt":{"a":7,"b":"q"},"tuuid":"61f0c404-5cb3-11e7-907b-a6006ad3dba0"}
+raw root	2	{"a":{"b":2},"arr":["a",1],"s":"y","t1":7,"ta":[],"tbig":0,"td":"1970-01-01","tdec":0,"tdyn":5,"tj":{"x":4},"tlc":"","tm":{},"tn":4,"ts":"","tt":{"a":0,"b":""},"tuuid":"00000000-0000-0000-0000-000000000000"}
+raw root	3	{"t1":0,"ta":[],"tbig":0,"td":"1970-01-01","tdec":0,"tdyn":null,"tj":{"x":0},"tlc":"","tm":{},"tn":null,"ts":"","tt":{"a":0,"b":""},"tuuid":"00000000-0000-0000-0000-000000000000"}
+array raw	1	[1,2,3]	['{"x":1}','{"x":2}']	[1,2,3]	[]
+array raw	2	['a',1]	[]	[]	[]
+array raw	3	[]	[]	[]	[]
+kv raw	1	[('b',1),('c','x')]	[('a',7),('b','q')]
+kv raw	2	[('b',2)]	[('a',0),('b','')]
+kv raw	3	[]	[('a',0),('b','')]
+extract	1	[1,2,3]	(1,'x')	{'b':'1','c':'x'}	str	\N	\N
+extract	2	[0,1]	(2,'')	{'b':'2'}	y	\N	\N
+extract	3	[]	(0,'')	{}		\N	\N
+extract tuple	1	(5,'str')	(7,'q')	(7,'q')
+extract tuple	2	(7,'y')	(0,'')	(0,'')
+extract tuple	3	(0,'')	(0,'')	(0,'')
+extract json	1	{"b":1,"c":"x"}	{"x":3}
+extract json	2	{"b":2}	{"x":4}
+extract json	3	{}	{"x":0}
+extract dynamic	1	{"b":1,"c":"x"}	JSON	2020-01-01	Date
+extract dynamic	2	{"b":2}	JSON	1970-01-01	Date
+extract dynamic	3	\N	None	1970-01-01	Date
+case insensitive	1	5	1	str	{"b":1,"c":"x"}	['b','c']
+case insensitive	2	7	0	y	{"b":2}	['b']
+case insensitive	3	0	0		\N	[]
+-- (b) return types
+Dynamic	Array(Dynamic)	Array(Tuple(String, Dynamic))	Dynamic
+Dynamic	Array(Dynamic)
+stored types	1	String	UInt64	JSON	Int64	None	Date	LowCardinality(String)	JSON(x Int64)	Tuple(a Int64, b String)
+stored types	2	String	None	JSON	Int64	Int64	Date	LowCardinality(String)	JSON(x Int64)	Tuple(a Int64, b String)
+stored types	3	None	None	None	Int64	None	Date	LowCardinality(String)	JSON(x Int64)	Tuple(a Int64, b String)
+-- (c) a Dynamic argument is a value
+dynamic	1	1	1	1	3	Object	String	str	1	0	0
+dynamic	2	2	2	2	2	Object	String	y	1	0	0
+dynamic	3	0	0	0	0	Null	Null		0	0	0
+-- (d00) the text of stored values
+text	1	1.23	170141183460469231731687303715884105727	2020-01-01	61f0c404-5cb3-11e7-907b-a6006ad3dba0	123	String
+text	2	0	0	1970-01-01	00000000-0000-0000-0000-000000000000		String
+text	3	0	0	1970-01-01	00000000-0000-0000-0000-000000000000		String
+text inference	1	123	String
+text inference	2		String
+text inference	3		String
+text inference	1	123	String
+text inference	2		String
+text inference	3		String
+-- (d0) stored values
+stored	1	1.23	170141183460469231731687303715884105727	2020-01-01	2020-01-01 00:00:00	18262	61f0c404-5cb3-11e7-907b-a6006ad3dba0	0	1.23	0
+stored	2	0	0	1970-01-01	1970-01-01 00:00:00	0	00000000-0000-0000-0000-000000000000	0	0	0
+stored	3	0	0	1970-01-01	1970-01-01 00:00:00	0	00000000-0000-0000-0000-000000000000	0	0	0
+stored wrapped	1	2020-01-01	2020-01-01	[1,2,3]	1.23	\N
+stored wrapped	2	1970-01-01	1970-01-01	[]	0	\N
+stored wrapped	3	1970-01-01	1970-01-01	[]	0	\N
+-- (d) principle 1: only the subcolumn of the path is read
+subcolumn	1
+subcolumn	1
+subcolumn	1
+subcolumn	1
+subcolumn	1
+typed	2
+typed has	0
+root constants	0
+whole column	0
+whole column	0
+whole column	0
+-- (e) the subcolumn and the whole column give the same results
+equal	16150788404017099349
+equal	16150788404017099349
+equal	16150788404017099349
+-- (f) constant and non-constant keys
+keys	1	1	1	1
+keys	2	1	1	1
+keys	3	1	1	1
+value and sub-paths	1	1	2	0
+value and sub-paths	2	0	0	0
+value and sub-paths	3	0	0	0
+-- (g) json_type_escape_dots_in_keys
+escaped	1	2	1	['a.b','a']
+escaped	1	2	1	['a.b','a']
+not escaped	1	10	10	10
+not escaped	2	0	0	0
+not escaped	3	0	0	0
+-- (h) paths through typed values
+typed carriers	1	3	3	7	1	1	1	x	2	2
+typed carriers	2	4	4	0	0	0	1	x	0	0
+typed carriers	3	0	0	0	0	0	1	x	0	0
+typed carriers	1	3	3	7	1	1	1	x	2	2
+typed carriers	2	4	4	0	0	0	1	x	0	0
+typed carriers	3	0	0	0	0	0	1	x	0	0
+typed dynamic	1	1	1	1	Object	tdyn	{"x":1}
+typed dynamic	2	1	0	0	Int64	tdyn	5
+typed dynamic	3	1	0	0	Null	tdyn	\N
+typed dynamic	1	1	1	1	Object	tdyn	{"x":1}
+typed dynamic	2	1	0	0	Int64	tdyn	5
+typed dynamic	3	1	0	0	Null	tdyn	\N
+-- shared data and the shared variant
+shared data	1	1	x	5	['a','arr','d','dup','s']	String	str	String	2020-01-01	2	0	[1,2,3]
+shared data	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
+shared variant	1	1	x	5	['a','arr','d','dup','s']	String	str	String	2020-01-01	2	0	[1,2,3]
+shared variant	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
+-- Nullable(JSON)
+nullable	1	1	1	1	[1,2]	[1,2]	Object
+nullable	2	\N	\N	\N	\N	[]	\N
+nullable	1	1	1	1	[1,2]	[1,2]	Object
+nullable	2	\N	\N	\N	\N	[]	\N
+nullable whole column	0

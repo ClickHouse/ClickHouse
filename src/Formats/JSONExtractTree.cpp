@@ -7,6 +7,7 @@
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
+#include <Core/DecimalFunctions.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #if USE_SIMDJSON
@@ -96,16 +97,61 @@ bool isNumberLikeType(const IDataType & type)
         || which.isDateTime() || which.isDateTime64() || which.isTime() || which.isTime64();
 }
 
+bool isDecimalLikeType(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isDecimal() || which.isDateTime64() || which.isTime64();
+}
+
+/// A `Decimal`, `DateTime64` or `Time64` value as a `Float64`, or as its whole part, which `convertFieldToType` converts to a
+/// type other than these.
+template <typename DecimalType>
+Field decimalToNumber(const Field & value, bool to_float)
+{
+    const auto & decimal = value.safeGet<DecimalField<DecimalType>>();
+    if (to_float)
+        return DecimalUtils::convertTo<Float64>(decimal.getValue(), decimal.getScale());
+    return Field(DecimalUtils::getWholePart(decimal.getValue(), decimal.getScale()));
+}
+
 /// The stored value of a `ColumnJSONParser` element converted to `to_type`, Null if the conversion does not apply or the value
 /// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`.
 Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type)
 {
+    WhichDataType which(type);
     WhichDataType which_to(to_type);
-    bool number_like = (isNumberLikeType(type) || WhichDataType(type).isEnum()) && isNumberLikeType(to_type);
-    bool ipv4_to_ipv6 = WhichDataType(type).isIPv4() && which_to.isIPv6();
+    bool number_like = (isNumberLikeType(type) || which.isEnum()) && isNumberLikeType(to_type);
+    bool ipv4_to_ipv6 = which.isIPv4() && which_to.isIPv6();
     if (!number_like && !ipv4_to_ipv6)
         return {};
-    return convertFieldToType(column[row], to_type, &type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
+
+    Field value = column[row];
+    const IDataType * value_type = &type;
+    if (isDecimalLikeType(type) && !isDecimalLikeType(to_type))
+    {
+        static const DataTypePtr date_time_type = std::make_shared<DataTypeDateTime>();
+        static const DataTypePtr time_type = std::make_shared<DataTypeTime>();
+        bool to_float = which_to.isFloat();
+        switch (value.getType())
+        {
+            case Field::Types::Decimal32: value = decimalToNumber<Decimal32>(value, to_float); break;
+            case Field::Types::Decimal64: value = decimalToNumber<Decimal64>(value, to_float); break;
+            case Field::Types::Decimal128: value = decimalToNumber<Decimal128>(value, to_float); break;
+            case Field::Types::Decimal256: value = decimalToNumber<Decimal256>(value, to_float); break;
+            case Field::Types::Decimal512: value = decimalToNumber<Decimal512>(value, to_float); break;
+            default: return {};
+        }
+        /// The whole part of a `DateTime64` or a `Time64` is the value of a `DateTime` or a `Time`.
+        if (to_float)
+            value_type = nullptr;
+        else if (which.isDateTime64())
+            value_type = date_time_type.get();
+        else if (which.isTime64())
+            value_type = time_type.get();
+        else
+            value_type = nullptr;
+    }
+    return convertFieldToType(value, to_type, value_type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
 }
 
 template <typename NumberType>

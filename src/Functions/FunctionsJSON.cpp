@@ -464,6 +464,9 @@ private:
             /// `JSONKey` with only constant keys of one component each: the last key if the path is present.
             bool return_last_key = false;
             String last_key_argument;
+            /// A row of `Dynamic` that is NULL has no value, as the row of a `String` that is not JSON. A typed path is always
+            /// present, also with the `Dynamic` type.
+            bool document_can_be_absent = isDynamic(document_type);
 
             if (isObject(document_type))
             {
@@ -561,6 +564,7 @@ private:
                     String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(path);
                     document_column = type_object.getSubcolumn(subcolumn_name, document_column);
                     document_type = type_object.getSubcolumnType(subcolumn_name);
+                    document_can_be_absent = !type_object.getTypedPaths().contains(path);
 
                     if constexpr (name == "JSONExtractRaw")
                     {
@@ -580,15 +584,13 @@ private:
             MutableColumnPtr to{result_type->createColumn()};
             to->reserve(input_rows_count);
 
-            /// A row of `Dynamic` that is NULL has no value, as the row of a `String` that is not JSON.
-            const bool can_be_absent = isDynamic(document_type);
             String error;
             const bool trivial_default = result_type->isDefaultInsertTrivial();
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 size_t row = col_const ? 0 : i;
                 bool added_to_column = false;
-                if (!can_be_absent || !document_column->isNullAt(row))
+                if (!document_can_be_absent || !document_column->isNullAt(row))
                 {
                     if (return_last_key)
                     {
