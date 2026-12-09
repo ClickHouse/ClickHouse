@@ -29,6 +29,14 @@ ${CLICKHOUSE_CLIENT} -q "INSERT INTO FUNCTION $S3 SELECT if(number < $R, 0, sipH
 ${CLICKHOUSE_CLIENT} --query_id "${Q}_m" -q "SELECT * FROM $S3 LIMIT 2 SETTINGS max_parsing_threads = 24, $SETTINGS FORMAT Null"
 ${CLICKHOUSE_CLIENT} --query_id "${Q}_c" -q "SELECT * FROM $S3 LIMIT 2 SETTINGS max_parsing_threads = 1, $SETTINGS FORMAT Null"
 
+# The same through the filesystem cache, where the started reads of row groups 1-4 (more bytes read than used) are stopped
+# in `CachedOnDiskReadBufferFromFile::readBigAt`. The full read after it gets the segments they wrote from the cache.
+CACHE="enable_filesystem_cache = 1, filesystem_cache_name = 'cache_for_readbigat', read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0"
+${CLICKHOUSE_CLIENT} --query_id "${Q}_mc" -q "SELECT * FROM $S3 LIMIT 2 SETTINGS max_parsing_threads = 24, $SETTINGS, $CACHE FORMAT Null"
+${CLICKHOUSE_CLIENT} --query_id "${Q}_mc_full" -q "
+    SELECT count(), sum(a) = (SELECT sum(if(number < $R, 0, sipHash64(number))) FROM numbers(5 * $R)) FROM $S3
+    SETTINGS max_parsing_threads = 24, $SETTINGS, $CACHE, max_remote_read_network_bandwidth = 0, use_cache_for_count_from_files = 0"
+
 # The connection takes the next query only after the timed out one is torn down.
 ${CLICKHOUSE_CLIENT} --ignore-error -q "
     SELECT * FROM $S3 SETTINGS max_parsing_threads = 24, $SETTINGS, max_execution_time = 2, timeout_overflow_mode = 'throw', log_comment = '${Q}_t' FORMAT Null;
@@ -49,6 +57,14 @@ ${CLICKHOUSE_CLIENT} -q "
         maxIf(query_duration_ms, query_id = '${Q}_m') <= maxIf(query_duration_ms, query_id = '${Q}_c') + 3000
     FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id IN ('${Q}_m', '${Q}_c') AND type = 'QueryFinish';
+    SELECT
+        count(),
+        maxIf(toInt64(ProfileEvents['ParquetPrefetcherReadBytes']) - toInt64(ProfileEvents['ParquetPrefetcherUsedBytes']), query_id = '${Q}_mc') > 524288,
+        maxIf(ProfileEvents['CachedReadBufferCacheWriteBytes'], query_id = '${Q}_mc') > 0,
+        maxIf(ProfileEvents['CachedReadBufferReadFromCacheBytes'], query_id = '${Q}_mc_full') > 0,
+        maxIf(query_duration_ms, query_id = '${Q}_mc') <= maxIf(query_duration_ms, query_id = '${Q}_c') + 3000
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id IN ('${Q}_c', '${Q}_mc', '${Q}_mc_full') AND type = 'QueryFinish';
     SELECT
         count(),
         anyIf(exception_code, log_comment = '${Q}_t'),
