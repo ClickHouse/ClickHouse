@@ -15,9 +15,7 @@
 #include <Common/setThreadName.h>
 #include <base/scope_guard.h>
 
-#include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/String.h>
-#include <Poco/URI.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <shared_mutex>
@@ -29,64 +27,7 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int REQUIRED_PASSWORD;
-}
-
-namespace
-{
-
-/// Read the `endpoint` query parameter from the URI without consuming the request body.
-String getEndpointNameFromURI(const HTTPServerRequest & request)
-{
-    const Poco::URI uri(request.getURI());
-    for (const auto & [key, value] : uri.getQueryParameters())
-        if (key == "endpoint")
-            return value;
-    return {};
-}
-
-}
-
-std::pair<String, bool> InterserverIOHTTPHandler::checkAuthentication(HTTPServerRequest & request) const
-{
-    /// Defer a `Bearer` credential to the target endpoint only if it opts in via `acceptsBearerAuth`.
-    /// Otherwise fall through to the shared check and reject it before the endpoint is resolved, so
-    /// an unauthenticated caller cannot probe endpoint existence through the response.
-    if (request.hasCredentials())
-    {
-        String scheme;
-        String info;
-        request.getCredentials(scheme, info);
-        if (Poco::icompare(scheme, "Bearer") == 0)
-        {
-            const String endpoint_name = getEndpointNameFromURI(request);
-            const auto endpoint = server.context()->getInterserverIOHandler().tryGetEndpoint(endpoint_name);
-            if (endpoint && endpoint->acceptsBearerAuth())
-                return {"", true};
-        }
-    }
-
-    auto server_credentials = server.context()->getInterserverCredentials();
-    if (server_credentials)
-    {
-        if (!request.hasCredentials())
-            return server_credentials->isValidUser("", "");
-
-        String scheme;
-        String info;
-        request.getCredentials(scheme, info);
-
-        if (scheme != "Basic")
-            return {"Server requires HTTP Basic authentication but client provides another method", false};
-
-        Poco::Net::HTTPBasicCredentials credentials(info);
-        return server_credentials->isValidUser(credentials.getUsername(), credentials.getPassword());
-    }
-    if (request.hasCredentials())
-    {
-        return {"Client requires HTTP Basic authentication, but server doesn't provide it", false};
-    }
-
-    return {"", true};
+    extern const int NO_SUCH_INTERSERVER_IO_ENDPOINT;
 }
 
 OpenTelemetry::TracingContextHolderPtr InterserverIOHTTPHandler::startTracingContext(const HTTPServerRequest & request) const
@@ -111,35 +52,26 @@ OpenTelemetry::TracingContextHolderPtr InterserverIOHTTPHandler::startTracingCon
     return thread_trace_context;
 }
 
-void InterserverIOHTTPHandler::processQuery(HTTPServerRequest & request, HTTPServerResponse & response, OutputPtr output)
+void InterserverIOHTTPHandler::processQuery(
+    InterserverIOEndpoint & endpoint, const String & principal, const HTMLForm & params,
+    HTTPServerRequest & request, HTTPServerResponse & response, OutputPtr output)
 {
-    HTMLForm params(server.context()->getSettingsRef(), request);
-
     LOG_TRACE(log, "Request URI: {}", maskSensitiveQueryParametersInURI(request.getURI()));
 
-    String endpoint_name = params.get("endpoint");
-    bool compress = params.get("compress") == "true";
-
-    auto endpoint = server.context()->getInterserverIOHandler().getEndpoint(endpoint_name);
     /// Locked for read while query processing
-    std::shared_lock lock(endpoint->rwlock);
-    if (endpoint->blocker.isCancelled())
+    std::shared_lock lock(endpoint.rwlock);
+    if (endpoint.blocker.isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Transferring part to replica was cancelled");
 
-    /// Per-endpoint authentication on top of the interserver credentials checked in
-    /// `checkAuthentication`. The default rejects a deferred `Bearer` credential; an endpoint
-    /// that carries its own per-request bearer credential overrides `authenticate` to accept it.
-    endpoint->authenticate(request);
-
-    if (compress)
+    if (params.get("compress") == "true")
     {
         CompressedWriteBuffer compressed_out(*output);
-        endpoint->processQuery(params, request.getStream(), compressed_out, response);
+        endpoint.processQuery(principal, params, request.getStream(), compressed_out, response);
         compressed_out.finalize();
     }
     else
     {
-        endpoint->processQuery(params, request.getStream(), *output, response);
+        endpoint.processQuery(principal, params, request.getStream(), *output, response);
     }
     /// Make sure that request stream is not used after this function.
     chassert(request.getStream().use_count() == 2);
@@ -169,23 +101,31 @@ void InterserverIOHTTPHandler::handleRequest(HTTPServerRequest & request, HTTPSe
 
     try
     {
-        auto [message, success] = checkAuthentication(request);
-        if (success)
+        HTMLForm params(server.context()->getSettingsRef(), request);
+        const auto endpoint = server.context()->getInterserverIOHandler().tryGetEndpoint(params.get("endpoint", ""));
+        const auto server_credentials = server.context()->getInterserverCredentials();
+        if (!endpoint)
         {
-            processQuery(request, response, output);
-            output->finalize();
-            LOG_DEBUG(log, "Done processing query");
+            /// Authenticate before reporting a missing endpoint.
+            InterserverCredentials::checkBasicAuthentication(request, server_credentials.get());
+            throw Exception(ErrorCodes::NO_SUCH_INTERSERVER_IO_ENDPOINT, "No interserver IO endpoint named {}", params.get("endpoint"));
         }
-        else
-        {
-            LOG_WARNING(log, "Query processing failed request: '{}' authentication failed", maskSensitiveQueryParametersInURI(request.getURI()));
-            if (thread_trace_context)
-                thread_trace_context->root_span.addAttribute(ExecutionStatus(ErrorCodes::REQUIRED_PASSWORD, message));
-            output->cancelWithException(request, ErrorCodes::REQUIRED_PASSWORD, message, nullptr);
-        }
+        const String principal = endpoint->authenticate(request, server_credentials.get());
+        processQuery(*endpoint, principal, params, request, response, output);
+        output->finalize();
+        LOG_DEBUG(log, "Done processing query");
     }
     catch (Exception & e)
     {
+        if (e.code() == ErrorCodes::REQUIRED_PASSWORD)
+        {
+            LOG_WARNING(log, "Query processing failed request: '{}' authentication failed", maskSensitiveQueryParametersInURI(request.getURI()));
+            if (thread_trace_context)
+                thread_trace_context->root_span.addAttribute(ExecutionStatus(ErrorCodes::REQUIRED_PASSWORD, e.message()));
+            output->cancelWithException(request, ErrorCodes::REQUIRED_PASSWORD, e.message(), nullptr);
+            return;
+        }
+
         /// Sending to remote server was cancelled due to server shutdown or drop table.
         bool is_real_error = e.code() != ErrorCodes::ABORTED;
         PreformattedMessage message = getCurrentExceptionMessageAndPattern(/* with_stacktrace */ is_real_error);

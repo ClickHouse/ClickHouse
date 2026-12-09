@@ -1,7 +1,9 @@
 #include <Interpreters/InterserverCredentials.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/StringUtils.h>
+#include <Poco/Net/HTTPBasicCredentials.h>
 
 namespace DB
 {
@@ -9,6 +11,34 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NO_ELEMENTS_IN_CONFIG;
+    extern const int REQUIRED_PASSWORD;
+}
+
+void InterserverCredentials::checkBasicAuthentication(const HTTPServerRequest & request, const InterserverCredentials * server_credentials)
+{
+    if (!server_credentials)
+    {
+        if (request.hasCredentials())
+            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Client requires HTTP Basic authentication, but server doesn't provide it");
+        return;
+    }
+
+    CheckResult result;
+    if (!request.hasCredentials())
+        result = server_credentials->isValidUser("", "");
+    else
+    {
+        String scheme;
+        String info;
+        request.getCredentials(scheme, info);
+        if (scheme != "Basic")
+            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Server requires HTTP Basic authentication but client provides another method");
+
+        Poco::Net::HTTPBasicCredentials credentials(info);
+        result = server_credentials->isValidUser(credentials.getUsername(), credentials.getPassword());
+    }
+    if (!result.second)
+        throw Exception(ErrorCodes::REQUIRED_PASSWORD, "{}", result.first);
 }
 
 std::unique_ptr<InterserverCredentials>

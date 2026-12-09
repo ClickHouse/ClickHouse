@@ -249,7 +249,7 @@ void deserializeTask(DistributedQueryTaskDescription & task_description, ReadBuf
     }
 }
 
-void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
+void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
     auto task_id = params.get("task_id");
