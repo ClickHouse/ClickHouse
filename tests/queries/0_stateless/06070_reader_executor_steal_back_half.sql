@@ -1,8 +1,9 @@
 -- Tags: no-fasttest, no-distributed-cache, no-encrypted-storage, no-parallel-replicas
 -- Needs object storage; the executor does not run with the distributed cache or decryption; with parallel replicas the counters stay on the replicas.
 
--- With the experimental `ReaderExecutor`, a thread of `MergeTreeReadPool` that has read its share takes the back half
--- of the queue of another thread on a remote disk. Many threads with 1-mark tasks steal often: every row is read once.
+-- With the experimental `ReaderExecutor`, a thread of `MergeTreeReadPool` that has read its share takes the end of the
+-- queue of another thread on a remote disk. 16 threads steal from each other at the end of their shares: every row is
+-- read once.
 
 DROP TABLE IF EXISTS t_one;
 DROP TABLE IF EXISTS t_parts;
@@ -42,11 +43,16 @@ SELECT 'one part, key ranges',
         WHERE number BETWEEN 1000 AND 30000 OR number BETWEEN 50000 AND 90000 OR number BETWEEN 120000 AND 199000)
 FROM t_one WHERE k BETWEEN 1000 AND 30000 OR k BETWEEN 50000 AND 90000 OR k BETWEEN 120000 AND 199000;
 
--- Every key range is one granule, so a back half is whole ranges.
+-- Every key range is one granule, so the end of a queue is whole ranges.
 SELECT 'one part, point key ranges',
     (count(), sum(k), sum(cityHash64(s))) = (SELECT (count(), sum(number), sum(cityHash64(toString(cityHash64(number))))) FROM numbers(200000)
         WHERE number % 1000 = 0)
-FROM t_one WHERE k IN (SELECT number * 1000 FROM numbers(200));
+FROM t_one WHERE k IN (SELECT number * 1000 FROM numbers(200)) SETTINGS max_streams_to_max_threads_ratio = 2;
+
+-- 32 streams of about 97 granules with tasks of 64: a stream that has not started yet gives one task from its end.
+SELECT 'one part, short queues',
+    (count(), sum(k), sum(cityHash64(s))) = (SELECT (count(), sum(number), sum(cityHash64(toString(cityHash64(number))))) FROM numbers(200000))
+FROM t_one SETTINGS max_streams_to_max_threads_ratio = 2, merge_tree_min_read_task_size = 64;
 
 -- With more streams than threads, a stream that has not started yet is stolen from, so whole parts move.
 SELECT 'parts, full scan',

@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <IO/ReadPipeline.h>
 
 
 namespace ProfileEvents
@@ -204,9 +205,9 @@ bool MergeTreeReadPool::cutRangesToRead(size_t task_idx, size_t & part_idx, size
             thread_idx = *it;
 
             /// With the `ReaderExecutor` the owner of a queue on a remote disk is already fetching the marks it reads next.
-            if (reader_settings.read_settings.reader_executor.enabled
+            if (ReadPipeline::usesReaderExecutorForObjectStorage(reader_settings.read_settings)
                 && is_part_on_remote_disk[threads_tasks[thread_idx].parts_and_ranges.back().part_idx]
-                && moveBackHalfOfQueue(thread_idx, task_idx))
+                && moveEndOfQueue(thread_idx, task_idx))
                 thread_idx = task_idx;
         }
     }
@@ -251,7 +252,7 @@ size_t MergeTreeReadPool::adjustTaskSizeToReadEnd(size_t min_marks_per_task) con
     return min_marks_per_task;
 }
 
-bool MergeTreeReadPool::moveBackHalfOfQueue(size_t victim_idx, size_t thief_idx)
+bool MergeTreeReadPool::moveEndOfQueue(size_t victim_idx, size_t thief_idx)
 {
     auto & victim = threads_tasks[victim_idx];
     auto & thief = threads_tasks[thief_idx];
@@ -260,12 +261,15 @@ bool MergeTreeReadPool::moveBackHalfOfQueue(size_t victim_idx, size_t thief_idx)
     size_t total = 0;
     for (const auto marks : victim.sum_marks_in_parts)
         total += marks;
-    if (total < 2)
+    /// A queue of less than two tasks gives one task, unless the victim would keep less than half a task: then the
+    /// unchanged front cut takes all of it.
+    const size_t min_marks_per_task = per_part_infos[victim.parts_and_ranges.back().part_idx]->min_marks_per_task;
+    const size_t want = total / 2 < min_marks_per_task ? adjustTaskSizeToReadEnd(min_marks_per_task) : total / 2;
+    if (want >= total || total - want < want / 2)
         return false;
 
     /// A queue is read from the back of `parts_and_ranges` and, within a part, from the front of its ranges,
     /// so its end is the front of `parts_and_ranges` and the back of that part's ranges.
-    const size_t want = total / 2;
     size_t moved = 0;
     size_t whole_parts = 0;
     while (whole_parts + 1 < victim.parts_and_ranges.size() && moved + victim.sum_marks_in_parts[whole_parts] <= want)

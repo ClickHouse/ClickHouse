@@ -1,6 +1,7 @@
 one part, full scan	1
 one part, key ranges	1
 one part, point key ranges	1
+one part, short queues	1
 parts, full scan	1
 parts, key ranges	1
 one part, columns cache	1
