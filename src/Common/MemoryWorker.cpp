@@ -10,6 +10,7 @@
 #include <IO/ReadHelpers.h>
 #include <base/cgroupsv2.h>
 #include <base/getMemoryAmount.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/Jemalloc.h>
 #include <Common/MemoryTracker.h>
 #include <Common/OSThreadNiceValue.h>
@@ -41,8 +42,48 @@ namespace ProfileEvents
     extern const Event MemoryWorkerRunElapsedMicroseconds;
 }
 
+namespace CurrentMetrics
+{
+    extern const Metric Query;
+}
+
 namespace DB
 {
+
+#if USE_JEMALLOC
+namespace
+{
+
+/// The jemalloc dirty pages decay for a system with less than 4 GiB of memory (including a cgroup limit), nullopt otherwise.
+/// Below 3 GiB the freed pages are returned at once; between 3 and 4 GiB they are kept briefly.
+std::optional<uint64_t> getLowMemoryDirtyDecayMs()
+{
+    static const std::optional<uint64_t> decay_ms = []() -> std::optional<uint64_t>
+    {
+        size_t available_memory = getMemoryAmount();
+        if (available_memory == 0 || available_memory >= (4ul << 30))
+            return std::nullopt;
+        return available_memory < (3ul << 30) ? 0 : 1000;
+    }();
+    return decay_ms;
+}
+
+/// A low-memory system that keeps the freed pages for a short time, see `getLowMemoryDirtyDecayMs`.
+bool keepsFreedPagesBriefly()
+{
+    auto decay_ms = getLowMemoryDirtyDecayMs();
+    return decay_ms && *decay_ms > 0;
+}
+
+/// Dirty pages below this size are not worth a purge.
+constexpr size_t low_memory_purge_min_bytes = 16ul << 20;
+
+/// The worker that corrects the global memory tracker on a low-memory system, for `releaseFreedPagesOnLowMemorySystem`.
+std::mutex low_memory_worker_mutex;
+MemoryWorker * low_memory_worker TSA_GUARDED_BY(low_memory_worker_mutex) = nullptr;
+
+}
+#endif
 
 namespace ErrorCodes
 {
@@ -698,11 +739,61 @@ void MemoryWorker::start()
 
 #if USE_JEMALLOC
     purge_dirty_pages_thread = ThreadFromGlobalPool([this] { purgeDirtyPagesThread(); });
+
+    if (correct_tracker && keepsFreedPagesBriefly())
+    {
+        std::lock_guard lock(low_memory_worker_mutex);
+        low_memory_worker = this;
+    }
 #endif
 }
 
+void MemoryWorker::releaseFreedPagesOnLowMemorySystem()
+{
+#if USE_JEMALLOC
+    if (!keepsFreedPagesBriefly())
+        return;
+
+    std::lock_guard worker_lock(low_memory_worker_mutex);
+    if (!low_memory_worker)
+        return;
+
+    low_memory_worker->releaseFreedPages();
+#endif
+}
+
+#if USE_JEMALLOC
+void MemoryWorker::releaseFreedPages()
+{
+    /// Waits for a purge of the purging thread, and keeps it from purging again until the tick below has measured.
+    std::lock_guard purge_lock(purge_dirty_pages_mutex);
+    epoch_mib.setValue(0);
+    if (pdirty_mib.getValue() * page_size <= low_memory_purge_min_bytes && !purged_since_tick.load(std::memory_order_relaxed))
+        return;
+
+    /// The update thread purges and corrects the tracker in its next tick, see `updateResidentMemoryThread`.
+    std::unique_lock lock(rss_update_mutex);
+    const UInt64 tick = completed_ticks + 1;
+    release_freed_pages_requested = true;
+    rss_update_cv.notify_all();
+    tick_done_cv.wait(lock, [&] { return shutdown || completed_ticks >= tick; });
+
+    if (!shutdown && (last_tick_failed || last_tick_dirty_bytes_left > low_memory_purge_min_bytes))
+        LOG_DEBUG(log, "Could not return the freed pages before a query is planned (measurement failed: {}, dirty pages left: {})",
+            last_tick_failed, formatReadableSizeWithBinarySuffix(last_tick_dirty_bytes_left));
+}
+#endif
+
 MemoryWorker::~MemoryWorker()
 {
+#if USE_JEMALLOC
+    {
+        std::lock_guard lock(low_memory_worker_mutex);
+        if (low_memory_worker == this)
+            low_memory_worker = nullptr;
+    }
+#endif
+
     {
         std::scoped_lock lock(rss_update_mutex, purge_dirty_pages_mutex);
         shutdown = true;
@@ -710,6 +801,9 @@ MemoryWorker::~MemoryWorker()
 
     rss_update_cv.notify_all();
     purge_dirty_pages_cv.notify_all();
+#if USE_JEMALLOC
+    tick_done_cv.notify_all();
+#endif
 
     if (update_resident_memory_thread.joinable())
         update_resident_memory_thread.join();
@@ -1059,9 +1153,17 @@ void MemoryWorker::updateResidentMemoryThread()
 
     while (true)
     {
+#if USE_JEMALLOC
+        bool tick_failed = false;
+        size_t dirty_bytes_left = 0;
+#endif
         try
         {
+#if USE_JEMALLOC
+            rss_update_cv.wait_for(rss_update_lock, chrono_period_ms, [this] { return shutdown || release_freed_pages_requested; });
+#else
             rss_update_cv.wait_for(rss_update_lock, chrono_period_ms, [this] { return shutdown; });
+#endif
             if (shutdown)
                 return;
 
@@ -1075,6 +1177,24 @@ void MemoryWorker::updateResidentMemoryThread()
             {
                 cgroups_v2_lookup->time = getCurrentTimeMs();
                 cgroups_reopened = lookUpCgroupsV2MemoryFiles();
+            }
+#endif
+
+#if USE_JEMALLOC
+            /// Return the freed pages before measuring when no query is running or a query waits for it (see
+            /// `releaseFreedPages`), so that this tick corrects the tracker without them.
+            if (keepsFreedPagesBriefly())
+            {
+                const auto running_queries = CurrentMetrics::get(CurrentMetrics::Query);
+                purged_since_tick.store(false, std::memory_order_relaxed);
+                if (std::exchange(release_freed_pages_requested, false) || running_queries == 0)
+                    dirty_bytes_left = purgeFreedPagesOnLowMemorySystem();
+
+                /// Keep the freed pages only while at most one query runs: the pages that one query freed count
+                /// against the limit of the others. The purging thread applies the decay.
+                const bool concurrent = running_queries > 1;
+                if (concurrent_queries.exchange(concurrent, std::memory_order_relaxed) != concurrent)
+                    purge_dirty_pages_cv.notify_all();
             }
 #endif
 
@@ -1349,7 +1469,17 @@ void MemoryWorker::updateResidentMemoryThread()
             if (cgroups_v2_lookup)
                 cgroups_v2_lookup->reopen = true;
 #endif
+#if USE_JEMALLOC
+            tick_failed = true;
+#endif
         }
+
+#if USE_JEMALLOC
+        last_tick_failed = tick_failed;
+        last_tick_dirty_bytes_left = dirty_bytes_left;
+        ++completed_ticks;
+        tick_done_cv.notify_all();
+#endif
     }
 }
 
@@ -1392,6 +1522,24 @@ void MemoryWorker::setDirtyDecayForAllArenas(size_t decay_ms)
     }
 }
 
+size_t MemoryWorker::purgeFreedPagesOnLowMemorySystem()
+{
+    epoch_mib.setValue(0);
+    const size_t dirty_bytes = pdirty_mib.getValue() * page_size;
+    if (dirty_bytes <= low_memory_purge_min_bytes)
+        return dirty_bytes;
+
+    /// The purge returns only memory that is already free, so it is safe while queries run.
+    Stopwatch purge_watch;
+    purge_mib.run();
+    ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurge);
+    ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurgeTimeMicroseconds, purge_watch.elapsedMicroseconds());
+
+    /// A purge skips an arena whose decay is running.
+    epoch_mib.setValue(0);
+    return pdirty_mib.getValue() * page_size;
+}
+
 void MemoryWorker::purgeDirtyPagesThread()
 {
     /// Instead of having completely separate logic for purging dirty pages,
@@ -1406,18 +1554,22 @@ void MemoryWorker::purgeDirtyPagesThread()
     uint64_t default_dirty_decay_ms = dirty_decay_ms_mib.getValue();
     LOG_INFO(log, "Default dirty pages decay period: {}ms", default_dirty_decay_ms);
 
-    /// On low-memory systems (< 4 GiB), disable jemalloc dirty page retention
-    /// (dirty_decay_ms=0) to prevent RSS inflation.
+    /// On low-memory systems (< 4 GiB), shorten or disable jemalloc dirty page retention to prevent RSS inflation,
+    /// see `getLowMemoryDirtyDecayMs`. Sustained memory pressure still sets dirty_decay_ms=0 (see `DecayState`).
+    auto low_memory_dirty_decay_ms = getLowMemoryDirtyDecayMs();
+    if (low_memory_dirty_decay_ms && default_dirty_decay_ms > *low_memory_dirty_decay_ms)
     {
-        size_t available_memory = getMemoryAmount();
-        if (available_memory > 0 && available_memory < (4ul << 30))
-        {
-            LOG_INFO(log, "Low memory system detected ({}). Setting dirty_decay_ms=0",
-                formatReadableSizeWithBinarySuffix(available_memory));
-            setDirtyDecayForAllArenas(0);
-            default_dirty_decay_ms = 0;
-        }
+        LOG_INFO(log, "Low memory system detected ({}). Setting dirty_decay_ms={}",
+            formatReadableSizeWithBinarySuffix(getMemoryAmount()), *low_memory_dirty_decay_ms);
+        setDirtyDecayForAllArenas(*low_memory_dirty_decay_ms);
+        default_dirty_decay_ms = *low_memory_dirty_decay_ms;
     }
+
+    /// The decay that is set for all arenas now.
+    uint64_t current_dirty_decay_ms = default_dirty_decay_ms;
+    /// The decay while the state machine allows it: 0 while more than one query runs, see `concurrent_queries`.
+    auto wanted_dirty_decay_ms = [&] { return concurrent_queries.load(std::memory_order_relaxed) ? 0 : default_dirty_decay_ms; };
+
     while (true)
     {
         try
@@ -1433,7 +1585,8 @@ void MemoryWorker::purgeDirtyPagesThread()
                 {
                     auto state = decay_state.load(std::memory_order_relaxed);
                     return shutdown || purge_dirty_pages.load(std::memory_order_relaxed)
-                        || state == MemoryWorker::DecayState::DisableRequested || state == MemoryWorker::DecayState::EnableRequested;
+                        || state == MemoryWorker::DecayState::DisableRequested || state == MemoryWorker::DecayState::EnableRequested
+                        || (state == MemoryWorker::DecayState::Enabled && wanted_dirty_decay_ms() != current_dirty_decay_ms);
                 });
 
             if (shutdown)
@@ -1450,6 +1603,8 @@ void MemoryWorker::purgeDirtyPagesThread()
                     "period of time (> {}ms). This should provide server with more memory but it could negatively impact the performance",
                     decay_adjustment_period_ms.count());
                 setDirtyDecayForAllArenas(0);
+                current_dirty_decay_ms = 0;
+                purged_since_tick.store(true, std::memory_order_relaxed);
                 decay_state.store(MemoryWorker::DecayState::Disabled, std::memory_order_relaxed);
             }
             else if (current_state == MemoryWorker::DecayState::EnableRequested)
@@ -1462,7 +1617,17 @@ void MemoryWorker::purgeDirtyPagesThread()
                     default_dirty_decay_ms,
                     decay_adjustment_period_ms.count());
                 setDirtyDecayForAllArenas(default_dirty_decay_ms);
+                current_dirty_decay_ms = default_dirty_decay_ms;
                 decay_state.store(MemoryWorker::DecayState::Enabled, std::memory_order_relaxed);
+            }
+
+            /// Setting the decay also purges the dirty pages, which the tracker does not reflect until the next correction.
+            if (decay_state.load(std::memory_order_relaxed) == MemoryWorker::DecayState::Enabled
+                && wanted_dirty_decay_ms() != current_dirty_decay_ms)
+            {
+                current_dirty_decay_ms = wanted_dirty_decay_ms();
+                setDirtyDecayForAllArenas(current_dirty_decay_ms);
+                purged_since_tick.store(true, std::memory_order_relaxed);
             }
 
             bool is_purge_enabled = true;
@@ -1471,6 +1636,7 @@ void MemoryWorker::purgeDirtyPagesThread()
 
             Stopwatch purge_watch;
             purge_mib.run();
+            purged_since_tick.store(true, std::memory_order_relaxed);
             ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurge);
             ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurgeTimeMicroseconds, purge_watch.elapsedMicroseconds());
         }
