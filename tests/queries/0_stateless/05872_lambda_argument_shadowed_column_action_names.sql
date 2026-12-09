@@ -43,3 +43,10 @@ SELECT value FROM t_shadowed_function_names_form AS t PREWHERE arrayMap(value ->
 SELECT value FROM t_shadowed_function_names_form AS t PREWHERE arrayMap(value -> (t.value + value) + t.`plus(__shadowed_0.value, value)`, [toUInt64(1)])[1] = 22;
 SELECT value FROM t_shadowed_function_names_form AS t PREWHERE arrayMap((value, `plus(__shadowed_0.value, value)`) -> (t.value + value) + `plus(__shadowed_0.value, value)` + t.`plus(__shadowed_0.value, value)`, [toUInt64(1)], [toUInt64(1000)])[1] = 1111;
 DROP TABLE t_shadowed_function_names_form;
+
+-- A lambda is named after its arguments, so its name may start like the name of an escaped column. 10.
+DROP TABLE IF EXISTS t_shadowed_lambda_names_form;
+CREATE TABLE t_shadowed_lambda_names_form (`x UInt8 -> x` UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_shadowed_lambda_names_form VALUES (10);
+SELECT * FROM t_shadowed_lambda_names_form AS t PREWHERE arrayMap((x, `x UInt8 -> x`) -> (t.`x UInt8 -> x`, arrayMap(`__shadowed_0.x` -> x, [toUInt8(2)])), [toUInt8(1)], [toUInt8(3)])[1].1 = 10;
+DROP TABLE t_shadowed_lambda_names_form;

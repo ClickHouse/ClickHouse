@@ -127,9 +127,11 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
   * e.g. a column named `plus(__shadowed_0.value, value)` and `t.value + value` in the body of `value -> ...`.
   * Constants and the results of functions calculated outside of the body (e.g. an aggregate function), which are
   * passed into the body of a lambda as inputs too, are named by the same policy. Any other function or lambda is
-  * renamed only if its name is spelled as an argument, to `__shadowed_function_<n>.<name>`: the prefix differs,
-  * so it coincides neither with an escaped input nor with an input that is not renamed, whose name does not contain
-  * `__shadowed_`. Outside of lambdas no node is renamed.
+  * renamed only if its name is spelled as an argument or starts with `__shadowed_` (a lambda is named after its
+  * arguments, e.g. `__shadowed_0.x UInt8 -> x`), to `__shadowed_function_<n>.<name>`: the prefix differs, so it
+  * coincides neither with an escaped input nor with an input that is not renamed, whose name does not contain
+  * `__shadowed_`, and a function that is not renamed does not start with `__shadowed_`, so it does not coincide
+  * with an escaped input either. Outside of lambdas no node is renamed.
   *
   * The policy depends only on the node and on the lambdas that enclose it, so `PlannerActionsVisitorImpl`,
   * which builds the actions, and the standalone `calculateActionNodeName`, which names aggregate function arguments,
@@ -293,17 +295,21 @@ private:
         if (lambda_scopes.empty())
             return name;
 
-        if (!isLambdaArgumentName(name) && name.find(shadowed_column_name_prefix) == String::npos)
+        if (!isLambdaArgumentName(name) && !name.contains(shadowed_column_name_prefix))
             return name;
 
         return escapeNameInLambdas(shadowed_column_name_prefix, name);
     }
 
     /// The name in the body of the lambdas entered of a function or a lambda calculated in the body and named `name`:
-    /// it differs from `name` if one of the lambdas declares an argument with this name.
+    /// it differs from `name` if one of the lambdas declares an argument with this name, or if `name` starts with
+    /// `__shadowed_`, as the name of a lambda with such an argument does, so it does not coincide with an escaped input.
     [[nodiscard]] String calculateFunctionNameInLambdas(const String & name) const
     {
-        if (lambda_scopes.empty() || !isLambdaArgumentName(name))
+        if (lambda_scopes.empty())
+            return name;
+
+        if (!isLambdaArgumentName(name) && !name.starts_with(shadowed_column_name_prefix))
             return name;
 
         return escapeNameInLambdas(shadowed_function_name_prefix, name);
