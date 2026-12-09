@@ -1,0 +1,32 @@
+-- Tags: no-fasttest
+
+-- `INSERT SELECT` with `parallel_distributed_insert_select = 2` is executed by every replica on its share of the data.
+-- A view that aggregates is read with parallel replicas below the merge of the aggregation, so distributing the insert
+-- would make every replica insert its own partial result. Such an insert is executed on the initiator.
+
+DROP TABLE IF EXISTS t_06071_source;
+DROP TABLE IF EXISTS t_06071_target SYNC;
+DROP VIEW IF EXISTS v_06071;
+DROP VIEW IF EXISTS v_06071_parameterized;
+
+CREATE TABLE t_06071_source (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_06071_source SELECT number FROM numbers(1000);
+CREATE VIEW v_06071 AS SELECT count() AS c, sum(n) AS s FROM t_06071_source;
+CREATE VIEW v_06071_parameterized AS SELECT count() AS c, sum(n) AS s FROM t_06071_source WHERE n < {limit:UInt64};
+CREATE TABLE t_06071_target (c UInt64, s UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_06071_target', '1') ORDER BY c;
+
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', automatic_parallel_replicas_mode = 0,
+    parallel_distributed_insert_select = 2;
+
+INSERT INTO t_06071_target SELECT * FROM v_06071 SETTINGS parallel_replicas_local_plan = 0;
+INSERT INTO t_06071_target SELECT * FROM v_06071 SETTINGS parallel_replicas_local_plan = 1;
+INSERT INTO t_06071_target SELECT * FROM v_06071_parameterized(limit = 100) SETTINGS parallel_replicas_local_plan = 0;
+INSERT INTO t_06071_target SELECT * FROM v_06071_parameterized(limit = 100) SETTINGS parallel_replicas_local_plan = 1;
+
+SELECT c, s, count() FROM t_06071_target GROUP BY c, s ORDER BY c;
+
+DROP TABLE t_06071_target SYNC;
+DROP VIEW v_06071_parameterized;
+DROP VIEW v_06071;
+DROP TABLE t_06071_source;
