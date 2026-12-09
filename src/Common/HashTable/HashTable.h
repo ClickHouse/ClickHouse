@@ -359,20 +359,27 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     static_assert(robin_hood_max_load_factor_percent > 50 && robin_hood_max_load_factor_percent < 100);
 
     UInt8 size_degree = initial_size_degree;
-    bool robin_hood = false;
+    /// A grower starts in the mode that `setBufSize` gives for its initial size.
+    bool robin_hood = initial_size_degree > robin_hood_size_degree;
     bool robin_hood_allowed = true;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
-    size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
+    size_t precalculated_max_fill = maxFill(initial_size_degree, robin_hood);
+
+    /// Returns the most elements that a buffer of `1 << size_degree_` cells holds in the mode `robin_hood_`.
+    static size_t maxFill(UInt8 size_degree_, bool robin_hood_)
+    {
+        return robin_hood_
+            ? (1ULL << size_degree_) / 100 * robin_hood_max_load_factor_percent
+                + (1ULL << size_degree_) % 100 * robin_hood_max_load_factor_percent / 100
+            : 1ULL << (size_degree_ - 1);
+    }
 
     void setSizeDegree(UInt8 size_degree_, bool robin_hood_)
     {
         size_degree = size_degree_;
         robin_hood = robin_hood_;
         precalculated_mask = (1ULL << size_degree) - 1;
-        precalculated_max_fill = robin_hood
-            ? (1ULL << size_degree) / 100 * robin_hood_max_load_factor_percent
-                + (1ULL << size_degree) % 100 * robin_hood_max_load_factor_percent / 100
-            : 1ULL << (size_degree - 1);
+        precalculated_max_fill = maxFill(size_degree, robin_hood);
     }
 
 public:
@@ -1527,6 +1534,15 @@ public:
     {
         if (num_elements)
             resize(num_elements);
+    }
+
+    /// Grows the buffer to `num_cells` cells, rounded up to a power of two, whatever the load factor of the
+    /// mode of the grower, and allocates it in the thread that calls it. A larger buffer stays as it is. The
+    /// caller passes at least two cells: `setBufSize` takes the logarithm of `num_cells - 1`.
+    void reserveCells(size_t num_cells)
+    {
+        chassert(num_cells >= 2);
+        resize(0, num_cells);
     }
 
     /// Insert a value. In the case of any more complex values, it is better to use the `emplace` function.

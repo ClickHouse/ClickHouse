@@ -108,15 +108,36 @@ public:
     {
     }
 
-    /// Inserts the keys, which must fit without a resize. Prefetches the cell of the key `prefetch_distance` ahead, if
-    /// it is not zero. The fields are kept in local variables, because the stores into the cells could alias them.
-    template <size_t prefetch_distance>
-    void ALWAYS_INLINE insertManyWithoutResize(const Key * __restrict keys, size_t num_keys)
+    /// Does nothing: the default of the `on_inserted` argument of `insertManyWithoutResize` and `insertMany`.
+    struct IgnoreInserted
     {
-        Cell * __restrict cells = this->buf;
+        void operator()(size_t) const {}
+    };
+
+    /// Inserts the keys without a resize, and calls `on_inserted(i)` for each key `keys[i]` that was not in
+    /// the set before. The caller guarantees that a cell stays empty even if every key is new. The table may
+    /// end above its maximum load factor, and then the caller resizes it (see `insertMany`).
+    /// - It prefetches the cell of the key `prefetch_distance` ahead, if that is not zero.
+    /// - In the Robin Hood mode a key takes its place in the order of its chain, as `emplace` does.
+    /// - If `on_inserted` throws, the table holds and counts the keys inserted so far.
+    /// The buffer, the grower and the size are kept in local variables, because the stores into the cells
+    /// could alias them. The search of the Robin Hood mode reads the fields, which do not change during the
+    /// call.
+    template <size_t prefetch_distance, typename OnInserted = IgnoreInserted>
+    void ALWAYS_INLINE insertManyWithoutResize(const Key * __restrict keys, size_t num_keys, OnInserted && on_inserted = {})
+    {
+        Cell * cells = this->buf;
         const Grower local_grower = this->grower;
         size_t local_size = this->m_size;
         bool has_zero = this->hasZero();
+        SCOPE_EXIT({
+            if (has_zero && !this->hasZero())
+            {
+                this->setHasZero();
+                ++local_size;
+            }
+            this->m_size = local_size;
+        });
 
         for (size_t i = 0; i < num_keys; ++i)
         {
@@ -129,12 +150,39 @@ public:
             const Key key = keys[i];
             if (Cell::isZero(key, *this))
             {
-                has_zero = true;
+                if (!has_zero)
+                {
+                    has_zero = true;
+                    on_inserted(i);
+                }
                 continue;
             }
 
             const size_t hash_value = this->hash(key);
             size_t place = local_grower.place(hash_value);
+            if constexpr (GrowerWithRobinHood<Grower>)
+            {
+                if (local_grower.isRobinHood())
+                {
+                    /// The key takes its place in the order of its chain now: a pass that ordered the chains
+                    /// after the batch, as `orderCollisionResolutionChains` does after a resize, would read
+                    /// every cell again.
+                    bool found = false;
+                    place = this->findCellRobinHood(key, hash_value, place, found);
+                    if (found)
+                        continue;
+                    /// The key takes the cell, and the keys of the chain from there on move one cell further.
+                    /// Inline, unlike `shiftCellsRight` of `emplace`, because a batch spends its time in this
+                    /// loop, and the chains are short.
+                    Cell moving(key, *this);
+                    moving.setHash(hash_value);
+                    for (; !moving.isZero(*this); place = local_grower.next(place))
+                        std::swap(moving, cells[place]);
+                    ++local_size;
+                    on_inserted(i);
+                    continue;
+                }
+            }
             while (true)
             {
                 Cell & cell = cells[place];
@@ -145,18 +193,35 @@ public:
                     new (&cell) Cell(key, *this);
                     cell.setHash(hash_value);
                     ++local_size;
+                    on_inserted(i);
                     break;
                 }
                 place = local_grower.next(place);
             }
         }
+    }
 
-        if (has_zero && !this->hasZero())
+    /// Inserts the keys as `insertManyWithoutResize` does, and grows the table when it gets too full. The
+    /// keys go in parts that fit the free cells whatever their repeats, so a run of repeated keys never grows
+    /// the table.
+    template <size_t prefetch_distance, typename OnInserted = IgnoreInserted>
+    void insertMany(const Key * keys, size_t num_keys, OnInserted && on_inserted = {})
+    {
+        size_t offset = 0;
+        while (offset < num_keys)
         {
-            this->setHasZero();
-            ++local_size;
+            if (this->grower.overflow(this->m_size))
+                this->resize();
+            /// A quarter of the free cells: the table stays far from full even if every key of the part is
+            /// new.
+            const size_t free_cells = this->grower.bufSize() - this->m_size;
+            const size_t count = std::min(num_keys - offset, std::max<size_t>(1, free_cells / 4));
+            insertManyWithoutResize<prefetch_distance>(
+                keys + offset, count, [&](size_t i) ALWAYS_INLINE { on_inserted(offset + i); });
+            offset += count;
         }
-        this->m_size = local_size;
+        if (this->grower.overflow(this->m_size))
+            this->resize();
     }
 
     /// Merge every key of *this into `that`, growing `that` incrementally (with optional prefetch), reusing
