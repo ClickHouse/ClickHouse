@@ -222,24 +222,6 @@ MergeTreeReaderStream & MergeTreeReaderCompactMultipleBuffers::getStream(const N
 
 bool MergeTreeReaderCompactMultipleBuffers::shouldUseSharedStream()
 {
-    /// A separate buffer for every column pays off when the columns are read over enough granules: the buffers of the
-    /// columns then read fewer bytes than the single buffer and can be prefetched in parallel, while for a few granules
-    /// the single buffer makes fewer read requests than one request per column.
-    /// The trade-off depends on the granules this reader will actually touch, not on the size of the whole part:
-    /// a point read of a few granules from a large part is cheaper with the single buffer.
-    /// The buffers are created per physical column of the part, so subcolumns of one column (e.g. paths of `JSON`) share a
-    /// buffer, and columns missing in the part have none: count the distinct columns of the part to read.
-    /// The reader is reused for the later read tasks of the same part (see `updateAllMarkRanges`), so the choice is made
-    /// for the current mark ranges and is made again when they change.
-    std::unordered_set<size_t> physical_columns_to_read;
-    for (const auto & position : column_positions)
-        if (position)
-            physical_columns_to_read.insert(*position);
-
-    size_t num_granules = all_mark_ranges.getNumberOfMarks();
-    if (num_granules < settings.compact_parts_min_granules_to_multibuffer_read && num_granules < physical_columns_to_read.size())
-        return true;
-
     /// A part is written in stripes if, for some granule, the next granule of the first column precedes this granule
     /// of the second column: both granules are in the same stripe of more than one granule. Otherwise all columns of
     /// every granule are adjacent, and separate buffers for the columns would read the whole file each, so one buffer
@@ -261,12 +243,76 @@ bool MergeTreeReaderCompactMultipleBuffers::shouldUseSharedStream()
     size_t second_column_position = has_substream_marks ? columns_substreams.getFirstSubstreamPosition(1) : 1;
     if (!marks_getter)
         marks_getter = marks_loader->loadMarks();
-    for (const auto & range : all_mark_ranges)
-        for (size_t mark = range.begin > 0 ? range.begin - 1 : 0; mark < range.end && mark + 1 < marks_count; ++mark)
-            if (marks_getter->getMark(mark + 1, 0) < marks_getter->getMark(mark, second_column_position))
-                return false;
 
-    return true;
+    /// One buffer reads a granule of all columns before the next granule. If two consecutive granules to read are in
+    /// the same stripe, it seeks back to the next granule of the first column. If the data of the range does not fit
+    /// into the buffer, such a backward seek leaves the buffer, and it is a new request that reads the data after it
+    /// again: the stripe is read again for every granule (e.g. a mutation of a small part reads all its columns).
+    const size_t buffer_size = data_part_info_for_read->getDataPartStorage()->isStoredOnRemoteDisk()
+        ? settings.read_settings.remote_fs_settings.buffer_size
+        : settings.read_settings.local_fs_settings.buffer_size;
+    const size_t file_size = data_part_info_for_read->getFileSizeOrZero(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+    const size_t last_position = marks_getter->getNumColumns() - 1;
+
+    /// The bytes from the first granule of the range to the end of its last granule in the last column.
+    auto get_range_bytes = [&](const MarkRange & range) -> size_t
+    {
+        size_t begin = marks_getter->getMark(range.begin, 0).offset_in_compressed_file;
+        size_t end = range.end < marks_count ? marks_getter->getMark(range.end, last_position).offset_in_compressed_file : file_size;
+        /// The size of the file is unknown: assume the worst.
+        if (end < begin)
+            return std::numeric_limits<size_t>::max();
+        return end - begin;
+    };
+
+    bool is_striped = false;
+    bool rereads_stripes = false;
+    for (const auto & range : all_mark_ranges)
+    {
+        for (size_t mark = range.begin > 0 ? range.begin - 1 : 0; mark < range.end && mark + 1 < marks_count; ++mark)
+        {
+            if (marks_getter->getMark(mark + 1, 0) < marks_getter->getMark(mark, second_column_position))
+            {
+                is_striped = true;
+                if (mark >= range.begin && mark + 1 < range.end && get_range_bytes(range) > buffer_size)
+                {
+                    rereads_stripes = true;
+                    break;
+                }
+            }
+        }
+
+        if (rereads_stripes)
+            break;
+    }
+
+    if (!is_striped)
+        return true;
+
+    /// A separate buffer for every column pays off when the columns are read over enough granules: the buffers of the
+    /// columns then read fewer bytes than the single buffer and can be prefetched in parallel, while for a few granules
+    /// the single buffer makes fewer read requests than one request per column.
+    /// The trade-off depends on the granules this reader will actually touch, not on the size of the whole part:
+    /// a point read of a few granules from a large part is cheaper with the single buffer.
+    /// But if the single buffer would read the stripes again for every granule, the separate buffers are used
+    /// regardless of the number of granules.
+    /// The buffers are created per physical column of the part, so subcolumns of one column (e.g. paths of `JSON`) share a
+    /// buffer, and columns missing in the part have none: count the distinct columns of the part to read.
+    /// The reader is reused for the later read tasks of the same part (see `updateAllMarkRanges`), so the choice is made
+    /// for the current mark ranges and is made again when they change.
+    if (rereads_stripes)
+        return false;
+
+    std::unordered_set<size_t> physical_columns_to_read;
+    for (const auto & position : column_positions)
+        if (position)
+            physical_columns_to_read.insert(*position);
+
+    size_t num_granules = all_mark_ranges.getNumberOfMarks();
+    if (num_granules < settings.compact_parts_min_granules_to_multibuffer_read && num_granules < physical_columns_to_read.size())
+        return true;
+
+    return false;
 }
 
 void MergeTreeReaderCompactMultipleBuffers::fillReadOrder()
