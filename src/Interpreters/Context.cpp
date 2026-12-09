@@ -4831,9 +4831,7 @@ void Context::makeQueryContext()
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
     query_max_threads_snapshot = std::make_shared<QueryMaxThreadsSnapshot>();
-    /// A new query gets its own scheduling group, built lazily from its own workload and scheduling
-    /// settings. A part of a query with its own query context (a `PARALLEL WITH` subquery, a task of a
-    /// distributed query) joins the group of its query explicitly with `setParentSchedulingGroup`.
+    /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
     scheduling_group.reset();
     parent_scheduling_group.reset();
 

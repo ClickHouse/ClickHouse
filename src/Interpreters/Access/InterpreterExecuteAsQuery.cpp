@@ -35,8 +35,7 @@ namespace
         /// CREATE HANDLER time and bound from the request - fails with UNKNOWN_QUERY_PARAMETER.
         new_context->setQueryParameters(context->getQueryParameters());
 
-        /// If the caller is a part of another query (e.g. a `PARALLEL WITH` subquery), so is the wrapped
-        /// statement: it is scheduled together with that query, under the scheduling settings of that query.
+        /// Inside a part of another query (e.g. a `PARALLEL WITH` subquery), the statement is a part of that query too.
         if (auto parent_scheduling_group = context->getParentSchedulingGroup())
             new_context->setParentSchedulingGroup(std::move(parent_scheduling_group));
 

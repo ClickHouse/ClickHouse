@@ -10,18 +10,9 @@
 namespace DB
 {
 
-/// The scheduling identity of one query, shared by all parts of the query that run on this server: the
-/// query itself, its subqueries, its `PARALLEL WITH` subqueries and the tasks of its distributed plans
-/// that run in this process.
-///
-/// Members share one workload classifier and therefore one `ResourceSchedulingContext`: the
-/// query-aware schedulers see the query as a single flow with one weight, one priority and one
-/// attained service, no matter how many parts it is split into. Requests of one flow are served in
-/// arrival order by every scheduler, so a member is never starved by its siblings.
-///
-/// A part of the query always joins the query's group, under the query's `workload` and scheduling
-/// settings, so that the query is never split. If a part sets its own values of them, they are not used
-/// for scheduling.
+/// The scheduling identity of one query, shared by its parts in this process: subqueries, `PARALLEL WITH`
+/// subqueries and in-process distributed tasks. They share one classifier, so the schedulers see one flow with
+/// one weight, priority and attained service, served in arrival order. A part's own scheduling settings are not used.
 class QuerySchedulingGroup : private boost::noncopyable
 {
 public:
