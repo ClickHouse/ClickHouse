@@ -52,7 +52,7 @@ public:
     [[nodiscard]] size_t getBucket() const override { chassert(useBucketsForProcessing() && bucket_info); return bucket_info->bucket; }
 
     PathState getPathState(
-        std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out, Coordination::Stat * retriable_stat_out = nullptr) const override;
+        std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out, Coordination::Stat * retriable_stat_out) const override;
 
     static BucketHolderPtr tryAcquireBucket(
         const std::string & zk_path,
