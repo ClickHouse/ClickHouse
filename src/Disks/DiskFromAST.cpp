@@ -274,7 +274,9 @@ static CustomDiskMatches getOrCreateCustomDisk(
     /// Only the checks done when the disk itself is created are relaxed for a definition that was loaded from
     /// existing metadata before and whose disk is created anew after being released: before the disks were
     /// released, the existing disk would have been reused without creating it again.
-    const bool existing_definition = attach || context->isCustomDiskLoadedFromExistingMetadata(disk_settings_hash);
+    /// A short `ATTACH` uses the definition the server stored for the table, which passed these checks when the table
+    /// was created; its disk was released by `DETACH`, and before the disks were released it would have been reused too.
+    const bool existing_definition = attach || stored_definition || context->isCustomDiskLoadedFromExistingMetadata(disk_settings_hash);
 
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
