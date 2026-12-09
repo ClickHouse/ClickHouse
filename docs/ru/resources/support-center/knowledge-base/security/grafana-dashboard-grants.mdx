@@ -1,0 +1,91 @@
+---
+title: 'Какие привилегии нужны пользователю Grafana для панелей мониторинга, читающих системные таблицы ClickHouse?'
+sidebarTitle: 'Привилегии для панелей мониторинга Grafana'
+slug: /resources/support-center/knowledge-base/security/grafana-dashboard-grants
+description: 'Создайте роль для панелей мониторинга Grafana: привилегия SELECT на системные таблицы, из которых читают панели, а также привилегии SHOW, чтобы эти таблицы не возвращались пустыми.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Tools and Utilities']
+keywords: ['Grafana', 'панели мониторинга', 'системные таблицы', 'GRANT', 'пользователь мониторинга']
+---
+
+Панели мониторинга Grafana для ClickHouse выполняют запросы к таблицам базы данных `system`. Пользователь `default` для этого не нужен. Создайте роль с привилегией `SELECT` на системные таблицы, из которых читают панели, добавьте привилегии `SHOW`, благодаря которым строки этих таблиц становятся видимыми, и назначьте роль отдельному пользователю.
+
+## Создание роли и пользователя {#create-the-role-and-the-user}
+
+Приведённая ниже роль охватывает системные таблицы, к которым обращаются панели мониторинга `ClickHouse - Cluster Analysis`, `ClickHouse - Data Analysis` и `ClickHouse - Query Analysis`, входящие в состав [плагина источника данных ClickHouse для Grafana](https://github.com/grafana/clickhouse-datasource/tree/main/src/dashboards):
+
+```sql
+CREATE ROLE grafana_monitoring;
+
+GRANT SELECT ON system.clusters TO grafana_monitoring;
+GRANT SELECT ON system.databases TO grafana_monitoring;
+GRANT SELECT ON system.tables TO grafana_monitoring;
+GRANT SELECT ON system.columns TO grafana_monitoring;
+GRANT SELECT ON system.parts TO grafana_monitoring;
+GRANT SELECT ON system.detached_parts TO grafana_monitoring;
+GRANT SELECT ON system.merges TO grafana_monitoring;
+GRANT SELECT ON system.mutations TO grafana_monitoring;
+GRANT SELECT ON system.replicas TO grafana_monitoring;
+GRANT SELECT ON system.dictionaries TO grafana_monitoring;
+GRANT SELECT ON system.disks TO grafana_monitoring;
+GRANT SELECT ON system.query_log TO grafana_monitoring;
+
+GRANT SHOW ON *.* TO grafana_monitoring;
+
+CREATE USER grafana IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT grafana_monitoring TO grafana;
+```
+
+Укажите пользователя `grafana` в [конфигурации источника данных](/ru/integrations/connectors/data-visualization/grafana).
+
+Чтобы адаптировать список под свои панели мониторинга, найдите в SQL-запросах их панелей вхождения `system.` и выдайте право `SELECT` на каждую найденную таблицу. Если панель завершается с ошибкой `ACCESS_DENIED`, в сообщении об ошибке указывается недостающий grant, например:
+
+```text
+Code: 497. DB::Exception: grafana: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+Плагин также включает панель мониторинга `Advanced ClickHouse Monitoring Dashboard`. Её панели читают таблицы логов метрик через табличную функцию [`merge`](/ru/reference/functions/table-functions/merge), а панели `Cloud overview` запрашивают данные со всех реплик с помощью `clusterAllReplicas`. Для этой панели мониторинга добавьте:
+
+```sql
+GRANT SELECT ON system.metric_log* TO grafana_monitoring;
+GRANT SELECT ON system.asynchronous_metric_log* TO grafana_monitoring;
+GRANT REMOTE ON *.* TO grafana_monitoring;
+```
+
+Привилегия `REMOTE` требуется любой панели, использующей табличную функцию `cluster` или `clusterAllReplicas`. О том, как те же привилегии применяются к встроенной в ClickHouse панели мониторинга, см. [Какие привилегии нужны пользователю для работы со встроенной расширенной панелью мониторинга?](/ru/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard).
+
+`system.query_log` содержит тексты запросов всех пользователей. Не включайте эту таблицу в роль, если пользователи панелей мониторинга не должны видеть эти запросы.
+
+## Зачем нужны привилегии `SHOW` {#why-the-show-privileges-are-needed}
+
+Для системных таблиц, описывающих базы данных, таблицы, столбцы и словари, привилегии `SELECT` недостаточно. Эти таблицы возвращают только строки об объектах, которые пользователю разрешено видеть, поэтому без привилегий `SHOW` панели остаются пустыми, причём никакой ошибки не выдаётся. В описанной выше роли это касается следующих таблиц:
+
+| Системная таблица                                                                                                | Строки видны при наличии |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `system.databases`                                                                                               | `SHOW DATABASES`         |
+| `system.tables`, `system.parts`, `system.detached_parts`, `system.merges`, `system.mutations`, `system.replicas` | `SHOW TABLES`            |
+| `system.columns`                                                                                                 | `SHOW COLUMNS`           |
+| `system.dictionaries`                                                                                            | `SHOW DICTIONARIES`      |
+
+`GRANT SHOW ON *.*` предоставляет эти четыре привилегии для всех баз данных. Так становятся видны имена и структура объектов, но не их данные: с этой ролью `SELECT` из таблицы за пределами базы данных `system` по-прежнему будет отклонён. Чтобы ограничить набор данных, отображаемых на панелях мониторинга, предоставьте `SHOW` только на выбранные базы данных, например `GRANT SHOW ON db1.* TO grafana_monitoring`.
+
+Таблицы `system.clusters`, `system.disks` и `system.query_log` таким образом не фильтруются. Подробности и список других фильтруемых таблиц см. в статье [Почему `system.parts` пуста для пользователя, у которого есть `SELECT` на неё?](/ru/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select).
+
+## Настройки, которые изменяет плагин {#settings-that-the-plugin-changes}
+
+Благодаря своим привилегиям роль делает пользователя доступным только для чтения, однако такой пользователь по-прежнему может изменять настройки запроса. Это важно, поскольку, как поясняется в [руководстве по интеграции с Grafana](/ru/integrations/connectors/data-visualization/grafana#2-making-a-read-only-user), у пользователя должна быть возможность изменять настройку `max_execution_time`.
+
+Если дополнительно ограничить пользователя с помощью `readonly = 1`, изменять настройки будет уже нельзя, поэтому явно разрешите изменение этой настройки:
+
+```sql
+ALTER USER grafana SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+## Связанная документация {#related-documentation}
+
+* [Плагин источника данных ClickHouse для Grafana](/ru/integrations/connectors/data-visualization/grafana)
+* [`GRANT`: привилегии `SHOW`](/ru/reference/statements/grant#show)
+* [Ограничения на настройки](/ru/concepts/features/configuration/settings/constraints-on-settings)
+* [Как создать пользователя или роль с правом только на чтение?](/ru/resources/support-center/knowledge-base/security/create-read-only-user)

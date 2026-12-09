@@ -1,0 +1,164 @@
+---
+title: '사용되지 않는 테이블이 메모리에 유지하는 프라이머리 키: 찾아서 로드를 해제하는 방법'
+sidebarTitle: '사용되지 않는 테이블의 프라이머리 키 로드 해제'
+slug: /resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables
+description: '아무도 쿼리하지 않는데도 프라이머리 인덱스를 계속 메모리에 유지하는 테이블을 찾고, SYSTEM UNLOAD PRIMARY KEY로 메모리를 해제한 뒤 해제된 상태를 유지하는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'System Tables']
+keywords: ['primary key', 'memory usage', 'SYSTEM UNLOAD PRIMARY KEY', 'primary_key_bytes_in_memory', 'unused tables']
+---
+
+`MergeTree` 테이블은 데이터 파트(data part)의 프라이머리 인덱스를 한 번 로드하면, 해당 테이블이 계속 쿼리되는지와 관계없이 이를 메모리에 유지합니다. 이름 변경 방식의 마이그레이션(migration) 후 남은 테이블(`sessions_old`, `events_backup`)이 대표적인 예입니다. 새 테이블은 크기가 작지만, 이전 테이블은 여전히 전체 인덱스를 메모리에 유지하고 있습니다. [`system.parts`](/ko/reference/system-tables/parts)의 `primary_key_bytes_in_memory` 컬럼으로 이러한 테이블을 찾고, [`SYSTEM UNLOAD PRIMARY KEY`](/ko/reference/statements/system#unload-primary-key)로 메모리를 해제한 다음, 더 이상 필요하지 않은 테이블은 삭제하십시오.
+
+## 예시 {#example}
+
+테이블을 생성하고 데이터를 채운 다음, 기존 테이블의 이름을 변경하고 새 테이블을 생성하여 새로운 정렬 키로 마이그레이션합니다.
+
+```sql
+CREATE TABLE sessions
+(
+    session_id String,
+    started_at DateTime,
+    duration_ms UInt32
+)
+ENGINE = MergeTree
+ORDER BY (session_id, started_at);
+
+INSERT INTO sessions
+SELECT
+    hex(sipHash128(number)),
+    toDateTime('2026-01-01 00:00:00') + number,
+    number % 1000
+FROM numbers(1000000);
+
+RENAME TABLE sessions TO sessions_old;
+
+CREATE TABLE sessions AS sessions_old
+ENGINE = MergeTree
+ORDER BY (started_at, session_id);
+
+INSERT INTO sessions
+SELECT *
+FROM sessions_old
+WHERE started_at >= '2026-01-12 00:00:00';
+```
+
+기본 키(primary keys)가 사용하는 메모리를 정확한 테이블 이름(table name)별로 나누어 확인합니다:
+
+```sql
+SELECT
+    database,
+    `table`,
+    formatReadableSize(sum(primary_key_bytes_in_memory)) AS pk_in_memory,
+    sum(rows) AS rows,
+    sum(marks) AS marks
+FROM system.parts
+WHERE active
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(primary_key_bytes_in_memory) DESC
+LIMIT 20;
+```
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions_old │ 4.84 KiB     │ 1000000 │   124 │
+2. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+이름이 변경된 테이블은 여전히 인덱스를 보유하고 있습니다. 테이블 자체가 매우 작기 때문에 여기서는 수치도 매우 작습니다. 인덱스는 마크당 하나의 엔트리를 가지므로, 인덱스 크기는 마크 수와 키 열(Key Columns)의 너비에 비례하여 커집니다.
+
+더 이상 사용하지 않는 테이블의 프라이머리 키를 로드 해제한 후 쿼리를 다시 실행하십시오:
+
+```sql
+SYSTEM UNLOAD PRIMARY KEY default.sessions_old;
+```
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+2. │ default  │ sessions_old │ 0.00 B       │ 1000000 │   124 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+이 SQL 문은 메모리에 올라간 인덱스 복사본만 해제합니다. 디스크의 데이터는 변경되지 않으며, 테이블도 계속 읽을 수 있습니다.
+
+## 메모리가 자동으로 해제되지 않는 이유 {#why-the-memory-is-not-released-on-its-own}
+
+* `INSERT` 또는 머지로 기록된 데이터 파트(part)는 자신이 구축한 인덱스를 메모리에 유지합니다.
+* 서버를 재시작한 후에는 [`primary_key_lazy_load`](/ko/reference/settings/merge-tree-settings/primary-key#primary_key_lazy_load) 설정(기본적으로 활성화됨)에 따라, 쿼리에서 파트의 인덱스가 처음 필요해지는 시점에 해당 인덱스를 로드합니다. 따라서 아무도 쿼리하지 않는 테이블은 아무것도 로드되지 않은 상태로 시작합니다.
+* 활성 파트의 인덱스는 한 번 로드되면 메모리에 계속 남아 있습니다. `RENAME TABLE`은 파트를 변경하지 않으므로, 이름이 변경된 테이블은 이미 로드한 내용을 모두 그대로 유지합니다.
+
+후보를 찾을 때는 위 쿼리처럼 정확한 테이블 이름(table name)을 기준으로 그룹화하십시오. 이름 패턴으로 필터(filter)를 적용하거나 집계하면 이전 테이블과 새 테이블이 합산되므로, 둘 중 어느 테이블이 메모리를 차지하고 있는지 파악할 수 없습니다.
+
+## 인덱스는 다음에 사용할 때 다시 로드됩니다 {#the-index-is-loaded-again-on-the-next-use}
+
+로드 해제는 영구적이지 않습니다. 해당 키로 필터링하는 쿼리를 실행하면 인덱스가 다시 로드됩니다.
+
+```sql
+SELECT count()
+FROM sessions_old
+WHERE session_id = 'no such session';
+```
+
+이 쿼리를 실행한 후 진단 쿼리를 다시 실행하면 이전 테이블이 다시 맨 위에 표시됩니다.
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions_old │ 4.84 KiB     │ 1000000 │   124 │
+2. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+이후 테이블의 머지(merge)로 생성된 파트(part)도 인덱스를 보유합니다. 해제된 메모리가 다시 사용되지 않도록 하려면, 해당 테이블을 읽는 곳이 없고 이 테이블에서 수행하는 백필(backfill)이 모두 완료되었는지 확인한 후 테이블을 삭제하십시오.
+
+```sql
+DROP TABLE sessions_old;
+```
+
+## 클러스터(Clusters) 및 권한 {#clusters-and-privileges}
+
+`SYSTEM UNLOAD PRIMARY KEY`는 해당 명령을 실행한 서버에만 적용됩니다. 클러스터 환경에서는 모든 레플리카에서 이 명령을 실행하거나 `ON CLUSTER`를 추가하십시오.
+
+```sql
+SYSTEM UNLOAD PRIMARY KEY default.sessions_old ON CLUSTER my_cluster;
+```
+
+레플리카별 메모리를 확인하려면 `clusterAllReplicas`를 통해 `system.parts`를 조회하고 그룹화 기준에 `hostName()`을 추가하십시오. [노드 간 쿼리 실행(Querying across nodes)](/ko/products/cloud/features/monitoring/system-tables#querying-across-nodes)에 설명된 대로 ClickHouse Cloud의 클러스터 이름은 `default`입니다.
+
+```sql
+SELECT
+    hostName() AS host,
+    database,
+    `table`,
+    formatReadableSize(sum(primary_key_bytes_in_memory)) AS pk_in_memory
+FROM clusterAllReplicas(default, system.parts)
+WHERE active
+GROUP BY
+    host,
+    database,
+    `table`
+ORDER BY sum(primary_key_bytes_in_memory) DESC
+LIMIT 20;
+```
+
+이 SQL 문을 실행하려면 `SYSTEM UNLOAD PRIMARY KEY` 권한(privilege)이 필요하며, 이 권한은 다음과 같이 특정 테이블 하나에 대해 부여할 수 있습니다.
+
+```sql
+GRANT SYSTEM UNLOAD PRIMARY KEY ON default.sessions_old TO my_user;
+```
+
+테이블 이름(table name)을 지정하지 않으면 `SYSTEM UNLOAD PRIMARY KEY`는 모든 테이블(tables)의 기본 키(primary keys) 로드를 해제하며, 전역 수준의 권한(privilege)이 필요합니다. 이 SQL 문은 ClickHouse 24.4부터 사용할 수 있습니다.
+
+## 여전히 사용 중인 대용량 테이블 {#large-tables-that-are-still-in-use}
+
+로드 해제는 읽히지 않는 테이블에 효과적입니다. 쿼리가 실행되면서 프라이머리 인덱스(primary index)가 큰 테이블이라면 대신 [`use_primary_key_cache`](/ko/reference/settings/merge-tree-settings/use#use_primary_key_cache) 설정을 검토하십시오. 이 설정을 사용하면 인덱스를 각 파트가 개별적으로 보유하지 않고, 크기가 제한된 공유 캐시에 보관합니다. 단, 이미 인덱스를 보유한 파트는 해당 인덱스의 로드가 해제될 때까지 이를 계속 유지합니다.
+
+## 관련 페이지 {#related-pages}
+
+* [`SYSTEM UNLOAD PRIMARY KEY`](/ko/reference/statements/system#unload-primary-key)
+* [`system.parts`](/ko/reference/system-tables/parts)
+* [메모리 문제 디버깅](/ko/concepts/features/performance/troubleshoot/debugging-memory-issues)

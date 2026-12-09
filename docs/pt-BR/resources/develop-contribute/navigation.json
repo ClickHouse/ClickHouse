@@ -13,6 +13,7 @@
         "pt-BR/resources/develop-contribute/build/build",
         "pt-BR/resources/develop-contribute/build/build-osx",
         "pt-BR/resources/develop-contribute/build/build-cross-osx",
+        "pt-BR/resources/develop-contribute/build/build-cross-windows",
         "pt-BR/resources/develop-contribute/build/build-cross-arm",
         "pt-BR/resources/develop-contribute/build/build-cross-riscv",
         "pt-BR/resources/develop-contribute/build/build-cross-s390x",
