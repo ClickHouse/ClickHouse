@@ -1,0 +1,171 @@
+---
+title: 'Как переименовать столбец, в имени которого есть точка'
+sidebarTitle: 'Переименование столбца с точкой в имени'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name
+description: 'Почему RENAME COLUMN завершается ошибкой «Cannot rename column from nested struct to normal column and vice versa» для столбца с точкой в имени и как перенести данные в новый столбец.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['RENAME COLUMN', 'Nested', 'точка в имени столбца', 'BAD_ARGUMENTS', 'MATERIALIZE COLUMN', 'share_nested_offsets']
+---
+
+С помощью `ALTER TABLE ... RENAME COLUMN` нельзя добавить точку в имя столбца или убрать её оттуда. ClickHouse считает часть имени до первой точки именем структуры [`Nested`](/ru/reference/data-types/nested-data-structures/index), а при переименовании столбец нельзя переместить в такую структуру или вынести из неё. Чтобы избавиться от точки, добавьте столбец с новым именем, скопируйте в него данные и удалите старый столбец.
+
+## Ошибка {#the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES (1, 'new'), (2, 'paid'), (3, 'shipped');
+
+ALTER TABLE events RENAME COLUMN `payload.status` TO payload_status;
+```
+
+```text
+Code: 36. DB::Exception: Cannot rename column from nested struct to normal column and vice versa. (BAD_ARGUMENTS)
+```
+
+## Почему это происходит {#why-this-happens}
+
+Имя столбца с точкой допустимо. Именно так хранятся элементы столбца `Nested` (`payload Nested(status String)` превращается в столбец `payload.status` типа `Array(String)`), и инструменты ингестии, преобразующие вложенный JSON в плоское представление, тоже часто создают такие имена. Поэтому `RENAME COLUMN` считает `payload` именем вложенной структуры независимо от типа столбца:
+
+* Переименование в пределах одного префикса работает: `payload.status` в `payload.state`.
+* Переименование с другим префиксом завершается ошибкой `Cannot rename column from one nested name to another`.
+* Переименование из имени с точкой в имя без точки (и наоборот) завершается ошибкой, приведённой выше.
+
+Это описано в разделе [ограничения `ALTER TABLE ... COLUMN`](/ru/reference/statements/alter/column#limitations).
+
+## Копирование данных в новый столбец {#copy-the-data-to-a-new-column}
+
+Добавьте новый столбец, указав старый столбец в качестве выражения `DEFAULT`:
+
+```sql
+ALTER TABLE events ADD COLUMN payload_status String DEFAULT `payload.status`;
+```
+
+Эта операция изменяет только метаданные таблицы. С этого момента при чтении `payload_status` возвращается значение `payload.status`, а `INSERT`, который по-прежнему записывает только `payload.status`, сохраняет одно и то же значение в обоих столбцах. Переводить читающие и пишущие приложения на новое имя можно постепенно, в удобном для вас темпе.
+
+Затем запишите значения нового столбца в существующие части данных:
+
+```sql
+ALTER TABLE events MATERIALIZE COLUMN payload_status SETTINGS mutations_sync = 2;
+```
+
+[`MATERIALIZE COLUMN`](/ru/reference/statements/alter/column#materialize-column) — это мутация: она переписывает столбец в каждой части и по умолчанию выполняется в фоновом режиме. При [`mutations_sync = 2`](/ru/reference/settings/session-settings/mutations#mutations_sync) оператор возвращает управление только после завершения мутации на всех репликах. Если вы выполняете его без этой настройки, дождитесь, пока в [`system.mutations`](/ru/reference/system-tables/mutations) мутация не будет отмечена как завершённая:
+
+```sql
+SELECT command, is_done
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'events';
+```
+
+```text
+   ┌─command─────────────────────────────┬─is_done─┐
+1. │ (MATERIALIZE COLUMN payload_status) │       1 │
+   └─────────────────────────────────────┴─────────┘
+```
+
+<Warning>
+  Не переходите к следующему шагу, пока мутация не завершится. Пока часть данных не переписана, значения `payload_status` в ней существуют лишь как выражение над `payload.status`. Если удалить выражение `DEFAULT` раньше, `payload_status` окажется пустым для строк таких частей.
+</Warning>
+
+Когда мутация завершится и в старый столбец больше ничего не будет записываться, удалите зависимость между двумя столбцами, а затем удалите старый столбец:
+
+```sql
+ALTER TABLE events MODIFY COLUMN payload_status REMOVE DEFAULT;
+ALTER TABLE events DROP COLUMN `payload.status`;
+
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─payload_status─┐
+1. │  1 │ new            │
+2. │  2 │ paid           │
+3. │  3 │ shipped        │
+   └────┴────────────────┘
+```
+
+Без шага `REMOVE DEFAULT` запрос `DROP COLUMN` будет отклонён, поскольку `payload_status` по-прежнему зависит от старого столбца (ошибка `ILLEGAL_COLUMN`).
+
+## Если столбец входит в ключ сортировки {#if-the-column-is-part-of-the-sorting-key}
+
+Столбец, используемый в выражении `ORDER BY`, `PRIMARY KEY` или `PARTITION BY`, удалить нельзя, поэтому последний шаг описанной выше процедуры завершается ошибкой:
+
+```sql
+CREATE TABLE events_by_status
+(
+    `payload.status` String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (`payload.status`, id);
+
+INSERT INTO events_by_status VALUES ('new', 1), ('paid', 2), ('shipped', 3);
+
+ALTER TABLE events_by_status DROP COLUMN `payload.status`;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER DROP key `payload.status` column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+Есть два варианта:
+
+* Оставить сохранённый столбец и дать ему второе имя с помощью столбца `ALIAS`, как описано в статье [Как переименовать столбец, входящий в ключ сортировки](/ru/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column).
+* Создать новую таблицу с нужными именами столбцов, скопировать в неё данные с помощью `INSERT INTO ... SELECT` и поменять таблицы местами с помощью [`EXCHANGE TABLES`](/ru/reference/statements/exchange):
+
+```sql
+CREATE TABLE events_by_status_new
+(
+    payload_status String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (payload_status, id);
+
+INSERT INTO events_by_status_new (payload_status, id)
+SELECT `payload.status`, id
+FROM events_by_status;
+
+EXCHANGE TABLES events_by_status AND events_by_status_new;
+
+SELECT * FROM events_by_status ORDER BY id;
+```
+
+```text
+   ┌─payload_status─┬─id─┐
+1. │ new            │  1 │
+2. │ paid           │  2 │
+3. │ shipped        │  3 │
+   └────────────────┴────┘
+```
+
+После обмена таблица `events_by_status_new` содержит старые данные, и её можно удалить. Строки, вставленные в старую таблицу после запуска `INSERT INTO ... SELECT`, не копируются и после обмена остаются только в таблице, которую вы собираетесь удалить. Остановите операции записи до начала копирования и возобновите их только после выполнения `EXCHANGE TABLES`. С этого момента в запросах `INSERT`, где указан этот столбец, необходимо использовать `payload_status`.
+
+## Как избежать проблемы в новых таблицах {#avoid-the-problem-in-new-tables}
+
+Если вы управляете конвейером ингестии, настройте его так, чтобы уплощённые ключи объединялись другим разделителем, например `_`.
+
+Начиная с версии 26.4, таблицу `MergeTree` также можно создать с настройкой [`share_nested_offsets = 0`](/ru/reference/settings/merge-tree-settings/other#share_nested_offsets). В такой таблице точка в имени столбца не имеет особого значения, и переименование выполняется успешно:
+
+```sql
+CREATE TABLE events_plain_names
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS share_nested_offsets = 0;
+
+ALTER TABLE events_plain_names RENAME COLUMN `payload.status` TO payload_status;
+```
+
+Эту настройку можно задать только при создании таблицы. Попытка выполнить `ALTER TABLE ... MODIFY SETTING share_nested_offsets = 0` для существующей таблицы завершается ошибкой `Setting 'share_nested_offsets' is readonly for storage 'MergeTree'`.

@@ -85,6 +85,8 @@ void registerOutputFormatCapnProto(FormatFactory & factory);
 void registerInputFormatNpy(FormatFactory & factory);
 void registerOutputFormatNpy(FormatFactory & factory);
 void registerInputFormatForm(FormatFactory & factory);
+void registerInputFormatExcel(FormatFactory & factory);
+void registerOutputFormatXLSX(FormatFactory & factory);
 #if USE_SQLITE
 void registerInputFormatSQLite(FormatFactory & factory);
 void registerOutputFormatSQLite(FormatFactory & factory);
@@ -100,6 +102,7 @@ void registerOutputFormatXML(FormatFactory & factory);
 void registerOutputFormatODBCDriver2(FormatFactory & factory);
 void registerOutputFormatNull(FormatFactory & factory);
 void registerOutputFormatMySQLWire(FormatFactory & factory);
+void registerOutputFormatLaTeX(FormatFactory & factory);
 void registerOutputFormatMarkdown(FormatFactory & factory);
 void registerOutputFormatPostgreSQLWire(FormatFactory & factory);
 void registerOutputFormatPrometheus(FormatFactory & factory);
@@ -117,6 +120,7 @@ void registerInputFormatMySQLDump(FormatFactory & factory);
 void registerInputFormatParquetMetadata(FormatFactory & factory);
 void registerInputFormatFreeform(FormatFactory & factory);
 void registerInputFormatPuffin(FormatFactory & factory);
+void registerOutputFormatPuffin(FormatFactory & factory);
 void registerInputFormatDWARF(FormatFactory & factory);
 void registerInputFormatOne(FormatFactory & factory);
 
@@ -170,6 +174,7 @@ void registerDWARFSchemaReader(FormatFactory & factory);
 void registerOneSchemaReader(FormatFactory & factory);
 void registerNpySchemaReader(FormatFactory & factory);
 void registerFormSchemaReader(FormatFactory & factory);
+void registerExcelSchemaReaders(FormatFactory & factory);
 #if USE_SQLITE
 void registerSQLiteSchemaReader(FormatFactory & factory);
 #endif
@@ -260,6 +265,8 @@ void registerFormats()
     registerOutputFormatVortex(factory);
     registerInputFormatNpy(factory);
     registerOutputFormatNpy(factory);
+    registerOutputFormatXLSX(factory);
+    registerInputFormatExcel(factory);
 #if USE_SQLITE
     registerInputFormatSQLite(factory);
     registerOutputFormatSQLite(factory);
@@ -273,6 +280,7 @@ void registerFormats()
     registerOutputFormatODBCDriver2(factory);
     registerOutputFormatNull(factory);
     registerOutputFormatMySQLWire(factory);
+    registerOutputFormatLaTeX(factory);
     registerOutputFormatMarkdown(factory);
     registerOutputFormatPostgreSQLWire(factory);
     registerOutputFormatCapnProto(factory);
@@ -298,6 +306,7 @@ void registerFormats()
 
     registerInputFormatParquetMetadata(factory);
     registerInputFormatPuffin(factory);
+    registerOutputFormatPuffin(factory);
     registerInputFormatDWARF(factory);
     registerInputFormatOne(factory);
 
@@ -346,6 +355,7 @@ void registerFormats()
     registerOneSchemaReader(factory);
     registerNpySchemaReader(factory);
     registerFormSchemaReader(factory);
+    registerExcelSchemaReaders(factory);
 #if USE_SQLITE
     registerSQLiteSchemaReader(factory);
 #endif

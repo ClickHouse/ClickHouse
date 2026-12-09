@@ -7,8 +7,8 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashSet.h>
-#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 
 
@@ -26,22 +26,22 @@ public:
         return std::make_shared<FunctionArrayDistinct>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return false; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    String getSignatureString() const override { return "(Array(T)) -> Array(removeNullable(T))"; }
+    [[nodiscard]] String getSignatureString() const override { return "(Array(T)) -> Array(removeNullable(T))"; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     /// Initially allocate a piece of memory for 512 elements. NOTE: This is just a guess.
@@ -50,7 +50,7 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -60,20 +60,20 @@ private:
     NO_INLINE static void executeNumberImpl(
         const T * values,
         const UInt8 * null_map,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         PaddedPODArray<T> & res_data,
         ColumnArray::Offsets & res_offsets);
 
     static bool executeString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
 
     static void executeHashed(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -132,7 +132,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
 template <typename T>
 bool FunctionArrayDistinct::executeNumber(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -160,7 +160,7 @@ template <typename T, bool has_null_map>
 void FunctionArrayDistinct::executeNumberImpl(
     const T * values,
     const UInt8 * null_map,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     PaddedPODArray<T> & res_data,
     ColumnArray::Offsets & res_offsets)
 {
@@ -195,7 +195,7 @@ void FunctionArrayDistinct::executeNumberImpl(
 
 bool FunctionArrayDistinct::executeString(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -245,7 +245,7 @@ bool FunctionArrayDistinct::executeString(
 
 void FunctionArrayDistinct::executeHashed(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -259,6 +259,7 @@ void FunctionArrayDistinct::executeHashed(
         src_null_map = &nullable_col->getNullMapData();
 
     Set set;
+    ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);
 
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
@@ -272,9 +273,7 @@ void FunctionArrayDistinct::executeHashed(
             if (nullable_col && (*src_null_map)[j])
                 continue;
 
-            SipHash hash_function;
-            src_data.updateHashWithValue(j, hash_function);
-            const auto hash = hash_function.get128();
+            const auto hash = hashes.get(j);
 
             if (set.insert(hash).second)
                 res_data_col.insertFrom(src_data, j);

@@ -28,11 +28,10 @@ class Query
 {
 public:
     Query(Connection * conn_, const std::string & query_string);
-    Query(const Query & other);
-    Query & operator= (const Query & other);
-    ~Query();
 
-    /** Execute a query whose result is not meaningful (almost everything except SELECT). */
+    /** Execute a query whose result is not meaningful (almost everything except SELECT).
+      * If it returns rows, they are skipped.
+      */
     void execute();
 
     /** Execute query with the ability to load rows to the client one by one.
@@ -47,7 +46,7 @@ public:
     UInt64 insert_id() { return insertID(); }
 
     /// Get query text (for example, to output it to the log). See also operator<< below.
-    std::string str() const
+    [[nodiscard]] std::string str() const
     {
         return query;
     }
