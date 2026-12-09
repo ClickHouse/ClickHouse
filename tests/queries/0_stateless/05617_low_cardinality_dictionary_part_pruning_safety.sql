@@ -109,6 +109,8 @@ INSERT INTO t_lc_cache_on_read VALUES (0, 'a'), (1, 'a');
 INSERT INTO t_lc_cache_analysis VALUES (0, 'a'), (1, 'a');
 SET use_query_condition_cache = 1, optimize_move_to_prewhere = 0, use_statistics_for_part_pruning = 0, max_threads = 1;
 
+-- A throwing `max_rows_to_read` (set by the test profile) makes index analysis prune instead of the read.
+SET max_rows_to_read = 0, max_rows_to_read_leaf = 0;
 SET use_skip_indexes_on_data_read = 1;
 SELECT count() FROM t_lc_cache_on_read WHERE s != 'absent' AND indexHint(s = 'missing') FORMAT Null;
 SELECT 'cache on read, disabled', count() FROM t_lc_cache_on_read WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_low_cardinality_dictionaries_for_part_pruning = 0;

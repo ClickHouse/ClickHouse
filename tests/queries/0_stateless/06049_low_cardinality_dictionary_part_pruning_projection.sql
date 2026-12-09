@@ -7,7 +7,7 @@ SET use_skip_indexes_on_data_read = 1;
 
 DROP TABLE IF EXISTS t_lc_projection;
 CREATE TABLE t_lc_projection (i LowCardinality(Int32), j Int32, k Int32, PROJECTION p (SELECT * ORDER BY j))
-ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1;
+ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_lc_projection SELECT number, number, number FROM numbers(100);
 INSERT INTO t_lc_projection SELECT number, number, number FROM numbers(200, 100);
