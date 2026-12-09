@@ -160,6 +160,8 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
         DiskPtr disk;
         fs::path table_directory;
         std::shared_ptr<MergeTreeData> merge_tree;
+        /// The leadership epoch of `merge_tree` captured and validated in the first pass.
+        UInt64 admission_epoch = 0;
     };
     std::vector<SnapshotTableDirectory> table_directories;
 
@@ -264,7 +266,14 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
                         }
                     }
 
-                    table_directories.push_back({disk, std::move(table_directory), std::move(merge_tree)});
+                    /// Capture the admission epoch and check the leadership here, in the first pass, so a
+                    /// snapshot of a table that this node cannot write (an attached follower) rejects the
+                    /// command before any other snapshot is removed in the second pass.
+                    const UInt64 admission_epoch = merge_tree ? merge_tree->currentLeadershipEpoch() : 0;
+                    if (merge_tree)
+                        merge_tree->assertWritableLeaderAtEpoch(admission_epoch);
+
+                    table_directories.push_back({disk, std::move(table_directory), std::move(merge_tree), admission_epoch});
                 }
             }
         }
@@ -274,7 +283,7 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
     std::unordered_map<String, std::vector<std::function<void()>>> assert_writable_at_admission_epoch;
     for (const auto & entry : table_directories)
     {
-        const UInt64 admission_epoch = entry.merge_tree ? entry.merge_tree->currentLeadershipEpoch() : 0;
+        const UInt64 admission_epoch = entry.admission_epoch;
         auto merge_tree = entry.merge_tree;
         auto assert_table_writable = [merge_tree, admission_epoch]
         {
