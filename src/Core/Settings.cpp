@@ -7818,6 +7818,10 @@ Smaller values keep the derived condition closer to the original one (less over-
 If enabled, all subqueries within a single query will share the same StorageSnapshot for each table.
 This ensures a consistent view of the data across the entire query, even if the same table is accessed multiple times.
 
+This setting only applies to tables of the `MergeTree` family.
+Tables of other engines, such as `Iceberg`, do not share a snapshot.
+A query that reads such a table more than once can see different data in each read.
+
 This is required for queries where internal consistency of data parts is important. Example:
 
 ```sql
@@ -11719,6 +11723,10 @@ Enables the `GDeflate` compression codec.
 Enables the `MinLZ` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `MinLZ` compression codec."}) \
+    DECLARE(Bool, enable_misa77_codec, false, R"(
+Enables the `MISA77` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `MISA77` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \
@@ -13440,7 +13448,7 @@ void Settings::dumpToSystemSettingsColumns(MutableColumnsAndConstraints & params
 
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         params.constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 

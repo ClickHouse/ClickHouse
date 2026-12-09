@@ -490,6 +490,7 @@
     M(DistributedConnectionUsable, "Total count of successful distributed connections to a usable server (with required table, but maybe stale).", ValueType::Number) \
     M(DistributedConnectionFailTry, "Total count when distributed connection fails with retry.", ValueType::Number) \
     M(DistributedConnectionMissingTable, "Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.", ValueType::Number) \
+    M(ParallelReplicasExcludedReplicaWithChangedTableSchema, "Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.", ValueType::Number) \
     M(DistributedConnectionStaleReplica, "Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.", ValueType::Number) \
     M(DistributedConnectionSkipReadOnlyReplica, "Number of replicas skipped during INSERT into Distributed table due to replicas being read-only", ValueType::Number) \
     M(DistributedConnectionFailAtAll, "Total count when distributed connection fails after all retries finished.", ValueType::Number) \
@@ -1174,6 +1175,12 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheFreeSpaceKeepingThreadRun, "Number of times background thread executed free space keeping job", ValueType::Number) \
     M(FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, "Time for which background thread executed free space keeping job", ValueType::Milliseconds) \
     M(FilesystemCacheFreeSpaceKeepingThreadErrors, "Number of exceptions caught by the background free space keeping job (collection, removal or finalization)", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNothingToEvict, "Number of times the background free space keeping job found the cache within the free space target and had nothing to evict", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts, "Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNoCandidates, "Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts, "Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadCollectedBatches, "Number of batches of file segments which the background free space keeping job handed to the eviction threads", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, "Number of file segments which the background eviction threads failed to remove", ValueType::Number) \
     M(FilesystemCacheFailedEvictionCandidates, "Number of file segments which unexpectedly failed to be evicted during dynamic filesystem cache eviction", ValueType::Number) \
     \
     M(RemoteFSSeeks, "Total number of seeks for async buffer", ValueType::Number) \
