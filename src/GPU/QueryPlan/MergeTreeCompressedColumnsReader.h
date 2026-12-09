@@ -81,6 +81,11 @@ public:
     static std::shared_ptr<MergeTreeReaderStream> openCompactStream(
         const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges);
 
+    /// Whether each block of `data.bin` of a compact part that holds any of `columns` of a granule holds nothing else, as
+    /// the part is written with `compress_per_column_in_compact_parts`: the device then takes every block whole.
+    static bool compactBlocksHoldOneColumn(
+        const IMergeTreeDataPart & part, const std::vector<NameAndTypePair> & columns, const MergeTreeReaderSettings & settings);
+
     static ISerialization::SubstreamPath stringSizesPath();
 
     /// The column of the marks of `column` in `part`: 0 of a wide part.
