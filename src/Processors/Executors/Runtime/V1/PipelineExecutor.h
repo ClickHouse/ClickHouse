@@ -62,11 +62,11 @@ private:
 
     /// Flag that checks that initializeExecution was called.
     bool is_execution_initialized = false;
+    bool is_execution_finalized = false;
     /// system.processors_profile_log
     bool profile_processors = false;
     /// system.opentelemetry_span_log
     bool trace_processors = false;
-    bool trace_cpu_scheduling = false;
 
     std::atomic<IProcessor::CancelReason> cancel_reason = IProcessor::CancelReason::NotCancelled;
     std::atomic_bool cancelled_reading = false;
@@ -80,12 +80,10 @@ private:
     std::once_flag cancel_exception_once;
     std::exception_ptr cancel_exception;
 
-    /// This queue can grow a lot and lead to OOM, so it is allocated through a tracking
-    /// allocator that throws instead of overcommitting.
-    using Queue = DevectorQueueWithMemoryTracking<IProcessor *>;
+    using Queue = ExecutingGraph::Queue;
 
     void initializeExecution(size_t num_threads, bool concurrency_control); /// Initialize executor contexts and task_queue.
-    void finalizeExecution(); /// Check all processors are finished.
+    void finalizeExecution(std::exception_ptr exception = nullptr); /// Check all processors are finished.
 
     /// Methods connected to execution.
     void executeImpl(size_t num_threads, bool concurrency_control);
@@ -94,6 +92,7 @@ private:
     void finish();
     void detachSpillables();
     void cancelWithException(std::exception_ptr cause);
+    void logProcessorsProfile(Int32 exception_code, const String & exception);
     void logAndRethrowException();
 
     // Methods for CPU scheduling

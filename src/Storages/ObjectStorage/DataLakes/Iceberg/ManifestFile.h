@@ -197,6 +197,13 @@ struct ProcessedManifestFileEntry
     /// that compares, groups or shows partition values has to use this one.
     DB::Row normalized_partition_key_value;
 
+    /// The file is read with the legacy `schema` of the table metadata, as its manifest has no schema, and no name mapping
+    /// tells that the fields have the names of that schema in the file (see `IcebergSchemaProcessor::LegacySchemaScope`).
+    /// A file without field ids is matched by those names, while the statistics and the partition values of the entry
+    /// are kept by field ids, so they may describe other columns than the ones that are read. The file is not skipped
+    /// by them, nor taken for sorted.
+    bool matched_by_unconfirmed_names = false;
+
     [[nodiscard]] String dumpDeletesMatchingInfo() const;
 };
 
@@ -214,15 +221,16 @@ std::span<const ProcessedManifestFileEntryPtr> defineDeletesSpan(
     bool is_equality_delete,
     LoggerPtr logger);
 
-/// Position delete files whose `file_path` lower and upper bounds are the same data file path, by that path, and the other ones,
-/// each in the order of the input.
+/// Position delete files whose `file_path` lower and upper bounds are the same resolvable data file path, by its
+/// `IcebergPathResolver::storageIdentity`, and the other ones, each in the order of the input.
 struct PositionDeletesByDataFile
 {
-    std::unordered_map<IcebergPathFromMetadata, std::vector<ProcessedManifestFileEntryPtr>> single_data_file;
+    std::unordered_map<String, std::vector<ProcessedManifestFileEntryPtr>> single_data_file;
     std::vector<ProcessedManifestFileEntryPtr> other;
 };
 
-PositionDeletesByDataFile groupPositionDeletesByDataFile(const std::vector<ProcessedManifestFileEntryPtr> & position_deletes);
+PositionDeletesByDataFile groupPositionDeletesByDataFile(
+    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const IcebergPathResolver & path_resolver);
 
 }
 
