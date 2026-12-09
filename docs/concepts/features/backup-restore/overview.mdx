@@ -92,23 +92,27 @@ the command blocks until the backup completes.
 
 ## Concurrent vs non-concurrent backups {#concurrent-vs-non-concurrent}
 
-By default, only one `BACKUP` and one `RESTORE` can run at a time.
+By default, ClickHouse allows concurrent backups and restores. This means you 
+can initiate multiple backup or restore operations simultaneously. However, 
+there are server-level settings that let you disallow this behavior. If you set
+these settings to false, only one backup or restore operation is allowed to run 
+on a cluster at a time. This can help avoid resource contention or potential 
+conflicts between operations.
 
-A second `BACKUP` started while another one is running fails with `CONCURRENT_ACCESS_NOT_SUPPORTED`.
-The same applies to `RESTORE`.
-
-For `ON CLUSTER` operations, the limit covers the whole cluster.
-
-To allow concurrent backups and restores, set both server settings to `true`:
+To disallow concurrent backup/restore, you can use these settings respectively:
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>true</allow_concurrent_backups>
-        <allow_concurrent_restores>true</allow_concurrent_restores>
+        <allow_concurrent_backups>false</allow_concurrent_backups>
+        <allow_concurrent_restores>false</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
+
+The default value for both is true, so by default concurrent backup/restores are 
+allowed. When these settings are false on a cluster, only a single backup/restore
+is allowed to run on a cluster at a time.
 
 ## Compressed vs uncompressed backups {#compressed-vs-uncompressed}
 
@@ -133,10 +137,6 @@ They help to:
 - Avoid credential exposure in query logs
 
 See ["named collections"](/concepts/features/configuration/server-config/named-collections) for further details.
-
-The SQL-created named collections themselves can also be exported to a backup and restored from
-it through the `system.named_collections` table; see
-["Backing up and restoring named collections"](/concepts/features/backup-restore/named-collections).
 
 ## Backing up system, log or access management tables {#system-backups}
 
@@ -164,13 +164,6 @@ This functionality only works for configurations managed through SQL commands
 (referred to as ["SQL-driven Access Control and Account Management"](/concepts/features/security/access-rights#enabling-access-control)). 
 Access configurations defined in ClickHouse server configuration files (e.g. `users.xml`)
 aren't included in backups and can't be restored through this method.
-
-<Note>
-In ClickHouse versions before 26.10, row policies, settings profiles and quotas restored with `RESTORE` are
-listed in `system.row_policies`, `system.settings_profiles` and `system.quotas`, but aren't applied to queries
-right away. Run [`SYSTEM RELOAD USERS`](/reference/statements/system#reload-users) after the restore completes
-to apply them.
-</Note>
 
 ## General syntax {#syntax}
 
