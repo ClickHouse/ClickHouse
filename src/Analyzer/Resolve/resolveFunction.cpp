@@ -1580,36 +1580,69 @@ struct QueryAnalyzer::ArgumentsAsWritten
     VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> matched_columns;
 };
 
-namespace
+NO_INLINE bool QueryAnalyzer::isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope)
 {
+    if (function_node.isWindowCall())
+        return false;
 
-/** `untuple(tuple(e_1, ..., e_n))` is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element `e_k` as it is written,
-  * or nullptr if the argument is not such a call, or its nodes do not correspond to the elements one to one.
-  */
-QueryTreeNodePtr tryGetUntupledElementAsWritten(const QueryTreeNodePtr & argument, size_t element_index, size_t expanded_size)
+    const auto & function_name = function_node.getFunctionName();
+    if (tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier)
+        return true;
+
+    return typeid_cast<const ASTCreateSQLFunctionQuery *>(UserDefinedSQLFunctionFactory::instance().tryGet(function_name).get()) != nullptr;
+}
+
+NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetUntupledElementAsWritten(
+    const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope)
 {
-    const auto * untuple_function = argument->as<FunctionNode>();
-    if (!untuple_function || untuple_function->getFunctionName() != "untuple" || untuple_function->getArguments().getNodes().size() != 1)
+    /** The functions are the builtin `untuple` and `tuple` only if they are not lambdas with these names:
+      *
+      * WITH (t -> t.* APPLY (a -> a + 1)) AS untuple, (x -> sum(x)) AS f SELECT f(untuple(tuple(number)))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    const auto * untuple_function = expression->as<FunctionNode>();
+    if (!untuple_function || untuple_function->getFunctionName() != "untuple" || untuple_function->getArguments().getNodes().size() != 1
+        || untuple_function->hasWindow() || !untuple_function->getParameters().getNodes().empty() || isLambdaCall(*untuple_function, scope))
         return {};
 
     const auto & untuple_argument = untuple_function->getArguments().getNodes().front();
     const auto * tuple_function = untuple_argument->as<FunctionNode>();
     if (!tuple_function || tuple_function->getFunctionName() != "tuple" || tuple_function->hasAlias()
-        || !tuple_function->getParameters().getNodes().empty() || tuple_function->hasWindow())
+        || !tuple_function->getParameters().getNodes().empty() || tuple_function->hasWindow() || isLambdaCall(*tuple_function, scope))
         return {};
 
     const auto & elements = tuple_function->getArguments().getNodes();
     if (elements.size() != expanded_size)
         return {};
 
-    /// A matcher can be resolved into any number of elements of the tuple.
+    /** Every element must be resolved into exactly one node. A matcher can be resolved into any number of them,
+      * and so can `untuple`, a lambda that returns it, and an alias of any of them:
+      *
+      * WITH ((a, b) -> sum(b)) AS f SELECT f(untuple(tuple(untuple(tuple(number, number + 1)), untuple(tuple()))))
+      * FROM numbers(3) GROUP BY ROLLUP(number) SETTINGS group_by_use_nulls = 1;
+      *
+      * WITH untuple((number, number + 1)) AS u, untuple(tuple()) AS v, ((a, b) -> sum(b)) AS f SELECT f(untuple(tuple(u, v)))
+      * FROM numbers(3) GROUP BY ROLLUP(number) SETTINGS group_by_use_nulls = 1;
+      */
     for (const auto & element : elements)
+    {
         if (element->getNodeType() == QueryTreeNodeType::MATCHER)
             return {};
 
-    return elements.at(element_index)->clone();
-}
+        if (const auto * element_function = element->as<FunctionNode>();
+            element_function && (element_function->getFunctionName() == "untuple" || isLambdaCall(*element_function, scope)))
+            return {};
 
+        if (const auto * element_identifier = element->as<IdentifierNode>())
+        {
+            const auto & alias_name = element_identifier->getIdentifier().at(0);
+            for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+                if (alias_scope->aliases.alias_name_to_expression_node.contains(alias_name))
+                    return {};
+        }
+    }
+
+    return elements.at(element_index)->clone();
 }
 
 /** The functions below are not parts of `resolveFunction` to keep its stack frame small: `resolveFunction` calls itself
@@ -1663,15 +1696,18 @@ NO_INLINE void QueryAnalyzer::setExpressionArgumentResolver(
         const auto & written_argument = written_arguments.at(written_index);
         const auto & matched_columns = arguments_as_written->matched_columns.at(written_index);
         QueryTreeNodePtr argument_to_resolve;
-        std::optional<size_t> matched_column;
+        std::optional<MatchedNodeToResolve> matched_node;
 
         if (!matched_columns.empty())
         {
             /// The nodes made of a matched column are next to each other.
-            matched_column = matched_columns.at(expanded_index);
-            expanded_index -= static_cast<size_t>(std::ranges::find(matched_columns, *matched_column) - matched_columns.begin());
+            matched_node.emplace();
+            matched_node->column = matched_columns.at(expanded_index);
+            auto first_node = std::ranges::find(matched_columns, matched_node->column);
+            matched_node->node = expanded_index - static_cast<size_t>(first_node - matched_columns.begin());
+            matched_node->nodes_count = static_cast<size_t>(std::count(first_node, matched_columns.end(), matched_node->column));
         }
-        else if (auto element = tryGetUntupledElementAsWritten(written_argument, expanded_index, expanded_sizes.at(written_index)))
+        else if (auto element = tryGetUntupledElementAsWritten(written_argument, expanded_index, expanded_sizes.at(written_index), scope))
         {
             argument_to_resolve = std::move(element);
             expanded_index = 0;
@@ -1686,11 +1722,15 @@ NO_INLINE void QueryAnalyzer::setExpressionArgumentResolver(
         auto saved_subquery_counter = subquery_counter;
         SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
 
-        matched_column_to_resolve = matched_column;
-        SCOPE_EXIT({ matched_column_to_resolve.reset(); });
+        matched_node_to_resolve = matched_node ? &*matched_node : nullptr;
+        SCOPE_EXIT({ matched_node_to_resolve = nullptr; });
 
         QueryTreeNodePtr argument_list = std::make_shared<ListNode>(QueryTreeNodes{std::move(argument_to_resolve)});
         resolveExpressionNodeList(argument_list, scope, true /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
+
+        if (matched_node)
+            expanded_index = matched_node->only_needed_node_is_resolved ? 0 : matched_node->node;
+
         return argument_list->as<ListNode &>().getNodes().at(expanded_index);
     };
 }

@@ -464,8 +464,38 @@ private:
       * column that the node is made of.
       */
     VectorWithMemoryTracking<size_t> * matched_column_of_matcher_nodes = nullptr;
-    /// If set, the next `resolveMatcher` resolves only the nodes made of the matched column with this index.
-    std::optional<size_t> matched_column_to_resolve;
+    /// What the next `resolveMatcher` resolves instead of all the matched columns.
+    struct MatchedNodeToResolve
+    {
+        /// Only the nodes made of the matched column with this index are resolved.
+        size_t column = 0;
+        /// The column is resolved into `nodes_count` nodes, and only the one with this index among them is needed.
+        size_t node = 0;
+        size_t nodes_count = 0;
+        /// Set by `resolveMatcher` if only the needed node is resolved, not all the nodes made of the column.
+        bool only_needed_node_is_resolved = false;
+    };
+
+    /// If set, the next `resolveMatcher` resolves only what is described here.
+    MatchedNodeToResolve * matched_node_to_resolve = nullptr;
+
+    /// The transformer that makes only the needed node of a matched column, see `MatchedNodeToResolve`, or the transformer itself.
+    QueryTreeNodePtr tryGetTransformerOfNeededNode(
+        const QueryTreeNodePtr & transformer,
+        const String & column_name,
+        bool is_last_transformer,
+        MatchedNodeToResolve * node_to_resolve,
+        IdentifierResolveScope & scope);
+
+    /// Whether the function is replaced with the body of a lambda: of a lambda with this name in the scope,
+    /// or of a SQL user defined function, as `resolveFunction` does.
+    bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
+
+    /** `untuple(tuple(e_1, ..., e_n))` is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element `e_k` as it is written,
+      * or nullptr if the expression is not such a call, or its nodes may not correspond to the elements one to one.
+      */
+    QueryTreeNodePtr tryGetUntupledElementAsWritten(
+        const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope);
 
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;

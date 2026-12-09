@@ -3357,6 +3357,60 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
         scope.scope_node->formatASTForErrorMessage());
 }
 
+/** If only one of the nodes that the matched column is resolved into is needed, see `MatchedNodeToResolve`,
+  * returns the transformer that makes only this node of it. Otherwise returns the transformer itself.
+  *
+  * Only the last transformer can resolve the column into several nodes: `REPLACE (untuple(tuple(e_1, ..., e_n)) AS c)`
+  * or a named `APPLY (x -> untuple(tuple(e_1, ..., e_n)), 'p')`. Then only `e_k` is resolved, not its siblings, which can be
+  * valid only after the aggregation:
+  *
+  * WITH ((x, y) -> sum(x) + y) AS f SELECT f(* REPLACE (untuple((number, toUInt64(if(isNullable(number), '1', 'invalid')))) AS number))
+  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+  */
+QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
+    const QueryTreeNodePtr & transformer,
+    const String & column_name,
+    bool is_last_transformer,
+    MatchedNodeToResolve * node_to_resolve,
+    IdentifierResolveScope & scope)
+{
+    if (!node_to_resolve || !is_last_transformer || node_to_resolve->nodes_count < 2)
+        return transformer;
+
+    if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
+    {
+        auto element = tryGetUntupledElementAsWritten(
+            replace_transformer->findReplacementExpression(column_name), node_to_resolve->node, node_to_resolve->nodes_count, scope);
+        if (!element)
+            return transformer;
+
+        node_to_resolve->only_needed_node_is_resolved = true;
+        return std::make_shared<ReplaceColumnTransformerNode>(
+            std::vector<ReplaceColumnTransformerNode::Replacement>{{column_name, std::move(element)}}, false /*is_strict*/);
+    }
+
+    const auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>();
+    if (!apply_transformer || apply_transformer->getApplyTransformerType() != ApplyColumnTransformerType::LAMBDA)
+        return transformer;
+
+    const auto & lambda = apply_transformer->getExpressionNode()->as<LambdaNode &>();
+
+    /// The argument of the lambda hides the functions with its name.
+    for (const auto & argument_name : lambda.getArguments().getNames())
+        if (argument_name == "untuple" || argument_name == "tuple")
+            return transformer;
+
+    auto element = tryGetUntupledElementAsWritten(lambda.getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, scope);
+    if (!element)
+        return transformer;
+
+    auto lambda_of_element = apply_transformer->getExpressionNode()->clone();
+    lambda_of_element->as<LambdaNode &>().getExpression() = std::move(element);
+
+    node_to_resolve->only_needed_node_is_resolved = true;
+    return std::make_shared<ApplyColumnTransformerNode>(std::move(lambda_of_element), apply_transformer->getColumnNamePrefix());
+}
+
 /** Resolve query tree matcher. Check MatcherNode.h for detailed matcher description. Check ColumnTransformers.h for detailed transformers description.
   *
   * 1. Populate matched expression nodes resolving qualified or unqualified matcher.
@@ -3367,7 +3421,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 {
     /// They are for this matcher only, not for the matchers inside of its transformers.
     auto * matched_column_of_nodes = std::exchange(matched_column_of_matcher_nodes, nullptr);
-    const auto column_to_resolve = std::exchange(matched_column_to_resolve, std::nullopt);
+    auto * node_to_resolve = std::exchange(matched_node_to_resolve, nullptr);
 
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
 
@@ -3481,7 +3535,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     for (size_t matched_node_index = 0; matched_node_index < matched_expression_nodes_with_names.size(); ++matched_node_index)
     {
-        if (column_to_resolve && matched_node_index != *column_to_resolve)
+        if (node_to_resolve && matched_node_index != node_to_resolve->column)
             continue;
 
         auto & [node, column_name] = matched_expression_nodes_with_names[matched_node_index];
@@ -3599,7 +3653,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// A lambda body can only learn a matched column's name from this map; the FUNCTION branch below also reads its alias.
                     node_to_projection_name.emplace(node, result_projection_names.back());
 
-                    node_projection_names = resolveColumnTransformer(transformer, column_name, node, scope, resolve_node_before_aggregation);
+                    node_projection_names = resolveColumnTransformer(
+                        tryGetTransformerOfNeededNode(transformer, column_name, is_last_transformer, node_to_resolve, scope),
+                        column_name, node, scope, resolve_node_before_aggregation);
 
                     /// A lambda that ignores its argument (`x -> 0`, `x -> b + c`) names the result after its body alone, so
                     /// qualifying the matched column would not change that name.
@@ -3677,7 +3733,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 replace_transformer_mappings[column_name] = replace_expression;
 
-                node_projection_names = resolveColumnTransformer(transformer, column_name, node, scope);
+                node_projection_names = resolveColumnTransformer(
+                    tryGetTransformerOfNeededNode(transformer, column_name, is_last_transformer, node_to_resolve, scope),
+                    column_name, node, scope);
                 applied_transformers.push_back(transformer);
 
                 /** If replace expression resolved as single node, we want to use replace column name as result projection name, instead
@@ -3871,7 +3929,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     validateMatchedColumnsFromJoinCanBeQualified(matcher_node, matched_columns_before_transformers, result_projection_names, scope);
 
     /// The strict transformers are checked when all the matched columns are resolved.
-    if (column_to_resolve)
+    if (node_to_resolve)
         strict_transformer_to_used_column_names.clear();
 
     for (auto & [strict_transformer, used_column_names] : strict_transformer_to_used_column_names)
