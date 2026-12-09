@@ -426,8 +426,12 @@ def expand_sample_token(token: str) -> list[Sample]:
         step = _parse_number(m.group(3)) * sign
         extra = int(m.group(4))
         out = []
+        # The step is added repeatedly, as Prometheus does, not multiplied: `0+99.01x100` then ends at
+        # 9901.000000000016, so a following 9901 is a counter reset.
+        value = start
         for i in range(extra + 1):
-            out.append(Sample(offset_index=i, value=start + step * i, raw=token))
+            out.append(Sample(offset_index=i, value=value, raw=token))
+            value += step
         return out
     m = _REPEAT_RE.match(token)
     if m:
