@@ -15,6 +15,7 @@
 namespace DB
 {
 struct TokenPostingsInfo;
+struct PostingListSegment;
 class WriteBuffer;
 class ReadBuffer;
 using PostingList = roaring::Roaring;
@@ -163,6 +164,22 @@ public:
     /// The same, but appends the decoded row ids to the plain array,
     /// decoding blocks directly into the array without a roaring bitmap.
     void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer);
+
+    /// Decodes into `postings` only the packed blocks of `segment` that `filter` selects.
+    static void decodeSelectedBlocks(const PostingListSegment & segment, IPostingListBlockFilter & filter, PostingList & postings);
+    /// Decodes all packed blocks of `segment` into `postings`.
+    static void decodeAllBlocks(const PostingListSegment & segment, PostingList & postings);
+
+    /// Reads the Index Section after the payload of a segment: the last row id and the payload offset of every packed block.
+    /// Checks that there is one entry per block of `cardinality` row ids, that both arrays are strictly increasing,
+    /// that the first block does not end before `first_row_id` and that the offsets are inside the payload.
+    static void readBlockIndex(
+        ReadBuffer & in,
+        UInt64 cardinality,
+        UInt32 first_row_id,
+        UInt64 payload_bytes,
+        PaddedPODArray<UInt32> & block_last_row_ids,
+        PaddedPODArray<UInt64> & block_offsets);
 
 private:
     /// Encodes one block of up to BLOCK_SIZE row ids as deltas and appends it to `compressed_data`.

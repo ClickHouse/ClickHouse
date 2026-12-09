@@ -72,6 +72,8 @@ namespace ProfileEvents
     extern const Event TextIndexTokensCacheNegativeMisses;
     extern const Event TextIndexDiscardPatternScan;
     extern const Event TextIndexPatternBypassCacheHits;
+    extern const Event TextIndexAnalysisPackedBlocksDecoded;
+    extern const Event TextIndexAnalysisPackedBlocksSkipped;
 }
 
 namespace DB
@@ -361,6 +363,11 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
 
     checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
+}
+
+bool PostingsSerialization::hasBlockIndex(const TokenPostingsInfo & info)
+{
+    return (info.header & IsCompressed) && (info.header & HasBlockIndex);
 }
 
 void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids)
@@ -1176,13 +1183,67 @@ void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings
         /// discarded by the analyzer after reading postings for previous tokens.
         if (analyzer->isTokenNeeded(token))
         {
-            auto block = readPostingsBlock(*stream, state, *token_info, 0, postings_serialization, index_id_for_caches);
-            analyzer->addPostings(token, *block);
+            auto postings = readPostingsForAnalysis(token, *token_info, *stream, state, postings_serialization);
+            analyzer->addPostings(token, *postings);
         }
 
         if (analyzer->alwaysFalse())
             break;
     }
+}
+
+PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
+    std::string_view token,
+    const TokenPostingsInfo & token_info,
+    MergeTreeIndexReaderStream & stream,
+    MergeTreeIndexDeserializationState & state,
+    PostingsSerialization & postings_serialization)
+{
+    chassert(token_info.offsets.size() == 1);
+
+    std::optional<TextIndexAnalyzer::PostingsBlockFilter> block_filter;
+    if (PostingsSerialization::hasBlockIndex(token_info))
+        block_filter = analyzer->getPostingsBlockFilter(token, token_info);
+
+    if (!block_filter)
+        return readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
+
+    const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
+    const auto postings_cache = condition_text.postingsCache();
+    const UInt64 segment_offset = token_info.offsets[0];
+    const auto bitmap_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
+
+    /// The whole posting list from the cache is cheaper than decoding the selected blocks.
+    if (auto cell = postings_cache->get(bitmap_key))
+        return std::get<PostingListPtr>(cell->value);
+
+    /// The compressed segment does not depend on the query, so it is cached under the same key as in `PostingListCursor::prepareSegment`.
+    /// If it is cached, the token is read again, so the whole list is decoded once and cached for the next reads.
+    const auto segment_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Segment));
+    if (auto segment_cell = postings_cache->get(segment_key))
+    {
+        auto postings = std::make_shared<PostingList>();
+        SegmentedPostingListCodec::decodeAllBlocks(*std::get<PostingListSegmentPtr>(segment_cell->value), *postings);
+        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
+        return postings;
+    }
+
+    ProfileEvents::increment(ProfileEvents::TextIndexReadPostings);
+    stream.seekToMark({segment_offset, 0});
+    auto segment = std::make_shared<const PostingListSegment>(readPostingListSegment(*stream.getDataBuffer(), token_info, 0));
+    postings_cache->set(segment_key, std::make_shared<TextIndexPostingsCacheCell>(segment));
+
+    auto postings = std::make_shared<PostingList>();
+    SegmentedPostingListCodec::decodeSelectedBlocks(*segment, *block_filter, *postings);
+
+    ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksDecoded, block_filter->getNumSelectedBlocks());
+    ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksSkipped, block_filter->getNumSkippedBlocks());
+
+    /// With no skipped blocks the posting list is whole, the same as `readPostingsBlock` caches.
+    if (block_filter->getNumSkippedBlocks() == 0)
+        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
+
+    return postings;
 }
 
 size_t MergeTreeIndexGranuleText::memoryUsageBytes() const

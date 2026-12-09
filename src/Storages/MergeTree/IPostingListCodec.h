@@ -46,6 +46,20 @@ public:
     [[nodiscard]] virtual size_t cardinality() const = 0;
 };
 
+/// Selects the packed blocks of a posting list segment to decode, see `SegmentedPostingListCodec::decodeSelectedBlocks`.
+class IPostingListBlockFilter
+{
+public:
+    IPostingListBlockFilter() = default;
+    IPostingListBlockFilter(const IPostingListBlockFilter &) = default;
+    IPostingListBlockFilter & operator=(const IPostingListBlockFilter &) = default;
+    virtual ~IPostingListBlockFilter() = default;
+
+    /// Returns false if no row id in the closed range [first_row_id, last_row_id] is needed.
+    /// It is called for the blocks of a segment in increasing order of row ids.
+    virtual bool needBlock(UInt32 first_row_id, UInt32 last_row_id) = 0;
+};
+
 /// IPostingListCodec is an interface for serializing/deserializing text index posting lists.
 class IPostingListCodec
 {
