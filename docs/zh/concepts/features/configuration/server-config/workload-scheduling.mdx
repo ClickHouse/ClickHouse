@@ -407,6 +407,8 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
 
 服务器设置 `workloads_respect_server_cpu_limit` 和 `workloads_respect_server_memory_limit` 会通过工作负载调度器来应用服务器级限制 `concurrent_threads_soft_limit_num` 和 `max_server_memory_usage`。除非已为同一角色定义了资源，否则它们会创建资源 `__server_cpu__` (`MASTER THREAD, WORKER THREAD`) 和 `__server_memory__` (`MEMORY RESERVATION`) ，并设置根工作负载 (名称为空的工作负载) 的 `max_concurrent_threads` 和 `max_memory`，使所有工作负载共享同一份预算。
 
+启用 `workloads_respect_server_memory_limit` 后，根工作负载还会获得一个内存软限制：其 `max_memory_to_spill_ratio` 会被设置为服务器设置 `workloads_server_memory_to_spill_ratio` 的值 (默认为 `0.8`，设为 `0` 则禁用) 。当所有工作负载合计预留的内存超过预算的这一比例时，系统会要求查询将可回收内存落盘，参见 [溢写可回收内存](#spilling-reclaimable-memory)。各工作负载仍可自行定义软限制。
+
 <Note>
   请同时启用 `implicit_default_workload`，或定义一个 `default` 工作负载。只有被归入某个工作负载的查询才受这些预算约束。如果没有 `default` 工作负载，那么使用默认 `workload` 设置值的查询，以及默认工作负载中的合并与变更，将完全不受 CPU 限制，因为 CPU 一旦交由工作负载调度器调度，内置的并发度控制便不再生效。后台合并与变更不会从工作负载中预留内存，因此其内存占用不计入内存预算。
 </Note>
