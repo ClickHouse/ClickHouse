@@ -1122,7 +1122,7 @@ BSON::Document Connection::receiveReply(Int32 request_id)
 
     const Int32 message_size = unalignedLoadLittleEndian<Int32>(header);
     const Int32 response_to = unalignedLoadLittleEndian<Int32>(header + 8);
-    Int32 operation = unalignedLoadLittleEndian<Int32>(header + 12);
+    const Int32 operation = unalignedLoadLittleEndian<Int32>(header + 12);
 
     if (message_size < static_cast<Int32>(message_header_size) || message_size > description.max_message_size)
         throw_malformed(fmt::format("the message size {} is out of bounds", message_size));
@@ -1135,6 +1135,16 @@ BSON::Document Connection::receiveReply(Int32 request_id)
     watch.restart();
     readWithDeadline(payload.data(), payload.size(), watch);
 
+    return decodeReply(std::move(payload), operation, description.max_message_size, address);
+}
+
+BSON::Document decodeReply(StringWithMemoryTracking && payload, Int32 operation, Int32 max_message_size, const HostAndPort & address)
+{
+    auto throw_malformed = [&] [[noreturn]] (std::string_view reason)
+    {
+        throw Exception(ErrorCodes::MONGODB_ERROR, "Invalid reply of MongoDB server {}: {}", address.toString(), reason);
+    };
+
     if (operation == op_compressed)
     {
         /// The original operation, the size before compression, the compressor.
@@ -1146,7 +1156,7 @@ BSON::Document Connection::receiveReply(Int32 request_id)
         const UInt8 compressor_id = static_cast<UInt8>(payload[8]);
         const std::string_view compressed = std::string_view(payload).substr(9);
 
-        if (uncompressed_size < 0 || uncompressed_size > description.max_message_size)
+        if (uncompressed_size < 0 || uncompressed_size > max_message_size)
             throw_malformed(fmt::format("the size {} of a message before compression is out of bounds", uncompressed_size));
 
         StringWithMemoryTracking uncompressed(static_cast<size_t>(uncompressed_size), '\0');
