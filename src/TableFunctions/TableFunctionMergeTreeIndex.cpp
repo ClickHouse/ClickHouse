@@ -62,6 +62,8 @@ private:
     struct ResolvedSource
     {
         StoragePtr table;
+        /// The name the table was found by, with the UUID of the table that was found.
+        StorageID table_id = StorageID::createEmpty();
         /// The metadata the result structure is built from.
         StorageMetadataPtr metadata;
     };
@@ -180,9 +182,11 @@ TableFunctionMergeTreeIndex::ResolvedSource TableFunctionMergeTreeIndex::resolve
     /// Otherwise `DESCRIBE` and the errors below would reveal the existence, the engine and the key of a table the user cannot see.
     context->checkAccess(AccessType::SHOW_TABLES, source_table_id);
     auto source_table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(source_table_id, context));
+    StorageID found_table_id = source_table_id;
+    found_table_id.uuid = source_table->getStorageID().uuid;
     const auto metadata_handle = source_table->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;
-    return {std::move(source_table), std::move(metadata_snapshot)};
+    return {std::move(source_table), std::move(found_table_id), std::move(metadata_snapshot)};
 }
 
 ColumnsDescription TableFunctionMergeTreeIndex::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
@@ -250,7 +254,7 @@ StoragePtr TableFunctionMergeTreeIndex::executeImpl(
 
     StorageID storage_id(getDatabaseName(), table_name);
     auto res = std::make_shared<StorageMergeTreeIndex>(
-        std::move(storage_id), std::move(source.table), std::move(source.metadata), std::move(columns), with_marks, with_minmax);
+        std::move(storage_id), std::move(source.table), std::move(source.table_id), std::move(source.metadata), std::move(columns), with_marks, with_minmax);
 
     res->startup();
     return res;

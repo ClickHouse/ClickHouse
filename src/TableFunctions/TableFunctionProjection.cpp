@@ -104,9 +104,13 @@ StoragePtr TableFunctionMergeTreeProjection::executeImpl(
     auto metadata_snapshot = source_table->getInMemoryMetadataPtr(context, false);
     ProjectionDescriptionRawPtr projection = &metadata_snapshot->getProjections().get(projection_name);
 
+    /// The name the source table was found by, with the UUID of the table that was found: a concurrent rename does not change it.
+    StorageID found_source_table_id = source_table_id;
+    found_source_table_id.uuid = source_table->getStorageID().uuid;
+
     StorageID storage_id(getDatabaseName(), table_name);
     auto res = std::make_shared<StorageFromMergeTreeProjection>(
-        std::move(storage_id), std::move(source_table), metadata_snapshot, projection);
+        std::move(storage_id), std::move(source_table), std::move(found_source_table_id), metadata_snapshot, projection);
 
     res->startup();
     return res;
