@@ -378,7 +378,7 @@ struct ReplaceRegexpImpl
 
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
-    /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    /// `capture_starts`/`capture_ends` are scratch arrays of at least `RegexpJITMatcher::num_captures` elements.
     ///
     /// The loop over the matches is limited by the frontend of the CPU (on x86-64 it executes about 5.7 instructions per
     /// cycle, calling the matcher for every match), so it has few branches: the result is reserved once per match and every
@@ -388,7 +388,7 @@ struct ReplaceRegexpImpl
         size_t haystack_length,
         ColumnString::Chars & res_data,
         ColumnString::Offset & res_offset,
-        const RegexpJITMatcher & matcher,
+        RegexpJITSearcher & jit_searcher,
         const uint8_t ** capture_starts,
         const uint8_t ** capture_ends,
         const JITInstructions & instructions,
@@ -404,7 +404,7 @@ struct ReplaceRegexpImpl
         {
             bool can_finish_current_string = false;
 
-            if (callJITFunction(matcher.func, begin, end, begin + match_pos, capture_starts, capture_ends) == 1)
+            if (jit_searcher.search(begin, end, begin + match_pos, capture_starts, capture_ends))
             {
                 const size_t match_start = capture_starts[0] - begin;
                 const size_t match_end = capture_ends[0] - begin;
@@ -500,12 +500,12 @@ struct ReplaceRegexpImpl
     /// this loop stay in registers. The loop is sensitive to that: it calls the matcher for every match, keeps
     /// its state across these calls, and is bound by the dependencies between consecutive matches.
     NO_INLINE static void processStringsJIT(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         size_t input_rows_count,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
-        const RegexpJITMatcher & matcher,
+        RegexpJITSearcher & jit_searcher,
         const uint8_t ** capture_starts,
         const uint8_t ** capture_ends,
         const Instructions & instructions,
@@ -522,7 +522,7 @@ struct ReplaceRegexpImpl
             const char * hs_data = reinterpret_cast<const char *>(haystack_data.data() + from);
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
-            processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts, capture_ends, jit_instructions, budget);
+            processStringJIT(hs_data, hs_length, res_data, res_offset, jit_searcher, capture_starts, capture_ends, jit_instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
@@ -672,8 +672,8 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorConstantConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         const String & replacement,
         ColumnString::Chars & res_data,
@@ -687,8 +687,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -729,6 +729,7 @@ struct ReplaceRegexpImpl
         /// Allocated once per call (not per row); reused by `processStringJIT` for every row.
         VectorWithMemoryTracking<const uint8_t *> capture_starts;
         VectorWithMemoryTracking<const uint8_t *> capture_ends;
+        RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
         if (matcher)
         {
             const size_t n = std::max<size_t>(matcher.num_captures, num_captures);
@@ -740,7 +741,7 @@ struct ReplaceRegexpImpl
         {
             processStringsJIT(
                 haystack_data, haystack_offsets, input_rows_count, res_data, res_offsets,
-                matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
+                jit_searcher, capture_starts.data(), capture_ends.data(), instructions, budget);
             return;
         }
 
@@ -756,10 +757,10 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const String & replacement,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -815,11 +816,11 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorConstantVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -831,8 +832,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -870,12 +871,12 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -936,7 +937,7 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorFixedConstantConstant(
-        const ColumnString::Chars & haystack_data,
+        ColumnString::CharsView haystack_data,
         size_t n,
         const String & needle,
         const String & replacement,

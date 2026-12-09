@@ -465,6 +465,8 @@ ClickHouse ne prend pas en charge les CTE matérialisées récursives. Les helpe
 
 ClickHouse Connect fournit les types de données ClickHouse, les moteurs de table, les structures de dictionnaire, le DDL des bases de données et l’introspection des tables.
 
+`metadata.create_all()` et `Table.create()` envoient au serveur les noms, les clauses de moteur, les définitions d’index et de projection ainsi que les clauses de dictionnaire tels qu’ils sont écrits. Indiquez un seul `%` pour obtenir un seul signe pour cent. Le DDL compilé pour un moteur pyformat, par exemple `str(CreateTable(table).compile(engine))`, double chaque signe pour cent, comme le font les autres dialectes pyformat de SQLAlchemy. Pour obtenir un DDL à exécuter ailleurs, compilez-le avec un dialecte créé à l’aide de `paramstyle="named"` ou utilisez `create_mock_engine`.
+
 `Inspector.get_table_names()` inclut tous les types de vues par souci de compatibilité. `MetaData.reflect()` les inclut par défaut, et `only` permet de sélectionner une vue par son nom. Utilisez `Inspector.get_view_names()` pour les vues non matérialisées et `Inspector.get_materialized_view_names()` pour les vues matérialisées. Ces deux méthodes acceptent `schema` et fonctionnent avec SQLAlchemy 1.4.40 et les versions ultérieures, y compris 2.x. `Inspector.get_view_definition()` renvoie le `SELECT` stocké d’une vue ou d’une vue matérialisée et lève une `NoSuchTableError` pour les tables et les noms inexistants. Une vue introspectée n’a pas de moteur. Son objet `Table` comporte `clickhousedb_table_type`, défini sur `view`, `materialized_view`, `window_view` ou `live_view`.
 
 `Nullable()` et `LowCardinality()` de `clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes` acceptent une classe ou une instance de type SQLAlchemy ClickHouse et conservent son type concret pour les vérificateurs de types. Par exemple, `Nullable(String)` renvoie une instance de `String` et peut être passé directement à `Column`. Les vérificateurs de types déduisent `list[String]` pour `[Nullable(String)]`. Si la liste contient également d’autres types ClickHouse, annotez-la avec `list[ChSqlaType]` et importez `ChSqlaType` depuis `clickhouse_connect.cc_sqlalchemy.datatypes.base`.
@@ -520,9 +522,11 @@ ClickHouse Connect lit les valeurs par défaut uniquement depuis `clickhousedb`.
 
 Les valeurs de chaîne dans les clauses `DEFAULT`, `MATERIALIZED`, `ALIAS` et `TTL` utilisent les règles d’échappement des chaînes de caractères de ClickHouse. Le même échappement s’applique aux commentaires de tables, de dictionnaires et de colonnes, y compris aux commentaires générés par Alembic.
 
-Les arguments de clé MergeTree tels que `order_by`, `partition_by`, `primary_key`, `sample_by` et `ttl` acceptent des colonnes SQLAlchemy, des expressions SQL ainsi que de simples chaînes de caractères.
+Les arguments de clé MergeTree tels que `order_by`, `partition_by`, `primary_key`, `sample_by` et `ttl` acceptent des colonnes SQLAlchemy et des expressions SQL, ainsi que de simples chaînes de caractères.
 
-`Memory()`, `Log()`, `StripeLog()`, `TinyLog()`, `Null()` et `Set()` acceptent zéro argument et sont restitués à l’identique après un cycle complet d’autogénération Alembic. L’argument de dictionnaire existant reste pris en charge. Utilisez `settings={...}` pour fournir les paramètres du moteur.
+Les arguments de type chaîne des moteurs, tels que `zk_path`, `replica` et `config_section`, utilisent l’échappement des chaînes de ClickHouse et sont restitués à l’identique lors de l’introspection. Passez des valeurs brutes. Les noms de moteurs et de paramètres de table doivent être des identifiants ClickHouse valides. Tout autre nom lève une `ValueError`.
+
+`Memory()`, `Log()`, `StripeLog()`, `TinyLog()`, `Null()` et `Set()` peuvent être appelés sans argument et font l’aller-retour sans perte via la génération automatique d’Alembic. L’argument dictionnaire existant reste pris en charge. Utilisez `settings={...}` pour fournir les paramètres du moteur.
 
 `SummingMergeTree` et `ReplicatedSummingMergeTree` acceptent un argument `columns` facultatif, à passer uniquement par mot-clé. Les arguments positionnels existants conservent leur signification : `SummingMergeTree("id")` définit donc toujours `ORDER BY id`.
 
@@ -583,6 +587,23 @@ with Session(engine) as session:
     session.commit()
 ```
 
+## Dictionnaires {#sqlalchemy-dictionaries}
+
+`Dictionary` de `clickhouse_connect.cc_sqlalchemy.ddl.dictionary` prend en charge
+`metadata.create_all()`, `metadata.drop_all()`, les méthodes individuelles de création et de suppression
+avec `checkfirst=True`, ainsi que `select(dictionary)`. Pour le DDL asynchrone, utilisez
+`await connection.run_sync(metadata.create_all)` ou le même appel avec `metadata.drop_all`.
+
+Appelez `dictionary.add_is_dependent_on(source_table)` lorsque les deux partagent les mêmes métadonnées,
+afin que la source soit créée avant le dictionnaire et que le dictionnaire soit supprimé avant la source.
+Les colonnes prennent en charge les noms, les types et un `server_default` littéral. Les commentaires de colonne, `CODEC`, `TTL`,
+`MATERIALIZED` et `ALIAS` lèvent `sqlalchemy.exc.CompileError` avant l&#39;exécution,
+y compris dans la sortie hors ligne d&#39;Alembic. Le `comment` au niveau du dictionnaire est pris en charge.
+Ces restrictions s&#39;appliquent également aux formes `Table(..., clickhousedb_table_type="dictionary")`
+et `op.create_clickhouse_dictionary(...)`.
+L&#39;introspection d&#39;un dictionnaire renvoie les noms de colonnes, les types et `server_default`. En revanche, elle ne conserve pas
+les options d&#39;attribut `EXPRESSION`, `HIERARCHICAL`, `BIDIRECTIONAL`, `INJECTIVE` et `IS_OBJECT_ID`.
+
 ## Vues et fonctions SQL {#sqlalchemy-views-functions}
 
 Alembic fournit des fonctions auxiliaires explicites pour créer, remplacer et supprimer des vues ordinaires et des fonctions SQL définies par l&#39;utilisateur :
@@ -590,7 +611,14 @@ Alembic fournit des fonctions auxiliaires explicites pour créer, remplacer et s
 ```python
 from alembic import op
 
-op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events", schema="analytics")
+from sqlalchemy import Column
+from clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes import UInt32
+
+op.create_clickhouse_view(
+    "active_events", "SELECT id FROM analytics.events", schema="analytics",
+    columns=[Column("id", UInt32)], definer="CURRENT_USER", sql_security="DEFINER",
+)
+op.modify_clickhouse_view_sql_security("active_events", "INVOKER", schema="analytics")
 op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events WHERE id > 13", schema="analytics", or_replace=True)
 op.drop_clickhouse_view("active_events", schema="analytics", if_exists=True)
 
@@ -600,6 +628,16 @@ op.drop_clickhouse_function("analytics_increment_v1", if_exists=True)
 ```
 
 Les deux fonctions auxiliaires de création acceptent `if_not_exists=False` et `or_replace=False`. Passer les deux à `True` lève une `ValueError`. Les corps SQL sont des chaînes de caractères transmises telles quelles à ClickHouse. Les noms sont mis entre guillemets en tant qu&#39;identifiants, sauf s&#39;ils le sont déjà ; un nom de fonction constitue un seul identifiant, même s&#39;il contient un point. Les fonctions SQL sont globales au serveur : les fonctions auxiliaires dédiées aux fonctions et les méthodes d&#39;inspection n&#39;ont donc pas d&#39;argument `schema`. Utilisez des noms de fonctions uniques à l&#39;échelle globale ou versionnés, quels que soient la base de données et le flux de migration. Ces opérations prennent en charge l&#39;exécution en ligne et la génération SQL hors ligne, y compris avec des connexions SQLAlchemy asynchrones via `run_sync`.
+
+Pour les vues ordinaires et matérialisées, `columns` accepte une séquence non vide d&#39;objets SQLAlchemy `Column`. Le dialecte compile chaque colonne de la même manière que pour `op.create_table`. Omettez `columns` pour laisser ClickHouse inférer les colonnes de sortie.
+
+`sql_security` accepte `DEFINER`, `INVOKER` ou `NONE`, sans tenir compte de la casse. Seules les vues ordinaires acceptent `INVOKER`. Définissez `definer` sur un nom d&#39;utilisateur ou sur `"CURRENT_USER"` pour désigner l&#39;utilisateur qui exécute la migration. Indiquer uniquement un definer applique `SQL SECURITY DEFINER`. Définir un autre utilisateur comme definer requiert le privilège `SET DEFINER` sur cet utilisateur. `NONE` requiert `ALLOW SQL SECURITY NONE`.
+
+Omettez les deux options pour ne pas inclure la clause de sécurité dans l&#39;instruction CREATE. ClickHouse peut la laisser non définie pour les vues ordinaires et les vues matérialisées incrémentales, selon `ignore_empty_sql_security_in_create_view_query`. Lorsque le serveur applique des valeurs par défaut, il lit `default_normal_view_sql_security` ou `default_materialized_view_sql_security`, ainsi que `default_view_definer`.
+
+Utilisez `op.modify_clickhouse_view_sql_security` sur l&#39;un ou l&#39;autre type de vue. Cette opération requiert `ALTER VIEW MODIFY SQL SECURITY`. Passez un mode, un definer ou les deux. Si seul le mode `DEFINER` est défini, l&#39;utilisateur qui exécute la migration devient le definer. Passez le nom d&#39;utilisateur pour conserver un definer nommé. Ni les fonctions auxiliaires de création ni la fonction auxiliaire de modification de la sécurité n&#39;acceptent `clickhouse_settings`.
+
+Pour une annulation automatique, transmettez les valeurs antérieures via `existing_sql_security`, `existing_definer` ou les deux au constructeur `ModifyClickHouseViewSQLSecurityOp`. Revenir à `DEFINER` requiert le definer précédent. Dans un retour à une version antérieure écrit manuellement, passez le nom d&#39;utilisateur d&#39;origine à `op.modify_clickhouse_view_sql_security`. `"CURRENT_USER"` est de nouveau résolu lors de l&#39;exécution du retour à une version antérieure.
 
 `or_replace=True` demande explicitement un remplacement. ClickHouse peut remplacer une table ou une vue matérialisée existante par une vue ordinaire du même nom, ce qui supprime les données de l&#39;objet précédent. `DROP VIEW` refuse les tables de base, mais peut supprimer des vues matérialisées. `IF NOT EXISTS` laisse une définition existante inchangée, sans la vérifier. Le remplacement et la création conditionnelle ne permettent pas d&#39;inférer un retour à une version antérieure sûr ; écrivez-le explicitement à partir de la définition précédente. Les suppressions nécessitent elles aussi des définitions explicites de retour à une version antérieure. La restauration d&#39;une définition ne restaure pas les données supprimées. Le remplacement d&#39;une fonction SQL requiert à la fois les privilèges `CREATE FUNCTION` et `DROP FUNCTION`.
 
@@ -617,9 +655,51 @@ create_sql = inspector.get_clickhouse_function_definition("analytics_increment_v
 
 L’inspection des fonctions ne porte que sur les fonctions `SQLUserDefined`, à l’exclusion des fonctions intégrées et des fonctions exécutables. Les noms sont triés. La définition correspond au statement `CREATE FUNCTION` complet tel qu’il est stocké, et pas seulement au corps de sa lambda ; un nom manquant lève `sqlalchemy.exc.NoResultFound`. Les erreurs d’accès au catalogue sont propagées. L’inspection des métadonnées renvoie toujours du texte, même lorsque les formats de requête de l’utilisateur demandent des octets. Ces fonctions auxiliaires n’ajoutent ni entités déclaratives de vue ou de fonction, ni comparaison par autogénération, ni tri des dépendances. Conservez les opérations de migration explicites dans l’ordre des dépendances et utilisez `render_as_batch=False` lors de leur génération.
 
+## Vues matérialisées {#sqlalchemy-materialized-views}
+
+Alembic crée des vues matérialisées avec une target table ou avec un moteur interne. Pour utiliser un moteur interne, passez `None` comme deuxième argument positionnel :
+
+```python
+from alembic import op
+from clickhouse_connect.cc_sqlalchemy import ClickHouseRefresh, engines
+
+op.create_clickhouse_materialized_view(
+    "events_mv", "events_rollup", "SELECT id FROM analytics.events",
+    schema="analytics", to_schema="analytics",
+)
+op.create_clickhouse_materialized_view(
+    "events_refresh_mv", None, "SELECT id FROM analytics.events",
+    schema="analytics", engine=engines.MergeTree(order_by="id"),
+    refresh=ClickHouseRefresh(every="1 HOUR"), empty=True,
+    comment="Hourly events",
+)
+op.modify_clickhouse_materialized_view_refresh(
+    "events_refresh_mv", ClickHouseRefresh(every="2 HOUR"), schema="analytics",
+)
+op.modify_clickhouse_materialized_view_query(
+    "events_refresh_mv", "SELECT id FROM analytics.events WHERE id > 13",
+    schema="analytics",
+)
+op.drop_clickhouse_materialized_view("events_refresh_mv", schema="analytics")
+```
+
+Il faut spécifier exactement un paramètre parmi `to_table` et `engine`. `to_schema` nécessite `to_table`. Les chaînes de moteur contiennent le texte qui suit `ENGINE =`, par exemple `"MergeTree ORDER BY id"`. `refresh` fonctionne avec l&#39;une ou l&#39;autre forme. `empty=True` nécessite un rafraîchissement et ignore son exécution initiale. Les commentaires s&#39;appliquent à la vue, et non à sa table interne. Le helper ne prend en charge ni `POPULATE` ni `clickhouse_settings`. Les paramètres placés après `AS SELECT` s&#39;appliquent au SELECT.
+
+Toutes les formes de vues matérialisées prennent en charge `columns`, `definer` et `sql_security`. Utilisez `DEFINER` ou `NONE` pour le mode. Consultez [Vues et fonctions SQL](#sqlalchemy-views-functions) pour les options et l&#39;opération de modification commune.
+
+`ClickHouseRefresh` nécessite exactement un paramètre parmi `every` et `after`, sous forme de texte d&#39;intervalle SQL brut. Il accepte également `offset` avec `every`, `randomize_for`, `depends_on`, les `settings` de rafraîchissement et `append`. Les chaînes de dépendance sont scindées au premier point en un nom de base de données et un nom de vue. Pour les identifiants contenant des points, utilisez une entrée de tuple telle que `depends_on=(("analytics", "view.with.dot"),)`. Les dépendances non qualifiées sont résolues par rapport à la base de données de la session, et non par rapport au `schema` de l&#39;opération. C&#39;est le serveur qui détermine si `depends_on` est valide avec `after`. Les paramètres de rafraîchissement tels que `refresh_retries` sont distincts des paramètres du SELECT.
+
+Pour les vues rafraîchissables non APPEND, la réplication de la cible doit correspondre à celle de la base de données. Une base de données `Replicated` nécessite un moteur cible `Replicated*` ou `Shared*`. Une base de données non Replicated refuse ces moteurs cibles pour cette forme. Cette règle s&#39;applique aux moteurs internes comme aux cibles TO.
+
+`MODIFY REFRESH` remplace l&#39;intégralité de la planification, de la position, de la randomisation, des dépendances et des paramètres. Transmettez la spécification complète souhaitée. Pour modifier `append` ou `all_replicas`, ou pour ajouter ou retirer le comportement de rafraîchissement, il faut supprimer puis recréer la vue. `MODIFY QUERY` ne remplit pas rétroactivement les données et fonctionne aussi sur les vues rafraîchissables. Pour les vues de forme TO, ClickHouse peut accepter des colonnes de sortie qui ne correspondent pas à la cible et appliquer les valeurs par défaut de la cible lors de la prochaine insertion. Les vues à moteur interne rejettent les colonnes de sortie inconnues. Vérifiez la compatibilité des colonnes avant de modifier une requête.
+
+La suppression d&#39;une vue à moteur interne supprime sa table interne et ses données. La suppression d&#39;une vue de forme TO conserve la cible. L&#39;annulation automatique d&#39;une création repose sur une suppression protégée, qui supprime également les données de la table interne. Les créations à moteur interne ou rafraîchissables avec `if_not_exists=True` n&#39;autorisent pas l&#39;annulation automatique. Les créations simples de forme TO conservent l&#39;annulation par suppression protégée. Pour l&#39;annulation automatique, transmettez la requête, la planification de rafraîchissement ou la définition de sécurité précédente au constructeur de la classe d&#39;opération correspondante. Les helpers `op.*` et les révisions générées omettent les champs `existing_*`. Dans un downgrade écrit à la main, transmettez explicitement la définition précédente.
+
+Ces opérations prennent en charge l&#39;exécution en ligne, le SQL hors ligne et `run_sync` en asynchrone. Elles n&#39;ajoutent ni comparaison par autogénération ni ordonnancement des dépendances. Utilisez `op.execute` pour les commandes `SYSTEM ... VIEW`. Consultez l&#39;[exemple détaillé Alembic](https://github.com/ClickHouse/clickhouse-connect/blob/main/clickhouse_connect/cc_sqlalchemy/alembic/WORKED_EXAMPLE.md) pour les hooks de politique et les migrations explicites.
+
 ## Index de saut de données {#sqlalchemy-skip-indexes}
 
-Déclarez les index de saut de données ClickHouse en tant qu&#39;arguments de table. Cette API nécessite SQLAlchemy, mais pas Alembic :
+Déclarez les index de saut de données ClickHouse en tant qu&#39;arguments de table. Cette API nécessite SQLAlchemy, mais pas Alembic. Les expressions d&#39;index sont transmises au serveur telles qu&#39;elles sont écrites ; indiquez donc un seul `%` pour obtenir un seul signe pourcentage :
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -658,7 +738,7 @@ reflected = Table(
 
 ## Projections {#sqlalchemy-projections}
 
-Déclarez les projections SELECT comme arguments de table, sans avoir besoin d&#39;Alembic :
+Déclarez les projections SELECT comme arguments de table, sans avoir besoin d&#39;Alembic. Les requêtes de projection sont transmises au serveur telles qu&#39;elles sont écrites ; utilisez donc un seul `%` pour obtenir un seul signe de pourcentage :
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -728,6 +808,8 @@ Les `settings` de moteur déclarés qui diffèrent de ceux du serveur sont gén�
 
 Les vues et vues matérialisées obtenues par introspection ne sont pas des tables. `include_object` les exclut, de sorte que l’autogénération ne propose jamais `drop_table` pour une vue absente des métadonnées. Gérez-les avec les helpers ordinaires de vues ou de vues matérialisées.
 
+`op.create_table` accepte un moteur de table, `ClickHouseIndex` et `ClickHouseProjection` comme arguments positionnels, à l’instar de `sa.Table`. Un moteur passé en argument positionnel est prioritaire sur `clickhousedb_engine` et `clickhouse_engine`.
+
 `op.alter_column(..., server_default=None)` génère `MODIFY COLUMN ... REMOVE DEFAULT`, qui est la seule forme prise en compte par le serveur. Le serveur rejette l’instruction lorsque la colonne n’a pas de `DEFAULT` ou utilise `MATERIALIZED` ou `ALIAS` ; ne demandez donc la suppression que lorsqu’une valeur par défaut existe. Un simple changement de type conserve la valeur par défaut existante. Les options de colonne du dialecte suivent la même règle : passez `clickhousedb_codec=None`, `clickhousedb_ttl=None`, `clickhousedb_alias=None` ou `clickhousedb_materialized=None` pour supprimer la propriété, ou une valeur pour la définir. La définition ou la suppression de ces propriétés seules ne nécessite pas `existing_type`. Utilisez `text(...)` pour les expressions SQL de TTL, d’alias et de colonnes matérialisées, par exemple `clickhousedb_ttl=text("ts + INTERVAL 7 DAY")`. Les options non passées restent inchangées. Les noms `clickhousedb_` et les noms legacy `clickhouse_` sont tous deux acceptés ; lorsque les deux noms sont passés à `alter_column`, la valeur explicite `clickhousedb_` est prioritaire, y compris `None`.
 
 Lorsque les métadonnées ne précisent pas la version d’état d’un `AggregateFunction`, l’autogénération accepte la version réfléchie existante. Par exemple, `AggregateFunction(uniq, UInt32)` correspond au type réfléchi `AggregateFunction(1, uniq, UInt32)`. Cela vaut également pour les types imbriqués. Toute modification de la fonction d’agrégation, de ses paramètres ou des types de ses arguments entraîne toujours un changement de type.
@@ -742,8 +824,11 @@ Les helpers `op.*` spécifiques à ClickHouse couvrent :
 * les projections, y compris les opérations d’ajout, de matérialisation et de suppression.
 * la modification et la réinitialisation des paramètres de table MergeTree.
 * la création, le remplacement et la suppression de vues ordinaires et de fonctions SQL.
-* la création et la suppression de vues matérialisées.
+* la création de vues matérialisées avec des tables cibles ou des moteurs internes, les planifications de rafraîchissement, la modification de la requête et du rafraîchissement, ainsi que la suppression.
+* les listes de colonnes, les definers et la sécurité SQL des vues ordinaires et matérialisées, ainsi que la modification de la sécurité SQL et du definer.
 * la création, la suppression et le rechargement de dictionnaires.
+
+Tous les helpers d’opérations ClickHouse conservent les signes de pourcentage dans les fragments SQL, les commentaires, les paramètres et les identifiants, dans les migrations en ligne comme hors ligne. Cela s’applique également aux clauses d’index, de projection, de moteur et autres clauses de table intégrées dans `metadata.create_all` et `op.create_table`. Transmettez le SQL tel qu’il doit parvenir au serveur : un seul signe de pourcentage suffit pour obtenir un pourcentage. Le SQL hors ligne d’Alembic configuré avec un dialecte pyformat actif via `dialect=engine.dialect` ou `connection=` restitue les pourcentages tels qu’ils sont écrits dans chaque instruction. Cela inclut le texte et les chaînes brutes de `op.execute`, les identifiants, `bulk_insert`, les valeurs par défaut et commentaires de `add_column`, `alter_column`, `rename_table` et `create_table_comment`. Les placeholders de liaison sont rendus sous la forme `:x`. Les configurations d’URL standard de `env.py`, avec ou sans `dialect_opts` nommés, ainsi que `dialect_name=` et les configurations de paramètres côté serveur, conservent également les pourcentages littéraux.
 
 **Note de mise à niveau :** Alembic compare par défaut les index de saut explicites et les projections SELECT. Les objets créés uniquement par des migrations impératives antérieures peuvent entraîner des suppressions lorsqu’ils sont absents des métadonnées des tables gérées. Avant la mise à niveau, déclarez-les avec `ClickHouseIndex` ou `ClickHouseProjection`, excluez les objets non gérés avec `include_name` ou `include_object`, ou désactivez la comparaison concernée dans `context.configure()` :
 
@@ -756,11 +841,11 @@ context.configure(
 )
 ```
 
-Chaque option ignore ses lectures de catalogue ainsi que les snapshots de retour à une version antérieure liés à la suppression de tables. Les modifications génèrent des opérations distinctes de suppression et d’ajout. Le retour à une version antérieure restaure les définitions, mais aucun des deux sens ne restaure la matérialisation antérieure. Le remplacement d’une projection supprime ses parties de projection existantes. Évaluez ce coût de reconstruction et exécutez explicitement `MATERIALIZE PROJECTION` lorsque les parts existantes doivent bénéficier immédiatement du remplacement. La matérialisation des index reste également explicite.
+Chaque option ignore ses lectures du catalogue ainsi que les snapshots de downgrade de suppression de table. Les modifications génèrent des opérations distinctes de suppression et d&#39;ajout. Le downgrade restaure les définitions, mais aucun des deux sens ne restaure la materialization antérieure. Le remplacement d&#39;une projection supprime ses parts de projection existantes. Évaluez ce coût de reconstruction et exécutez `MATERIALIZE PROJECTION` explicitement lorsque les parts existantes doivent bénéficier immédiatement du remplacement. La materialization des index reste également explicite.
 
-Déclarez les index de saut avec `ClickHouseIndex` pour bénéficier de l’autogénération, ou utilisez les fonctions auxiliaires existantes `op.add_clickhouse_index` et `op.drop_clickhouse_index` dans des révisions explicites. Les imports depuis `clickhouse_connect.cc_sqlalchemy.alembic` et `.alembic.operations` restent pris en charge. Les éléments SQLAlchemy standard `Index`, `Column(index=True)`, `op.create_index` et `op.drop_index` restent rejetés.
+Déclarez les index de saut avec `ClickHouseIndex` pour bénéficier de l&#39;autogénération, ou utilisez les helpers existants `op.add_clickhouse_index` et `op.drop_clickhouse_index` dans des révisions explicites. Les imports depuis `clickhouse_connect.cc_sqlalchemy.alembic` et `.alembic.operations` restent pris en charge. Les éléments SQLAlchemy standard `Index`, `Column(index=True)`, `op.create_index` et `op.drop_index` sont toujours rejetés.
 
-Pour les tables gérées, les déclarations définissent par défaut l’ensemble des index explicites actifs. Un index explicite non déclaré produit une opération de suppression, y compris pour les index précédemment créés uniquement par des migrations impératives. Une modification de l’expression, du type d’index, d’un paramètre ou de la granularité effective produit une suppression distincte suivie d’un ajout. Le retour à une version antérieure restaure la définition précédente. Les opérations restent visibles par `process_revision_directives` avant la génération. Les hooks de politique doivent associer les modifications d’index et de projection par schéma, table et nom d’objet. Ne vous fiez pas à leur adjacence. Aucun des deux sens ne restaure la matérialisation antérieure, et aucun `MATERIALIZE INDEX` n’est généré. Matérialisez explicitement l’index si les parts existantes en ont besoin immédiatement.
+Pour les tables gérées, les déclarations régissent par défaut l&#39;ensemble des index explicites présents. Un index explicite non déclaré produit une opération de suppression, y compris pour les index créés auparavant uniquement par des migrations impératives. Une modification de l&#39;expression, du type d&#39;index, d&#39;un paramètre ou de la granularité effective produit une suppression distincte suivie d&#39;un ajout. Le downgrade restaure la définition antérieure. Les opérations restent visibles par `process_revision_directives` avant la génération. Les hooks de politique doivent associer les modifications d&#39;index et de projection par schéma, table et nom d&#39;objet. Ne vous fiez pas à leur adjacence. Aucun des deux sens ne restaure la materialization antérieure, et aucun `MATERIALIZE INDEX` n&#39;est généré. Matérialisez explicitement si les parts existantes ont besoin de l&#39;index immédiatement.
 
 Générez les ajouts, suppressions et modifications d&#39;index avec `render_as_batch=False`. Leurs helpers ne prennent pas en charge la file d&#39;attente batch différée d&#39;Alembic : `render_as_batch=True` lève donc une erreur lors de la génération. Les index intégrés restent pris en charge dans les instantanés de création de table et dans ceux de downgrade de suppression de table.
 
@@ -770,7 +855,7 @@ Pour une recréation batch physique avec `op.batch_alter_table()`, transmettez u
 
 Les hooks standard `include_name` et `include_object` reçoivent `type_="index"`. Les filtres de nom s&#39;appliquent aussi bien aux candidats réfléchis qu&#39;aux candidats déclarés, de sorte qu&#39;un nom exclu reste non géré. Les filtres d&#39;objet reçoivent les valeurs habituelles `reflected` et `compare_to`. Leurs objets d&#39;index exposent les champs de définition ainsi que `.table`. Par exemple, la recette Alembic standard pour les objets non gérés, `reflected and compare_to is None`, protège les index définis uniquement de manière impérative. Les filtres de table sont appliqués avant toute lecture du catalogue d&#39;index. Les index intégrés aux tables nouvellement créées sont également filtrés avant les hooks de politique.
 
-La comparaison s&#39;appuie sur le formatage et l&#39;analyse effectués par le serveur afin de tenir compte des graphies et des valeurs par défaut de ClickHouse. L&#39;analyse des expressions utilise la table courante, les fonctions du serveur et les paramètres. Elle nécessite l&#39;analyseur ainsi que la sortie `EXPLAIN` attendue. Ces fonctionnalités ont été vérifiées avec ClickHouse 26.8, et le code source a été examiné pour la version 26.6. La présence du champ dans le catalogue ne suffit pas à garantir la prise en charge de la comparaison sur un serveur plus ancien. Toute modification d&#39;une définition `ALIAS` affectant un index nécessite une migration explicite de la colonne avant la comparaison des index.
+La comparaison s&#39;appuie sur le formatage et l&#39;analyse effectués par le serveur afin de tenir compte des graphies et des valeurs par défaut de ClickHouse. La comparaison des index préserve les signes de pourcentage littéraux dans les expressions. L&#39;analyse des expressions utilise la table courante, les fonctions du serveur et les paramètres. Elle nécessite l&#39;analyseur ainsi que la sortie `EXPLAIN` attendue. Ces fonctionnalités ont été vérifiées avec ClickHouse 26.8, et le code source a été examiné pour la version 26.6. La présence du champ dans le catalogue ne suffit pas à garantir la prise en charge de la comparaison sur un serveur plus ancien. Toute modification d&#39;une définition `ALIAS` affectant un index nécessite une migration explicite de la colonne avant la comparaison des index.
 
 Une modification d&#39;index peut référencer une colonne physique ajoutée dans la même révision. Si l&#39;analyse signale cette nouvelle colonne planifiée comme un identifiant inconnu, l&#39;autogénération valide l&#39;expression complète en tenant compte des colonnes ajoutées, puis émet l&#39;ajout de la colonne avant la suppression et l&#39;ajout de l&#39;index. Les autres identifiants inconnus, y compris les fautes de frappe et les colonnes exclues par les filtres, lèvent toujours `IndexComparisonError`.
 
@@ -798,7 +883,7 @@ Consultez l’[exemple complet Alembic](https://github.com/ClickHouse/clickhouse
 
 ### Classifier les opérations générées avant le rendu {#classify-generated-operations-before-rendering}
 
-Les 21 classes d&#39;opérations de migration ClickHouse sont exposées publiquement par
+Les 24 classes d&#39;opérations de migration ClickHouse sont exposées publiquement par
 `clickhouse_connect.cc_sqlalchemy.alembic` et son module `operations`. Utilisez
 `isinstance` pour les inspecter dans `process_revision_directives` ou enregistrez-les
 avec `Rewriter.rewrites` d&#39;Alembic. Les anciens noms préfixés d&#39;un caractère de soulignement restent des alias des
@@ -818,10 +903,17 @@ regroupées stockent `names` sous forme de tuple. Inspectez chaque membre d&#39;
 `ModifyClickHouseTableSettingsOp` expose `settings` et, facultativement,
 `existing_settings`. `ResetClickHouseTableSettingsOp` expose un tuple de `names`.
 Ces paramètres de la table sont distincts de la correspondance `clickhouse_settings` définie au niveau de la requête.
-Les opérations de création de vue et de fonction exposent `name`, `select` ou `expression`,
-`if_not_exists` et `or_replace`. Les vues exposent également `schema`. La création d&#39;une vue
-matérialisée expose `name`, `schema`, `to_table`, `to_schema`, `select` et
-`if_not_exists`. La création d&#39;un dictionnaire expose `name`, `schema`, un tuple `columns`,
+Les opérations de création de vue ordinaire et de fonction exposent `name`, `select` ou `expression`,
+`if_not_exists` et `or_replace`. Les vues exposent également `schema`. Les deux opérations de création
+de vue exposent `columns` sous forme de tuple ou de `None`, ainsi que `definer` et `sql_security`.
+`ModifyClickHouseViewSQLSecurityOp` expose `name`, `schema`, `definer`,
+`sql_security`, `existing_definer` et `existing_sql_security`. Les modes explicites
+s&#39;écrivent en majuscules. Si vous ne fournissez que `definer`, le champ `sql_security` de l&#39;opération
+reste `None` et ClickHouse applique `DEFINER`. La création d&#39;une vue
+matérialisée expose `name`, `schema`, `to_table`, `to_schema`, `select`,
+`if_not_exists`, `engine`, `refresh`, `empty` et `comment`. La modification du rafraîchissement
+expose `name`, `schema`, `refresh` et, facultativement, `existing_refresh`. La modification
+de la requête expose `name`, `schema`, `select` et, facultativement, `existing_select`. La création d&#39;un dictionnaire expose `name`, `schema`, un tuple `columns`,
 `primary_key`, `source`, `layout`, `lifetime`, `comment`, `if_not_exists` et
 `clickhouse_settings`. Les suppressions de vues, de fonctions, de vues matérialisées et de dictionnaires exposent
 `name` et `if_exists`, ainsi que `schema` et `clickhouse_settings` lorsque le constructeur
@@ -833,9 +925,12 @@ ne restaure pas les données matérialisées.
 Cet exemple illustre une politique propre à l&#39;application, et non une garantie de sécurité offerte par le pilote. Il n&#39;autorise
 qu&#39;une forme d&#39;index ou un paramètre de table explicitement choisis, soumet les remplacements et
 les opérations inconnues à une revue, et rejette les suppressions d&#39;index autonomes, les suppressions de
-projections autonomes et les opérations intégrées destructrices. Adaptez ces règles à votre déploiement. Même
+projections autonomes, les suppressions de vues matérialisées et les opérations intégrées destructrices. Adaptez ces règles à votre déploiement. Même
 une création nécessite d&#39;inspecter les champs : `or_replace=True` sur une vue peut supprimer les
 données d&#39;une table portant le même nom, et les corps SQL bruts ainsi que les sources des dictionnaires doivent être examinés.
+Toutes les formes de création de vue matérialisée utilisent la même classe. Inspectez `engine` et
+`refresh` avant d&#39;approuver une création. Considérez les suppressions de vues matérialisées comme potentiellement
+destructrices, car leurs champs ne permettent pas d&#39;identifier les vues dotées d&#39;un moteur interne.
 
 ```python
 import logging
@@ -875,6 +970,15 @@ def classify_tree(tree, direction):
         verdict, reason = "review", "operation needs explicit review"
         if isinstance(operation, (ops.DropTableOp, ops.DropColumnOp, ops.ExecuteSQLOp)):
             verdict, reason = "rejected", "destructive change or opaque SQL"
+        elif isinstance(operation, ch_alembic.DropClickHouseMaterializedViewOp):
+            verdict, reason = "rejected", "materialized-view drop can discard inner-table data"
+        elif isinstance(operation, ch_alembic.CreateClickHouseMaterializedViewOp):
+            if operation.engine is not None:
+                reason = "inner-engine materialized view needs review"
+            elif operation.refresh is not None:
+                reason = "refreshable materialized view needs review"
+            else:
+                reason = "target-table materialized view needs review"
         elif object_key(operation) in replacements:
             reason = "replacement can discard existing materialization"
         elif isinstance(operation, (ch_alembic.DropClickHouseIndexOp,
