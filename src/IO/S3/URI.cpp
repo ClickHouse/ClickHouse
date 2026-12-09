@@ -10,6 +10,7 @@
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
 #include <IO/Archives/ArchiveUtils.h>
+#include <IO/AWS/HTTP.h>
 #include <IO/parseURI.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
@@ -375,13 +376,17 @@ std::string_view getDNSSuffixForRegion(std::string_view region)
 
 }
 
-std::string expandRegionToAmazonPath(const std::string & region)
+std::string expandRegionToAmazonPath(const std::string & region_or_fips_variant)
 {
-    /// The pseudo-region of a client that has no region of its own: the global endpoint.
-    if (region == "aws-global")
-        return "https://s3.amazonaws.com";
+    /// The FIPS variant of a region (`fips-us-east-1` or `us-east-1-fips`) selects the FIPS endpoint of that region.
+    const auto [region, is_fips_region] = AWS::splitFIPSRegion(region_or_fips_variant);
 
-    return fmt::format("https://s3.{}.{}", region, getDNSSuffixForRegion(region));
+    /// The pseudo-region of a client that has no region of its own: the global endpoint.
+    /// It has no FIPS variant, so the FIPS endpoint of `us-east-1` is used instead.
+    if (region == "aws-global")
+        return is_fips_region ? "https://s3-fips.us-east-1.amazonaws.com" : "https://s3.amazonaws.com";
+
+    return fmt::format("https://{}.{}.{}", is_fips_region ? "s3-fips" : "s3", region, getDNSSuffixForRegion(region));
 }
 
 }

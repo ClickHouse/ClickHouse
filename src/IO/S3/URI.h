@@ -73,7 +73,9 @@ private:
     bool tryInitVirtualHostedStyle(bool is_using_aws_private_link_interface, bool use_strict_pattern);
 };
 
-std::string expandRegionToAmazonPath(const std::string & region);
+/// The default S3 endpoint of a region, e.g. `https://s3.eu-west-1.amazonaws.com`. The FIPS variant of a region
+/// (`fips-us-east-1` or `us-east-1-fips`) gives the FIPS endpoint, e.g. `https://s3-fips.us-east-1.amazonaws.com`.
+std::string expandRegionToAmazonPath(const std::string & region_or_fips_variant);
 
 }
 

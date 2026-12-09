@@ -30,6 +30,7 @@
 #include <Core/LogsLevel.h>
 #include <Core/Settings.h>
 
+#include <IO/AWS/HTTP.h>
 #include <IO/AWS/ServiceClient.h>
 #include <IO/Expect404ResponseScope.h>
 #include <IO/ReadBuffer.h>
@@ -707,12 +708,16 @@ Outcome<Client::RequestTarget> Client::resolveRequestTarget(
     if (has_custom_endpoint)
         url = parseEndpointURL(endpoint, client_configuration.scheme);
 
+    /// The FIPS variant of a region (`fips-us-east-1` or `us-east-1-fips`) selects the FIPS endpoint,
+    /// but the requests are signed for the region itself.
+    const auto [unqualified_region, is_fips_region] = AWS::splitFIPSRegion(region);
+
     if (isS3ExpressBucketName(bucket))
     {
         /// A directory bucket is always addressed by the name of the host, whatever the addressing style is,
         /// and its requests are signed with the credentials of a session, except for the ones that cannot be.
         target.signing.service = "s3express";
-        target.signing.region = region;
+        target.signing.region = String(unqualified_region);
         if (!without_s3express_session)
         {
             target.s3express_session = true;
@@ -748,15 +753,21 @@ Outcome<Client::RequestTarget> Client::resolveRequestTarget(
         if (!zone)
             return std::unexpected(makeEndpointResolutionError("Unrecognized S3Express bucket name format."));
 
-        /// The host `s3.region.amazonaws.com` gives `bucket.s3express-zone.region.amazonaws.com`.
-        url = parseEndpointURL(expandRegionToAmazonPath(region), "https");
+        /// The host `s3.region.amazonaws.com` gives `bucket.s3express-zone.region.amazonaws.com`,
+        /// or `bucket.s3express-fips-zone.region.amazonaws.com` for the FIPS variant of the region.
+        url = parseEndpointURL(expandRegionToAmazonPath(String(unqualified_region)), "https");
         target.scheme = url.scheme;
-        target.host = fmt::format("{}.s3express-{}{}", bucket, *zone, std::string_view(url.host).substr(std::min<size_t>(2, url.host.size())));
+        target.host = fmt::format(
+            "{}.s3express-{}{}{}",
+            bucket,
+            is_fips_region ? "fips-" : "",
+            *zone,
+            std::string_view(url.host).substr(std::min<size_t>(2, url.host.size())));
         return target;
     }
 
     target.signing.service = "s3";
-    target.signing.region = region == AWS_GLOBAL_REGION ? "us-east-1" : region;
+    target.signing.region = unqualified_region == AWS_GLOBAL_REGION ? "us-east-1" : String(unqualified_region);
 
     if (!has_custom_endpoint)
         url = parseEndpointURL(expandRegionToAmazonPath(region), "https");
