@@ -73,6 +73,7 @@
 
 #include <Poco/String.h>
 
+#include <algorithm>
 #include <ranges>
 
 namespace DB
@@ -334,6 +335,56 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
     }
 
     return false;
+}
+
+namespace
+{
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
+    while (!nodes_to_process.empty())
+    {
+        const auto & node = *nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!nodes.insert(node.get()).second)
+            continue;
+        if (isQueryOrUnionNode(node))
+        {
+            if (subqueries)
+                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
+            continue;
+        }
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(&child);
+    }
+    return nodes;
+}
+
+}
+
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries)
+{
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> roots;
+    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            roots.push_back(&child);
+    auto nodes = collectNodes(std::move(roots));
+
+    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+    {
+        if (!*filter)
+            continue;
+        IQueryTreeNode::ReplacementMap subqueries;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
+        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->cloneAndReplace(subqueries);
+    }
+    return nodes;
 }
 
 bool checkCorrelatedColumn(
