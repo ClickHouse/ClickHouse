@@ -17,6 +17,7 @@ from helpers.postgres_utility import (
     get_postgres_conn,
     queries,
 )
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -633,6 +634,13 @@ def test_attach_without_nested_table_retries_failed_snapshot(started_cluster):
                 "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_load_from_snapshot"
             )
 
+        # Let the retried start load its snapshot before the next insert, so the rows inserted below can only
+        # arrive through the replication consumer, not through that snapshot.
+        check_tables_are_synchronized(
+            instance, table_name, materialized_database="default"
+        )
+        assert int(instance.query(f"SELECT count() FROM {table_name}")) == 50
+
         instance.query(
             f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(50, 50)"
         )
@@ -1004,21 +1012,40 @@ def test_failed_publication_removal_reloads_table(started_cluster):
     check_tables_are_synchronized(instance, table_name)
     check_tables_are_synchronized(instance, other_table_name)
 
-    failpoint = "materialized_postgresql_fail_after_publication_removal"
-    instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
-    try:
-        error = instance.query_and_get_error(
-            f"DETACH TABLE test_database.{table_name} PERMANENTLY"
-        )
-        assert "Injected failure" in error
-    finally:
-        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+    # Hold the DETACH while the table is outside the publication, and delete a row there: a recovery that
+    # resumed the slot instead of reloading the table would never see this delete.
+    fail_failpoint = "materialized_postgresql_fail_after_publication_removal"
+    pause_failpoint = "materialized_postgresql_pause_after_publication_removal"
+    instance.query(f"SYSTEM ENABLE FAILPOINT {fail_failpoint}")
+    instance.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}")
+    detach_errors = []
 
-    # The failed DETACH is a no-op: the table is still replicated, including deletes.
-    pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 0")
-    instance.query(
-        f"INSERT INTO postgres_database.{other_table_name} SELECT number, number FROM numbers(50, 50)"
-    )
+    def detach():
+        detach_errors.append(
+            instance.query_and_get_error(
+                f"DETACH TABLE test_database.{table_name} PERMANENTLY"
+            )
+        )
+
+    detach_thread = threading.Thread(target=detach)
+    detach_thread.start()
+    try:
+        instance.wait_for_log_line(
+            f"Pausing after removing table `{table_name}` from the publication"
+        )
+        pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 0")
+        instance.query(
+            f"INSERT INTO postgres_database.{other_table_name} SELECT number, number FROM numbers(50, 50)"
+        )
+    finally:
+        instance.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}")
+        detach_thread.join(timeout=300)
+        instance.query(f"SYSTEM DISABLE FAILPOINT {fail_failpoint}")
+    assert not detach_thread.is_alive()
+    assert len(detach_errors) == 1 and "Injected failure" in detach_errors[0], detach_errors
+
+    # The failed DETACH is a no-op: the table is reloaded, so the delete made while it was outside the
+    # publication is not lost, and it is still replicated.
     check_tables_are_synchronized(instance, table_name)
     check_tables_are_synchronized(instance, other_table_name)
     assert int(instance.query(f"SELECT count() FROM test_database.{table_name}")) == 49
@@ -2076,12 +2103,14 @@ def test_failed_permanent_detach_keeps_column_subset_of_readded_table(started_cl
         cursor.execute(f"DELETE FROM {restricted} WHERE key = 0")
         cursor.execute(f"INSERT INTO {other} VALUES (3, 203)")
         wait_for_replicated_rows(f"`test_database`.`{other}`", 4)
-        wait_for_replicated_rows(f"`test_database`.`{restricted}`", 5)
-        assert (
-            instance.query(
-                f"SELECT key, val FROM test_database.{restricted} ORDER BY key"
-            )
-            == "1\t101\n2\t102\n3\t103\n4\t104\n5\t105\n"
+        # The row count of the restricted table is the same before and after these changes, so wait for the
+        # expected contents instead.
+        assert_eq_with_retry(
+            instance,
+            f"SELECT key, val FROM test_database.{restricted} ORDER BY key",
+            "1\t101\n2\t102\n3\t103\n4\t104\n5\t105\n",
+            retry_count=120,
+            sleep_time=1,
         )
         assert replicated_columns(restricted) == ["_sign", "_version", "key", "val"]
     finally:

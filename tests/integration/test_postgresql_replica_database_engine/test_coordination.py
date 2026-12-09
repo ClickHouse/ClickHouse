@@ -445,13 +445,14 @@ def test_second_create_adopts_publication(started_cluster):
     )
     check_tables_are_synchronized(instance, "test_table")
     assert publication_exists()
+    publication_oids = pg_query("SELECT oid FROM pg_publication")
 
     # The second CREATE must adopt the existing publication (shared state) instead of dropping
-    # it from under the active worker.
+    # it from under the active worker - and not recreate it under the same name either.
     pg_manager2.create_materialized_db(
         ip=cluster.postgres_ip, port=cluster.postgres_port, settings=settings
     )
-    assert publication_exists()
+    assert pg_query("SELECT oid FROM pg_publication") == publication_oids
 
     instance.query(
         "INSERT INTO postgres_database.test_table SELECT number, number FROM numbers(100, 100)"
@@ -1076,6 +1077,15 @@ def test_takeover_after_partial_snapshot_drops_stale_deleted_rows(started_cluste
     pg_query("DELETE FROM test_table WHERE key >= 50")
     pg_query("UPDATE test_table SET value = 777 WHERE key = 0")
 
+    # Advance the retained slot past these changes, so that a recovery that ignored the missing marker and resumed
+    # the slot would not replay them: only a redo of the snapshot can reflect them. The slot itself is kept, so the
+    # existing-slot branch is still exercised.
+    advanced_slots = pg_query(
+        "SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots "
+        "WHERE database = current_database() AND slot_type = 'logical'"
+    )
+    assert len(advanced_slots) == 1, advanced_slots
+
     instance.start_clickhouse()
     instance2.start_clickhouse()
 
@@ -1425,12 +1435,29 @@ def test_drop_immediately_after_restart_unregisters_replica(started_cluster):
     # The registration is a persistent node, so it survives the restart.
     assert replica_registered(leader_instance, standby_name)
 
-    # Restart the standby and drop the database immediately, before the background startup task has reconnected
-    # to PostgreSQL and rebuilt the replication handler.
-    standby.restart_clickhouse()
-    # SYNC so the nested table's Keeper subtree is fully removed before the assertions (and before any
-    # following test recreates a database on the same keeper path).
-    standby.query("DROP DATABASE test_database SYNC")
+    # Restart the standby and drop the database before the background startup task has reconnected to PostgreSQL
+    # and rebuilt the replication handler. The startup is held by a failpoint enabled from the configuration (a
+    # runtime `SYSTEM ENABLE FAILPOINT` would not survive the restart), so the DROP surely runs in that window.
+    failpoint_config_path = (
+        "/etc/clickhouse-server/config.d/matpg_startup_failpoint.xml"
+    )
+    try:
+        standby.replace_config(
+            failpoint_config_path,
+            "<clickhouse><fail_points_active>"
+            "<materialized_postgresql_fail_database_startup>1"
+            "</materialized_postgresql_fail_database_startup>"
+            "</fail_points_active></clickhouse>",
+        )
+        standby.restart_clickhouse()
+        # SYNC so the nested table's Keeper subtree is fully removed before the assertions (and before any
+        # following test recreates a database on the same keeper path).
+        standby.query("DROP DATABASE test_database SYNC")
+    finally:
+        standby.exec_in_container(["rm", "-f", failpoint_config_path])
+        standby.query(
+            "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_database_startup"
+        )
 
     # The standby must have unregistered itself even though its handler had not been rebuilt from a running
     # startup - the teardown was constructed from the persisted settings.
@@ -1475,14 +1502,32 @@ def test_concurrent_drop_on_both_replicas_removes_shared_state(started_cluster):
         except Exception as e:  # noqa: BLE001
             errors[key] = str(e)
 
+    # Hold both drops right after their non-last decision, so that neither can finish before the other one has
+    # decided: both see the other's registration, and the post-data last-replica fence has to pick the last one.
+    failpoint = "materialized_postgresql_pause_in_non_last_teardown"
+    pause_log_line = "Pausing the non-last coordinated teardown"
+    pause_baselines = {}
+    for node in (instance, instance2):
+        pause_baselines[node.name] = count_in_all_logs(node, pause_log_line)
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+
     threads = [
         threading.Thread(target=drop, args=(instance, "n1")),
         threading.Thread(target=drop, args=(instance2, "n2")),
     ]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    try:
+        for node in (instance, instance2):
+            wait_for_new_log_occurrence(
+                node, pause_log_line, pause_baselines[node.name], timeout=90
+            )
+    finally:
+        for node in (instance, instance2):
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        for t in threads:
+            t.join(timeout=300)
+    assert not any(t.is_alive() for t in threads)
 
     assert errors["n1"] == "", errors["n1"]
     assert errors["n2"] == "", errors["n2"]
@@ -2957,23 +3002,23 @@ def test_plain_refused_drop_without_restart_resumes_user_managed_slot(started_cl
         auto_commit=True,
     )
     try:
-        snapshot = create_replication_slot(replication_conn, slot_name=slot_name)
-        pg_manager.create_materialized_db(
-            ip=cluster.postgres_ip,
-            port=cluster.postgres_port,
-            settings=[
-                "materialized_postgresql_tables_list = 'test_table'",
-                f"materialized_postgresql_replication_slot = '{slot_name}'",
-                f"materialized_postgresql_snapshot = '{snapshot}'",
-            ],
-        )
-        check_tables_are_synchronized(instance, "test_table")
-    finally:
-        # Ends the exporting transaction, which invalidates the snapshot, as the documentation allows
-        # once the initial synchronization is confirmed. The slot itself persists.
-        replication_conn.close()
+        try:
+            snapshot = create_replication_slot(replication_conn, slot_name=slot_name)
+            pg_manager.create_materialized_db(
+                ip=cluster.postgres_ip,
+                port=cluster.postgres_port,
+                settings=[
+                    "materialized_postgresql_tables_list = 'test_table'",
+                    f"materialized_postgresql_replication_slot = '{slot_name}'",
+                    f"materialized_postgresql_snapshot = '{snapshot}'",
+                ],
+            )
+            check_tables_are_synchronized(instance, "test_table")
+        finally:
+            # Ends the exporting transaction, which invalidates the snapshot, as the documentation allows
+            # once the initial synchronization is confirmed. The slot itself persists.
+            replication_conn.close()
 
-    try:
         instance.query(
             "SYSTEM ENABLE FAILPOINT materialized_postgresql_fail_nested_table_drop"
         )
@@ -3297,114 +3342,124 @@ def test_plain_refused_drop_with_user_managed_slot_refuses_to_resume(started_clu
         replication=True,
         auto_commit=True,
     )
-    snapshot = create_replication_slot(replication_connection, slot_name=slot_name)
-
-    pg_manager.create_materialized_db(
-        ip=cluster.postgres_ip,
-        port=cluster.postgres_port,
-        settings=[
-            "materialized_postgresql_tables_list = 'first_table,second_table'",
-            f"materialized_postgresql_replication_slot = '{slot_name}'",
-            f"materialized_postgresql_snapshot = '{snapshot}'",
-        ],
-    )
-    check_tables_are_synchronized(instance, "first_table")
-    check_tables_are_synchronized(instance, "second_table")
-
-    refusal_line = (
-        "Replication of database `test_database` cannot be resumed: a refused DROP DATABASE has "
-        "removed some of its nested tables"
-    )
-    refusal_baseline = count_in_all_logs(instance, refusal_line)
-
-    failpoint_config_path = (
-        "/etc/clickhouse-server/config.d/matpg_startup_failpoint.xml"
-    )
-    pause_failpoint = "database_materialized_postgresql_pause_before_table_drop"
     try:
-        # Keep the handler null after the restart, exactly as in the attach/restart recovery window,
-        # so replication stays down while the drop is refused.
-        instance.replace_config(
-            failpoint_config_path,
-            "<clickhouse><fail_points_active>"
-            "<materialized_postgresql_fail_database_startup>1"
-            "</materialized_postgresql_fail_database_startup>"
-            "</fail_points_active></clickhouse>",
+        snapshot = create_replication_slot(replication_connection, slot_name=slot_name)
+
+        pg_manager.create_materialized_db(
+            ip=cluster.postgres_ip,
+            port=cluster.postgres_port,
+            settings=[
+                "materialized_postgresql_tables_list = 'first_table,second_table'",
+                f"materialized_postgresql_replication_slot = '{slot_name}'",
+                f"materialized_postgresql_snapshot = '{snapshot}'",
+            ],
         )
-        instance.stop_clickhouse()
-        instance.start_clickhouse()
+        check_tables_are_synchronized(instance, "first_table")
+        check_tables_are_synchronized(instance, "second_table")
 
-        instance.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}")
-        drop_error = []
+        refusal_line = (
+            "Replication of database `test_database` cannot be resumed: a refused DROP DATABASE has "
+            "removed some of its nested tables"
+        )
+        refusal_baseline = count_in_all_logs(instance, refusal_line)
 
-        def run_drop():
-            drop_error.append(
-                instance.query_and_get_error("DROP DATABASE test_database SYNC")
+        failpoint_config_path = (
+            "/etc/clickhouse-server/config.d/matpg_startup_failpoint.xml"
+        )
+        pause_failpoint = "database_materialized_postgresql_pause_before_table_drop"
+        try:
+            # Keep the handler null after the restart, exactly as in the attach/restart recovery window,
+            # so replication stays down while the drop is refused.
+            instance.replace_config(
+                failpoint_config_path,
+                "<clickhouse><fail_points_active>"
+                "<materialized_postgresql_fail_database_startup>1"
+                "</materialized_postgresql_fail_database_startup>"
+                "</fail_points_active></clickhouse>",
             )
+            instance.stop_clickhouse()
+            instance.start_clickhouse()
 
-        drop_thread = threading.Thread(target=run_drop)
-        drop_thread.start()
+            instance.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}")
+            drop_error = []
 
-        # Let the first nested table be removed, then stop at the second removal and make it fail.
-        instance.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE")
-        instance.query(f"SYSTEM NOTIFY FAILPOINT {pause_failpoint}")
-        instance.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE")
-        instance.query(
-            "SYSTEM ENABLE FAILPOINT materialized_postgresql_fail_nested_table_drop"
-        )
-        instance.query(f"SYSTEM NOTIFY FAILPOINT {pause_failpoint}")
-        drop_thread.join()
-        assert drop_error
-        assert "Injected failure while dropping a nested table" in drop_error[0]
-    finally:
-        instance.exec_in_container(["rm", "-f", failpoint_config_path])
-        instance.query(
-            "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_database_startup"
-        )
-        instance.query(
-            "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_nested_table_drop"
-        )
-        instance.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}")
+            def run_drop():
+                drop_error.append(
+                    instance.query_and_get_error("DROP DATABASE test_database SYNC")
+                )
 
-    # The re-armed startup task now reaches the fail-close check and reports the refusal instead of
-    # resuming replication over the surviving subset of tables.
-    wait_for_new_log_occurrence(instance, refusal_line, refusal_baseline)
+            drop_thread = threading.Thread(target=run_drop)
+            drop_thread.start()
 
-    # Exactly one of the two tables was removed by the refused drop, and the survivor keeps all of its
-    # rows: the recovery must not have truncated it in preparation for a snapshot it cannot reload.
-    # `system.parts` keeps exposing the physical nested tables.
-    surviving_tables = instance.query(
-        "SELECT DISTINCT table FROM system.parts WHERE database = 'test_database' AND active"
-    ).split()
-    assert len(surviving_tables) == 1, surviving_tables
-    assert (
-        int(
+            # Let the first nested table be removed, then stop at the second removal and make it fail.
+            instance.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE")
+            instance.query(f"SYSTEM NOTIFY FAILPOINT {pause_failpoint}")
+            instance.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE")
             instance.query(
-                "SELECT sum(rows) FROM system.parts WHERE database = 'test_database' "
-                f"AND table = '{surviving_tables[0]}' AND active"
+                "SYSTEM ENABLE FAILPOINT materialized_postgresql_fail_nested_table_drop"
             )
+            instance.query(f"SYSTEM NOTIFY FAILPOINT {pause_failpoint}")
+            drop_thread.join()
+            assert drop_error
+            assert "Injected failure while dropping a nested table" in drop_error[0]
+        finally:
+            instance.exec_in_container(["rm", "-f", failpoint_config_path])
+            instance.query(
+                "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_database_startup"
+            )
+            instance.query(
+                "SYSTEM DISABLE FAILPOINT materialized_postgresql_fail_nested_table_drop"
+            )
+            instance.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}")
+
+        # The re-armed startup task now reaches the fail-close check and reports the refusal instead of
+        # resuming replication over the surviving subset of tables.
+        wait_for_new_log_occurrence(instance, refusal_line, refusal_baseline)
+
+        # Exactly one of the two tables was removed by the refused drop, and the survivor keeps all of its
+        # rows: the recovery must not have truncated it in preparation for a snapshot it cannot reload.
+        # `system.parts` keeps exposing the physical nested tables.
+        surviving_tables = instance.query(
+            "SELECT DISTINCT table FROM system.parts WHERE database = 'test_database' AND active"
+        ).split()
+        assert len(surviving_tables) == 1, surviving_tables
+        assert (
+            int(
+                instance.query(
+                    "SELECT sum(rows) FROM system.parts WHERE database = 'test_database' "
+                    f"AND table = '{surviving_tables[0]}' AND active"
+                )
+            )
+            == 50
         )
-        == 50
-    )
 
-    # But the survivor is not a consistent database until the operator repairs it, so user-facing
-    # lookups fail closed instead of wrapping it on the fly as in the ordinary startup window.
-    assert instance.query("SHOW TABLES FROM test_database").strip() == ""
-    error = instance.query_and_get_error(
-        f"SELECT count() FROM test_database.{surviving_tables[0]}"
-    )
-    assert "UNKNOWN_TABLE" in error, error
-    error = instance.query_and_get_error(
-        "SELECT count() FROM merge('test_database', '')"
-    )
-    assert "recovering from a partially applied DROP DATABASE" in error, error
+        # But the survivor is not a consistent database until the operator repairs it, so user-facing
+        # lookups fail closed instead of wrapping it on the fly as in the ordinary startup window.
+        assert instance.query("SHOW TABLES FROM test_database").strip() == ""
+        error = instance.query_and_get_error(
+            f"SELECT count() FROM test_database.{surviving_tables[0]}"
+        )
+        assert "UNKNOWN_TABLE" in error, error
+        error = instance.query_and_get_error(
+            "SELECT count() FROM merge('test_database', '')"
+        )
+        assert "recovering from a partially applied DROP DATABASE" in error, error
 
-    # A user-managed slot is never removed by ClickHouse, so the database can still be dropped and the
-    # slot has to be dropped explicitly afterwards.
-    instance.query("DROP DATABASE test_database SYNC")
-    assert not publication_exists()
-    drop_replication_slot(replication_connection, slot_name)
-    replication_connection.close()
+        # A user-managed slot is never removed by ClickHouse, so the database can still be dropped and the
+        # slot has to be dropped explicitly afterwards.
+        instance.query("DROP DATABASE test_database SYNC")
+        assert not publication_exists()
+        drop_replication_slot(replication_connection, slot_name)
+        replication_connection.close()
+    finally:
+        # The fixture drops the ClickHouse database, but ClickHouse never removes a user-managed slot, so a
+        # failure above would leak it into the following tests.
+        instance.query("DROP DATABASE IF EXISTS test_database SYNC")
+        replication_connection.close()
+        if pg_query(
+            f"SELECT slot_name FROM pg_replication_slots WHERE slot_name = '{slot_name}'"
+        ):
+            pg_query(f"SELECT pg_drop_replication_slot('{slot_name}')")
 
 
 def test_refused_drop_recovery_window_keeps_wrapped_reads(started_cluster):
@@ -3932,6 +3987,7 @@ def test_lost_leadership_during_snapshot_does_not_publish_stale_marker(started_c
     instance.query(
         "INSERT INTO postgres_database.test_table SELECT number, number FROM numbers(100, 100)"
     )
+    check_tables_are_synchronized(instance, "test_table")
     check_tables_are_synchronized(instance2, "test_table")
     assert int(instance.query("SELECT count() FROM test_database.test_table")) == 200
     assert int(instance2.query("SELECT count() FROM test_database.test_table")) == 200
@@ -4033,6 +4089,7 @@ def test_deposed_worker_aborts_redo_snapshot_before_touching_shared_state(starte
     instance.query(
         "INSERT INTO postgres_database.test_table SELECT number, number FROM numbers(100, 100)"
     )
+    check_tables_are_synchronized(instance, "test_table")
     check_tables_are_synchronized(instance2, "test_table")
     assert int(instance.query("SELECT count() FROM test_database.test_table")) == 200
     assert int(instance2.query("SELECT count() FROM test_database.test_table")) == 200
@@ -4536,19 +4593,25 @@ def test_hard_stop_during_non_last_teardown_keeps_replica_registered(started_clu
 
     def drop_first():
         try:
-            instance.query("DROP DATABASE test_database SYNC")
+            instance.query("DROP DATABASE test_database SYNC", timeout=300)
         except Exception:  # noqa: BLE001
             pass  # the server is killed while the query is parked at the failpoint
 
     drop_thread = threading.Thread(target=drop_first)
     drop_thread.start()
+    killed = False
     try:
         wait_for_new_log_occurrence(instance, pause_line, pause_baseline, timeout=90)
         # The non-last teardown performed no Keeper write: the registration is still in place.
         assert replica_registered(instance2, "coord_instance1")
         instance.stop_clickhouse(kill=True)
+        killed = True
     finally:
-        drop_thread.join()
+        if not killed:
+            # Release the parked DROP, otherwise neither the client nor the fixture cleanup could finish.
+            instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        drop_thread.join(timeout=300)
+    assert not drop_thread.is_alive()
 
     # The killed replica still holds its local nested data, and its registration keeps recording that. The
     # peer's own drop must therefore decide it is NOT the last replica and keep the shared state.
@@ -4732,10 +4795,17 @@ def test_coordinated_schema_drift_aborts_startup_instead_of_skipping(started_clu
     for node in (instance, instance2):
         node.start_clickhouse()
 
-    # Whichever replica wins the election aborts its startup and gives the leadership back.
-    wait_for_new_log_occurrence(
-        instance, release_line, release_baselines[instance.name], timeout=120
-    )
+    # Whichever replica wins the election aborts its startup and gives the leadership back, so wait for the
+    # release on either of them.
+    deadline = time.time() + 120
+    while not any(
+        count_in_all_logs(node, release_line) > release_baselines[node.name]
+        for node in (instance, instance2)
+    ):
+        assert time.time() < deadline, (
+            f"'{release_line}' did not appear in the log of either replica within 120 seconds"
+        )
+        time.sleep(0.5)
 
     # The drifted table is never marked as skipped, so the slot is not advanced past its changes.
     for node in (instance, instance2):

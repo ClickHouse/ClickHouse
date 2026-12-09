@@ -290,6 +290,7 @@ namespace FailPoints
     extern const char materialized_postgresql_pause_before_snapshot_export[];
     extern const char materialized_postgresql_fail_temporary_leader_release[];
     extern const char materialized_postgresql_pause_in_non_last_teardown[];
+    extern const char materialized_postgresql_pause_after_publication_removal[];
     extern const char materialized_postgresql_pause_before_marking_snapshot_completed[];
     extern const char materialized_postgresql_pause_before_redo_snapshot_truncate[];
 }
@@ -5430,6 +5431,14 @@ void PostgreSQLReplicationHandler::removeTableFromReplication(const String & pos
             pqxx::nontransaction tx(replication_connection.getRef());
             removeTableFromPublication(tx, postgres_table_name);
         }
+
+        /// Holds the table outside the publication, so a test can change it there before the failure below.
+        fiu_do_on(FailPoints::materialized_postgresql_pause_after_publication_removal,
+        {
+            LOG_INFO(log, "Pausing after removing table `{}` from the publication until failpoint "
+                     "materialized_postgresql_pause_after_publication_removal is disabled", postgres_table_name);
+            FailPointInjection::pauseFailPoint(FailPoints::materialized_postgresql_pause_after_publication_removal);
+        });
 
         fiu_do_on(FailPoints::materialized_postgresql_fail_after_publication_removal,
         {

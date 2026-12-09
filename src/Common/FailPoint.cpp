@@ -56,6 +56,7 @@ namespace DB
     PAUSEABLE(materialized_postgresql_pause_before_marking_snapshot_completed) \
     PAUSEABLE(materialized_postgresql_pause_before_redo_snapshot_truncate) \
     PAUSEABLE(materialized_postgresql_pause_in_non_last_teardown) \
+    PAUSEABLE(materialized_postgresql_pause_after_publication_removal) \
     REGULAR(smt_blobs_list_split_file_writes) \
     REGULAR(smt_blobs_list_split_file_writes_small) \
     REGULAR(smt_blobs_list_zero_byte_append) \
