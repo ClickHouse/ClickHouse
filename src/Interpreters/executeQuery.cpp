@@ -132,6 +132,7 @@
 
 #include <Common/QueryFuzzer.h>
 #include <Interpreters/QueryOracleChecker.h>
+#include <Interpreters/QueryOracles/OracleFixture.h>
 #include <Common/randomSeed.h>
 #include <Common/ThreadPool.h>
 #include <base/getFQDNOrHostName.h>
@@ -4451,6 +4452,9 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             {
                 try
                 {
+                    /// The fuzzed query runs with an id of its own, so the fixture tables of the checks are
+                    /// named after the id of this query instead (see `OracleFixture::allocName`).
+                    ScopedOracleFixtureNaming fixture_naming(context->getCurrentQueryId());
                     QueryOracleChecker oracle_checker;
                     oracle_checker.check(fuzzed_ast, fuzz_context);
                 }
