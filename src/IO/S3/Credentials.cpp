@@ -54,6 +54,7 @@ namespace S3
 #    include <IO/WriteHelpers.h>
 #    include <Formats/FormatSettings.h>
 #    include <Core/UUID.h>
+#    include <base/errnoToString.h>
 #    include <Common/Concepts.h>
 #    include <Common/CurrentMetrics.h>
 #    include <Common/DNSResolver.h>
@@ -740,8 +741,17 @@ bool AWSEC2InstanceProfileConfigLoader::load()
 
     /// The expiration time of the response is not used: the credentials are asked for again
     /// every five minutes, and the service renews them well before they expire.
-    credentials = AWS::Credentials(
+    AWS::Credentials candidate(
         getJSONString(credentials_doc, "AccessKeyId"), getJSONString(credentials_doc, "SecretAccessKey"), getJSONString(credentials_doc, "Token"));
+
+    /// A response without the key pair does not replace the credentials that are already here.
+    if (!candidate.isComplete())
+    {
+        LOG_ERROR(logger, "The response of EC2MetadataService has no access key or secret key.");
+        return false;
+    }
+
+    credentials = std::move(candidate);
     LOG_TRACE(logger, "Successfully pulled credentials from EC2MetadataService with access key.");
 
     return true;
@@ -1021,7 +1031,9 @@ AWS::Credentials AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::requestCred
         AWS::XML::getChildText(credentials_node, "SecretAccessKey"),
         AWS::XML::getChildText(credentials_node, "SessionToken"));
 
-    /// An expiration time that cannot be read is the beginning of the epoch: such credentials are obtained anew every time.
+    /// An expiration time that is missing or cannot be read is the beginning of the epoch:
+    /// such credentials are obtained anew every time, as with the AWS SDK.
+    res.expiration = AWS::TimePoint{};
     if (const auto * expiration_node = AWS::XML::getChild(credentials_node, "Expiration"))
         res.expiration = AWS::tryParseDateTime(trimWhitespace(AWS::XML::getText(expiration_node))).value_or(AWS::TimePoint{});
 
@@ -1084,6 +1096,10 @@ AWS::Credentials SSOCredentialsProvider::getCredentials()
     std::lock_guard lock(get_aws_credentials_mutex);
     if (refresh_state.isSetNeedRefresh() || areCredentialsEmptyOrExpired(credentials, expiration_window_seconds))
         reload();
+
+    /// The credentials that a service has rejected are not given out again, also when they could not be replaced.
+    if (refresh_state.isSetNeedRefresh())
+        return {};
     return credentials;
 }
 
@@ -1098,6 +1114,10 @@ AWS::ResourceClient & SSOCredentialsProvider::getClient()
     if (!client)
     {
         aws_client_configuration.scheme = "https";
+
+        /// The requests carry the bearer token of the session or the refresh token of the client: a redirect, which would
+        /// repeat them at another origin, is not followed. The services of IAM Identity Center answer where they are asked.
+        aws_client_configuration.follow_redirects = false;
 
         /// Use ClickHouse's retry strategy so the SSO client stays bounded and respects query cancellation /
         /// max_execution_time (its `shouldRetry` checks whether the query is cancelled).
@@ -1157,28 +1177,49 @@ bool SSOCredentialsProvider::writeSessionTokenFile(const String & session_name, 
 
     Silk::ThreadModeScope thread_mode;
 
-    /// The file has secrets in it. If it is created here, only its owner gets access to it.
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    /// The file is shared with the AWS CLI and with other processes: it is replaced at once by a complete one,
+    /// which is written next to it first, so that nobody reads it empty or half-written, and a failed write leaves the old one.
+    const String temporary_path = fmt::format("{}.{}.tmp", path, toString(UUIDHelpers::generateV4()));
+
+    /// The file has secrets in it: only its owner gets access to it.
+    int fd = ::open(temporary_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0)
     {
-        LOG_INFO(logger, "Unable to open token file on path for writing: {}", path);
+        LOG_INFO(logger, "Unable to create a temporary token file for writing: {}", temporary_path);
         return false;
     }
 
-    WriteBufferFromFile out(fd, path);
-    writeJSONObjectOfStrings(
-        out,
-        {
-            {"accessToken", token.access_token},
-            {"expiresAt", token.expires_at == AWS::TimePoint{} ? String{} : AWS::formatISO8601(token.expires_at)},
-            {"refreshToken", token.refresh_token},
-            {"clientId", token.client_id},
-            {"clientSecret", token.client_secret},
-            {"registrationExpiresAt", token.registration_expires_at},
-            {"region", token.region},
-            {"startUrl", token.start_url},
-        });
-    out.finalize();
+    try
+    {
+        WriteBufferFromFile out(fd, temporary_path);
+        writeJSONObjectOfStrings(
+            out,
+            {
+                {"accessToken", token.access_token},
+                {"expiresAt", token.expires_at == AWS::TimePoint{} ? String{} : AWS::formatISO8601(token.expires_at)},
+                {"refreshToken", token.refresh_token},
+                {"clientId", token.client_id},
+                {"clientSecret", token.client_secret},
+                {"registrationExpiresAt", token.registration_expires_at},
+                {"region", token.region},
+                {"startUrl", token.start_url},
+            });
+        out.finalize();
+        out.close();
+    }
+    catch (...)
+    {
+        /// Not to leave the secrets in a file that nobody reads.
+        ::unlink(temporary_path.c_str());
+        throw;
+    }
+
+    if (0 != ::rename(temporary_path.c_str(), path.c_str()))
+    {
+        LOG_INFO(logger, "Unable to replace the token file {}: {}", path, errnoToString());
+        ::unlink(temporary_path.c_str());
+        return false;
+    }
     return true;
 }
 
@@ -1982,15 +2023,13 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
     }
     else
     {
-        if (client_configuration.scheme == "http")
-            endpoint = "http://sts.";
-        else
-            endpoint = "https://sts.";
+        const std::string_view scheme = client_configuration.scheme == "http" ? "http" : "https";
 
+        /// A regional endpoint is in the domain of the partition of the region, e.g. `sts.cn-north-1.amazonaws.com.cn`.
         if (client_configuration.region != AWS_GLOBAL_REGION)
-            endpoint += client_configuration.region + ".";
-
-        endpoint += "amazonaws.com";
+            endpoint = getSTSEndpointForRegion(client_configuration.region, scheme);
+        else
+            endpoint = fmt::format("{}://sts.amazonaws.com", scheme);
     }
 
     /// The request is signed with its body, which has all of its parameters.
@@ -2044,7 +2083,14 @@ AssumeRoleOutcome AWSAssumeRoleClient::assumeRole(const AssumeRoleRequest & requ
     if (!outcome)
         return std::unexpected(std::move(outcome.error()));
 
-    return AssumeRoleResult(*outcome);
+    AssumeRoleResult result(*outcome);
+
+    /// A response without the key pair is a failure: it must not replace the credentials that may still be good.
+    if (!result.getCredentials().isComplete())
+        return std::unexpected(AWS::Error(
+            AWS::ErrorType::UNKNOWN, "", fmt::format("The response of STS at {} has no credentials", endpoint), /*retryable*/ false));
+
+    return result;
 }
 
 void AwsAuthSTSAssumeRoleCredentialsProvider::CacheKey::updateHash(SipHash & hash) const
