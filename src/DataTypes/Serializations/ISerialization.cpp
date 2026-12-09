@@ -24,8 +24,6 @@
 #include <Common/typeid_cast.h>
 #include <base/types.h>
 
-#include <array>
-
 namespace DB
 {
 
@@ -40,8 +38,6 @@ namespace ErrorCodes
     extern const int MULTIPLE_STREAMS_REQUIRED;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
     extern const int LOGICAL_ERROR;
-    extern const int CORRUPTED_DATA;
-    extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -133,7 +129,7 @@ String ISerialization::kindStackToString(const KindStack & kind_stack)
     if (kind_stack.size() == 1)
         return kindToString(kind_stack.front());
 
-    for (ssize_t i = static_cast<ssize_t>(kind_stack.size()) - 1; i >= 1; i--)
+    for (ssize_t i = kind_stack.size() - 1; i >= 1; i--)
     {
         if (!result.empty())
             result += "Over";
@@ -153,8 +149,7 @@ static ISerialization::Kind stringToKind(std::string_view str)
         return ISerialization::Kind::DETACHED;
     else if (str == "Replicated")
         return ISerialization::Kind::REPLICATED;
-    /// The name comes from stored data, so an unknown name is a data error.
-    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown serialization kind '{}'", str);
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown serialization kind '{}'", str);
 }
 
 ISerialization::KindStack ISerialization::stringToKindStack(const String & str)
@@ -176,47 +171,6 @@ ISerialization::KindStack ISerialization::stringToKindStack(const String & str)
 bool ISerialization::hasKind(const KindStack & kind_stack, Kind kind)
 {
     return std::find(kind_stack.begin(), kind_stack.end(), kind) != kind_stack.end();
-}
-
-/// The order in which the kinds wrap each other, innermost first: `ColumnSparse` can sit inside
-/// `ColumnReplicated` but not the other way round (see `removeSpecialRepresentations`), and nothing
-/// wraps a `ColumnBLOB`. Not the order of the enum, whose values are part of the Native format.
-static constexpr std::array canonical_kind_order
-{
-    ISerialization::Kind::DEFAULT,
-    ISerialization::Kind::SPARSE,
-    ISerialization::Kind::REPLICATED,
-    ISerialization::Kind::DETACHED,
-};
-
-void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds)
-{
-    if (kind_stack.empty() || kind_stack.front() != Kind::DEFAULT)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Serialization kind stack must start with Default");
-
-    /// A stack describes nested wrappers, so it must be a subsequence of the canonical order — and
-    /// therefore free of repeats. Any other stack is a layout no writer builds and nothing unwraps.
-    auto expected = canonical_kind_order.begin();
-
-    for (auto kind : kind_stack)
-    {
-        expected = std::find(expected, canonical_kind_order.end(), kind);
-        if (expected == canonical_kind_order.end())
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Serialization kind {} is out of order in a kind stack",
-                kindToString(kind));
-
-        ++expected;
-    }
-
-    /// A well-formed stack is checked from the outermost kind, the first one a consumer would have to unwrap.
-    for (auto it = kind_stack.rbegin(); it != kind_stack.rend(); ++it)
-        if (!allowed_kinds.contains(*it))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Unexpected serialization kind {} in the received data",
-                kindToString(*it));
 }
 
 [[clang::no_destroy]] const std::set<SubstreamType> ISerialization::Substream::named_types
@@ -712,7 +666,7 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
-    serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
+    serializeBinary(column, row_num, ostr, {});
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const
@@ -918,7 +872,7 @@ ISerialization::createFromPath(const SubstreamPath & path, size_t prefix_len, co
     if (prefix_len == 0)
         return {};
 
-    ssize_t last_elem = static_cast<ssize_t>(prefix_len) - 1;
+    ssize_t last_elem = prefix_len - 1;
     auto res = path[last_elem].data;
 
     /// Materialize the column on demand via a lazy creator if one is attached.
@@ -939,8 +893,8 @@ ISerialization::createFromPath(const SubstreamPath & path, size_t prefix_len, co
                 creator = std::move(specialized);
 
             res.serialization = res.serialization ? creator->create(res.serialization, res.type) : res.serialization;
-            res.column = res.column ? creator->create(res.column, res.type) : res.column;
             res.type = res.type ? creator->create(res.type) : res.type;
+            res.column = res.column ? creator->create(res.column) : res.column;
         }
     }
 
