@@ -2,27 +2,11 @@
 
 #include <base/types.h>
 #include <Common/Exception.h>
-#include <Common/Logger.h>
 
 #include <filesystem>
 #include <memory>
 #include <string>
-#include <sys/stat.h>
-#if defined(OS_WINDOWS)
-/// Windows has no `statvfs`. Only these six fields are read anywhere in the codebase, and
-/// `GetDiskFreeSpaceEx` supplies the ones that describe blocks; see `getStatVFS`.
-struct statvfs
-{
-    unsigned long long f_bsize;   /// Preferred I/O block size.
-    unsigned long long f_frsize;  /// Fragment size, i.e. the unit `f_blocks`/`f_bavail` count in.
-    unsigned long long f_blocks;  /// Total number of fragments.
-    unsigned long long f_bavail;  /// Fragments available to an unprivileged process.
-    unsigned long long f_files;   /// Total number of inodes.
-    unsigned long long f_favail;  /// Inodes available to an unprivileged process.
-};
-#else
 #include <sys/statvfs.h>
-#endif
 #include <Poco/TemporaryFile.h>
 
 namespace fs = std::filesystem;
@@ -80,48 +64,15 @@ bool pathStartsWith(const String & path, const String & prefix_path);
 
 /// Same as pathStartsWith, but without canonization, i.e. allowed to check symlinks.
 /// (Path is made absolute and normalized.)
-bool fileOrSymlinkPathStartsWith(const std::filesystem::path & path, const std::filesystem::path & prefix_path);
-
-/// Same as pathStartsWith, but without canonization, i.e. allowed to check symlinks.
-/// (Path is made absolute and normalized.)
 bool fileOrSymlinkPathStartsWith(const String & path, const String & prefix_path);
 
 size_t getSizeFromFileDescriptor(int fd, const String & file_name = "");
 
 std::optional<size_t> tryGetSizeFromFilePath(const String & path);
 
-/// Existence probe over the throwing `std::filesystem` overloads. A path whose component exceeds
-/// NAME_MAX names no file, so for such a probe that is a normal "not found under this name".
-/// Every other stat() failure keeps throwing: callers rely on it to tell "missing" from "broken"
-/// (e.g. MergeTreeData::loadFormatVersion, IMergeTreeDataPart::loadColumns).
-template <typename Func>
-bool existsOrFileNameTooLong(Func && func)
-try
-{
-    return func();
-}
-catch (const fs::filesystem_error & e)
-{
-    if (e.code() == std::errc::filename_too_long)
-        return false;
-    throw;
-}
-
 /// Get inode number for a file path.
 /// Will not work correctly if filesystem does not support inodes.
 Int64 getINodeNumberFromPath(const String & path);
-
-struct PlatformFileVersion;
-
-/// Version token of a local file: modification time with nanoseconds, device, file identity and size.
-/// Built from `PlatformFileVersion` rather than `stat`, because on Windows the CRT's `stat` carries
-/// whole seconds and reports `st_ino` as zero - which would collapse the token for exactly the
-/// same-size in-place rewrite it exists to distinguish.
-String computeFileCacheVersionToken(const PlatformFileVersion & version);
-
-/// Whether the last modification (`mtime_sec`, in whole seconds) is far enough in the past that any
-/// later write changes the token.
-bool isFileCacheVersionTokenSettled(Int64 mtime_sec);
 
 }
 
@@ -136,9 +87,9 @@ namespace FS
 bool createFile(const std::string & path);
 
 bool exists(const std::string & path);
-bool canRead(const std::string & path, bool allow_throw = true);
-bool canWrite(const std::string & path, bool allow_throw = true);
-bool canExecute(const std::string & path, bool allow_throw = true);
+bool canRead(const std::string & path);
+bool canWrite(const std::string & path);
+bool canExecute(const std::string & path);
 
 /// st_mtime
 time_t getModificationTime(const std::string & path);
@@ -150,8 +101,5 @@ time_t getChangeTime(const std::string & path);
 bool isSymlink(const fs::path & path);
 bool isSymlinkNoThrow(const fs::path & path);
 fs::path readSymlink(const fs::path & path);
-
-/// Returns false and logs a warning if the file cannot be removed (a missing file is not an error).
-bool tryDelete(const fs::path & path, LoggerPtr log);
 
 }

@@ -1,7 +1,7 @@
 #pragma once
 #include <queue>
 #include <set>
-#include <Poco/AutoPtr.h>
+#include <Core/Field.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB

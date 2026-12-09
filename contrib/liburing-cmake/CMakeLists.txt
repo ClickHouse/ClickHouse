@@ -30,8 +30,7 @@ set (LIBURING_COMPAT_HEADER "${LIBURING_COMPAT_INCLUDE_DIR}/liburing/compat.h")
 
 set (LIBURING_CONFIG_HAS_KERNEL_RWF_T    FALSE)
 set (LIBURING_CONFIG_HAS_KERNEL_TIMESPEC FALSE)
-# `struct open_how` is not configured here: compat.h.in takes it from <linux/openat2.h> when the
-# headers in use have it (`__has_include`), and defines it otherwise.
+set (LIBURING_CONFIG_HAS_OPEN_HOW        FALSE)
 set (LIBURING_CONFIG_HAS_STATX           FALSE)
 set (LIBURING_CONFIG_HAS_GLIBC_STATX     FALSE)
 set (LIBURING_CONFIG_HAS_DISCARD_CMD     FALSE)

@@ -45,8 +45,23 @@ public:
         capture_thread_frame_pointers = getThreadFramePointers();
     }
 
-    Exception(const PreformattedMessage & msg, int code);
-    Exception(PreformattedMessage && msg, int code);
+    Exception(const PreformattedMessage & msg, int code): Exception(msg.text, code, std::string(msg.format_string))
+    {
+        if (terminate_on_any_exception)
+            std::terminate();
+        capture_thread_frame_pointers = getThreadFramePointers();
+        message_format_string = msg.format_string;
+        message_format_string_args = msg.format_string_args;
+    }
+
+    Exception(PreformattedMessage && msg, int code): Exception(std::move(msg.text), code, std::string(msg.format_string))
+    {
+        if (terminate_on_any_exception)
+            std::terminate();
+        capture_thread_frame_pointers = getThreadFramePointers();
+        message_format_string = msg.format_string;
+        message_format_string_args = std::move(msg.format_string_args);
+    }
 
     ~Exception() override;
 
@@ -121,34 +136,6 @@ public:
     /// Callback for any exception
     static std::function<void(std::string_view format_string, int code, bool remote, const Exception::Trace & trace)> callback;
 
-    /// Prevent exceptions constructed on the current thread from being recorded in `system.errors`
-    /// and consequently `system.error_log`.
-    /// An exception that leaves the scope must be recorded explicitly with `recordToSystemErrors`.
-    /// `recordToSystemErrors` bypasses active suppression and records the exception at most once.
-    /// Example:
-    ///     try
-    ///     {
-    ///         SuppressErrorCodesScope scope;
-    ///         speculativeOperation();
-    ///     }
-    ///     catch (Exception & e)
-    ///     {
-    ///         e.recordToSystemErrors();
-    ///         throw;
-    ///     }
-    class SuppressErrorCodesScope
-    {
-    public:
-        SuppressErrorCodesScope();
-        ~SuppressErrorCodesScope();
-
-        SuppressErrorCodesScope(const SuppressErrorCodesScope &) = delete;
-        SuppressErrorCodesScope & operator=(const SuppressErrorCodesScope &) = delete;
-
-    private:
-        bool previous;
-    };
-
 protected:
     static thread_local bool can_use_thread_frame_pointers;
     /// Because of unknown order of static destructor calls,
@@ -165,26 +152,19 @@ protected:
     static thread_local ThreadFramePointers thread_frame_pointers;
     static const ThreadFramePointersBase dummy_frame_pointers;
 
-    // Used to remove the sensitive information from exceptions. Both constructors run
-    // `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered, then hide credentials with
-    // `maskSecretsInText`.
-    // There is intentionally no constructor that skips the masker - every code path that builds a
-    // `MessageMasked` (initial `Exception` construction or `addMessage` extension) must mask consistently,
-    // otherwise `query_masking_rules` cannot cover the appended portion (see issue #106441).
+    // Used to remove the sensitive information from exceptions: `query_masking_rules` first, then `maskSecretsInText`.
     struct MessageMasked
     {
         std::string msg;
         std::string format_string;
         explicit MessageMasked(const std::string & msg_, std::string format_string_);
         explicit MessageMasked(std::string && msg_, std::string format_string_);
+        explicit MessageMasked(const std::string & msg_) : msg(msg_) {}
+        explicit MessageMasked(std::string && msg_) : msg(msg_) {}
     };
 
     Exception(const MessageMasked & msg_masked, int code, bool remote_);
     Exception(MessageMasked && msg_masked, int code, bool remote_);
-
-    // The implementation of the constructor with a format string and arguments, see `formatMessageAndArgs`.
-    struct FormatArgsTag {};
-    Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
 
     // delegating constructor to mask sensitive information from the message
     Exception(const std::string & msg, int code, std::string format_string = "", bool remote_ = false): Exception(MessageMasked(msg, std::move(format_string)), code, remote_) {}
@@ -205,14 +185,8 @@ public:
     static Exception createRuntime(int code, String && message) { return Exception(std::move(message), code); }
 
     // Format message with fmt::format, like the logging functions.
-    // The constructor only packs the arguments, and the message is formatted by a constructor that is not a template,
-    // so that this code is not repeated for every combination of types of the arguments.
     template <typename... Args>
-    Exception(int code, FormatStringHelper<Args...> fmt, Args &&... args)
-        : Exception(FormatArgsTag{}, code, fmt.message_format_string, fmt.fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args))
-    {
-        static_assert((can_be_formatted_twice<Args> && ...));
-    }
+    Exception(int code, FormatStringHelper<Args...> fmt, Args &&... args) : Exception(fmt.format(std::forward<Args>(args)...), code) {}
 
     struct CreateFromPocoTag {};
     struct CreateFromSTDTag {};
@@ -232,13 +206,9 @@ public:
         addMessage(fmt::format(format, std::forward<Args>(args)...));
     }
 
-    void addMessage(const std::string & message)
+    void addMessage(const std::string& message)
     {
-        // Use the 2-argument `MessageMasked` constructor so the masker is invoked on the appended
-        // portion. Without this `query_masking_rules` cannot cover content added via `addMessage`,
-        // e.g. the `(in file/uri ...)` suffix in `IInputFormat::generate` for jdbc/odbc table functions
-        // can leak connection strings (issue #106441).
-        addMessage(MessageMasked(message, ""));
+        addMessage(MessageMasked(message));
     }
 
     void addMessage(const MessageMasked & msg_masked);
@@ -255,30 +225,17 @@ public:
 
     std::vector<std::string> getMessageFormatStringArgs() const { return message_format_string_args; }
 
-    /// Record an exception that was constructed under `SuppressErrorCodesScope` but will be propagated.
-    /// This method bypasses active suppression and is idempotent.
-    void recordToSystemErrors();
-
     void markAsLogged() { logged.store(true, std::memory_order_relaxed); }
 
     /// Indicates if the error code triggers alerts in ClickHouse Cloud
     bool isErrorCodeImportant() const;
 
 private:
-    enum class ErrorIndexState : size_t
-    {
-        NotRecorded = static_cast<size_t>(-1),
-        Suppressed = static_cast<size_t>(-2),
-    };
-
-    static size_t handleErrorCode(
-        const std::string & msg, std::string_view format_string, int code, bool remote, const Trace & trace);
-
     bool remote = false;
     std::atomic<bool> logged = false;
 
-    /// Number of this error among errors with the same code and `remote` flag, or why it has no index.
-    size_t error_index = static_cast<size_t>(ErrorIndexState::NotRecorded);
+    /// Number of this error among other errors with the same code and the same `remote` flag since the program startup.
+    size_t error_index = static_cast<size_t>(-1);
 
     const char * className() const noexcept override { return "DB::Exception"; }
 
@@ -326,7 +283,6 @@ void tryLogCurrentException(LogFrequencyLimiterImpl && logger, const std::string
   * check_embedded_stacktrace - if DB::Exception has embedded stacktrace then
   *  only this stack trace will be printed.
   * with_extra_info - add information about the filesystem in case of "No space left on device" and similar.
-  * Returns an empty message when no exception is being handled.
   */
 std::string getCurrentExceptionMessage(
     bool with_stacktrace,
@@ -339,7 +295,7 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
     bool with_extra_info = true,
     bool with_version = true);
 
-/// Returns error code from ErrorCodes; `OK` when no exception is being handled.
+/// Returns error code from ErrorCodes
 int getCurrentExceptionCode();
 int getExceptionErrorCode(std::exception_ptr e);
 
@@ -361,7 +317,7 @@ struct ExecutionStatus
 
     static ExecutionStatus fromText(const std::string & data);
 
-    [[nodiscard]] std::string serializeText() const;
+    std::string serializeText() const;
 
     void deserializeText(const std::string & data);
 

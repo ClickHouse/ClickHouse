@@ -1,36 +1,21 @@
 #include <Storages/Kafka/KafkaConfigLoader.h>
 
 #include <Access/KerberosInit.h>
-#include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Storages/Kafka/parseSyslogLevel.h>
-#include <Storages/System/StorageSystemStackTrace.h>
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
-#include <Interpreters/Context.h>
-#include <Poco/URI.h>
-#include <Common/HiddenSecret.h>
-#include <Common/StringUtils.h>
 #include <Common/Exception.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Common/QueryProfiler.h>
-#include <Common/RemoteHostFilter.h>
+#include <Common/ThreadStatus.h>
 #include <Common/config_version.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <IO/S3/getAvailabilityZone.h>
 #include <chrdkafka_conf_sensitive.h>
 #include <algorithm>
-#include <charconv>
-#include <csignal>
-#include <limits>
-#include <unordered_set>
 
 namespace CurrentMetrics
 {
@@ -50,45 +35,15 @@ namespace KafkaSetting
     extern const KafkaSettingsString kafka_security_protocol;
     extern const KafkaSettingsString kafka_sasl_mechanism;
     extern const KafkaSettingsString kafka_sasl_username;
-    extern const KafkaSettingsSecretString kafka_sasl_password;
+    extern const KafkaSettingsString kafka_sasl_password;
     extern const KafkaSettingsString kafka_compression_codec;
     extern const KafkaSettingsInt64 kafka_compression_level;
-    extern const KafkaSettingsString kafka_autodetect_client_rack;
-    extern const KafkaSettingsString kafka_aws_region;
 }
 
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
-}
-
-namespace
-{
-
-/// librdkafka prints pointers with `%p`, e.g. `log_cb = 0x55d1c0a3e2f0` with `debug=conf`.
-/// Its messages reach clients through `send_logs_level`, so every hexadecimal number is hidden.
-std::string hideHexNumbers(std::string_view message)
-{
-    std::string res;
-    res.reserve(message.size());
-    for (size_t i = 0; i < message.size();)
-    {
-        if (message[i] == '0' && i + 2 < message.size() && message[i + 1] == 'x' && isHexDigit(message[i + 2]))
-        {
-            res += "0x";
-            res += HIDDEN_SECRET;
-            i += 2;
-            while (i < message.size() && isHexDigit(message[i]))
-                ++i;
-        }
-        else
-            res += message[i++];
-    }
-    return res;
-}
-
 }
 
 template <typename TKafkaStorage>
@@ -137,24 +92,6 @@ KafkaInterceptors<TStorageKafka>::rdKafkaOnThreadStart(rd_kafka_t *, rd_kafka_th
     std::lock_guard lock(self->thread_statuses_mutex);
     self->thread_statuses.emplace_back(std::move(thread_status));
 
-    /// Due to [1] librdkafka blocks all signals before creating threads,
-    /// and broker threads are created while signals are already all-blocked
-    /// (inside rd_kafka_new), so they inherit the all-blocked mask.
-    /// We unblock only the specific signals needed by `system.stack_trace`
-    /// (STACK_TRACE_SERVICE_SIGNAL) and the query profiler (SIGUSR1/SIGUSR2),
-    /// rather than the full mask — otherwise we would also drop the process-wide
-    /// SIGPIPE block installed by the daemon.
-    ///
-    ///   [1]: https://github.com/confluentinc/librdkafka/issues/4571
-    sigset_t mask;
-    sigemptyset(&mask);
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-    sigaddset(&mask, STACK_TRACE_SERVICE_SIGNAL);
-#endif
-    sigaddset(&mask, QueryProfilerReal::PAUSE_SIGNAL);
-    sigaddset(&mask, QueryProfilerCPU::PAUSE_SIGNAL);
-    pthread_sigmask(SIG_UNBLOCK, &mask, nullptr);
-
     return RD_KAFKA_RESP_ERR_NO_ERROR;
 }
 
@@ -182,7 +119,7 @@ rd_kafka_resp_err_t KafkaInterceptors<TStorageKafka>::rdKafkaOnNew(
     rd_kafka_t * rk, const rd_kafka_conf_t *, void * ctx, char * /*errstr*/, size_t /*errstr_size*/)
 {
     TStorageKafka * self = reinterpret_cast<TStorageKafka *>(ctx);
-    rd_kafka_resp_err_t status = {};
+    rd_kafka_resp_err_t status;
 
     status = rd_kafka_interceptor_add_on_thread_start(rk, "init-thread", rdKafkaOnThreadStart, ctx);
     if (status != RD_KAFKA_RESP_ERR_NO_ERROR)
@@ -203,7 +140,7 @@ rd_kafka_resp_err_t KafkaInterceptors<TStorageKafka>::rdKafkaOnConfDup(
     rd_kafka_conf_t * new_conf, const rd_kafka_conf_t * /*old_conf*/, size_t /*filter_cnt*/, const char ** /*filter*/, void * ctx)
 {
     TStorageKafka * self = reinterpret_cast<TStorageKafka *>(ctx);
-    rd_kafka_resp_err_t status = {};
+    rd_kafka_resp_err_t status;
 
     // cppkafka copies configuration multiple times
     status = rd_kafka_conf_interceptor_add_on_conf_dup(new_conf, "init", rdKafkaOnConfDup, ctx);
@@ -233,102 +170,22 @@ void checkKafkaPropertyName(const String & key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property name {} contains a null character", backQuote(key));
 }
 
-String normalizeKafkaPropertyName(const String & key)
-{
-    return (key == "log_level") ? key : boost::replace_all_copy(key, "_", ".");
-}
-
 String toKafkaPropertyName(const String & key)
 {
     checkKafkaPropertyName(key);
-    const String name = normalizeKafkaPropertyName(key);
-    /// `test.mock.num.brokers` starts a mock cluster that uses memory addresses as member IDs.
-    if (name.starts_with("test."))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property {} is not allowed", name);
-    return name;
-}
-
-/// Rejects the values of the allowed properties that librdkafka accepts but that are not safe to use from SQL.
-void checkSQLKafkaPropertyValue(const String & name, const String & value)
-{
-    if (name == "sasl.oauthbearer.token.endpoint.url")
-    {
-        /// An empty value resets the property.
-        if (value.empty())
-            return;
-
-        /// The server sends the token request to this URL, so the host is checked in the same way as the brokers.
-        /// librdkafka reads the value as a C string: with a null character it uses another URL than the checked one.
-        Poco::URI uri;
-        try
-        {
-            if (!value.contains('\0'))
-                uri = Poco::URI(value);
-        }
-        catch (const Poco::SyntaxException &) // NOLINT(bugprone-empty-catch)
-        {
-            /// `uri` stays empty, and the check of the scheme rejects it.
-        }
-
-        /// The value is not printed: a URL can carry credentials.
-        if (uri.getScheme() != "http" && uri.getScheme() != "https")
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be an HTTP or HTTPS URL", name);
-
-        Context::getGlobalContextInstance()->getRemoteHostFilter().checkURL(uri);
-        return;
-    }
-
-    /// librdkafka accepts larger values of these timeouts, but it converts them from milliseconds to microseconds
-    /// in a 32-bit `int`, which overflows. With `transactional.id`, `transaction.timeout.ms` is also the value of
-    /// `socket.timeout.ms`, which is converted in this way.
-    static constexpr std::string_view timeouts_converted_in_int[] = {
-        "topic.metadata.propagation.max.ms",
-        "transaction.timeout.ms",
-    };
-    if (std::ranges::find(timeouts_converted_in_int, std::string_view(name)) == std::ranges::end(timeouts_converted_in_int))
-        return;
-
-    /// The format is stricter than the one of librdkafka (which reads a prefix of the value with `strtol`),
-    /// so the number that librdkafka reads is never greater than the number checked here.
-    static constexpr UInt64 max_value = std::numeric_limits<int>::max() / 1000;
-    UInt64 parsed = 0;
-    const char * end = value.data() + value.size();
-    const auto [pos, error] = std::from_chars(value.data(), end, parsed);
-    if (error != std::errc() || pos != end || parsed > max_value)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be an integer between 0 and {}, got `{}`", name, max_value, value);
+    /// "log_level" has valid underscore, the remaining librdkafka setting use dot.separated.format which isn't acceptable for XML.
+    /// See https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md
+    return (key == "log_level") ? key : boost::replace_all_copy(key, "_", ".");
 }
 
 /// Only properties reviewed for use without access to server-local resources may be set from SQL.
 /// Match the exact name passed to librdkafka, including any `topic.` prefix.
-///
-/// The list has every property of `rd_kafka_properties` in `rdkafka_conf.c` that librdkafka accepts by its name,
-/// with the `topic.` spelling of the topic properties. A harmless property is not left out, even if it is
-/// deprecated or has no effect in ClickHouse: a named collection that sets it must continue to work.
-/// The Java properties `ssl.truststore.location` and `sasl.jaas.config` are in the list too: librdkafka rejects
-/// them when it creates the client, and it explains what to use instead.
-/// The exceptions are:
-/// - the paths of files, libraries and commands: `ssl.key.location`, `ssl.certificate.location`, `ssl.ca.location`,
-///   `ssl.crl.location`, `ssl.keystore.location`, `https.ca.location`, `ssl.engine.location`, `ssl.providers`,
-///   `plugin.library.paths`, `sasl.kerberos.keytab`, `sasl.kerberos.kinit.cmd`, `sasl.oauthbearer.assertion.file`,
-///   `sasl.oauthbearer.assertion.private.key.file`, `sasl.oauthbearer.assertion.jwt.template.file`,
-///   `offset.store.path`, and `offset.store.method`, which selects the offset store in a local file
-///   (`ssl.engine.id` is in the list: librdkafka uses it only together with `ssl.engine.location`);
-/// - `sasl.oauthbearer.metadata.authentication.type`, which sends the token of the cloud instance of the server
-///   to a broker chosen in SQL;
-/// - `internal.termination.signal`, which installs a signal handler for the whole process, and `log.queue`,
-///   which keeps the log messages in a queue that ClickHouse does not read;
-/// - the `test.*` properties.
-/// When librdkafka is updated, review its new properties and add the ones that are not of these kinds.
 void checkSQLKafkaProperty(const String & name, const String & value)
 {
     static constexpr std::string_view allowed_properties[] = {
         "acks",
         "allow.auto.create.topics",
-        "api.version.fallback.ms",
         "api.version.request",
-        "api.version.request.timeout.ms",
-        "auto.commit.enable",
         "auto.commit.interval.ms",
         "auto.offset.reset",
         "batch.num.messages",
@@ -336,33 +193,20 @@ void checkSQLKafkaProperty(const String & name, const String & value)
         "bootstrap.servers",
         "broker.address.family",
         "broker.address.ttl",
-        "broker.version.fallback",
-        "builtin.features",
         "check.crcs",
-        "client.dns.lookup",
         "client.id",
         "client.rack",
-        "client.software.name",
-        "client.software.version",
         "compression.codec",
         "compression.level",
         "compression.type",
         "connections.max.idle.ms",
-        "consume.callback.max.messages",
         "coordinator.query.interval.ms",
         "debug",
-        "delivery.report.only.error",
         "delivery.timeout.ms",
         "enable.auto.commit",
         "enable.auto.offset.store",
-        "enable.gapless.guarantee",
         "enable.idempotence",
-        "enable.metrics.push",
         "enable.partition.eof",
-        "enable.random.seed",
-        "enable.sasl.oauthbearer.unsecure.jwt",
-        "enable.sparse.connections",
-        "enable.ssl.certificate.verification",
         "fetch.error.backoff.ms",
         "fetch.max.bytes",
         "fetch.message.max.bytes",
@@ -372,42 +216,31 @@ void checkSQLKafkaProperty(const String & name, const String & value)
         "group.id",
         "group.instance.id",
         "group.protocol",
-        "group.protocol.type",
         "group.remote.assignor",
         "heartbeat.interval.ms",
         "https.ca.pem",
         "isolation.level",
         "linger.ms",
         "log.connection.close",
-        "log.thread.name",
         "log_level",
         "max.in.flight",
         "max.in.flight.requests.per.connection",
         "max.partition.fetch.bytes",
         "max.poll.interval.ms",
-        "max.poll.records",
-        "message.copy.max.bytes",
         "message.max.bytes",
         "message.send.max.retries",
         "message.timeout.ms",
         "metadata.broker.list",
         "metadata.max.age.ms",
-        "metadata.recovery.rebootstrap.trigger.ms",
-        "metadata.recovery.strategy",
-        "metadata.request.timeout.ms",
-        "offset.store.sync.interval.ms",
         "partition.assignment.strategy",
         "partitioner",
-        "produce.offset.report",
         "queue.buffering.backpressure.threshold",
         "queue.buffering.max.kbytes",
         "queue.buffering.max.messages",
         "queue.buffering.max.ms",
         "queued.max.messages.kbytes",
         "queued.min.messages",
-        "queuing.strategy",
         "receive.message.max.bytes",
-        "reconnect.backoff.jitter.ms",
         "reconnect.backoff.max.ms",
         "reconnect.backoff.ms",
         "request.required.acks",
@@ -415,91 +248,38 @@ void checkSQLKafkaProperty(const String & name, const String & value)
         "retries",
         "retry.backoff.max.ms",
         "retry.backoff.ms",
-        "sasl.jaas.config",
-        "sasl.kerberos.min.time.before.relogin",
-        "sasl.kerberos.principal",
-        "sasl.kerberos.service.name",
         "sasl.mechanism",
         "sasl.mechanisms",
-        "sasl.oauthbearer.assertion.algorithm",
-        "sasl.oauthbearer.assertion.claim.aud",
-        "sasl.oauthbearer.assertion.claim.exp.seconds",
-        "sasl.oauthbearer.assertion.claim.iss",
-        "sasl.oauthbearer.assertion.claim.jti.include",
-        "sasl.oauthbearer.assertion.claim.nbf.seconds",
-        "sasl.oauthbearer.assertion.claim.sub",
-        "sasl.oauthbearer.assertion.private.key.passphrase",
         "sasl.oauthbearer.assertion.private.key.pem",
-        "sasl.oauthbearer.client.credentials.client.id",
-        "sasl.oauthbearer.client.credentials.client.secret",
-        "sasl.oauthbearer.client.id",
-        "sasl.oauthbearer.client.secret",
-        "sasl.oauthbearer.config",
-        "sasl.oauthbearer.extensions",
-        "sasl.oauthbearer.grant.type",
-        "sasl.oauthbearer.method",
-        "sasl.oauthbearer.scope",
-        "sasl.oauthbearer.sub.claim.name",
-        "sasl.oauthbearer.token.endpoint.url",
         "sasl.password",
         "sasl.username",
         "security.protocol",
         "session.timeout.ms",
-        "share.acknowledgement.mode",
-        "socket.blocking.max.ms",
         "socket.connection.setup.timeout.ms",
         "socket.keepalive.enable",
-        "socket.max.fails",
-        "socket.nagle.disable",
         "socket.receive.buffer.bytes",
         "socket.send.buffer.bytes",
         "socket.timeout.ms",
-        "ssl.ca.certificate.stores",
         "ssl.ca.pem",
         "ssl.certificate.pem",
-        "ssl.cipher.suites",
-        "ssl.curves.list",
-        "ssl.endpoint.identification.algorithm",
-        "ssl.engine.id",
         "ssl.key.password",
         "ssl.key.pem",
-        "ssl.keystore.password",
-        "ssl.sigalgs.list",
-        "ssl.truststore.location",
         "statistics.interval.ms",
-        "sticky.partitioning.linger.ms",
         "topic.acks",
-        "topic.auto.commit.enable",
-        "topic.auto.commit.interval.ms",
         "topic.auto.offset.reset",
-        "topic.blacklist",
         "topic.compression.codec",
         "topic.compression.level",
         "topic.compression.type",
-        "topic.consume.callback.max.messages",
         "topic.delivery.timeout.ms",
-        "topic.enable.auto.commit",
         "topic.message.timeout.ms",
-        "topic.metadata.propagation.max.ms",
-        "topic.metadata.refresh.fast.cnt",
-        "topic.metadata.refresh.fast.interval.ms",
         "topic.metadata.refresh.interval.ms",
-        "topic.metadata.refresh.sparse",
-        "topic.offset.store.sync.interval.ms",
         "topic.partitioner",
-        "topic.produce.offset.report",
-        "topic.queuing.strategy",
         "topic.request.required.acks",
         "topic.request.timeout.ms",
-        "transaction.timeout.ms",
-        "transactional.id",
     };
     static_assert(std::ranges::is_sorted(allowed_properties));
     if (std::ranges::binary_search(allowed_properties, std::string_view(name)))
-    {
-        checkSQLKafkaPropertyValue(name, value);
         return;
-    }
 
     /// `probe` is not a path: librdkafka searches a fixed list of the standard locations of CA certificates.
     if (value == "probe" && (name == "ssl.ca.location" || name == "https.ca.location"))
@@ -532,13 +312,6 @@ void setKafkaConfigValue(cppkafka::Configuration & kafka_config, const String & 
     const String name = toKafkaPropertyName(key);
     if (from_sql_collection)
         checkSQLKafkaProperty(name, value);
-
-    /// ClickHouse-specific keys that live under <kafka> in server config but are not librdkafka properties.
-    /// Exclude them here so they are not forwarded to cppkafka.
-    static const std::unordered_set<String> clickhouse_only_kafka_config_keys
-        = {"use_environment_credentials"}; /// AWS MSK IAM: controls AWS credentials provider selection
-    if (clickhouse_only_kafka_config_keys.contains(key))
-        return;
 
     kafka_config.set(name, value);
 }
@@ -756,72 +529,20 @@ void updateConfigurationFromConfig(
     auto kafka_settings = storage.getKafkaSettings();
     if (!kafka_settings[KafkaSetting::kafka_security_protocol].value.empty())
         kafka_config.set("security.protocol", kafka_settings[KafkaSetting::kafka_security_protocol]);
-    if (!kafka_settings[KafkaSetting::kafka_sasl_mechanism].value.empty()
-        && !boost::iequals(kafka_settings[KafkaSetting::kafka_sasl_mechanism].value, "AWS_MSK_IAM"))
+    if (!kafka_settings[KafkaSetting::kafka_sasl_mechanism].value.empty())
         kafka_config.set("sasl.mechanism", kafka_settings[KafkaSetting::kafka_sasl_mechanism]);
     if (!kafka_settings[KafkaSetting::kafka_sasl_username].value.empty())
         kafka_config.set("sasl.username", kafka_settings[KafkaSetting::kafka_sasl_username]);
     if (!kafka_settings[KafkaSetting::kafka_sasl_password].value.empty())
-        kafka_config.set("sasl.password", String(kafka_settings[KafkaSetting::kafka_sasl_password].value));
+        kafka_config.set("sasl.password", kafka_settings[KafkaSetting::kafka_sasl_password]);
     if (!kafka_settings[KafkaSetting::kafka_compression_codec].value.empty())
         kafka_config.set("compression.codec", kafka_settings[KafkaSetting::kafka_compression_codec]);
 
     if (kafka_settings[KafkaSetting::kafka_compression_level].changed)
         kafka_config.set("compression.level", kafka_settings[KafkaSetting::kafka_compression_level].toString());
 
-    auto autodetect_rack = kafka_settings[KafkaSetting::kafka_autodetect_client_rack].value;
-    if (!autodetect_rack.empty())
-    {
-        if (magic_enum::enum_contains<S3::AZFacilities>(autodetect_rack))
-        {
-            std::string rack
-                = S3::tryGetRunningAvailabilityZone(magic_enum::enum_cast<S3::AZFacilities>(autodetect_rack).value());
-            if (!rack.empty())
-            {
-                kafka_config.set("client.rack", rack);
-                LOG_TRACE(params.log, "client.rack set to {}.", rack);
-            }
-            else
-                LOG_ERROR(params.log, "Failed to determine client.rack via facility {}.", autodetect_rack);
-        }
-        else
-            LOG_ERROR(params.log, "Unknown kafka_autodetect_client_rack facility  {}. Expected one of AWS_ZONE_ID, AWS_ZONE_NAME, GCP_ZONE, CLICKHOUSE, AWS_ZONE_NAME_THEN_GCP_ZONE.", autodetect_rack);
-    }
-
-    /// Derive effective SASL mechanism from both table settings and server/named-collection config.
-    /// Table settings take priority; fall back to whatever loadFromConfig already wrote to kafka_config.
-    String sasl_mechanism = kafka_settings[KafkaSetting::kafka_sasl_mechanism].value;
-    if (sasl_mechanism.empty() && kafka_config.has_property("sasl.mechanism"))
-        sasl_mechanism = kafka_config.get("sasl.mechanism");
-
-    if (boost::iequals(sasl_mechanism, "AWS_MSK_IAM"))
-    {
-#if USE_AWS_S3
-        if (kafka_config.has_property("security.protocol")
-            && !boost::iequals(kafka_config.get("security.protocol"), "SASL_SSL"))
-            LOG_WARNING(
-                params.log,
-                "kafka_security_protocol='{}' will be overridden to 'SASL_SSL' - AWS MSK IAM requires SASL_SSL.",
-                kafka_config.get("security.protocol"));
-
-        String aws_region = kafka_settings[KafkaSetting::kafka_aws_region].value;
-        String broker_list = kafka_config.has_property("metadata.broker.list") ? kafka_config.get("metadata.broker.list") : "";
-
-        std::shared_ptr<AWSMSKIAMAuth::OAuthBearerTokenRefreshContext> candidate;
-        AWSMSKIAMAuth::setupAuthentication(kafka_config, params.config, aws_region, broker_list, params.log, candidate);
-        auto shared_context = storage.ensureOAuthContext(candidate);
-        if (shared_context != candidate)
-            AWSMSKIAMAuth::setupAuthentication(kafka_config, params.config, aws_region, broker_list, params.log, shared_context);
-#else
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "AWS MSK IAM authentication is not supported in this build. ClickHouse must be built with USE_AWS_S3=1");
-#endif
-    }
-
 #if USE_KRB5
-    static const String default_kinit_cmd = cppkafka::Configuration{}.get("sasl.kerberos.kinit.cmd");
-    if (kafka_config.get("sasl.kerberos.kinit.cmd") != default_kinit_cmd)
+    if (kafka_config.has_property("sasl.kerberos.kinit.cmd"))
         LOG_WARNING(params.log, "sasl.kerberos.kinit.cmd configuration parameter is ignored.");
 
     kafka_config.set("sasl.kerberos.kinit.cmd", "");
@@ -852,7 +573,6 @@ void updateConfigurationFromConfig(
             cppkafka::KafkaHandleBase & handle, int level, const std::string & facility, const std::string & message)
         {
             auto [poco_level, client_logs_level] = parseSyslogLevel(level);
-            const std::string safe_message = hideHexNumbers(message);
             const auto & kafka_object_config = handle.get_configuration();
             const std::string client_id_key{"client.id"};
             chassert(kafka_object_config.has_property(client_id_key) && "Kafka configuration doesn't have expected client.id set");
@@ -863,16 +583,13 @@ void updateConfigurationFromConfig(
                 "[client.id:{}] [rdk:{}] {}",
                 kafka_object_config.get(client_id_key),
                 facility,
-                safe_message);
+                message);
             if (client_logs_level <= DB::LogsLevel::error)
             {
                 if (auto sink_shared_ptr = sink.lock())
                 {
                     ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
-                    // librdkafka-originated errors (auth failures, broker disconnects) have no
-                    // useful ClickHouse stack trace - the trace only shows poll->log_callback.
-                    // Skip stack trace to reduce noise in system.kafka_consumers.exceptions.
-                    sink_shared_ptr->setExceptionInfo(safe_message, /* with_stacktrace = */ false);
+                    sink_shared_ptr->setExceptionInfo(message, /* with_stacktrace = */ true);
                 }
             }
         });
@@ -892,7 +609,7 @@ void updateConfigurationFromConfig(
         // This should be safe, since we wait the rdkafka object anyway.
         void * self = static_cast<void *>(&storage);
 
-        int status = 0;
+        int status;
 
         status
             = rd_kafka_conf_interceptor_add_on_new(kafka_config.get_handle(), "init", KafkaInterceptors<TKafkaStorage>::rdKafkaOnNew, self);
@@ -916,8 +633,8 @@ namespace
 /// server log, but also clients that set `send_logs_level`.
 bool isSensitiveProperty(std::string_view name)
 {
-    /// The properties librdkafka marks with the _RK_SENSITIVE flag or stores as pointers, plus a
-    /// substring safety net for properties unknown to the vendored librdkafka version.
+    /// The properties librdkafka marks with the _RK_SENSITIVE flag, plus a substring safety net
+    /// for properties unknown to the vendored librdkafka version.
     static const std::unordered_set<std::string_view> sensitive_properties = []
     {
         std::unordered_set<std::string_view> res;
@@ -925,10 +642,7 @@ bool isSensitiveProperty(std::string_view name)
             res.emplace(*prop_name);
         return res;
     }();
-    /// The endpoint URL can contain credentials in its userinfo or query string.
-    /// `sasl.jaas.config` can contain credentials even though librdkafka rejects the property.
-    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret")
-        || name == "sasl.jaas.config" || name == "sasl.oauthbearer.token.endpoint.url";
+    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret");
 }
 
 /// Log all properties of a Kafka client configuration, replacing the values of sensitive
@@ -937,7 +651,7 @@ void logConfigProperties(const cppkafka::Configuration & conf, const LoggerPtr &
 {
     for (const auto & property : conf.get_all())
         LOG_TRACE(log, "{} set property {}:{}", client_type, property.first,
-            isSensitiveProperty(property.first) ? HIDDEN_SECRET : std::string_view(property.second));
+            isSensitiveProperty(property.first) ? "[HIDDEN]" : property.second);
 }
 
 }
@@ -1030,17 +744,6 @@ void KafkaConfigLoader::checkNamedCollection(const NamedCollection & collection)
         if (!property_key.empty())
             checkSQLKafkaProperty(toKafkaPropertyName(String(property_key)), collection.get<String>(key));
     }
-}
-
-bool KafkaConfigLoader::isSensitiveNamedCollectionKey(std::string_view key)
-{
-    /// `XMLConfiguration` interprets indices, escapes and empty path components. The spelling in the AST
-    /// can therefore differ from the key read by the client. Hide the value without interpreting the path here.
-    if (key.find_first_of("[\\") != std::string_view::npos || key.starts_with('.') || key.ends_with('.') || key.contains(".."))
-        return true;
-
-    const auto property = namedCollectionPropertyKey(key);
-    return !property.empty() && isSensitiveProperty(normalizeKafkaPropertyName(String(property)));
 }
 
 }
