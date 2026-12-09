@@ -71,15 +71,18 @@ UndoFence * UndoFence::getOfCurrentTransactionForSharedDirectory(std::string_vie
     return nullptr;
 }
 
+/// Both checks are on the paths, not on the writers: a path can be declared without a writer, and then this server is
+/// taken as the writer at any time, but another server may still have written there. Otherwise a stage of an `undo`
+/// that throws `ABORTED` because the stored state differs would be repeated for as long as it differs.
 void UndoFence::onDirectoryRename()
 {
-    if (!entries.empty())
+    if (!shared_paths.empty())
         renamed_directory = true;
 }
 
 void UndoFence::onStoredStateDiffers()
 {
-    if (entries.empty())
+    if (shared_paths.empty())
         return;
 
     stored_state_differs = true;
