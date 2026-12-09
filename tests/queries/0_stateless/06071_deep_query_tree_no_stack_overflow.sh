@@ -65,3 +65,11 @@ done
 run_query "SELECT a5999 FROM (SELECT ${columns}) FORMAT Null" --max_expanded_ast_elements 1000000000
 run_query "EXPLAIN QUERY TREE SELECT a5999 FROM (SELECT ${columns}) FORMAT Null" --max_expanded_ast_elements 1000000000
 run_query "SELECT ${columns}, grouping(a5999), count() FROM numbers(1) GROUP BY GROUPING SETS ((a5999), ()) FORMAT Null" --max_expanded_ast_elements 1000000000
+
+# A folded `GROUP BY` key of a secondary query.
+columns="0 AS a0"
+for ((i = 1; i < 1200; i++))
+do
+    columns+=", a$((i - 1))+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 AS a${i}"
+done
+run_query "SELECT ${columns}, count() FROM numbers(1) GROUP BY a1199 FORMAT Null" --query_kind secondary_query --max_expanded_ast_elements 20000000000
