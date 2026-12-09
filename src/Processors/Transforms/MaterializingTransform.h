@@ -18,6 +18,9 @@ public:
 protected:
     void transform(Chunk & chunk) override;
     bool remove_special_representations;
+
+private:
+    void materialize(Chunk & chunk) const;
 };
 
 }

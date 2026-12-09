@@ -245,7 +245,8 @@ void DistinctTransform::deduplicate(Chunk & chunk)
     /// input either, which is why it takes none of the paths below that do.
     if (isQueryResultPreview(chunk))
     {
-        deduplicateChunkForQueryResultPreview(chunk, distinct_set->getKeyColumnsPositions());
+        if (!tryEvaluateQueryResultPreview(chunk, *this, [&] { deduplicateChunkForQueryResultPreview(chunk, distinct_set->getKeyColumnsPositions()); }))
+            dropOutput();
         return;
     }
 

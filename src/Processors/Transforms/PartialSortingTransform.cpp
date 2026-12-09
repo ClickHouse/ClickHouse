@@ -235,11 +235,18 @@ void PartialSortingTransform::transform(Chunk & chunk)
     /// cut it to the limit, but keep it away from the shared threshold optimization (its interim
     /// rows must not filter real rows, and the main threshold must not filter preview rows) and
     /// from the `rows_before_limit_at_least` counter.
+    /// Sorting may fail on a preview that the result does not have, e.g. on the memory limit; then
+    /// the preview is dropped.
     if (isQueryResultPreview(chunk))
     {
-        auto preview_block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
-        sortBlock(preview_block, description, limit);
-        chunk.setColumns(preview_block.getColumns(), preview_block.rows());
+        const bool evaluated = tryEvaluateQueryResultPreview(chunk, *this, [&]
+        {
+            auto preview_block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
+            sortBlock(preview_block, description, limit);
+            chunk.setColumns(preview_block.getColumns(), preview_block.rows());
+        });
+        if (!evaluated)
+            dropOutput();
         return;
     }
 

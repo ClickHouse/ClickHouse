@@ -252,7 +252,8 @@ void DistinctSortedStreamTransform::transform(Chunk & chunk)
     /// range-tracking state of the sorted stream.
     if (isQueryResultPreview(chunk))
     {
-        deduplicateChunkForQueryResultPreview(chunk, all_distinct_columns_pos);
+        if (!tryEvaluateQueryResultPreview(chunk, *this, [&] { deduplicateChunkForQueryResultPreview(chunk, all_distinct_columns_pos); }))
+            dropOutput();
         return;
     }
 

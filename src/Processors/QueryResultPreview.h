@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <base/types.h>
@@ -13,7 +14,6 @@ namespace DB
 
 struct Settings;
 class ActionsDAG;
-class Exception;
 class QueryResultPreviewsControl;
 
 /** Marks a chunk as a preview of the query result (see the `query_result_previews` setting).
@@ -94,6 +94,28 @@ void onQueryResultPreviewEvaluationError(const Exception & error, const QueryRes
 /// an intermediate state): rethrows a cancellation or a logical error, otherwise disables the
 /// previews of the stage, and the caller drops the preview.
 void onQueryResultPreviewEvaluationError(const Exception & error, QueryResultPreviewsControl & control, bool is_cancelled);
+
+/// Applies `evaluate` to the preview `chunk` in `processor`, isolating the query from its errors: on an
+/// error caused by the values of the preview (including a memory limit, when the preview needs more
+/// memory than the result), clears the chunk and returns false, and the caller must then drop the
+/// preview instead of pushing it (see `onQueryResultPreviewEvaluationError`). Every error that cannot be
+/// dropped is rethrown.
+template <typename Processor, typename Evaluate>
+[[nodiscard]] bool tryEvaluateQueryResultPreview(Chunk & chunk, const Processor & processor, Evaluate && evaluate)
+{
+    const auto preview = chunk.getChunkInfos().get<QueryResultPreviewInfo>();
+    try
+    {
+        evaluate();
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        onQueryResultPreviewEvaluationError(e, *preview, processor.isCancelled());
+        chunk.clear();
+        return false;
+    }
+}
 
 /// Thresholds extracted from the query settings. All frequency limits must pass for a preview
 /// to be emitted: at least `min_interval_ms`/`min_rows`/`min_bytes` processed since the previous

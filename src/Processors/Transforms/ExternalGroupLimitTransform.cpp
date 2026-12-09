@@ -477,8 +477,9 @@ bool ExternalGroupLimitTransform<Traits>::consumeQueryResultPreview()
         /// `prepareInput` pushes the pending result before pulling the next input.
         chassert(!output_chunk);
         output_chunk = std::move(input_chunk);
-        /// An empty preview is forwarded too: it tells the client to clear the previous one.
-        deduplicateChunkForQueryResultPreview(output_chunk, key_columns_positions);
+        /// An empty preview is forwarded too: it tells the client to clear the previous one. A preview
+        /// that fails to deduplicate is dropped: the cleared chunk is not pushed.
+        (void)tryEvaluateQueryResultPreview(output_chunk, *this, [&] { deduplicateChunkForQueryResultPreview(output_chunk, key_columns_positions); });
         return true;
     }
 }
