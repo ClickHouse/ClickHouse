@@ -2409,6 +2409,41 @@ def test_postgres_delete_isnull_tuple_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_tuple")
 
 
+def test_postgres_delete_isnull_composite_column_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_composite")
+    cursor.execute("DROP TYPE IF EXISTS delete_pair")
+    cursor.execute("CREATE TYPE delete_pair AS (a integer, b integer)")
+    cursor.execute("CREATE TABLE test_delete_composite (s delete_pair)")
+    cursor.execute(
+        "INSERT INTO test_delete_composite VALUES (ROW(NULL, NULL)), (ROW(1, NULL)), (ROW(1, 2))"
+    )
+
+    # A composite (row) column whose fields are all NULL is reported as NULL by PostgreSQL's row-null
+    # semantics, but ClickHouse reads that value as the non-null string '(,)'. Here the operand of the
+    # null test is a plain column (unlike test_postgres_delete_isnull_tuple_rejected, which rejects a
+    # tuple() expression at the AST level), so it reaches the column-equivalence checker — which must
+    # reject it, because a pushed-down isNull/isNotNull would delete the all-NULL row ClickHouse's own
+    # predicate does not match. Both null tests and both delete forms are rejected.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_composite (s Nullable(String)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_composite', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_composite WHERE isNull(s)",
+        "DELETE FROM test.pg_delete_composite WHERE isNotNull(s)",
+        "ALTER TABLE test.pg_delete_composite DELETE WHERE isNull(s)",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "cannot be pushed down" in error
+    cursor.execute("SELECT count(*) FROM test_delete_composite")
+    assert cursor.fetchall() == [(3,)]
+
+    node1.query("DROP TABLE test.pg_delete_composite")
+    cursor.execute("DROP TABLE test_delete_composite")
+    cursor.execute("DROP TYPE delete_pair")
+
+
 def test_postgres_delete_cancellation_during_lock(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_lock")

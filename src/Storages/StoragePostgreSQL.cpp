@@ -217,9 +217,33 @@ void checkRemoteColumnEquivalenceForDelete(
                "read as the column default and the predicate can match different rows");
 
     /// An `IS NULL` / `IS NOT NULL` test compares no values, so once nullability matches (above) it is
-    /// equivalent regardless of the column's data type.
+    /// equivalent for the scalar types this validator supports, regardless of the ClickHouse type's width
+    /// or collation. It is NOT equivalent for a composite (row) type: PostgreSQL reports a composite whose
+    /// fields are all NULL as `IS NULL`, while ClickHouse reads that value as the non-null string `'(,)'`,
+    /// so a pushed-down `isNull` / `isNotNull` would match different rows than ClickHouse's own predicate.
+    /// Restrict the test to the supported scalar OIDs and fail-close on everything else (composite/row
+    /// types, arrays, json, …), rather than accepting every remote type as the operand being a plain
+    /// identifier used to allow.
     if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
-        return;
+    {
+        switch (remote.type_oid)
+        {
+            case PG_TYPE_OID_INT2:
+            case PG_TYPE_OID_INT4:
+            case PG_TYPE_OID_INT8:
+            case PG_TYPE_OID_UUID:
+            case PG_TYPE_OID_TEXT:
+            case PG_TYPE_OID_VARCHAR:
+                return;
+            default:
+                reject(fmt::format(
+                    "has PostgreSQL type OID {}, whose IS NULL / IS NOT NULL semantics are not provably "
+                    "identical to ClickHouse's (for example a composite/row type, which PostgreSQL reports "
+                    "as NULL when all of its fields are NULL while ClickHouse reads it as a non-null value)",
+                    remote.type_oid));
+                return;
+        }
+    }
 
     const WhichDataType which(removeLowCardinalityAndNullable(clickhouse_type));
 
