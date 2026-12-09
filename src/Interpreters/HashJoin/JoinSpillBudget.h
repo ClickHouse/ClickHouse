@@ -28,12 +28,12 @@ public:
     size_t getLimit() const { return isUnlimited() ? std::numeric_limits<size_t>::max() : limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
-    /// Acquires `bytes` if `used + bytes + also_fits < getLimit()`. `also_fits` is checked but not acquired, so that concurrent
-    /// blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
+    /// Acquires `bytes` if `used + bytes + bytes_to_keep_free < getLimit()`. `bytes_to_keep_free` is checked but not acquired, so
+    /// that concurrent blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
     /// `exhausted` does not see it.
-    bool tryAcquire(size_t bytes, size_t also_fits = 0)
+    bool tryAcquire(size_t bytes, size_t bytes_to_keep_free = 0)
     {
-        const size_t needed = add(bytes, also_fits);
+        const size_t needed = add(bytes, bytes_to_keep_free);
         size_t current = used.load(std::memory_order_acquire);
         while (add(current, needed) < getLimit())
         {

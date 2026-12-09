@@ -65,7 +65,7 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     const size_t step_bytes = growth_cells * join.cell_size * join.bucketsToGrowFrom(size_degree);
     /// `realloc` charges the new buffer before it releases the old one, and one bucket per build slot can be in it at once.
     const size_t transient_bytes = bucket_cells * join.cell_size * join.num_slots;
-    if (join.crossesLimits(step_bytes + transient_bytes))
+    if (join.reachesMemoryLimit(step_bytes + transient_bytes))
         return true;
 
     grown_from_size[size_degree].fetch_add(1, std::memory_order_relaxed);
@@ -73,7 +73,7 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     return false;
 }
 
-bool JoinGrowthBudget::crossesLimits(size_t peak_bytes)
+bool JoinGrowthBudget::reachesMemoryLimit(size_t peak_bytes)
 {
     const auto available_memory = getAvailableMemoryForSpilling();
     if (!available_memory || *available_memory > peak_bytes)

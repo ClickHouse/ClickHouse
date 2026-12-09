@@ -354,13 +354,13 @@ InputPort * FillingRightJoinSideTransform::addTotalsPort()
     return totals_input;
 }
 
-InputPort * FillingRightJoinSideTransform::addBuildWavePort()
+InputPort * FillingRightJoinSideTransform::addBuildStepPort()
 {
-    if (build_wave_input)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Build wave port was already added to FillingRightJoinSideTransform");
+    if (build_step_input)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Build step port was already added to FillingRightJoinSideTransform");
 
-    build_wave_input = &inputs.emplace_back(Block(), this);
-    return build_wave_input;
+    build_step_input = &inputs.emplace_back(Block(), this);
+    return build_step_input;
 }
 
 OutputPort * FillingRightJoinSideTransform::addSealPort(SealPayloadGetter seal_payload_getter_)
@@ -461,7 +461,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return Status::Ready;
     }
 
-    if (build_wave_input)
+    if (build_step_input)
     {
         if (!build_stream_finished)
         {
@@ -469,7 +469,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
             notify_build_stream_finished = true;
             return Status::Ready;
         }
-        return prepareBuildWave();
+        return prepareBuildStep();
     }
 
     if (finish_counter->isLast())
@@ -483,18 +483,18 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     return Status::Finished;
 }
 
-IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
+IProcessor::Status FillingRightJoinSideTransform::prepareBuildStep()
 {
-    if (build_wave_input->hasData())
+    if (build_step_input->hasData())
     {
-        /// Not needed until `runBuildWave` returns: the coordinator begins the next wave only when every port is needed.
-        build_wave_input->pull(/*set_not_needed=*/true);
+        /// Not needed until `runBuildStep` returns: the coordinator begins the next build step only when every port is needed.
+        build_step_input->pull(/*set_not_needed=*/true);
         return Status::Ready;
     }
 
-    if (!build_wave_input->isFinished())
+    if (!build_step_input->isFinished())
     {
-        build_wave_input->setNeeded();
+        build_step_input->setNeeded();
         return Status::NeedData;
     }
 
@@ -508,13 +508,13 @@ void FillingRightJoinSideTransform::work()
     if (notify_build_stream_finished)
     {
         notify_build_stream_finished = false;
-        join->onBuildStreamFinished(build_context.getStream());
+        join->onBuildStreamInputFinished(build_context.getStream());
         return;
     }
 
     if (build_stream_finished)
     {
-        join->runBuildWave(build_context.getStream());
+        join->runBuildStep(build_context.getStream());
         return;
     }
 
@@ -549,7 +549,7 @@ JoinBuildCoordinatorTransform::JoinBuildCoordinatorTransform(JoinPtr join_, size
 
 IProcessor::Status JoinBuildCoordinatorTransform::prepare()
 {
-    if (all_waves_done)
+    if (all_steps_done)
     {
         for (auto & output : outputs)
             output.finish();
@@ -560,8 +560,8 @@ IProcessor::Status JoinBuildCoordinatorTransform::prepare()
     {
         if (output.isFinished())
         {
-            /// `cancelBuildWaves` waits for the streams that run a wave, so `work` calls it.
-            cancel_build_waves = true;
+            /// `cancelBuildSteps` waits for the streams that run a build step, so `work` calls it.
+            cancel_build_steps = true;
             return Status::Ready;
         }
     }
@@ -586,10 +586,10 @@ IProcessor::Status JoinBuildCoordinatorTransform::prepare()
 
 void JoinBuildCoordinatorTransform::work()
 {
-    if (cancel_build_waves)
+    if (cancel_build_steps)
     {
-        join->cancelBuildWaves();
-        all_waves_done = true;
+        join->cancelBuildSteps();
+        all_steps_done = true;
         return;
     }
 
@@ -599,8 +599,8 @@ void JoinBuildCoordinatorTransform::work()
         join->onBuildPhaseFinish();
     }
 
-    const size_t workers = join->beginNextBuildWave();
-    all_waves_done = workers == 0;
+    const size_t workers = join->beginNextBuildStep();
+    all_steps_done = workers == 0;
     pending_workers = std::min(workers, outputs.size());
 }
 

@@ -34,7 +34,7 @@ extern const int LOGICAL_ERROR;
 /// Returns the threshold (in bytes) above which prefetching is enabled in JOIN.
 size_t getMinBytesForPrefetchInJoin();
 
-/// Whether `saveKeys` can keep `map.hash` per row in `SavedKeys::hashes`: only for unpacked `String` and `FixedString`
+/// Whether `saveKeys` can keep `map.hash` per row in `SavedKeys::map_hashes`: only for unpacked `String` and `FixedString`
 /// keys. Fixed-width keys hash in a few instructions, `LowCardinality` keys use dictionary `saved_hash`, and
 /// `PreparedKeyGetter` keys store `SavedKeys::prebuilt_keys`.
 constexpr bool savesMapHash(HashJoin::Type type)
@@ -272,8 +272,8 @@ public:
     /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with what the arena can have grown by during
     /// this insert once they are in, estimated from the average key bytes per row of the block. If that returns false, it tries
     /// fewer rows, and stops before a row that does not fit. `saved_keys` is what `saveKeys` prepared for these rows. Unless
-    /// `setRoundSize` or `leaveRoundUnsized` let the buckets grow, the insert stops after the row whose key fills a bucket above
-    /// its limit. Either stop sets `BuildResult::full`.
+    /// `setRoundBucketSize` or `leaveRoundUnsized` let the buckets grow, the insert stops after the row whose key fills a bucket above
+    /// its limit. Either stop sets `BuildResult::capacity_limit_reached`.
     /// Defined in `InsertKeys.h` and instantiated in `InsertKeysMaps*.cpp`, one file per map.
     template <typename Maps>
     BuildResult insert(
@@ -300,11 +300,11 @@ public:
     /// unless `keys_built_ahead`. Zero if it does not scatter.
     size_t scatterBytes(size_t rows, size_t block_rows, bool keys_built_ahead) const;
 
-    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundSize`, in the Robin Hood mode if
+    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundBucketSize`, in the Robin Hood mode if
     /// `robin_hood` or `robinHoodBucket`. Unless `may_grow`, the inserts of the round never grow a bucket.
-    void setRoundSize(size_t cells, bool robin_hood, bool may_grow)
+    void setRoundBucketSize(size_t cells, bool robin_hood, bool may_grow)
     {
-        slots.setRoundSize(cells, roundMaxFillPercent(cells, robin_hood), robin_hood, may_grow);
+        slots.setRoundBucketSize(cells, roundMaxFillPercent(cells, robin_hood), robin_hood, may_grow);
         round_unsized = false;
         round_refuses_growth = !may_grow;
     }
@@ -391,7 +391,7 @@ public:
     void freezeForProbing();
     /// Numbers the cells of a two-level map, which a lookup of the probe reads, without the rest of `freezeForProbing`. Call it
     /// after a round, while no insert runs.
-    void numberCells();
+    void computeBucketPrefixes();
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
@@ -473,15 +473,15 @@ private:
 
         if constexpr (savesMapHash(TYPE))
         {
-            if (saved_keys.hashes.empty())
+            if (saved_keys.map_hashes.empty())
                 return nullptr;
-            if (saved_keys.hashes.size() != rows.num_rows)
+            if (saved_keys.map_hashes.size() != rows.num_rows)
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
                     "{} join key hashes were kept for a block of {} rows",
-                    saved_keys.hashes.size(),
+                    saved_keys.map_hashes.size(),
                     rows.num_rows);
-            return saved_keys.hashes.data();
+            return saved_keys.map_hashes.data();
         }
         else
             return nullptr;
@@ -561,13 +561,13 @@ private:
         [[maybe_unused]] UInt64 * map_hashes = nullptr;
         if constexpr (keeps_hash)
         {
-            using Array = decltype(saved_keys.hashes);
+            using Array = decltype(saved_keys.map_hashes);
             if (PODArrayDetails::minimum_memory_for_elements(block_rows, sizeof(UInt64), Array::pad_left, Array::pad_right)
                 <= max_saved_bytes)
             {
-                saved_keys.hashes.reserve_exact(block_rows);
-                saved_keys.hashes.resize_fill(block_rows, 0);
-                map_hashes = saved_keys.hashes.data();
+                saved_keys.map_hashes.reserve_exact(block_rows);
+                saved_keys.map_hashes.resize_fill(block_rows, 0);
+                map_hashes = saved_keys.map_hashes.data();
             }
         }
 
@@ -827,7 +827,7 @@ private:
     static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
     size_t arena_chunk_bytes = 0;
     BuildSlots slots;
-    /// Set by `setRoundSize` and `leaveRoundUnsized` while no insert runs.
+    /// Set by `setRoundBucketSize` and `leaveRoundUnsized` while no insert runs.
     bool round_unsized = false;
     bool round_refuses_growth = false;
     /// When the buckets of the maps switch to the Robin Hood mode.

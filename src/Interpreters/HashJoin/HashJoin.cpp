@@ -474,9 +474,9 @@ HashJoin::HashJoin(
     /// `bucket_bytes` only accumulates insert deltas, so seed it with what `create` allocated.
     recomputeBucketBytes();
     const HashJoinTable & table = *data->tables.front();
-    build_state->drops_blocks = table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
+    build_state->can_drop_blocks = table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
         && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
-    build_state->string_keys = copiesKeysToArena(keyType());
+    build_state->copies_keys_to_arena = copiesKeysToArena(keyType());
     if (table_join->oneDisjunct())
         build_state->right_condition_column = table_join->getOnlyClause().condColumnNames().second;
     /// A join that can spill sets its own budget, see `SpillingHashJoin` and `GraceHashJoin`.
@@ -1069,14 +1069,14 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
 
     size_t dropped_rows = 0;
     /// The next round would drop the rows whose keys the tables hold.
-    if (filtersKnownKeys())
+    if (canFilterKnownKeys())
     {
         Columns key_columns;
         for (const auto & name : table_join->getOnlyClause().key_names_right)
             key_columns.push_back(all_key_columns.at(name).column);
         const size_t rows = block.rows();
         if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
-            return AddBlockResult::Taken;
+            return AddBlockResult::Accepted;
         dropped_rows = rows - block.rows();
         if (dropped_rows)
             prepare_key_columns();
@@ -1188,11 +1188,11 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             {
                 std::shared_lock round_lock(state.round_mutex);
                 state.throwIfFailed();
-                if (state.early_round_overflowed && spill_check == SpillCheck::Refuse)
+                if (state.early_round_did_not_fit && spill_check == SpillCheck::RefuseIfNoRoom)
                     return AddBlockResult::Refused;
                 rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
                 block_refused = !tryAddWaitingBlock(new_block, prepared, context, spill_check, shrunk, dropped_rows);
-                need_round = state.round_wanted.load(std::memory_order_relaxed);
+                need_round = state.early_round_requested.load(std::memory_order_relaxed);
             }
 
             if (need_round || (block_refused && state.early_round_busy.load(std::memory_order_acquire)))
@@ -1209,10 +1209,10 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             {
                 const bool stops = state.limit_reached.load(std::memory_order_relaxed)
                     && (!state.limit_stops_each_stream || state.streams[stream].stopped.load(std::memory_order_relaxed));
-                return stops ? AddBlockResult::StopReading : AddBlockResult::Taken;
+                return stops ? AddBlockResult::StopReading : AddBlockResult::Accepted;
             }
 
-            if (attempt == 0 && state.drops_blocks && state.rounds_completed.load(std::memory_order_acquire) != rounds_before)
+            if (attempt == 0 && state.can_drop_blocks && state.rounds_completed.load(std::memory_order_acquire) != rounds_before)
                 continue;
 
             return AddBlockResult::Refused;
@@ -1288,7 +1288,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 .must_keep_right_blocks = mustKeepRightBlocks(),
                 .asof_type = getAsofType(),
                 .asof_inequality = getAsofInequality()};
-            ArenaHold arena_hold;
+            ArenaReservation arena_hold;
             const auto add_bytes = [&](size_t bytes, bool buffers)
             {
                 data->addBytes(data->bucket_bytes, bytes);
@@ -1313,7 +1313,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 reserve_arena,
                 saved_keys);
             is_inserted = result.is_inserted;
-            res.full = result.full;
+            res.capacity_limit_reached = result.capacity_limit_reached;
             if (!result.all_values_unique)
                 all_values_unique.store(false, std::memory_order_relaxed);
 
@@ -2079,11 +2079,11 @@ void HashJoin::releaseBuildState()
             waiting.clearMetadata(*this);
         stream.blocks.clear();
     }
-    build_state->startWaiting();
+    build_state->resetWaitingCounters();
     build_state->unconsumed_table_reserve.store(0, std::memory_order_relaxed);
     build_state->unconsumed_arena_reserve.store(0, std::memory_order_relaxed);
-    build_state->cell_flags_reserved = 0;
-    spill_budget->release(build_state->maps_budget_bytes.exchange(0, std::memory_order_relaxed));
+    build_state->cell_flags_reserved_bytes = 0;
+    spill_budget->release(build_state->maps_acquired_bytes.exchange(0, std::memory_order_relaxed));
 }
 
 void HashJoin::releaseJoinMaps()
@@ -2120,7 +2120,7 @@ HashJoin::TakenStoredBlock HashJoin::takeStoredBlock(size_t & next_stream)
         }
         const size_t bytes = build_stream.columns.front().allocatedBytes();
         /// Made first: the guard allocates, and if that throws, the block and its charge stay with the build stream.
-        TakenStoredBlock taken{.source = this, .node = {}, .budget_share = [budget = spill_budget, bytes] { budget->release(bytes); }};
+        TakenStoredBlock taken{.source = this, .node = {}, .budget_charge = [budget = spill_budget, bytes] { budget->release(bytes); }};
         taken.node.splice(taken.node.end(), build_stream.columns, build_stream.columns.begin());
         data->subBytes(data->allocated_size, bytes);
         return taken;

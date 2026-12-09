@@ -57,11 +57,11 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
         any_changed = true;
         /// Not zeroed: the two loops below write every byte.
         alignas(64) UInt8 copy[num_registers];
-        for (size_t i = 0; i < num_annotated; ++i)
+        for (size_t i = 0; i < num_fingerprint_registers; ++i)
             copy[i] = static_cast<UInt8>(std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed) >> 5);
-        for (size_t i = num_annotated / sizeof(UInt64); i < num_rank_words; ++i)
+        for (size_t i = num_fingerprint_registers / sizeof(UInt64); i < num_rank_words; ++i)
         {
-            const UInt64 word = std::atomic_ref<UInt64>(sketch->published[i]).load(std::memory_order_relaxed);
+            const UInt64 word = std::atomic_ref<UInt64>(sketch->published_rank_words[i]).load(std::memory_order_relaxed);
             std::memcpy(&copy[i * sizeof(UInt64)], &word, sizeof(UInt64));
         }
         for (size_t i = 0; i < num_registers; ++i)
@@ -93,12 +93,12 @@ double JoinKeySketch::Union::estimateDistinct() const
     return alpha_inf * m * m / z;
 }
 
-double JoinKeySketch::repeatedShare(std::span<JoinKeySketch * const> sketches)
+double JoinKeySketch::repeatedKeyShare(std::span<JoinKeySketch * const> sketches)
 {
-    std::array<UInt16, num_annotated> merged{};
+    std::array<UInt16, num_fingerprint_registers> merged{};
     for (auto * sketch : sketches)
     {
-        for (size_t i = 0; i < num_annotated; ++i)
+        for (size_t i = 0; i < num_fingerprint_registers; ++i)
         {
             const UInt16 word = std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed);
             /// A larger pair keeps its flag, an equal pair is not seen once, an empty word changes nothing.

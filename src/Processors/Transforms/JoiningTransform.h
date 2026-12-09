@@ -170,8 +170,8 @@ public:
 
     InputPort * addTotalsPort();
 
-    /// Adds the input from `JoinBuildCoordinatorTransform`, for a join with `hasBuildWaves`.
-    InputPort * addBuildWavePort();
+    /// Adds the input from `JoinBuildCoordinatorTransform`, for a join with `hasBuildSteps`.
+    InputPort * addBuildStepPort();
 
     /// An optional payload for the seal: the completed runtime filter built from this join's
     /// build side, if there is one.
@@ -191,14 +191,14 @@ public:
 private:
     /// Emits the seal if `emit`, which at most one transform of the build passes, and finishes the seal port.
     void finishSealPort(bool emit);
-    Status prepareBuildWave();
+    Status prepareBuildStep();
 
     JoinPtr join;
     ISpillable * const spillable = join->getSpillable();
     FinishCounterPtr finish_counter;
     const JoinBuildContext build_context;
     InputPort * totals_input = nullptr;
-    InputPort * build_wave_input = nullptr;
+    InputPort * build_step_input = nullptr;
     bool notify_build_stream_finished = false;
     bool build_stream_finished = false;
     Chunk chunk;
@@ -212,8 +212,8 @@ private:
     bool completed_the_build = false;
 };
 
-/// Drives the build waves of a join with several build streams (see `IJoin::hasBuildWaves`). Each output feeds the
-/// `FillingRightJoinSideTransform` of one stream, and a wave begins only when every stream waits for one.
+/// Drives the build steps of a join with several build streams (see `IJoin::hasBuildSteps`). Each output feeds the
+/// `FillingRightJoinSideTransform` of one stream, and a build step begins only when every stream waits for one.
 class JoinBuildCoordinatorTransform final : public IProcessor
 {
 public:
@@ -230,8 +230,8 @@ private:
     ISpillable * const spillable = join->getSpillable();
     bool build_phase_finished = false;
     size_t pending_workers = 0;
-    bool all_waves_done = false;
-    bool cancel_build_waves = false;
+    bool all_steps_done = false;
+    bool cancel_build_steps = false;
 };
 
 class DelayedBlocksTask : public ChunkInfoCloneable<DelayedBlocksTask>

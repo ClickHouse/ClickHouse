@@ -193,7 +193,7 @@ void HashJoinTable::freezeForProbing()
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
 }
 
-void HashJoinTable::numberCells()
+void HashJoinTable::computeBucketPrefixes()
 {
     auto number = []<typename Table>(const std::shared_ptr<Table> & table)
     {
@@ -272,7 +272,7 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     }
 
     HashJoin::JoinTwoLevelHashTableGrower grower;
-    /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::smallerPlan`.
+    /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::planWithSmallerBuckets`.
     grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);
     grower.set(BuildSlots::min_keys_per_bucket);
     while (grower.overflow(keys))

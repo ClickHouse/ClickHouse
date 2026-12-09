@@ -48,7 +48,7 @@ class TableJoin;
  * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
  * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
  * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
- * then the waves of the last round of the bucket, and @getDelayedBlocks then finishes the bucket. The join starts no
+ * then the build steps of the last round of the bucket, and @getDelayedBlocks then finishes the bucket. The join starts no
  * threads for it.
  *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
@@ -59,7 +59,7 @@ class GraceHashJoin final : public IJoin
     class FileBucket;
     class DelayedBlocks;
     class BucketLoad;
-    class BucketWave;
+    class BucketBuildStep;
 
     using InMemoryJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -130,7 +130,7 @@ public:
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
     /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself. Asked again after that load, returns the waves
+    /// or nullptr when `getDelayedBlocks` loads the bucket itself. Asked again after that load, returns the build steps
     /// of the bucket's last round, and nullptr once the bucket is built.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
@@ -174,14 +174,14 @@ private:
         RightBlockSource source = RightBlockSource::Input);
 
     /// Bucket 0 checks the limits in its rounds, before they can be crossed. A bucket loaded after the probe is kept whole, and
-    /// `beginNextBucketWave` checks the limits when it seals the bucket. In legacy mode the limits spill instead.
+    /// `beginNextBucketBuildStep` checks the limits when it seals the bucket. In legacy mode the limits spill instead.
     bool bucketChecksLimits() const;
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused);
 
-    /// The scatter hash that all rows of `block` share, if they share one and `in_memory_hash` still needs it.
-    std::optional<UInt32> scatterHashOf(const Block & block) const;
-    void addInMemoryHash(std::optional<UInt32> block_hash, bool stored);
+    /// The scatter hash that all rows of `block` share, if they share one and `bucket_scatter_hash` still needs it.
+    std::optional<UInt32> commonScatterHash(const Block & block) const;
+    void updateBucketScatterHash(std::optional<UInt32> block_hash, bool stored);
     bool inMemoryRowsCanSplit() const;
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
@@ -197,10 +197,10 @@ private:
     /// no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
 
-    /// The rounds of `onBuildPhaseFinish` one wave at a time: returns how many streams can call `runBucketWave` next, or 0
+    /// The rounds of `onBuildPhaseFinish` one build step at a time: returns how many streams can call `runBucketBuildStep` next, or 0
     /// once the bucket is sealed.
-    size_t beginNextBucketWave();
-    void runBucketWave(size_t stream);
+    size_t beginNextBucketBuildStep();
+    void runBucketBuildStep(size_t stream);
     /// Saves the current exception, unless one is saved already, for `throwIfFailed` to throw. Caller holds `hash_join_mutex`.
     /// It does not allocate, so a failure at the memory limit is saved as well.
     void recordFailureFromCurrentException() noexcept;
@@ -217,7 +217,7 @@ private:
     bool spillBudgetHasRoomFor(const Block & block) const;
     /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
     /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
-    bool splitHelps() const;
+    bool splitCanMakeRoom() const;
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
     /// in legacy mode, the size limits are crossed. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
@@ -284,21 +284,21 @@ private:
     std::shared_ptr<BucketLoad> bucket_load;
 
     InMemoryJoinPtr hash_join;
-    /// `HashJoin::getEmptyTablesBytes` of `hash_join` before its first row. Written with `hash_join`.
+    /// `HashJoin::getEmptyJoinBytes` of `hash_join` before its first row. Written with `hash_join`.
     size_t empty_join_bytes = 0;
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     std::exception_ptr failure;
-    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_in_memory_rows` while it is
-    /// empty, `mixed_in_memory_hashes` once it holds rows of two hashes.
-    static constexpr UInt64 no_in_memory_rows = std::numeric_limits<UInt64>::max();
-    static constexpr UInt64 mixed_in_memory_hashes = no_in_memory_rows - 1;
-    std::atomic<UInt64> in_memory_hash{no_in_memory_rows};
-    /// The spill check of the open wave of the last round of `hash_join`, empty without one. With `Refuse`, a split takes the
-    /// blocks that the round does not finish. Under `hash_join_mutex`.
-    std::optional<HashJoin::SpillCheck> bucket_wave_spill_check;
+    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_scatter_hash` while it is
+    /// empty, `mixed_scatter_hashes` once it holds rows of two hashes.
+    static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;
+    std::atomic<UInt64> bucket_scatter_hash{no_scatter_hash};
+    /// The spill check of the open build step of the last round of `hash_join`, empty without one. With `RefuseIfNoRoom`, a
+    /// split takes the blocks that the round does not finish. Under `hash_join_mutex`.
+    std::optional<HashJoin::SpillCheck> bucket_build_step_spill_check;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and

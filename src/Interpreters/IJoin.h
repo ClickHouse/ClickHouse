@@ -316,15 +316,15 @@ public:
     /// A join that has work left on its right side before the probe, such as merging, converting or switching its tables, does it here.
     virtual void runPostBuildPhase() { }
 
-    /// With build waves and several build streams, each stream calls `onBuildStreamFinished` when its right input ends. Then
-    /// `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, and `beginNextBuildWave` once all the streams of the previous
-    /// wave have returned from `runBuildWave`. It returns 0 when the build is done, else how many streams at most call `runBuildWave`
+    /// With build steps and several build streams, each stream calls `onBuildStreamInputFinished` when its right input ends. Then
+    /// `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, and `beginNextBuildStep` once all the streams of the previous
+    /// step have returned from `runBuildStep`. It returns 0 when the build is done, else how many streams at most call `runBuildStep`
     /// next, possibly at the same time.
-    virtual void onBuildStreamFinished(size_t /*stream*/) { }
-    [[nodiscard]] virtual bool hasBuildWaves() const { return false; }
-    [[nodiscard]] virtual size_t beginNextBuildWave() { return 0; }
-    virtual void runBuildWave(size_t /*stream*/) { }
-    virtual void cancelBuildWaves() { }
+    virtual void onBuildStreamInputFinished(size_t /*stream*/) { }
+    [[nodiscard]] virtual bool hasBuildSteps() const { return false; }
+    [[nodiscard]] virtual size_t beginNextBuildStep() { return 0; }
+    virtual void runBuildStep(size_t /*stream*/) { }
+    virtual void cancelBuildSteps() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }

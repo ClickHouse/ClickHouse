@@ -63,7 +63,7 @@ struct InsertKeysArgs
 
 /// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask. Each call to `store` must
 /// finish before the next emplace, which may move cells. Returns whether a NULL key was skipped.
-/// Stops after the row that sets `args.growth_stop->refused`.
+/// Stops after the row that sets `args.growth_stop->growth_refused`.
 /// Inline the loop so the values that `store` captures from `insertKeys` can stay in registers.
 template <typename Maps, bool row_list, bool with_hashes, typename Map, typename KeyGetter, typename Store>
 ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const InsertKeysArgs & args, Store && store)
@@ -178,14 +178,15 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
         store(ind, emplace_result);
 
         /// Only a new key can find its bucket full.
-        if (inserted && growth_stop && unlikely(growth_stop->refused))
+        if (inserted && growth_stop && unlikely(growth_stop->growth_refused))
             break;
     }
     return skipped_null_key;
 }
 
 /// Inserts the rows `args.rows` into `map`, and stores each row right after the emplace of its key. The `is_inserted` it returns
-/// comes from these rows only. The result is `full` if the insert stopped after a row that set `args.growth_stop->refused`.
+/// comes from these rows only. The result has `capacity_limit_reached` if the insert stopped after a row that set
+/// `args.growth_stop->growth_refused`.
 ///
 /// Kept out of line: with the libc++ 23 headers the inliner folds the loop into its caller, which then overlaps fewer of its
 /// independent cache misses with join software prefetch on (TPC-H Q9 1.3x slower at 4 to 16 threads on aarch64).
@@ -259,7 +260,7 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
     /// one of those.
     if constexpr (!SetJoinMaps<Maps>)
         result.is_inserted |= skipped_null_key;
-    result.full = args.growth_stop && args.growth_stop->refused;
+    result.capacity_limit_reached = args.growth_stop && args.growth_stop->growth_refused;
     return result;
 }
 
@@ -404,13 +405,13 @@ BuildResult HashJoinTable::insertTyped(
         args.growth_stop = nullptr;
         if (sized_round)
         {
-            slots.sizeForRound(map, slot);
+            slots.applyRoundBucketSize(map, slot);
             const auto & stop = slots.growthStop(slot);
             /// Another insert of this round filled a bucket of the slot above its limit: each key more takes a free cell that a
             /// key search needs.
-            if (stop.refused)
+            if (stop.growth_refused)
                 return false;
-            if (stop.refuse && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
+            if (stop.growth_disabled && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
                 args.growth_stop = &stop;
         }
         else
@@ -459,14 +460,14 @@ BuildResult HashJoinTable::insertTyped(
 
             result.is_inserted |= part_result.is_inserted;
             result.all_values_unique &= part_result.all_values_unique;
-            if (part_result.full)
+            if (part_result.capacity_limit_reached)
                 return false;
         }
         return true;
     };
 
     if (rows.selector.size())
-        result.full = !slots.insert(per_slot, insert_slot);
+        result.capacity_limit_reached = !slots.insert(per_slot, insert_slot);
 
     /// `emplaceWithPrefetch` takes a key getter that is not trivially copyable by reference, so these counts cover all slots.
     if constexpr (requires { key_getter.hashed_keys; })

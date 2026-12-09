@@ -49,9 +49,9 @@ SETTINGS log_comment = '06037_grace_built', join_algorithm = 'grace_hash', hash_
     legacy_join_size_limits_trigger_spilling = 1, max_bytes_in_join = 16000000, grace_hash_join_initial_buckets = 1;
 
 SYSTEM FLUSH LOGS query_log;
--- `HashJoinRounds` counts the rounds that started: a switch before them runs none, and a bucket of `grace_hash` that is
+-- `HashJoinBuildRounds` counts the rounds that started: a switch before them runs none, and a bucket of `grace_hash` that is
 -- split before its tables are built runs one.
-SELECT log_comment, used_join_algorithms, ProfileEvents['HashJoinRounds']
+SELECT log_comment, used_join_algorithms, ProfileEvents['HashJoinBuildRounds']
 FROM system.query_log
 WHERE current_database = currentDatabase()
   AND type = 'QueryFinish'

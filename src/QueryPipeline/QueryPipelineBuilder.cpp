@@ -948,7 +948,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
         auto concurrent_right_filling_transform = [&](const OutputPortRawPtrs & outports)
         {
             Processors processors;
-            auto coordinator = join->hasBuildWaves() && outports.size() > 1
+            auto coordinator = join->hasBuildSteps() && outports.size() > 1
                 ? std::make_shared<JoinBuildCoordinatorTransform>(join, outports.size())
                 : nullptr;
             auto coordinator_output = coordinator ? coordinator->getOutputs().begin() : OutputPorts::iterator{};
@@ -960,7 +960,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                 if (wire_seal_gates)
                     filling_transforms_for_seal.push_back(adding_joined.get());
                 if (coordinator)
-                    connect(*coordinator_output++, *adding_joined->addBuildWavePort());
+                    connect(*coordinator_output++, *adding_joined->addBuildStepPort());
                 if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
@@ -1170,7 +1170,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         ports = resizePorts(ports, fill_streams, add_to_right_pipe);
 
         auto filling_finish_counter = std::make_shared<FinishCounter>(fill_streams);
-        auto coordinator = shard_join->hasBuildWaves() && fill_streams > 1
+        auto coordinator = shard_join->hasBuildSteps() && fill_streams > 1
             ? std::make_shared<JoinBuildCoordinatorTransform>(shard_join, fill_streams)
             : nullptr;
         auto coordinator_output = coordinator ? coordinator->getOutputs().begin() : OutputPorts::iterator{};
@@ -1189,7 +1189,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
                 right_header, shard_join, filling_finish_counter,
                 parallel_build ? JoinBuildContext::forStream(stream, fill_streams) : JoinBuildContext::serial());
             if (coordinator)
-                connect(*coordinator_output++, *filling->addBuildWavePort());
+                connect(*coordinator_output++, *filling->addBuildStepPort());
             connect(*port, filling->getInputs().front());
             ports[stream] = &filling->getOutputs().front();
             add_to_right_pipe(std::move(filling));

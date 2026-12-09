@@ -1483,8 +1483,8 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
-            if constexpr (requires { grower.refusesGrowth(); })
-                if (grower.refusesGrowth())
+            if constexpr (requires { grower.refuseGrowthIfDisabled(); })
+                if (grower.refuseGrowthIfDisabled())
                     return;
             try
             {
@@ -1542,8 +1542,8 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
-            if constexpr (requires { grower.refusesGrowth(); })
-                if (grower.refusesGrowth())
+            if constexpr (requires { grower.refuseGrowthIfDisabled(); })
+                if (grower.refuseGrowthIfDisabled())
                     return;
             try
             {

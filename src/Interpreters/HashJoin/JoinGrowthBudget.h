@@ -10,8 +10,8 @@ namespace DB
 {
 
 /** Tells the buckets of the hash tables of a `HashJoin` build to stay smaller, in the Robin Hood mode, when growing would take
-  * the join over the memory limit of the query. The rounds of the build size the buckets, see `HashJoin::smallerPlan`, so a bucket asks
-  * this budget only when its round lets it grow.
+  * the join over the memory limit of the query. The rounds of the build size the buckets, see `HashJoin::planWithSmallerBuckets`,
+  * so a bucket asks this budget only when its round lets it grow.
   *
   * A bucket holds the keys whose hash falls into its range, and the hash spreads distinct keys evenly. A repeated key
   * takes one cell, so skewed data adds rows, not cells. The buckets therefore fill at about the same rate and overflow
@@ -56,7 +56,7 @@ private:
     /// The buckets that are about to grow from a size with log2 `size_degree`.
     [[nodiscard]] size_t bucketsToGrowFrom(size_t size_degree) const;
     /// Whether a growth that needs `peak_bytes`, old buffers included, crosses a limit. Latches on yes.
-    bool crossesLimits(size_t peak_bytes);
+    bool reachesMemoryLimit(size_t peak_bytes);
 
     size_t cell_size = 0;
     size_t buckets = 0;

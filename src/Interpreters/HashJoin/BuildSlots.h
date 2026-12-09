@@ -65,15 +65,15 @@ public:
 
     /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`. They grow only if
     /// `may_grow`, once filled above `max_fill_percent`. Each slot applies the size under its lock at its first insert of the
-    /// round, see `sizeForRound`. Call while no insert runs.
-    void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
+    /// round, see `applyRoundBucketSize`. Call while no insert runs.
+    void setRoundBucketSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
     {
         round_cells = cells;
         round_max_fill = max_fill_percent;
         round_robin_hood = robin_hood;
         for (auto & slot : slots)
         {
-            slot.growth_stop = {.refuse = !may_grow};
+            slot.growth_stop = {.growth_disabled = !may_grow};
             slot.needs_round_size = true;
         }
     }
@@ -90,7 +90,7 @@ public:
 
     /// Call under the lock of `slot`. Sizes the buckets of `slot` for the round if it did not yet.
     template <typename Map>
-    void sizeForRound(Map & map, size_t slot)
+    void applyRoundBucketSize(Map & map, size_t slot)
     {
         if constexpr (!is_partitioned_fixed_table<Map>)
         {
@@ -98,7 +98,7 @@ public:
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
             {
-                /// Here and not in `setRoundSize`, so that the thread that inserts into the buckets also allocates and zeroes them.
+                /// Here and not in `setRoundBucketSize`, so that the thread that inserts into the buckets also allocates and zeroes them.
                 map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
                 map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
             }
@@ -170,7 +170,7 @@ private:
         std::mutex mutex;
         /// The growers of the buckets of the slot point to it once a round sized them.
         JoinGrowthStop growth_stop;
-        /// Set by `setRoundSize`, and cleared under `mutex` once `sizeForRound` sized the buckets of the slot.
+        /// Set by `setRoundBucketSize`, and cleared under `mutex` once `applyRoundBucketSize` sized the buckets of the slot.
         bool needs_round_size = false;
     };
 

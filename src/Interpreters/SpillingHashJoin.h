@@ -33,9 +33,9 @@ class MergeJoin;
 ///
 /// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
 /// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
-/// the switch, spill and beginNextBuildWave take an exclusive lock.
+/// the switch, spill and beginNextBuildStep take an exclusive lock.
 /// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted by
-/// addBlockToJoin calls and build waves, possibly from multiple threads. Inserts into a MergeJoin target are serialized
+/// addBlockToJoin calls and build steps, possibly from multiple threads. Inserts into a MergeJoin target are serialized
 /// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
 /// If all blocks fit in memory, the HashJoin is promoted to chosen_join with zero rework.
 ///
@@ -142,12 +142,12 @@ public:
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
 
-    void onBuildStreamFinished(size_t stream) override;
-    bool hasBuildWaves() const override { return true; }
-    size_t beginNextBuildWave() override;
-    void runBuildWave(size_t stream) override;
-    void cancelBuildWaves() override;
-    /// A build without `JoinBuildCoordinatorTransform` runs its build waves here, one after another.
+    void onBuildStreamInputFinished(size_t stream) override;
+    bool hasBuildSteps() const override { return true; }
+    size_t beginNextBuildStep() override;
+    void runBuildStep(size_t stream) override;
+    void cancelBuildSteps() override;
+    /// A build without `JoinBuildCoordinatorTransform` runs its build steps here, one after another.
     void runPostBuildPhase() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
@@ -161,30 +161,30 @@ private:
         GRACE_HASH_JOIN, // Spilled to disk and switched to GraceHashJoin, but the blocks of some build streams may still be unconverted.
         MERGE_JOIN, // Spilled to disk and switched to MergeJoin (pinned to the left order), but the blocks of some build streams may still be unconverted.
         IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly without switching.
-        FAILED // An insert, a build wave, an early round or a switch threw, so no join can take more blocks.
+        FAILED // An insert, a build step, an early round or a switch threw, so no join can take more blocks.
     };
 
-    /// `onBuildPhaseFinish` leaves `Idle` once the right inputs end, and `beginNextBuildWave` moves through the other stages.
-    enum class WaveStage : uint8_t
+    /// `onBuildPhaseFinish` leaves `ReadingRightInput` once the right inputs end, and `beginNextBuildStep` moves through the other stages.
+    enum class BuildStage : uint8_t
     {
         /// The right inputs are still read. `spill` may run an early round of `hash_join`, or switch to the external join.
-        Idle,
-        /// All right inputs ended. `beginNextBuildWave` tries to open the last round of `hash_join`, if the join has not switched.
-        BuildTablesPending,
-        /// The last round is open, and the build threads insert its blocks in `runBuildWave`. `spill` stops them and closes the
+        ReadingRightInput,
+        /// All right inputs ended. `beginNextBuildStep` tries to open the last round of `hash_join`, if the join has not switched.
+        RightInputFinished,
+        /// The last round is open, and the build threads insert its blocks in `runBuildStep`. `spill` stops them and closes the
         /// round before it switches.
         BuildingTables,
         /// The last round ended, was refused or stopped, had nothing to insert, or never opened because the join had switched.
         /// Until `Sealed`, `spill` can still switch to the external join.
-        BuiltUnsealed,
-        /// The build threads move the stored blocks of `hash_join` into the external join in `runBuildWave`.
+        AfterLastRound,
+        /// The build threads move the stored blocks of `hash_join` into the external join in `runBuildStep`.
         ConvertingBuildStreams,
-        /// The join that the probe uses is chosen and finishes its own build after this, or `cancelBuildWaves` stopped the build.
+        /// The join that the probe uses is chosen and finishes its own build after this, or `cancelBuildSteps` stopped the build.
         /// `spill` frees nothing.
         Sealed,
     };
 
-    void switchUnderLock(bool spill_immediately);
+    void switchToExternalJoinLocked(bool spill_immediately);
     bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     bool addBlockAfterSwitch(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
@@ -205,8 +205,8 @@ private:
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
 
-    /// Lock hierarchy when both are taken: `wave_mutex` before `switch_mutex`.
-    SharedMutex wave_mutex;
+    /// Lock hierarchy when both are taken: `step_mutex` before `switch_mutex`.
+    SharedMutex step_mutex;
     SharedMutex switch_mutex;
     /// Null without a threshold, without a temporary disk, or for a join that `GraceHashJoin` cannot run. The join then stays
     /// in memory, as `HashJoin` alone would.
@@ -215,7 +215,7 @@ private:
     size_t next_build_stream_to_convert = 0;
     std::atomic<bool> all_blocks_claimed{false};
 
-    std::atomic<WaveStage> wave_stage{WaveStage::Idle};
+    std::atomic<BuildStage> build_stage{BuildStage::ReadingRightInput};
 
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see

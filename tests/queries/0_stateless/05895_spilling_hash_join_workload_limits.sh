@@ -76,7 +76,7 @@ deadline=$((SECONDS + 120))
 while [ "$SECONDS" -lt "$deadline" ] && kill -0 "$probe" 2> /dev/null; do
   follows=$($CLICKHOUSE_CLIENT -q "
     SELECT (SELECT count() FROM system.processes
-            WHERE query_id = '$query_id' AND ProfileEvents['HashJoinRounds'] > 0 AND memory_usage < 10000000)
+            WHERE query_id = '$query_id' AND ProfileEvents['HashJoinBuildRounds'] > 0 AND memory_usage < 10000000)
       * (SELECT count() FROM system.scheduler
          WHERE resource = 'memory' AND type = 'allocation_queue' AND path LIKE '/$workload/%' AND allocated < 10000000)")
   [ "$follows" = 1 ] && break

@@ -23,16 +23,16 @@ namespace DB
 /// non-empty words estimates the share of keys seen once.
 ///
 /// One build stream writes a sketch while a refresh on another thread merges it. When the stream raises a register from
-/// 1,024 on, it copies the 8-byte word of `ranks` that holds the register to `published` with one relaxed store; raises are
-/// rare after the first rows. The refresh loads `published` one word at a time, so it sees each register at an older or the
-/// current value, never a torn one: it can only read a lower rank. The refresh takes the rank of an annotated register from
+/// 1,024 on, it copies the 8-byte word of `ranks` that holds the register to `published_rank_words` with one relaxed store; raises are
+/// rare after the first rows. The refresh loads `published_rank_words` one word at a time, so it sees each register at an older or the
+/// current value, never a torn one: it can only read a lower rank. The refresh takes the rank of a register with a fingerprint from
 /// its word, with one relaxed 16-bit load. The pair of a word only grows, so that rank is never torn or too high either.
 class JoinKeySketch
 {
     static constexpr size_t precision = 14;
     static constexpr size_t num_registers = 1ULL << precision;
     static constexpr size_t num_rank_words = num_registers / sizeof(UInt64);
-    static constexpr size_t num_annotated = 1024;
+    static constexpr size_t num_fingerprint_registers = 1024;
     /// A rank is the number of leading zeros of the 50 bits after the register index, plus one.
     static constexpr size_t max_rank = 64 - precision + 1;
 
@@ -41,7 +41,7 @@ public:
     /// Not while `other` is written or merged. The copy counts as changed for the next `Union::merge`.
     JoinKeySketch(const JoinKeySketch & other)
         : ranks(other.ranks)
-        , published(other.published)
+        , published_rank_words(other.published_rank_words)
         , words(other.words)
         , changed(true)
     {
@@ -61,7 +61,7 @@ public:
 
     /// The estimated share of the keys of `sketches` seen more than once, in [0, 1]. It merges the words of all of them at each
     /// call, because merging the same pair twice would clear its flag.
-    [[nodiscard]] static double repeatedShare(std::span<JoinKeySketch * const> sketches);
+    [[nodiscard]] static double repeatedKeyShare(std::span<JoinKeySketch * const> sketches);
 
     class Union
     {
@@ -82,7 +82,7 @@ public:
 private:
     ALWAYS_INLINE void raise(size_t index, UInt8 rank, UInt64 hash)
     {
-        if (index < num_annotated)
+        if (index < num_fingerprint_registers)
         {
             std::atomic_ref<UInt16> word_ref(words[index]);
             const UInt16 word = word_ref.load(std::memory_order_relaxed);
@@ -101,16 +101,16 @@ private:
         const size_t word_index = index / sizeof(UInt64);
         UInt64 word = 0;
         std::memcpy(&word, &ranks[word_index * sizeof(UInt64)], sizeof(word));
-        std::atomic_ref<UInt64>(published[word_index]).store(word, std::memory_order_relaxed);
+        std::atomic_ref<UInt64>(published_rank_words[word_index]).store(word, std::memory_order_relaxed);
     }
 
     /// Only the stream that writes the sketch reads `ranks`. From register 1,024 on, a byte holds the rank of its register.
-    /// An annotated register holds the rank of its word minus one, or 0 while the word is empty, so the one compare in
+    /// A register with a fingerprint holds the rank of its word minus one, or 0 while the word is empty, so the one compare in
     /// `insert` passes every row that can change the word.
     alignas(64) std::array<UInt8, num_registers> ranks{};
-    /// Words 0 to 127 stay unused: they would hold the annotated registers, whose ranks `Union::merge` reads from `words`.
-    alignas(64) std::array<UInt64, num_rank_words> published{};
-    std::array<UInt16, num_annotated> words{};
+    /// Words 0 to 127 stay unused: they would hold the registers with a fingerprint, whose ranks `Union::merge` reads from `words`.
+    alignas(64) std::array<UInt64, num_rank_words> published_rank_words{};
+    std::array<UInt16, num_fingerprint_registers> words{};
     std::atomic<bool> changed{false};
 };
 

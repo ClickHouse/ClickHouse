@@ -686,7 +686,7 @@ void MemoryReservation::allocationFailed(const std::exception_ptr & reason)
     cv.notify_all(); // notify dtor (e.g. for removal of pending allocation or queue purge) or syncWithMemoryTracker
 }
 
-void syncJoinBuildWaveBeforeSeal(ISpillable * spillable)
+void syncJoinSpillBeforeSeal(ISpillable * spillable)
 {
     const auto query_context = CurrentThread::tryGetQueryContext();
     const auto query_status = query_context ? query_context->getProcessListElement() : nullptr;
