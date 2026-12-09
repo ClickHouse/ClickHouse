@@ -311,7 +311,7 @@ private:
     }
 
     /// Returns the build of the form that `plan` chose for the fingerprints of `buffered`.
-    std::unique_ptr<IFormBuild> createFormBuild(BufferedFingerprintsWithStats<Key, Hashes> buffered, const FormPlan & plan) const
+    [[nodiscard]] std::unique_ptr<IFormBuild> createFormBuild(BufferedFingerprintsWithStats<Key, Hashes> buffered, const FormPlan & plan) const
     {
         if constexpr (tracks_bounds<Key, Hashes>)
         {

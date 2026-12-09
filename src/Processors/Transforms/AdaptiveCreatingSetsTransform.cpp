@@ -54,7 +54,7 @@ public:
         return static_cast<bool>(builder);
     }
 
-    IAdaptiveSetBuilder & getBuilder() const
+    [[nodiscard]] IAdaptiveSetBuilder & getBuilder() const
     {
         chassert(builder);
         return *builder;
@@ -63,7 +63,7 @@ public:
     /// Counts a stream as ended. Returns whether it is the last one.
     [[nodiscard]] bool recordStreamFinished() { return finished_streams.fetch_add(1) + 1 == num_streams; }
 
-    ProcessorMemoryStats getMemoryStats() const
+    [[nodiscard]] ProcessorMemoryStats getMemoryStats() const
     {
         const auto * current = spillable_builder.load(std::memory_order_acquire);
         return current ? current->getMemoryStats() : ProcessorMemoryStats{};
@@ -76,7 +76,7 @@ public:
         return current ? current->spill() : 0;
     }
 
-    const TemporaryDataOnDiskScope * getSpillScope() const
+    [[nodiscard]] const TemporaryDataOnDiskScope * getSpillScope() const
     {
         const auto * current = spillable_builder.load(std::memory_order_acquire);
         return current ? current->getSpillScope() : nullptr;

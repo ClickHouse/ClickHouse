@@ -103,7 +103,7 @@ private:
         return shift;
     }
 
-    size_t sliceOf(Key fingerprint) const { return UInt64(fingerprint - min_fingerprint) >> slice_shift; }
+    [[nodiscard]] size_t sliceOf(Key fingerprint) const { return UInt64(fingerprint - min_fingerprint) >> slice_shift; }
 
     /// Sorts the fingerprints of `bucket` in every stream by slice into the array of the bucket, and frees
     /// them: one pass counts the fingerprints of each slice, and a second one puts them in place.

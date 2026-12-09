@@ -29,7 +29,7 @@ struct RegionHashLayout
     size_t filter_bits = 0;
 
     /// The cells of all regions while no region has grown.
-    size_t numCells() const { return num_regions * region_cells; }
+    [[nodiscard]] size_t numCells() const { return num_regions * region_cells; }
 };
 
 /// A set of keys, unsigned integers, in `num_regions` regions, the partitions of a `PartitionedHashSet`, each
@@ -291,7 +291,7 @@ private:
     }
 
     /// Returns whether the filter settles more than half of `run_samples` keys spread over the batch.
-    bool filterPays(std::span<const Key> data) const
+    [[nodiscard]] bool filterPays(std::span<const Key> data) const
     {
         const size_t step = std::max<size_t>(1, data.size() / run_samples);
         size_t samples = 0;
@@ -349,7 +349,7 @@ private:
     }
 
     /// Whether the filter has the bit of a key whose region hash is `region_hash`.
-    bool filterPasses(UInt64 region_hash) const
+    [[nodiscard]] bool filterPasses(UInt64 region_hash) const
     {
         const size_t bit = topHashBits(region_hash, layout.filter_bits);
         return (filter_words[bit / 64] >> (bit % 64)) & 1;
@@ -367,10 +367,10 @@ private:
             return key;
     }
 
-    Cell toCell(Key key) const { return toCell(key, min_key); }
+    [[nodiscard]] Cell toCell(Key key) const { return toCell(key, min_key); }
 
     /// The reverse of `toCell`.
-    Key toKey(Cell cell) const
+    [[nodiscard]] Key toKey(Cell cell) const
     {
         if constexpr (narrow)
             return Key(cell - 1) + min_key;

@@ -156,7 +156,7 @@ private:
     /// The first chunks of 256 buckets then take 64 KiB.
     static constexpr size_t first_chunk_bytes = 256;
 
-    size_t numBuckets() const { return 1ULL << bucket_bits; }
+    [[nodiscard]] size_t numBuckets() const { return 1ULL << bucket_bits; }
 
     DistinctKeyEstimator estimator;
 
