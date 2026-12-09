@@ -58,6 +58,12 @@ Replicated database ALTER ADD COLUMN
 ACCESS_DENIED
 Replicated database unprivileged functions
 OK
+Replicated database unqualified dictionary
+OK
+ON CLUSTER unqualified dictionary
+OK
+0	dictGet(\'db.dict\', \'value\', toUInt64(1))
+1	dictGet(\'db.dict\', \'value\', toUInt64(1))
 Stored definition replay
 OK
 With the privilege

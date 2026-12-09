@@ -85,7 +85,19 @@ $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE, ALTER ON ${db}_repl.* TO $user"
 run "Replicated database CREATE" "CREATE TABLE ${db}_repl.t (s String) ENGINE = ReplicatedMergeTree ORDER BY demangle(s)"
 run "Replicated database ALTER ADD COLUMN" "ALTER TABLE ${db}_repl.dst ADD COLUMN x String DEFAULT demangle(s)"
 run "Replicated database unprivileged functions" "ALTER TABLE ${db}_repl.dst ADD COLUMN y String DEFAULT lower(s)"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC"
+
+# An unqualified dictionary name is qualified with the current database of the session before the handoff, so the
+# stored definition refers to the dictionary that was checked, as for `ALTER` without `ON CLUSTER` and for `CREATE`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${db}_other;
+    CREATE TABLE ${db}_other.dst (s String) ENGINE = MergeTree ORDER BY s;
+    GRANT ALTER ON ${db}_other.* TO $user;
+    GRANT dictGet ON $db.dict TO $user;
+"
+run "Replicated database unqualified dictionary" "ALTER TABLE ${db}_repl.dst ADD COLUMN z UInt64 DEFAULT dictGet('dict', 'value', toUInt64(1))"
+run "ON CLUSTER unqualified dictionary" "ALTER TABLE ${db}_other.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT dictGet('dict', 'value', toUInt64(1))"
+$CLICKHOUSE_CLIENT -q "SELECT database = '$db' || '_repl', default_expression FROM system.columns WHERE database IN ('${db}_repl', '${db}_other') AND name = 'z' ORDER BY ALL" | sed "s/$CLICKHOUSE_DATABASE/db/g"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC; DROP DATABASE ${db}_other SYNC;"
 
 # A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
 # the tables stored in Keeper. The replica `s1|r9` is a stub without a database.

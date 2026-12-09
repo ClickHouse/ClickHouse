@@ -631,6 +631,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
+    /// Add current database of the session to unqualified names
+    AddDefaultDatabaseVisitor(getContext(), getContext()->getCurrentDatabase())
+        .qualifyDictionaryNames(*query_ptr->as<ASTAlterQuery &>().command_list);
+
     /// Before the handoff to `ON CLUSTER` or the `Replicated` database.
     checkDefinitionFunctionsAccess(query_ptr->as<const ASTAlterQuery &>(), getContext());
 
