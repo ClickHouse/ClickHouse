@@ -15,6 +15,8 @@
 
 #include <base/defines.h>
 
+#include <Poco/Util/AbstractConfiguration.h>
+
 namespace DB
 {
 
@@ -35,7 +37,7 @@ private:
 public:
     static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
 
-    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, RemovalQueuePtr objects_to_remove_);
+    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
 
     MetadataTransactionPtr createTransaction() override;
 

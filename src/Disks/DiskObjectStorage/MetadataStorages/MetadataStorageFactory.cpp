@@ -2,8 +2,6 @@
 #include <Common/Macros.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageFactory.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/PersistentRemovalQueue.h>
 #if CLICKHOUSE_CLOUD
     #include <Disks/DiskObjectStorage/MetadataStorages/Keeper/MetadataStorageFromKeeper.h>
 #endif
@@ -157,15 +155,7 @@ static void registerMetadataStorageFromDisk(MetadataStorageFactory & factory)
         auto key_compatibility_prefix = getObjectKeyCompatiblePrefix(local_object_storage, config, config_prefix);
         auto key_generator = local_object_storage->createKeyGenerator();
 
-        RemovalQueuePtr objects_to_remove;
-        const auto compaction_threshold = config.getUInt64(config_prefix + ".metadata_removal_log_compaction_threshold", 1000);
-        if (config.getBool(config_prefix + ".persistent_removal_log", true))
-            objects_to_remove = std::make_unique<PersistentRemovalQueue>(
-                db_disk, std::string(MetadataStorageFromDisk::SYSTEM_METADATA_DIR), compaction_threshold);
-        else
-            objects_to_remove = std::make_unique<InMemoryRemovalQueue>();
-
-        return std::make_shared<MetadataStorageFromDisk>(db_disk, std::move(key_compatibility_prefix), std::move(key_generator), std::move(objects_to_remove));
+        return std::make_shared<MetadataStorageFromDisk>(db_disk, std::move(key_compatibility_prefix), std::move(key_generator), config, config_prefix);
     });
 }
 

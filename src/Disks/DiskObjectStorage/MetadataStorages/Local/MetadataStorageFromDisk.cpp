@@ -1,7 +1,9 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PersistentRemovalQueue.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
 #include <IO/ReadHelpers.h>
@@ -24,6 +26,17 @@ namespace
 bool isRoot(const std::string & path)
 {
     return normalizePath(path).empty();
+}
+
+RemovalQueuePtr createRemovalQueue(const DiskPtr & disk, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)
+{
+    if (!config.getBool(config_prefix + ".persistent_removal_log", true))
+        return std::make_unique<InMemoryRemovalQueue>();
+
+    return std::make_unique<PersistentRemovalQueue>(
+        disk,
+        std::string(MetadataStorageFromDisk::SYSTEM_METADATA_DIR),
+        config.getUInt64(config_prefix + ".metadata_removal_log_compaction_threshold", 1000));
 }
 
 class DirectoryIteratorSkippingSystemMetadata final : public IDirectoryIterator
@@ -57,11 +70,16 @@ private:
 
 }
 
-MetadataStorageFromDisk::MetadataStorageFromDisk(DiskPtr disk_, std::string compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, RemovalQueuePtr objects_to_remove_)
+MetadataStorageFromDisk::MetadataStorageFromDisk(
+    DiskPtr disk_,
+    std::string compatible_key_prefix_,
+    ObjectStorageKeyGeneratorPtr key_generator_,
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix)
     : disk(disk_)
     , compatible_key_prefix(std::move(compatible_key_prefix_))
     , key_generator(std::move(key_generator_))
-    , objects_to_remove(std::move(objects_to_remove_))
+    , objects_to_remove(createRemovalQueue(disk_, config, config_prefix))
 {
 }
 

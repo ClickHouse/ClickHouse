@@ -8,7 +8,6 @@
 #include <Core/ServerUUID.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/PersistentRemovalQueue.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
@@ -23,6 +22,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/sleep.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 namespace fs = std::filesystem;
 
@@ -164,8 +164,8 @@ private:
 
         auto disk = active_disks[path] = std::make_shared<Disk>("test-metadata", local_disk_metadata_dir);
         auto key_generator = DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}");
-        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator,
-            std::make_unique<DB::PersistentRemovalQueue>(disk, std::string(DB::MetadataStorageFromDisk::SYSTEM_METADATA_DIR), /*compaction_threshold_=*/1000));
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator, *config, /*config_prefix=*/"");
 
         return metadata;
     }
@@ -509,8 +509,9 @@ TEST_F(MetadataLocalDiskTest, TestBlobsToRemoveRestoredAfterRestart)
     }
 
     auto disk = getMetadataDisk(path);
-    auto restarted = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}"),
-        std::make_unique<DB::PersistentRemovalQueue>(disk, std::string(DB::MetadataStorageFromDisk::SYSTEM_METADATA_DIR), /*compaction_threshold_=*/1000));
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+    auto restarted = std::make_shared<DB::MetadataStorageFromDisk>(
+        disk, path, DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}"), *config, /*config_prefix=*/"");
     restarted->startup();
 
     verifyBlobsToRemove(restarted, {"blob"});

@@ -2,7 +2,6 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Cache/MetadataStorageFromCacheObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Memory/MetadataStorageFromMemory.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -436,9 +435,9 @@ protected:
         object_storage = std::make_shared<LocalObjectStorage>(
             LocalObjectStorageSettings("test", dir + "blobs", /*read_only_=*/false));
         DiskPtr metadata_disk = std::make_shared<DiskLocal>("metadata_disk", dir + "metadata");
-        MetadataStoragePtr metadata_storage = std::make_shared<MetadataStorageFromDisk>(
-            metadata_disk, "/", object_storage->createKeyGenerator(),
-            std::make_unique<InMemoryRemovalQueue>());
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+        auto metadata_storage = std::make_shared<MetadataStorageFromDisk>(
+            metadata_disk, /*compatible_key_prefix=*/"/", object_storage->createKeyGenerator(), *config, /*config_prefix=*/"");
 
         std::unordered_map<Location, LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
         std::unordered_map<Location, ObjectStoragePtr> object_storage_registry = {{"main", object_storage}};
@@ -446,7 +445,6 @@ protected:
         cluster = std::make_shared<ClusterConfiguration>("local_blobs", std::move(cluster_registry));
         object_storages = std::make_shared<ObjectStorageRouter>(std::move(object_storage_registry));
 
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
         disk = std::make_shared<DiskObjectStorage>(
             "local_blobs", cluster, std::move(metadata_storage), object_storages, nullptr, *config, "");
     }
