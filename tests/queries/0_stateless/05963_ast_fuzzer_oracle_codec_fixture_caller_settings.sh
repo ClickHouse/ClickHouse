@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, long
+# Tags: no-fasttest, long, no-replicated-database
 # no-fasttest: ast_fuzzer_runs / ast_fuzzer_oracle are EXPERIMENTAL-tier settings and
 #              are not allowed when `allow_feature_tier=0` (the Fast test default).
 # long: the codec round-trip oracle runs on a random 1/50 of the checked queries.
+# no-replicated-database: `OracleFixture` refuses to create tables in a Replicated database.
 #
 # The codec round-trip oracle seeds and drops its own fixture tables. Caller settings must not
 # change that: with non-waiting async inserts the seed rows must still be committed before the
-# reads, and with `ignore_drop_queries_probability = 1` the fixture tables must still be dropped.
+# reads, with `ignore_drop_queries_probability = 1` the fixture tables must still be dropped, and
+# with `create_if_not_exists = 1` a fixture CREATE must still create (and then drop) its table.
+# A caller that may create tables but not drop them must not get any fixture table created.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -34,6 +37,7 @@ do
         SET send_logs_level = 'none';
         SET async_insert = 1, async_insert_select_as_async_insert = 1, wait_for_async_insert = 0;
         SET ignore_drop_queries_probability = 1;
+        SET create_if_not_exists = 1;
         SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
@@ -51,4 +55,26 @@ $CLICKHOUSE_CLIENT --query "
         AND is_internal AND query LIKE 'SELECT * FROM \\\\_\\\\_oracle\\\\_fx\\\\_codec\\\\_%';
     SELECT 'fixture tables left', count() FROM system.tables
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
+"
+
+# A caller without the DROP grant: the fixture must not create tables it could not clean up.
+user="user_05963_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "
+    DROP USER IF EXISTS $user;
+    CREATE USER $user IDENTIFIED WITH no_password;
+    GRANT SELECT, INSERT, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT SELECT ON system.* TO $user;
+"
+for _ in $(seq 1 20)
+do
+    $CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
+        SET send_logs_level = 'none';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        $rounds
+    " >/dev/null 2>&1
+done
+$CLICKHOUSE_CLIENT --query "
+    SELECT 'fixture tables left without the DROP grant', count() FROM system.tables
+    WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
+    DROP USER $user;
 "

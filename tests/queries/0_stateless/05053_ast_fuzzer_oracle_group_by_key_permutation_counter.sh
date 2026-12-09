@@ -26,15 +26,19 @@ get_counter()
 
 before=$(get_counter)
 after=$before
+# A mismatch fails the fuzzed query but still counts as a comparison, so the counter alone cannot
+# tell a passing oracle from a failing one: count the mismatches the queries report too.
+mismatches=0
 
 for _ in $(seq 1 100)
 do
-    $CLICKHOUSE_CLIENT --query "
+    batch_mismatches=$($CLICKHOUSE_CLIENT --query "
         SET send_logs_level = 'fatal';
         SET ast_fuzzer_runs = 1;
         SET ast_fuzzer_oracle = 1;
         SELECT a, b, c, count() FROM oracle_gbperm_counter GROUP BY a, b, c ORDER BY a, b, c;
-    " >/dev/null 2>/dev/null
+    " 2>&1 >/dev/null | grep -c 'AST_FUZZER_ORACLE_MISMATCH\|oracle mismatch')
+    mismatches=$((mismatches + batch_mismatches))
 
     after=$(get_counter)
     if [[ "$after" -gt "$before" ]]
@@ -49,5 +53,6 @@ then
 else
     echo "GROUP BY key permutation oracle never ran: counter stayed at $after"
 fi
+echo "oracle mismatches: $mismatches"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE oracle_gbperm_counter"
