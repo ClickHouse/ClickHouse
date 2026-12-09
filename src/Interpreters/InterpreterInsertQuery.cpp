@@ -159,7 +159,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -169,6 +169,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , async_insert(async_insert_)
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -903,7 +904,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
         return interpreter_select_analyzer.buildQueryPipeline();
     }();
@@ -2000,7 +2002,8 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }

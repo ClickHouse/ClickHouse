@@ -1001,7 +1001,7 @@ void StorageObjectStorage::read(
 
     query_plan.addStep(std::move(read_step));
 
-    if (distributed_processing)
+    if (read_tasks_from_initiator)
         addFilterPushedDownByInitiator(query_plan, local_context);
 }
 

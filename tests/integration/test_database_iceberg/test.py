@@ -2430,6 +2430,88 @@ def test_cluster_insert(started_cluster):
     assert table_name not in node1.query(f"SHOW TABLES FROM {CATALOG_NAME}")
 
 
+def test_cluster_select_in_subquery_over_another_table(started_cluster):
+    # A replica reads the initiator's tasks only for the table of the query it receives, never for a table in its subqueries.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_in_subquery_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_namespace"
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    for suffix in ["t", "u"]:
+        create_clickhouse_iceberg_table(started_cluster, node1, namespace, f"{test_ref}_{suffix}", "(id Int64)")
+    table_ref, set_table_ref = (f"{CATALOG_NAME}.`{namespace}.{test_ref}_{suffix}`" for suffix in ["t", "u"])
+
+    insert_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+    # A catalog table as the destination is a cluster storage on the initiator, which is never written by the replicas.
+    dst_table_ref = f"default.{test_ref}_dst"
+    for node, columns in [(node1, "(id Int64)"), (node2, "")]:
+        node.query(
+            f"CREATE TABLE {dst_table_ref} {columns} ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{test_ref}_dst/', "
+            f"'{minio_access_key}', '{minio_secret_key}')",
+            settings=insert_settings,
+        )
+    # One data file per INSERT.
+    for i in range(4):
+        node1.query(f"INSERT INTO {table_ref} VALUES ({2 * i + 1}), ({2 * i + 2})", settings=insert_settings)
+    node1.query(f"INSERT INTO {set_table_ref} VALUES (1), (2), (3)", settings=insert_settings)
+
+    parallel_replicas = {
+        "enable_parallel_replicas": 1,
+        "max_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+        "parallel_replicas_for_cluster_engines": 1,
+    }
+
+    def secondary_queries(query_id, column):
+        for node in [node1, node2]:
+            node.query("SYSTEM FLUSH LOGS system.query_log")
+        return [
+            node.query(
+                f"SELECT count(), sum({column}) FROM system.query_log WHERE initial_query_id = '{query_id}'"
+                " AND NOT is_initial_query AND type = 'QueryFinish'"
+            ).split()
+            for node in [node1, node2]
+        ]
+
+    # Every replica reads the table of the subquery whole.
+    for query, expected in [
+        (f"SELECT count() FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref})", "3"),
+        (f"SELECT count() FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref} ORDER BY id LIMIT 2)", "2"),
+        (f"SELECT sum(id) FROM {table_ref} WHERE id NOT IN (SELECT id FROM {set_table_ref})", "30"),
+    ]:
+        query_id = uuid.uuid4().hex
+        assert node1.query(query, settings=parallel_replicas, query_id=query_id).strip() == expected, query
+        reads = secondary_queries(query_id, "read_rows")
+        assert [int(r[0]) for r in reads] == [1, 1], (query, reads)
+
+    # A distributed INSERT SELECT from a catalog table still splits the files between the replicas.
+    query_id = uuid.uuid4().hex
+    node1.query(
+        f"INSERT INTO {dst_table_ref} SELECT id FROM {table_ref}",
+        settings={**parallel_replicas, **insert_settings, "parallel_distributed_insert_select": 1},
+        query_id=query_id,
+    )
+    writes = secondary_queries(query_id, "written_rows")
+    assert [int(r[0]) for r in writes] == [1, 1], writes
+    assert sum(int(r[1]) for r in writes) == 8, writes
+    assert node1.query(f"SELECT count(), sum(id) FROM {dst_table_ref}").strip() == "8\t36"
+
+    # The replicas apply the filter that the initiator pushes down to the read of the table.
+    query_id = uuid.uuid4().hex
+    assert node1.query(
+        f"SELECT count() FROM (SELECT id FROM {table_ref}) WHERE id > 6", settings=parallel_replicas, query_id=query_id
+    ).strip() == "2"
+    sent = secondary_queries(query_id, "result_rows")
+    assert sum(int(r[1]) for r in sent) == 2, sent
+
+    for node in [node1, node2]:
+        node.query(f"DROP TABLE {dst_table_ref}")
+    for suffix in ["t", "u"]:
+        drop_clickhouse_iceberg_table(node1, namespace, f"{test_ref}_{suffix}")
+
+
 def test_cluster_mutations(started_cluster):
     node1 = started_cluster.instances["node1"]
     node2 = started_cluster.instances["node2"]
