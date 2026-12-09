@@ -168,6 +168,12 @@ bool tryConvertStoredValueToNumber(const IColumn & column, size_t row, const IDa
     return true;
 }
 
+const SerializationPtr & getDynamicSerializationForSharedData()
+{
+    static thread_local const SerializationPtr dynamic_serialization = DataTypeDynamic().getDefaultSerialization();
+    return dynamic_serialization;
+}
+
 }
 
 template <typename JSONParser>
@@ -2911,6 +2917,18 @@ private:
 
     bool insertIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
     {
+        if constexpr (std::is_same_v<JSONParser, ColumnJSONParser>)
+        {
+            /// A stored value keeps its type, as in a dynamic path.
+            if (!shared_data_dynamic_scratch)
+                shared_data_dynamic_scratch = ColumnDynamic::create();
+            auto & scratch = assert_cast<ColumnDynamic &>(*shared_data_dynamic_scratch);
+            element.insertIntoDynamic(scratch);
+            getDynamicSerializationForSharedData()->serializeBinary(scratch, scratch.size() - 1, buf, getDefaultFormatSettings());
+            scratch.popBack(1);
+            return true;
+        }
+
         /// Fast track where we process simple data types explicitly and serialize them into
         /// shared data without inserting value into Dynamic column with subsequent binary serialization.
         /// A string is left to the generic path when numbers are inferred from strings, which inferScalar does not do.
@@ -3167,6 +3185,8 @@ private:
     };
     mutable UnorderedMapWithMemoryTracking<String, SharedDataValueBuilder> shared_data_value_builders;
     static constexpr size_t MAX_SHARED_DATA_VALUE_BUILDERS = 256;
+    /// Of `ColumnJSONParser`: a value is serialized into the shared data through it.
+    mutable MutableColumnPtr shared_data_dynamic_scratch;
 
     const DateLUTImpl & time_zone_for_schema_inference = DateLUT::instance();
     const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
