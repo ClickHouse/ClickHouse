@@ -4324,6 +4324,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         {
             fuzz_session_context = Context::createCopy(context);
             fuzz_session_context->makeSessionContext();
+            /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
+            fuzz_session_context->setQueryContext({});
             /// Reset the transaction (if any) on the fuzz session context to isolate
             /// fuzzed queries from the caller's transaction state. The transaction pointer
             /// was copied as a shared_ptr in the copy constructor (see `InterpreterTransactionControlQuery::executeBegin`
