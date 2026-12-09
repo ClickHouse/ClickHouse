@@ -9,6 +9,10 @@
 #include <IO/WriteBuffer.h>
 #include <IO/VarInt.h>
 
+#include <base/scope_guard.h>
+
+#include <span>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -93,10 +97,19 @@ public:
     /// Call func(const Key &) for each set element. `HashMapTable::forEachValue` passes the mapped value
     /// too; a set has none, so a caller that works over both takes it as a parameter pack.
     template <typename Func>
-    void forEachValue(Func && func)
+    void forEachValue(Func && func) const
     {
-        for (auto & cell : *this)
+        for (const auto & cell : *this)
             func(cell.getKey());
+    }
+
+    /// Sets `found[i]` to whether the set has `keys[i]`.
+    void containsBatch(std::span<const Key> keys, std::span<UInt8> found) const
+    {
+        chassert(found.size() == keys.size());
+        UInt8 * __restrict result = found.data();
+        for (size_t i = 0; i < keys.size(); ++i)
+            result[i] = this->has(keys[i]);
     }
 
     /// A set has no mapped values, so this visits nothing and `func` is never called. "Iterate the mapped
