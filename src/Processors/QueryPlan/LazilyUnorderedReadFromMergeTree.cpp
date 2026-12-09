@@ -50,11 +50,15 @@ void LazilyUnorderedReadFromMergeTree::initializePipeline(QueryPipelineBuilder &
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazilyUnorderedReadFromMergeTree: lazy_materializing_rows is not set");
 
+    auto reader_settings = MergeTreeReaderSettings::createFromContext(context);
+    if (default_expressions_sets)
+        reader_settings.default_expressions_sets = default_expressions_sets;
+
     auto source = std::make_shared<LazyUnorderedReadFromMergeTreeSource>(
         getOutputHeader(),
         max_block_size,
         settings.max_threads,
-        MergeTreeReaderSettings::createFromContext(context),
+        std::move(reader_settings),
         mutations_snapshot,
         storage_snapshot,
         data,
