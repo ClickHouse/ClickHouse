@@ -12,6 +12,7 @@
 namespace DB
 {
 
+class ContextAccessWrapper;
 struct MaterializedMySQLSettings;
 class StorageMaterializedMySQL;
 
@@ -87,6 +88,12 @@ public:
     void restartTable(const String & table_name);
 
     MaterializedMySQLDatabaseInfo getReplicationInfo() const;
+
+    /// Whether the user is allowed to see the messages of the replication of the database (`last_error`, the reasons why
+    /// the tables are broken or skipped): they can have the statements from the binary log with the values of the rows,
+    /// so they are shown only to the users who can read every row of every table of the database: who have `SELECT`
+    /// on the database and no row policy on it or on any of its tables (`table_names`).
+    static bool replicationMessagesAreVisible(const ContextAccessWrapper & access, const String & database, const Names & table_names);
 
     /// The lists of the tables which are replicated and which are not, as the settings have them now.
     std::pair<NameSet, NameSet> getTablesLists() const;

@@ -1785,7 +1785,7 @@ void MySQLReplicationHandler::alterNestedTable(
 }
 
 void MySQLReplicationHandler::waitUntilSynchronized(
-    UInt64 timeout_ms, const std::function<bool(const String &)> & is_table_visible, bool all_tables_are_visible)
+    UInt64 timeout_ms, const std::function<bool(const String &)> & is_table_visible, bool last_error_is_visible)
 {
     /// What is committed in MySQL by now.
     Position target;
@@ -1856,7 +1856,7 @@ void MySQLReplicationHandler::waitUntilSynchronized(
             "The database {} has not caught up with MySQL in {} ms: the status of the replication is {}, the position is {}, "
             "the position of MySQL is {}{}",
             getDatabaseName(), timeout_ms, info.status, synchronized_position.toString(use_gtid), target.toString(use_gtid),
-            info.last_error.empty() || !all_tables_are_visible ? "" : ", the last error: " + info.last_error);
+            info.last_error.empty() || !last_error_is_visible ? "" : ", the last error: " + info.last_error);
 
     /// The binary log is read up to the position, but the tables whose replication has stopped do not have the changes.
     /// The tables which cannot be replicated (`Skipped`) have no table in ClickHouse, as the excluded tables: they are not waited for,

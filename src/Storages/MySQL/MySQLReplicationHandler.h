@@ -114,10 +114,10 @@ public:
     void shutdown();
 
     /// Waits until everything which is committed in MySQL by now is in the tables.
-    /// `is_table_visible` tells whether the user of the query is allowed to see a table, `all_tables_are_visible` tells
-    /// whether it is so for every table of the database: the names of the other tables and the texts of the errors
-    /// of the replication (which can have such names) are not put into the messages of the exceptions.
-    void waitUntilSynchronized(UInt64 timeout_ms, const std::function<bool(const String &)> & is_table_visible, bool all_tables_are_visible);
+    /// `is_table_visible` tells whether the user of the query is allowed to see a table: the names of the other tables
+    /// are not put into the messages of the exceptions. `last_error_is_visible` tells whether the text of the last error
+    /// of the replication (which can have such names and the values of the rows) can be put there.
+    void waitUntilSynchronized(UInt64 timeout_ms, const std::function<bool(const String &)> & is_table_visible, bool last_error_is_visible);
 
     /// Stops the replication of a table. It does not wait for the thread of the replication, which finds it out
     /// between the transactions: the query which calls it (`DETACH TABLE ... PERMANENTLY`) holds the lock of the name

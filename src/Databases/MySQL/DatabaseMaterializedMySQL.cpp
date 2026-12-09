@@ -13,6 +13,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -453,7 +454,34 @@ void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms, Context
         return all_tables_are_visible || access->isGranted(AccessType::SHOW_TABLES, database_name, table);
     };
 
-    current_handler->waitUntilSynchronized(timeout_ms, is_table_visible, all_tables_are_visible);
+    /// The text of the last error can have the values of the rows, not only the names of the tables.
+    Names tables;
+    for (const auto & table : getReplicationInfo().tables)
+        tables.push_back(table.name);
+    const bool last_error_is_visible = all_tables_are_visible && replicationMessagesAreVisible(*access, database_name, tables);
+
+    current_handler->waitUntilSynchronized(timeout_ms, is_table_visible, last_error_is_visible);
+}
+
+bool DatabaseMaterializedMySQL::replicationMessagesAreVisible(const ContextAccessWrapper & access, const String & database, const Names & table_names)
+{
+    if (!access.isGranted(AccessType::SELECT) && !access.isGranted(AccessType::SELECT, database))
+        return false;
+
+    /// A row policy hides some rows of a table from the user, and a message can have the values of such rows.
+    /// The policies for the whole database are found for any name of a table (the empty name is not a table).
+    auto has_row_policy = [&](const String & table)
+    {
+        const auto filter = access.getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+        return filter && !filter->isAlwaysTrue();
+    };
+
+    if (has_row_policy(RowPolicyName::ANY_TABLE_MARK))
+        return false;
+    for (const auto & table : table_names)
+        if (has_row_policy(table))
+            return false;
+    return true;
 }
 
 void DatabaseMaterializedMySQL::restartTable(const String & table_name)
