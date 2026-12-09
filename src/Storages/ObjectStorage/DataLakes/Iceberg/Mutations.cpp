@@ -818,13 +818,10 @@ static DeletionVectorPlan planDeletionVectors(
     std::vector<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> bound_keys;
     bound_keys.reserve(position_deletes_by_data_file.other.size());
     for (const auto & position_delete : position_deletes_by_data_file.other)
-    {
-        const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
-        const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-        bound_keys.emplace_back(
-            lower ? match_key(*lower) : PositionDeleteMatchKey{},
-            upper ? match_key(*upper) : PositionDeleteMatchKey{});
-    }
+        bound_keys.push_back(IcebergPathResolver::positionDeleteBoundKeys(
+            position_delete->parsed_entry->lower_reference_data_file_path,
+            position_delete->parsed_entry->upper_reference_data_file_path,
+            storage_identity));
 
     std::unordered_set<size_t> manifests_to_rewrite;
     for (const auto & [path, _] : positions_by_data_file)

@@ -424,6 +424,21 @@ PositionDeleteMatchKey IcebergPathResolver::positionDeleteMatchKey(const Iceberg
     return key;
 }
 
+std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey> IcebergPathResolver::positionDeleteBoundKeys(
+    const std::optional<IcebergPathFromMetadata> & lower,
+    const std::optional<IcebergPathFromMetadata> & upper,
+    const StorageIdentityFunction & storage_identity)
+{
+    if (lower && lower == upper)
+    {
+        auto key = positionDeleteMatchKey(*lower, storage_identity(*lower));
+        return {key, key};
+    }
+    auto bound_key = [](const std::optional<IcebergPathFromMetadata> & bound)
+    { return bound ? positionDeleteMatchKey(*bound, std::nullopt) : PositionDeleteMatchKey{}; };
+    return {bound_key(lower), bound_key(upper)};
+}
+
 PositionDeleteScope IcebergPathResolver::matchPositionDeleteBounds(
     const std::optional<IcebergPathFromMetadata> & lower,
     const PositionDeleteMatchKey & lower_key,

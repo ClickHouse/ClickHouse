@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -159,6 +160,13 @@ public:
 
     /// `identity` is the storage identity of `path`, see `StorageIdentityFunction`.
     [[nodiscard]] static PositionDeleteMatchKey positionDeleteMatchKey(const IcebergPathFromMetadata & path, std::optional<String> identity);
+
+    /// `positionDeleteMatchKey` of the manifest bounds of a position delete file's `file_path`. Only equal bounds are resolved by
+    /// `storage_identity`, as `matchPositionDeleteBounds` compares no other identities: the bounds of a range need not name a file.
+    [[nodiscard]] static std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey> positionDeleteBoundKeys(
+        const std::optional<IcebergPathFromMetadata> & lower,
+        const std::optional<IcebergPathFromMetadata> & upper,
+        const StorageIdentityFunction & storage_identity);
 
     /// Which rows of a position delete file with these manifest bounds of `file_path` can name `data_file_path`.
     /// The keys are `positionDeleteMatchKey` of the paths, default-constructed for an absent bound.

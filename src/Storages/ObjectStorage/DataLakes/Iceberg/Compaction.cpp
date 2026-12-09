@@ -456,16 +456,15 @@ static Plan getPlan(
         /// so a data file outside them has no deleted rows recorded in this delete file.
         const auto & lower = delete_file->parsed_entry->lower_reference_data_file_path;
         const auto & upper = delete_file->parsed_entry->upper_reference_data_file_path;
-        auto match_key = [&](const Iceberg::IcebergPathFromMetadata & path)
-        {
-            return Iceberg::IcebergPathResolver::positionDeleteMatchKey(
-                path,
-                tryResolveStorageIdentity(
+        const auto [lower_key, upper_key] = Iceberg::IcebergPathResolver::positionDeleteBoundKeys(
+            lower,
+            upper,
+            [&](const Iceberg::IcebergPathFromMetadata & path)
+            {
+                return tryResolveStorageIdentity(
                     persistent_table_components.table_location, path, object_storage, external_storages, context,
-                    persistent_table_components.path_resolver));
-        };
-        const auto lower_key = lower ? match_key(*lower) : Iceberg::PositionDeleteMatchKey{};
-        const auto upper_key = upper ? match_key(*upper) : Iceberg::PositionDeleteMatchKey{};
+                    persistent_table_components.path_resolver);
+            });
         const auto & delete_file_specification = *delete_file->common_partition_specification;
 
         for (auto & data_file : plan.partitions[partition_index])

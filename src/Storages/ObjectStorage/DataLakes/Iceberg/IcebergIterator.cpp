@@ -304,15 +304,10 @@ void IcebergIterator::ensureDeletesReady()
             std::vector<std::pair<Iceberg::PositionDeleteMatchKey, Iceberg::PositionDeleteMatchKey>> bound_keys;
             bound_keys.reserve(other_position_deletes.size());
             for (const auto & position_delete : other_position_deletes)
-            {
-                const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
-                const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-                auto match_key = [&](const Iceberg::IcebergPathFromMetadata & path)
-                { return Iceberg::IcebergPathResolver::positionDeleteMatchKey(path, storageIdentity(path)); };
-                auto lower_key = lower ? match_key(*lower) : Iceberg::PositionDeleteMatchKey{};
-                auto upper_key = upper == lower ? lower_key : (upper ? match_key(*upper) : Iceberg::PositionDeleteMatchKey{});
-                bound_keys.emplace_back(std::move(lower_key), std::move(upper_key));
-            }
+                bound_keys.push_back(Iceberg::IcebergPathResolver::positionDeleteBoundKeys(
+                    position_delete->parsed_entry->lower_reference_data_file_path,
+                    position_delete->parsed_entry->upper_reference_data_file_path,
+                    storage_identity));
             position_delete_bound_keys = std::move(bound_keys);
             deletes_ready = true;
             delete_manifest_parsed.notify_all();
