@@ -102,8 +102,6 @@ private:
     const IMergeTreeDataPart & part;
     const MarkRanges ranges;
     const bool prefetches;
-    /// Of a compact part, whose columns are read by one stream of `data.bin`.
-    const bool compact;
     /// Of each column, its sizes, if it has, and its values.
     std::vector<std::unique_ptr<ColumnStream>> streams;
 

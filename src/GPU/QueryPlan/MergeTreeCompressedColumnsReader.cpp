@@ -334,11 +334,10 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     : part(part_)
     , ranges(ranges_)
     , prefetches(part_.isStoredOnRemoteDisk() && settings.read_settings.remote_fs_settings.prefetch)
-    , compact(part_.getType() == MergeTreeDataPartType::Compact)
 {
     std::shared_ptr<MergeTreeReaderStream> compact_stream;
     std::shared_ptr<size_t> compact_offset;
-    if (compact)
+    if (part.getType() == MergeTreeDataPartType::Compact)
     {
         compact_stream = openCompactStream(part, settings, ranges);
         compact_offset = std::make_shared<size_t>(std::numeric_limits<size_t>::max());
@@ -572,7 +571,7 @@ std::optional<size_t> MergeTreeCompressedColumnsReader::streamBehind() const
     std::optional<size_t> behind;
     /// Of a compact part, the column of the granule first in `data.bin` that is not read yet, so that the one stream goes
     /// only forward through the file.
-    if (compact)
+    if (part.getType() == MergeTreeDataPartType::Compact)
     {
         for (size_t i = 0; i < streams.size(); ++i)
         {
