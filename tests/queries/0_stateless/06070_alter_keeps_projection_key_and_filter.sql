@@ -19,6 +19,9 @@ INSERT INTO t_projection_filter_alias (a, b, d) VALUES (1, 1, 2), (2, 2, 1);
 
 ALTER TABLE t_projection_filter_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- a new type of the `ALIAS` column changes its cast
+ALTER TABLE t_projection_filter_alias MODIFY COLUMN c UInt8; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 -- a column that the parts do not have
 ALTER TABLE t_projection_filter_alias ADD COLUMN f UInt64 DEFAULT 1;
 ALTER TABLE t_projection_filter_alias MODIFY COLUMN c UInt64 ALIAS f; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -51,6 +54,14 @@ INSERT INTO t_projection_key_alias (a, b, d) VALUES (1, 1, 2), (2, 2, 1);
 
 ALTER TABLE t_projection_key_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- `MODIFY PROJECTION` builds the description again, the parts stay
+ALTER TABLE t_projection_key_alias MODIFY COLUMN c UInt64 ALIAS d, MODIFY PROJECTION p (SELECT a, c ORDER BY c) WITH SETTINGS (index_granularity = 128); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT a, c FROM t_projection_key_alias WHERE c = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- `DROP PROJECTION` removes the projection from the parts, so the same `ALTER` can add it again
+ALTER TABLE t_projection_key_alias DROP PROJECTION p, MODIFY COLUMN c UInt64 ALIAS d, ADD PROJECTION p (SELECT a, c ORDER BY c) SETTINGS mutations_sync = 2;
+ALTER TABLE t_projection_key_alias MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 SELECT a, c FROM t_projection_key_alias WHERE c = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_projection_filter_alias;
