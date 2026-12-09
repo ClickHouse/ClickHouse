@@ -89,6 +89,10 @@ run "CREATE USER u_05998 IDENTIFIED BY abc--qwerty_05998_30 HOST LOCAL"
 # the string literals that the AST does not have are hidden.
 run "BACKUP TABLE t_05998 TO File('x') SETTINGS base_backup = S3('http://h/b', 'id', 'qwerty_05998_31'), base_backup = DEFAULT x"
 
+# The names of secrets that the engines and the dictionary sources declare, and a value written after its name without `=`.
+run "CREATE NAMED COLLECTION c_05998 AS x = 1 OVERIDABLEY, ssl_key_passphrase = qwerty_05998_32, datasource = qwerty_05998_32a"
+run "CREATE DICTIONARY d_05998 (id UInt64) PRIMARY KEE id SOURCE(CLICKHOUSE(host 'h' port 9000 user 'u' password qwerty_05998_33 db 'db' table 't')) LAYOUT(FLAT()) LIFETIME(0)"
+
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.
 for _ in {1..120}; do

@@ -22,7 +22,8 @@ namespace DB
   *   It is unknown then where the string literals are
   *   (in `SELECT 'a FROM t WHERE password = 'qwerty'` the lexer takes `qwerty` for a name);
   * - a value that is not a string literal, if it is assigned to a name that speaks of a secret
-  *   (`password = "qwerty"`, `secret_access_key = qwerty`) or follows `IDENTIFIED BY`.
+  *   (`password = "qwerty"`, `secret_access_key = qwerty`, `ssl_key_passphrase = qwerty`), or written after
+  *   such a name without `=` (`password qwerty` in the source of a dictionary), or follows `IDENTIFIED BY`.
   *   A value without quotes has no end of its own, and it is not necessarily one token,
   *   so it is hidden up to the next whitespace: `IDENTIFIED BY abc-qwerty`, `password = @qwerty`,
   *   and `abc--qwerty`, the rest of which is a comment for the lexer;

@@ -87,18 +87,46 @@ size_t quoteSize(const Token & token)
     return static_cast<unsigned char>(*token.begin) == 0xE2 && token.size() >= 6 ? 3 : 1;
 }
 
-/// Whether a name speaks of a secret: `password`, `secret_access_key`, `sas_token`, `account_key`.
+/// Whether a name speaks of a secret: `password`, `secret_access_key`, `sas_token`, `account_key`, `ssl_key_passphrase`,
+/// `ssl_key_pem`, `AccountKey`, and the names that the engines and the dictionary sources declare secret
+/// (`secret_keys` of `SecretArgumentsSpec`): `connection_string`, `datasource`, `headers`.
 bool isNameOfSecret(std::string_view name)
 {
     String lower(name);
     for (char & c : lower)
         c = toLowerIfAlphaASCII(c);
 
-    for (const std::string_view word : {"password", "passwd", "secret", "token", "credential", "signature"})
+    for (const std::string_view word : {
+             "password", "passwd", "passphrase", "secret", "token", "credential", "signature",
+             "accountkey", "connection_string", "datasource", "header"})
         if (lower.contains(word))
             return true;
 
-    return lower.ends_with("_key");
+    return lower.ends_with("_key") || lower.ends_with("_pem");
+}
+
+/// Whether a token can begin a value that is written after its name without `=`: `password qwerty` in the source
+/// of a dictionary. Not the punctuation that tells it is something else: `password = ...`, `headers(...)`, `password, ...`.
+bool beginsValueAfterName(TokenType type)
+{
+    switch (type)
+    {
+        case TokenType::Whitespace:
+        case TokenType::Comment:
+        case TokenType::Equals:
+        case TokenType::OpeningRoundBracket:
+        case TokenType::ClosingRoundBracket:
+        case TokenType::OpeningSquareBracket:
+        case TokenType::ClosingSquareBracket:
+        case TokenType::OpeningCurlyBrace:
+        case TokenType::ClosingCurlyBrace:
+        case TokenType::Comma:
+        case TokenType::Semicolon:
+        case TokenType::Dot:
+            return false;
+        default:
+            return true;
+    }
 }
 
 bool equalsCaseInsensitive(std::string_view lhs, std::string_view rhs)
@@ -205,7 +233,7 @@ String hideSecretsInUnparsedQuery(
                     break;
                 default:
                     /// Whatever the value begins with: a word, a number, punctuation, or what the lexer takes for a comment.
-                    if (is_value && token.type != TokenType::Whitespace)
+                    if ((is_value && token.type != TokenType::Whitespace) || (after_name_of_secret && beginsValueAfterName(token.type)))
                     {
                         hide = true;
                         in_value_without_quotes = true;
