@@ -417,6 +417,21 @@ struct CoordinateTransformation::Impl
                 && source.lon_0 == 0 && target.lon_0 == 0 && !source.custom_axis && !target.custom_axis);
     }
 
+    /// The longitude from Greenwich in radians of a longitude in degrees of a geographic source system, after its axes,
+    /// as `sourceToGeographic` makes it, but reduced by whole turns exactly in degrees first. Converted to radians,
+    /// a longitude of very many turns has lost its precision: 360000000000719 degrees, which is -1 degree, is 1.4 km away.
+    Float64 reducedSourceLongitude(Float64 longitude) const
+    {
+        Float64 lam = reduceLongitudeDegrees(longitude) * DEG_TO_RAD + source.pm;
+        if (source.lon_0 != 0 || source.pm != 0)
+        {
+            lam += source.lon_0;
+            if (!source.over)
+                lam = wrapLongitude(lam);
+        }
+        return lam;
+    }
+
     /// Projected coordinates of the source system to its longitude from Greenwich and latitude in radians.
     void sourceToGeographic(Point * buffer, size_t count, const bool * special, const Point * original) const
     {
@@ -622,6 +637,14 @@ struct CoordinateTransformation::Impl
                 }
             }
 
+            /// The longitudes in degrees of a geographic source after its axes, for the datum shift.
+            Float64 given_longitude[chunk_size];
+            const bool reduce_given = shift_needed && !test_given && source.geographic;
+            if (reduce_given)
+            {
+                for (size_t i = 0; i < size; ++i)
+                    given_longitude[i] = buffer[i].x;
+            }
             sourceToGeographic(buffer, size, special, chunk);
             if (any_special)
             {
@@ -637,6 +660,14 @@ struct CoordinateTransformation::Impl
                         continue;
                     if (test_given)
                         shift.apply(buffer[i].x, buffer[i].y, chunk[i].x, chunk[i].y);
+                    else if (reduce_given)
+                    {
+                        /// The longitude stays as it is given, in its turn, where no transformation applies to it.
+                        Float64 lam = reducedSourceLongitude(given_longitude[i]);
+                        Float64 phi = buffer[i].y;
+                        if (shift.apply(lam, phi, lam * RAD_TO_DEG, phi * RAD_TO_DEG))
+                            buffer[i] = Point{lam, phi};
+                    }
                     else
                         shift.apply(buffer[i].x, buffer[i].y, buffer[i].x * RAD_TO_DEG, buffer[i].y * RAD_TO_DEG);
                 }

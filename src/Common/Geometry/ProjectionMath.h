@@ -43,6 +43,20 @@ inline Float64 wrapLongitude(Float64 longitude)
     return longitude;
 }
 
+/// Brings a longitude in degrees to [-180, 180] by whole turns. The reduction is exact: `fmod` has no rounding,
+/// and its remainder is within a turn of the range, so one turn added or taken away has no rounding either.
+inline Float64 reduceLongitudeDegrees(Float64 longitude)
+{
+    if (longitude >= -180 && longitude <= 180)
+        return longitude;
+    longitude = std::fmod(longitude, 360.0);
+    if (longitude > 180)
+        longitude -= 360;
+    else if (longitude < -180)
+        longitude += 360;
+    return longitude;
+}
+
 /// `asin` that accepts an argument slightly outside [-1, 1]. Returns false if it is outside by more than the tolerance.
 inline bool arcsineTolerant(Float64 value, Float64 & result)
 {

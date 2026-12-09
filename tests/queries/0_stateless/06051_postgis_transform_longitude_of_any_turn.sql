@@ -56,3 +56,11 @@ SELECT asText(geometryTransform('POINT(-1.5 52.25)', 4326, 27700), 4), asText(ge
 -- A longitude of very many turns is reduced exactly before the datum shift.
 SELECT asText(geometryTransform('POINT(-1 52)', 4326, 4277), 12), asText(geometryTransform('POINT(360000000000719 52)', 4326, 4277), 12),
     asText(geometryTransform('POINT(-360000000000721 52)', 4326, 4277), 12);
+
+-- The same with the axes of the source system or its prime meridian.
+SELECT asText(geometryTransform('POINT(1 52)', '+proj=longlat +datum=WGS84 +axis=wnu', 4277), 12),
+    asText(geometryTransform('POINT(-360000000000719 52)', '+proj=longlat +datum=WGS84 +axis=wnu', 4277), 12);
+SELECT asText(geometryTransform('POINT(-1 52)', '+proj=longlat +datum=WGS84 +pm=paris', 4277), 12),
+    asText(geometryTransform('POINT(360000000000719 52)', '+proj=longlat +datum=WGS84 +pm=paris', 4277), 12);
+-- Where no transformation applies, the longitude stays in its turn.
+SELECT asText(geometryTransform('POINT(-500 0)', '+proj=longlat +datum=WGS84 +axis=wnu', 4277), 12);

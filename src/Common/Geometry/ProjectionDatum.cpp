@@ -41,19 +41,11 @@ bool isWorld(const ProjectionExtent & area)
 /// more than a turn below the range: that one stays a turn below its place (-721 degrees, which is -1 degree,
 /// is -361 for it), no area has it, and the datum is not changed. And PROJ refuses a longitude beyond 10 radians,
 /// which is 573 degrees, where it has a transformation to apply.
-/// The reduction is exact: `fmod` has no rounding, and the remainder is within a turn of the range, so one turn
-/// added or taken away has no rounding either. A longitude of a whole number of turns from another one, also
-/// a very large one, gives exactly the same result.
+/// The reduction is exact, so a longitude of a whole number of turns from another one, also a very large one,
+/// gives exactly the same result.
 Float64 normalizeLongitude(Float64 lon)
 {
-    if (lon >= -180 && lon <= 180)
-        return lon;
-    lon = std::fmod(lon, 360.0);
-    if (lon > 180)
-        lon -= 360;
-    else if (lon < -180)
-        lon += 360;
-    return lon;
+    return reduceLongitudeDegrees(lon);
 }
 
 /// The bounding box of the images of 21 points on every side of an area: this is how PROJ takes the area
