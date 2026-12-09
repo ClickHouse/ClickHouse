@@ -96,8 +96,8 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     /// `ttl_group_by_only_fully_expired_parts` is for the `GROUP BY` TTLs what `ttl_only_drop_parts` is for the TTLs
     /// deleting rows: a part is taken only when all its rows have expired for a `GROUP BY` TTL, not as soon as one has.
     /// Such a part is taken regardless of `ttl_only_drop_parts`, as the drop selector above needs every TTL of the table
-    /// to have expired. This block goes before the one deleting rows, which shares `merge_with_ttl_timeout` with it
-    /// and can always have a part to take.
+    /// to have expired.
+    /// A partition is postponed by its last `GROUP BY` merge, not by the last merge deleting rows, and vice versa.
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyGroupByTTL())
     {
         if (ctx.merge_tree_settings[MergeTreeSetting::ttl_group_by_only_fully_expired_parts])

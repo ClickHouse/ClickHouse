@@ -116,7 +116,7 @@ private:
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`.
+    /// Shares the timeout with `TTLRowDeleteMergeSelector`, but not the time: the two kinds of merges do not postpone each other.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
@@ -132,7 +132,7 @@ private:
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`.
+    /// The same time as of `TTLGroupByRowsMergeSelector`: both assign `TTLGroupBy` merges.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 

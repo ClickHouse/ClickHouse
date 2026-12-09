@@ -200,7 +200,6 @@ void MergeTreeDataMergerMutator::updateTTLMergeTimes(const MergeSelectorChoices 
                 break;
             }
             case MergeType::TTLDelete:
-            case MergeType::TTLGroupBy:
             {
                 last_delete_ttl_merge_time_advance[partition_id]
                     = {.installed = current_time, .previous = getTTLMergeTime(delete_ttl_merge_times_by_partition, partition_id)};
@@ -212,6 +211,13 @@ void MergeTreeDataMergerMutator::updateTTLMergeTimes(const MergeSelectorChoices 
                                backQuote(storage.database_name),
                                partition_id,
                                (*settings)[MergeTreeSetting::merge_with_ttl_timeout].value);
+                break;
+            }
+            case MergeType::TTLGroupBy:
+            {
+                last_group_by_ttl_merge_time_advance[partition_id]
+                    = {.installed = current_time, .previous = getTTLMergeTime(group_by_ttl_merge_times_by_partition, partition_id)};
+                group_by_ttl_merge_times_by_partition[partition_id] = current_time;
                 break;
             }
             case MergeType::TTLRecompress:
@@ -251,8 +257,10 @@ void MergeTreeDataMergerMutator::rollbackTTLMergeTime(const String & partition_i
         case MergeType::TTLDrop:
             break;
         case MergeType::TTLDelete:
-        case MergeType::TTLGroupBy:
             restore(delete_ttl_merge_times_by_partition, last_delete_ttl_merge_time_advance);
+            break;
+        case MergeType::TTLGroupBy:
+            restore(group_by_ttl_merge_times_by_partition, last_group_by_ttl_merge_time_advance);
             break;
         case MergeType::TTLRecompress:
             restore(recompress_ttl_merge_times_by_partition, last_recompress_ttl_merge_time_advance);
@@ -275,6 +283,7 @@ CollectedPartsRanges MergeTreeDataMergerMutator::collectRangesAndStatistics(
     applyInMemoryTTLMergeTimes(
         collected.partitions_stats,
         delete_ttl_merge_times_by_partition,
+        group_by_ttl_merge_times_by_partition,
         recompress_ttl_merge_times_by_partition,
         /*use_stored_times=*/settings[MergeTreeSetting::persist_ttl_merge_times]);
 

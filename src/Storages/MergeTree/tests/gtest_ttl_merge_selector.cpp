@@ -117,7 +117,7 @@ TEST(ApplyInMemoryTTLMergeTimes, UsesLatestOfStoredAndInMemoryTimes)
     stats["1"].recompression_ttl_applied_at = 300;
     stats["2"].delete_ttl_applied_at = 100;
 
-    applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 50}}, {{"1", 250}}, /*use_stored_times=*/true);
+    applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 50}}, {}, {{"1", 250}}, /*use_stored_times=*/true);
 
     EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);
     EXPECT_EQ(stats["1"].recompression_ttl_applied_at, 300);
@@ -132,7 +132,7 @@ TEST(ApplyInMemoryTTLMergeTimes, IgnoresStoredTimesWithoutSetting)
     stats["1"].recompression_ttl_applied_at = 300;
     stats["2"].delete_ttl_applied_at = 300;
 
-    applyInMemoryTTLMergeTimes(stats, {{"1", 200}}, {}, /*use_stored_times=*/false);
+    applyInMemoryTTLMergeTimes(stats, {{"1", 200}}, {}, {}, /*use_stored_times=*/false);
 
     EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);
     EXPECT_EQ(stats["1"].recompression_ttl_applied_at, 0);
@@ -145,7 +145,7 @@ TEST(ApplyInMemoryTTLMergeTimes, DoesNotAddPartitions)
     PartitionsStatistics stats;
     stats["1"];
 
-    applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 200}}, {{"3", 200}}, /*use_stored_times=*/true);
+    applyInMemoryTTLMergeTimes(stats, {{"1", 200}, {"2", 200}}, {}, {{"3", 200}}, /*use_stored_times=*/true);
 
     EXPECT_EQ(stats.size(), size_t{1});
     EXPECT_EQ(stats["1"].delete_ttl_applied_at, 200);

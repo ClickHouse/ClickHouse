@@ -17,3 +17,6 @@ other merges apply the rule too
 2	7	[3,4]
 expired before 1970
 1	7
+deletion is not postponed
+1	2	7
+merges	2	['TTLDeleteMerge','TTLGroupByMerge']
