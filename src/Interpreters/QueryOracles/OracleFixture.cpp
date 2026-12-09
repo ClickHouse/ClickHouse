@@ -112,12 +112,13 @@ bool OracleFixture::execute(const std::string & sql, const SettingsOverlay & ove
 
 OracleExec::StatementOutcome OracleFixture::tryExecute(const std::string & sql, const SettingsOverlay & overlay)
 {
-    if (!canDropCreatedTables(sql))
-        return {.error_code = -1, .error_message = "the caller may not drop the fixture table"};
-    auto outcome = OracleExec::tryExecuteStatement(sql, base_context, overlay);
-    if (!outcome.error_code)
-        armDropsForCreate(sql);
-    return outcome;
+    if (!canCreateTables(sql))
+        return {.error_code = -1, .error_message = "a fixture table name is taken or the caller may not drop it"};
+    /// The names are free (checked above), so whatever exists under them after this statement was
+    /// created by it: arm the drops before running it, so that a CREATE that takes effect but then
+    /// reports an error still gets its table dropped.
+    armDropsForCreate(sql);
+    return OracleExec::tryExecuteStatement(sql, base_context, overlay);
 }
 
 namespace
@@ -129,7 +130,7 @@ bool isCreateStatement(const std::string & sql)
 }
 }
 
-bool OracleFixture::canDropCreatedTables(const std::string & sql) const
+bool OracleFixture::canCreateTables(const std::string & sql) const
 {
     if (!isCreateStatement(sql))
         return true;
@@ -138,9 +139,21 @@ bool OracleFixture::canDropCreatedTables(const std::string & sql) const
     {
         const auto access = base_context->getAccess();
         for (const auto & name : allocated)
-            if (!armed.contains(name) && sqlNamesIdentifier(sql, name)
-                && !access->isGranted(AccessType::DROP_TABLE, database, name))
+        {
+            if (armed.contains(name) || !sqlNamesIdentifier(sql, name))
+                continue;
+            /// The destructor must be able to drop what the CREATE makes.
+            if (!access->isGranted(AccessType::DROP_TABLE, database, name))
                 return false;
+            /// The name must not resolve yet, neither to a table of the database (a table left by
+            /// `preserve()`) nor to a temporary table of the caller's session: the fixture's
+            /// statements name their tables without a database, so they would read and write that
+            /// temporary table instead of the one the CREATE makes.
+            const StorageID resolved = base_context->tryResolveStorageID(StorageID{"", name});
+            if (!resolved || resolved.database_name == DatabaseCatalog::TEMPORARY_DATABASE
+                || DatabaseCatalog::instance().isTableExist(resolved, base_context))
+                return false;
+        }
     }
     catch (...)
     {

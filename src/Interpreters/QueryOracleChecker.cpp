@@ -593,6 +593,9 @@ bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
         return true;
     if (select.tables() && hasWindowFunctionWithoutOrderBy(select.tables()))
         return true;
+    /// A CTE body runs wherever its name is read, so a window in it renumbers rows the same way.
+    if (select.with() && hasWindowFunctionWithoutOrderBy(select.with()))
+        return true;
     return false;
 }
 
@@ -3094,6 +3097,9 @@ bool QueryOracleChecker::checkSkipIndexEquivalence(const ASTSelectQuery & select
         return false;
     if (hasWindowFunctionWithoutOrderByAnywhere(select))
         return false;
+    /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
+    if (expressionContainsArrayJoin(select.orderBy()))
+        return false;
 
     /// Strip ORDER BY / LIMIT / SETTINGS (the last so the query cannot override our overlay) and
     /// compare the row multiset.
@@ -3154,6 +3160,9 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
         || select.limitAfter() || select.limitUntil())
         return false;
     if (hasWindowFunctionWithoutOrderByAnywhere(select))
+        return false;
+    /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
+    if (expressionContainsArrayJoin(select.orderBy()))
         return false;
 
     const auto storage = resolveSingleTableStorage(select, context);
@@ -3327,7 +3336,9 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
     {
         /// A cancelled read or an exhausted (or fault-injected) resource says nothing about the codec,
         /// and a codec failure reproduces on the same parts.
-        if (!coded_out.error_code || isEnvironmentalOracleError(*coded_out.error_code))
+        /// An exception that is not a ClickHouse one has no code of its own (-1), so two unrelated
+        /// failures would look like one reproducing failure.
+        if (!coded_out.error_code || *coded_out.error_code < 0 || isEnvironmentalOracleError(*coded_out.error_code))
             return false;
         auto coded_again = OracleExec::tryExecuteRows(coded_sql, context, ResultShape::SortedBag);
         if (coded_again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
