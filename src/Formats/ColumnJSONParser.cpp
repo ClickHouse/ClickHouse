@@ -154,7 +154,7 @@ struct ColumnJSONParser::Lookup
     std::optional<size_t> typed_path;
     bool has_rest = false;
     StringWithMemoryTracking rest;
-    /// Without a rest: the prefix, the key as a path, and `.`.
+    /// With a rest: the typed path and `.`; otherwise the prefix, the key as a path, and `.`.
     StringWithMemoryTracking path_with_dot;
     /// The dynamic path of the key, if any.
     std::optional<size_t> literal;
@@ -798,6 +798,7 @@ const ColumnJSONParser::Lookup & ColumnJSONParser::getLookup(const ObjectView & 
     appendJSONKeyPathComponents(key, escape_dots_in_keys, components);
 
     size_t resolved = resolveJSONFunctionPathPrefix(*view.type, components);
+    size_t path_components = components.size();
     if (resolved > prefix_components)
     {
         auto typed_path = view.findPath(joinPathComponents(std::span(components).first(resolved)));
@@ -808,13 +809,12 @@ const ColumnJSONParser::Lookup & ColumnJSONParser::getLookup(const ObjectView & 
             if (lookup.has_rest)
             {
                 lookup.rest.assign(joinPathComponents(std::span(components).subspan(resolved)));
-                lookup.filled = true;
-                return lookup;
+                path_components = resolved;
             }
         }
     }
 
-    lookup.path_with_dot.assign(joinPathComponents(components));
+    lookup.path_with_dot.assign(joinPathComponents(std::span(components).first(path_components)));
     lookup.path_with_dot += '.';
     std::string_view path_with_dot = lookup.path_with_dot;
     std::string_view path = path_with_dot.substr(0, path_with_dot.size() - 1);
@@ -876,7 +876,13 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
     }
 
     if (lookup.has_rest)
-        return false;
+    {
+        Element sub_object;
+        if (!findSubObject(view, row, lookup, sub_object))
+            return false;
+        String rest(lookup.rest);
+        return sub_object.getObject().find(rest, result);
+    }
 
     std::string_view path_with_dot = lookup.path_with_dot;
     std::string_view path = path_with_dot.substr(0, path_with_dot.size() - 1);
@@ -900,6 +906,13 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
         }
     }
 
+    return findSubObject(view, row, lookup, result);
+}
+
+bool ColumnJSONParser::findSubObject(const ObjectView & view, size_t row, const Lookup & lookup, Element & result)
+{
+    std::string_view path_with_dot = lookup.path_with_dot;
+
     if (lookup.sub_object_typed_path && !view.skip_null_typed_paths)
     {
         result = makePaths(view, row, view.paths[*lookup.sub_object_typed_path].path.substr(0, path_with_dot.size()));
@@ -915,6 +928,7 @@ bool ColumnJSONParser::findMember(const Element & object, std::string_view key, 
         }
     }
 
+    auto [shared_data_begin, shared_data_end] = view.getSharedDataRange(row);
     if (shared_data_begin != shared_data_end)
     {
         size_t index = ColumnObject::findPathLowerBoundInSharedData(path_with_dot, *view.shared_data_paths, shared_data_begin, shared_data_end);

@@ -340,6 +340,8 @@ private:
     const ObjectView & getView(const ColumnObject & column, const DataTypeObject & type, bool in_scratch);
     [[nodiscard]] const Lookup & getLookup(const ObjectView & view, std::string_view prefix, std::string_view key);
     bool findMember(const Element & object, std::string_view key, Element & result);
+    /// The sub-object under `lookup.path_with_dot` in a row, if it is not empty.
+    bool findSubObject(const ObjectView & view, size_t row, const Lookup & lookup, Element & result);
     /// The value at `path` in a row, if any: a typed path, a dynamic path that is not NULL, or a path in the shared data.
     [[nodiscard]] bool hasValueAtPath(const ObjectView & view, size_t row, std::string_view path) const;
     std::string_view getKey(std::string_view path_component);
