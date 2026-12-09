@@ -38,6 +38,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/QueryLogIndexAnalysis.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -6320,6 +6321,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     logPredicateStatistics(result);
 
+    /// The same numbering as `system.processors_profile_log.plan_step`.
+    const UInt64 plan_step_for_log = getStepIndex() == PlanStepIndex::NONE ? 0 : getStepIndex() + 1;
+    const auto index_analysis_collector = context->getQueryLogIndexAnalysisCollector();
+    if (index_analysis_collector)
+        index_analysis_collector->addAnalysis(plan_step_for_log, data.getStorageID(), result.index_stats);
+
     /// A distributed worker matches the coordinator's marks (read above, in `readDistributedReadTaskBuckets`)
     /// to local parts by name, and a part this replica no longer has is a retryable error (it diverged by
     /// merge or lag).
@@ -6918,6 +6925,24 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
+
+    /// What the skip indexes and the runtime filter drop while the data is read, for the `index_analysis` column of `system.query_log`.
+    if (skip_index_reader && index_analysis_collector)
+    {
+        const auto & reader_skip_indexes = skip_index_reader->getSkipIndexes().useful_indices;
+        auto read_time_stats = std::make_shared<PlanReadTimeIndexStats>(reader_skip_indexes.size());
+        for (size_t i = 0; i < reader_skip_indexes.size(); ++i)
+        {
+            auto & stat = read_time_stats->skip_indexes[i];
+            stat.name = reader_skip_indexes[i].index->index.name;
+            stat.index_kind = reader_skip_indexes[i].index->index.type;
+            stat.condition = reader_skip_indexes[i].condition_template->generateUnsubstituted()->getDescription();
+        }
+        read_time_stats->has_combined = skip_index_reader->usesSkipIndexesForDisjunctions();
+        read_time_stats->has_runtime_filter = skip_index_reader->hasRuntimeFilters();
+        skip_index_reader->setLogStats(read_time_stats);
+        index_analysis_collector->addReadTimeStats(plan_step_for_log, data.getStorageID(), std::move(read_time_stats));
+    }
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read

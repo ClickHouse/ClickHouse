@@ -91,6 +91,13 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Makes `read` count what every skip index and the runtime filter dropped in every part, for
+    /// the `index_analysis` column of `system.query_log`. The skip indexes of `stats` are those of the reader, in the same order.
+    void setLogStats(PlanReadTimeIndexStatsPtr stats);
+
+    const UsefulSkipIndexes & getSkipIndexes() const { return skip_indexes; }
+    bool usesSkipIndexesForDisjunctions() const { return use_for_disjunctions; }
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -115,6 +122,8 @@ private:
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;
+    /// Null when the query does not log its index analysis.
+    PlanReadTimeIndexStatsPtr log_stats;
     ContextPtr context;
     LoggerPtr log;
 

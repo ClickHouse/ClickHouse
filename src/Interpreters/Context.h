@@ -816,6 +816,8 @@ protected:
 
     QueryMetadataCacheWeakPtr query_metadata_cache;
     QueryPlanLogCapturePtr query_plan_log_capture;
+    /// The stages of the index analysis of the query for the `index_analysis` column of `system.query_log`, set when the query logs them.
+    QueryLogIndexAnalysisCollectorPtr query_log_index_analysis_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -996,6 +998,11 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Makes the query log the stages of the index analysis of its reads in the `index_analysis` column of `system.query_log`. Call on the query context.
+    void enableQueryLogIndexAnalysis();
+    /// The collector of the query this context belongs to, or nullptr when the query does not log its index analysis.
+    QueryLogIndexAnalysisCollectorPtr getQueryLogIndexAnalysisCollector() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});

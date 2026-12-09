@@ -167,6 +167,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/QueryLogIndexAnalysis.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -11010,6 +11011,18 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     if (!hasQueryContext())
         return nullptr;
     return getQueryContext()->query_plan_log_capture;
+}
+
+void Context::enableQueryLogIndexAnalysis()
+{
+    query_log_index_analysis_collector = std::make_shared<QueryLogIndexAnalysisCollector>();
+}
+
+QueryLogIndexAnalysisCollectorPtr Context::getQueryLogIndexAnalysisCollector() const
+{
+    if (!hasQueryContext())
+        return nullptr;
+    return getQueryContext()->query_log_index_analysis_collector;
 }
 
 ServerSettings Context::getServerSettingsCopy() const

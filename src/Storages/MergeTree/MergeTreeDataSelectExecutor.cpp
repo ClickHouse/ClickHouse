@@ -1206,6 +1206,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     if (statistics_pruner.isUseless())
         return parts;
 
+    Stopwatch watch;
     const NameSet required_columns = statistics_pruner.getRequiredColumns();
 
     /// The current types of the required columns, resolved once for all parts (`nullptr` if absent).
@@ -1330,7 +1331,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             .type = ReadFromMergeTree::IndexType::Statistics,
             .used_keys = statistics_pruner.getUsedColumns(),
             .num_parts_after = res_parts.size(),
-            .num_granules_after = total_granules_after});
+            .num_granules_after = total_granules_after,
+            .elapsed_us = watch.elapsedMicroseconds()});
 
         LOG_DEBUG(log, "Statistics pruning: {} parts -> {} parts", total_parts_before, res_parts.size());
     }
@@ -1634,7 +1636,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             const auto index_idx = skip_index_order ? (*skip_index_order)[idx] : idx;
             const auto & index_and_condition = skip_indexes.useful_indices[index_idx];
 
-            auto & stat = skip_index_stats[idx];
+            /// By the position of the index in `useful_indices`: the order may differ from part to part.
+            auto & stat = skip_index_stats[index_idx];
 
             stat.total_parts.fetch_add(1, std::memory_order_relaxed);
             stat.total_granules.fetch_add(total_granules, std::memory_order_relaxed);
@@ -1680,6 +1683,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         if (rpn_template_for_part)
         {
+            stats.marks_before_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
             ranges.ranges = mergePartialResultsForDisjunctions(*part_for_skip_indexes,
                                 ranges.ranges, *rpn_template_for_part,
                                 partial_eval_results, reader_settings, log);
@@ -1976,10 +1980,12 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     /// merge top-N results if optimization is done
     const size_t sum_marks_before_top_k = parts_with_ranges.getMarksCountAllParts();
+    size_t sum_parts_before_top_k = 0;
     size_t sum_marks_after_top_k = 0;
     size_t sum_parts_after_top_k = 0;
     if (perform_top_k_optimization)
     {
+        sum_parts_before_top_k = std::ranges::count_if(parts_with_ranges, [](const auto & part) { return !part.ranges.empty(); });
         std::vector<MarkRanges> top_k_granules_result;
         MergeTreeIndexBulkGranulesMinMax::getTopKMarks(top_k_filter_info->direction, top_k_filter_info->limit_n,
                                                        skip_indexes.skip_index_for_top_k_filtering->index.granularity,
@@ -2016,6 +2022,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     if (metadata_snapshot->hasPrimaryKey())
     {
+        /// The same condition as in `analyzeSinglePart`: otherwise the primary key is not analyzed and counts nothing.
+        const bool primary_key_analyzed = use_primary_key;
         LOG_DEBUG(
             log,
             "PK index has dropped {}/{} granules, it took {}ms across {} threads.",
@@ -2032,7 +2040,11 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .used_keys = std::move(description.used_keys),
             .num_parts_after = stats.parts_after_primary_key.load(std::memory_order_relaxed),
             .num_granules_after = stats.marks_after_primary_key.load(std::memory_order_relaxed),
-            .search_algorithm = stats.primary_key.search_algorithm.load(std::memory_order_relaxed)
+            .search_algorithm = stats.primary_key.search_algorithm.load(std::memory_order_relaxed),
+            .num_parts_before = primary_key_analyzed ? std::optional<size_t>(stats.primary_key.total_parts.load(std::memory_order_relaxed)) : std::nullopt,
+            .num_granules_before = primary_key_analyzed ? std::optional<size_t>(stats.primary_key.total_granules.load(std::memory_order_relaxed)) : std::nullopt,
+            .elapsed_us = primary_key_analyzed ? std::optional<UInt64>(stats.primary_key.elapsed_us.load(std::memory_order_relaxed)) : std::nullopt,
+            .num_threads = num_threads,
         });
     }
 
@@ -2043,9 +2055,12 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     {
         for (size_t idx = 0; idx < skip_indexes.useful_indices.size(); ++idx)
         {
-            const auto & stat = stats.skip_indexes[part_index * num_indices + idx];
-            const auto & index_and_condition = skip_indexes.useful_indices[index_order_at(part_index, idx)];
+            /// In the order the indexes were applied to the part, the first one when the stats are not per part.
+            const size_t index_idx = index_order_at(part_index, idx);
+            const auto & stat = stats.skip_indexes[part_index * num_indices + index_idx];
+            const auto & index_and_condition = skip_indexes.useful_indices[index_idx];
             const auto & index_name = index_and_condition.index->index.name;
+            const bool applied_on_data_read = use_skip_indexes_on_data_read_ && !index_and_condition.index->isVectorSimilarityIndex();
             LOG_DEBUG(
                 log,
                 "Index {} has dropped {}/{} granules, it took {}ms across {} threads.",
@@ -2066,7 +2081,13 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                     .description = std::move(description),
                     .condition = index_and_condition.condition_template->generateForPart(parts_with_ranges[part_index].data_part)->getDescription(),
                     .num_parts_after = stat.total_parts - stat.parts_dropped,
-                    .num_granules_after = stat.total_granules - stat.granules_dropped});
+                    .num_granules_after = stat.total_granules - stat.granules_dropped,
+                    .index_kind = index_and_condition.index->index.type,
+                    .applied_on_data_read = applied_on_data_read,
+                    .num_parts_before = stat.total_parts.load(std::memory_order_relaxed),
+                    .num_granules_before = stat.total_granules.load(std::memory_order_relaxed),
+                    .elapsed_us = stat.elapsed_us.load(std::memory_order_relaxed),
+                    .num_threads = num_threads});
             }
             else
             {
@@ -2076,7 +2097,13 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                     .description = std::move(description),
                     .condition = index_and_condition.condition_template->generateUnsubstituted()->getDescription(),
                     .num_parts_after = stat.total_parts - stat.parts_dropped,
-                    .num_granules_after = stat.total_granules - stat.granules_dropped});
+                    .num_granules_after = stat.total_granules - stat.granules_dropped,
+                    .index_kind = index_and_condition.index->index.type,
+                    .applied_on_data_read = applied_on_data_read,
+                    .num_parts_before = stat.total_parts.load(std::memory_order_relaxed),
+                    .num_granules_before = stat.total_granules.load(std::memory_order_relaxed),
+                    .elapsed_us = stat.elapsed_us.load(std::memory_order_relaxed),
+                    .num_threads = num_threads});
             }
         }
 
@@ -2087,7 +2114,11 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                 .name = "<Combined skip indexes>",
                 .description = "Final set of granules after AND/OR processing",
                 .num_parts_after = stats.parts_after_primary_key.load(std::memory_order_relaxed),
-                .num_granules_after = stats.marks_after_disjunctions.load(std::memory_order_relaxed)});
+                .num_granules_after = stats.marks_after_disjunctions.load(std::memory_order_relaxed),
+                .skip_stage = PlanSkipIndexStage::Combined,
+                .num_parts_before = stats.parts_after_primary_key.load(std::memory_order_relaxed),
+                .num_granules_before = stats.marks_before_disjunctions.load(std::memory_order_relaxed),
+                .num_threads = num_threads});
         }
     }
 
@@ -2098,7 +2129,13 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .name = skip_indexes.skip_index_for_top_k_filtering->index.name,
             .description = "Filter TopK Granules",
             .num_parts_after = sum_parts_after_top_k,
-            .num_granules_after = sum_marks_after_top_k});
+            .num_granules_after = sum_marks_after_top_k,
+            .skip_stage = PlanSkipIndexStage::TopK,
+            .index_kind = skip_indexes.skip_index_for_top_k_filtering->index.type,
+            .num_parts_before = sum_parts_before_top_k,
+            .num_granules_before = sum_marks_before_top_k,
+            .elapsed_us = top_k_elapsed_us.load(std::memory_order_relaxed),
+            .num_threads = num_threads});
         LOG_DEBUG(
             log,
             "Skip index {} used for top N optimization, it took {}ms across {} threads.",
