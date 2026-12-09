@@ -476,6 +476,41 @@ TEST_F(ConnectionPoolTest, NameResolutionFilterIsCheckedBeforeReuse)
     }
 }
 
+/// An endpoint allowed by a `<host_regexp>` that includes the port is allowed for a new connection as well:
+/// the resolution of the host for the connection is not checked again without the port.
+TEST_F(ConnectionPoolTest, NameResolutionFilterAppliesPortOfRegexp)
+{
+    const auto address = getServer().socket().address();
+    std::string host_regexp = "^";
+    for (char c : address.host().toString())
+    {
+        if (c == '.')
+            host_regexp += '\\';
+        host_regexp += c;
+    }
+    host_regexp += ":" + std::to_string(address.port()) + "$";
+
+    std::istringstream config_xml( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        "<clickhouse><remote_url_allow_hosts>"
+        "<host_regexp>" + host_regexp + "</host_regexp><check_name_resolution>true</check_name_resolution>"
+        "</remote_url_allow_hosts></clickhouse>");
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_xml));
+    DB::NameResolutionFilter::setValuesFromConfig(*config);
+    ASSERT_TRUE(DB::NameResolutionFilter::isEnabled());
+    SCOPE_EXIT({
+        Poco::AutoPtr<Poco::Util::MapConfiguration> empty_config(new Poco::Util::MapConfiguration);
+        DB::NameResolutionFilter::setValuesFromConfig(*empty_config);
+    });
+
+    auto pool = getPool();
+    auto metrics = pool->getMetrics();
+
+    {
+        auto connection = pool->getConnection(timeouts, nullptr);
+        ASSERT_EQ(1, DB::CurrentThread::getProfileEvents()[metrics.created]);
+    }
+}
+
 TEST_F(ConnectionPoolTest, CanReuse10)
 {
     auto pool = getPool();

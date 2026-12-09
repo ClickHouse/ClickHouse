@@ -1227,6 +1227,11 @@ private:
         static constexpr size_t max_connect_attempts = 4;
         static constexpr size_t max_resolve_iterations = 16;
 
+        /// The endpoint has passed `NameResolutionFilter::check(host, port)` in `getPooledConnection`. The resolutions
+        /// below know only the host, so they would check it again without the port, and reject an endpoint allowed
+        /// by a `<host_regexp>` that includes the port, such as `^127\.0\.0\.9:44363$`.
+        NameResolutionFilter::InternalScope internal_scope;
+
         auto resolver = HostResolversPool::instance().getResolver(host);
         std::unordered_set<String> tried_addresses;
         std::exception_ptr last_net_error;
