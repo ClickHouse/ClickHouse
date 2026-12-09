@@ -365,6 +365,44 @@ std::optional<Error> readXMLBody(AWS::HTTPResponse & response, AWS::XML::Documen
     return {};
 }
 
+/// The error of a response that has a successful status but not the document that is expected of it.
+Error makeUnexpectedDocumentError(const AWS::HTTPResponse & response, String message)
+{
+    Error error(ErrorType::UNKNOWN, "Unexpected Document", std::move(message), false);
+    error.http_status = response.status;
+    error.headers = response.headers;
+    error.remote_address = response.remote_address;
+    return error;
+}
+
+/// The error of a response with a successful status whose document is `<Error>`, as S3 can answer to some requests.
+Error makeErrorFromErrorDocument(const AWS::HTTPResponse & response, const AWS::XML::Node * root)
+{
+    Error error = AWS::makeErrorFromName(
+        String(trimWhitespace(AWS::XML::getChildText(root, "Code"))), String(trimWhitespace(AWS::XML::getChildText(root, "Message"))));
+    error.http_status = response.status;
+    error.headers = response.headers;
+    error.remote_address = response.remote_address;
+    error.request_id = AWS::XML::getChildText(root, "RequestId");
+    return error;
+}
+
+/// The root of a document that must be there and must have this name: a response without it is not a valid result.
+/// For example, an empty listing is still a `ListBucketResult`, and a listing without one must not look like the end of the list.
+std::optional<Error> checkRoot(const AWS::HTTPResponse & response, const AWS::XML::DocumentPtr & document, std::string_view name)
+{
+    const auto * root = AWS::XML::getRoot(document);
+    if (!root)
+        return makeUnexpectedDocumentError(response, fmt::format("The response has no document, but `{}` is expected", name));
+
+    const String root_name = AWS::XML::getName(root);
+    if (root_name == "Error")
+        return makeErrorFromErrorDocument(response, root);
+    if (root_name != name)
+        return makeUnexpectedDocumentError(response, fmt::format("The response has the document `{}`, but `{}` is expected", root_name, name));
+    return {};
+}
+
 size_t parseSize(const String & text)
 {
     UInt64 res = 0;
@@ -554,6 +592,8 @@ Outcome<ListObjectsV2Result> ListObjectsV2Result::parse(AWS::HTTPResponse & resp
     AWS::XML::DocumentPtr document;
     if (auto error = readXMLBody(response, document))
         return std::unexpected(std::move(*error));
+    if (auto error = checkRoot(response, document, "ListBucketResult"))
+        return std::unexpected(std::move(*error));
 
     ListObjectsV2Result result;
     const auto * root = AWS::XML::getRoot(document);
@@ -577,6 +617,8 @@ Outcome<ListObjectsResult> ListObjectsResult::parse(AWS::HTTPResponse & response
 {
     AWS::XML::DocumentPtr document;
     if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+    if (auto error = checkRoot(response, document, "ListBucketResult"))
         return std::unexpected(std::move(*error));
 
     ListObjectsResult result;
@@ -825,8 +867,14 @@ Outcome<DeleteObjectsResult> DeleteObjectsResult::parse(AWS::HTTPResponse & resp
     if (auto error = readXMLBody(response, document))
         return std::unexpected(std::move(*error));
 
+    /// S3 can answer with a successful status and a top-level `<Error>` (for example, `MalformedXML`): then nothing is deleted,
+    /// and the errors of the objects, which are `<Error>` elements inside of `<DeleteResult>`, are not there.
+    const auto * root = AWS::XML::getRoot(document);
+    if (root && AWS::XML::getName(root) == "Error")
+        return std::unexpected(makeErrorFromErrorDocument(response, root));
+
     DeleteObjectsResult result;
-    for (const auto * node : AWS::XML::getChildren(AWS::XML::getRoot(document), "Error"))
+    for (const auto * node : AWS::XML::getChildren(root, "Error"))
     {
         result.errors.push_back(DeleteError{
             .key = AWS::XML::getChildText(node, "Key"),
@@ -890,7 +938,12 @@ Outcome<CreateSessionResult> CreateSessionResult::parse(AWS::HTTPResponse & resp
     result.credentials.access_key_id = AWS::XML::getChildText(credentials, "AccessKeyId");
     result.credentials.secret_access_key = AWS::XML::getChildText(credentials, "SecretAccessKey");
     result.credentials.session_token = AWS::XML::getChildText(credentials, "SessionToken");
-    result.credentials.expiration = AWS::tryParseDateTime(AWS::XML::getChildText(credentials, "Expiration"));
+    result.credentials.expiration = AWS::tryParseDateTime(trimWhitespace(AWS::XML::getChildText(credentials, "Expiration")));
+
+    /// The credentials of a session are temporary: without the time when they expire they would be used after it.
+    if (!result.credentials.isComplete() || result.credentials.session_token.empty() || !result.credentials.expiration)
+        return std::unexpected(makeUnexpectedDocumentError(
+            response, "The response to `CreateSession` has no complete credentials of a session with a valid expiration time"));
     return result;
 }
 

@@ -49,6 +49,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 #include <IO/ReadBufferFromS3.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromS3.h>
@@ -1912,8 +1913,14 @@ public:
             response.send() << body;
             return;
         }
+        std::string body;
         if (path == "/" || (uri.getHost().starts_with("s3.") && std::ranges::count(path, '/') == 1))
+        {
             response.set("x-amz-bucket-region", "us-west-2");
+            /// A listing is an empty `ListBucketResult`; `HeadBucket` has no body.
+            if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult></ListBucketResult>";
+        }
         else
         {
             record(uri.getHost());
@@ -1921,8 +1928,8 @@ public:
             response.set("Last-Modified", "Thu, 01 Jan 1970 00:00:00 GMT");
         }
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-        response.setContentLength(0);
-        response.send();
+        response.setContentLength(body.size());
+        response.send() << body;
     }
 private:
     std::function<void(std::string)> record;
@@ -3815,6 +3822,72 @@ TEST(IOTestAwsS3Client, ReencodeRequestPath)
 
     /// The characters that need no encoding.
     EXPECT_EQ(reencodeRequestPath("/bucket/A-Za-z0-9_.~"), "/bucket/A-Za-z0-9_.~");
+}
+
+/// The results of S3 that must have a particular document do not take a response without it as a success.
+TEST(IOTestAwsS3Client, ResultsRequireTheirDocuments)
+{
+    const auto make_response = [](std::string body)
+    {
+        DB::AWS::HTTPResponse response;
+        response.status = 200;
+        response.body = std::make_unique<DB::ReadBufferFromOwnString>(std::move(body));
+        return response;
+    };
+
+    /// A listing without a document is not the last page of the listing.
+    {
+        auto response = make_response("");
+        EXPECT_FALSE(DB::S3::ListObjectsV2Result::parse(response).has_value());
+    }
+    {
+        auto response = make_response("");
+        EXPECT_FALSE(DB::S3::ListObjectsResult::parse(response).has_value());
+    }
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>m</Message></Error>)");
+        auto outcome = DB::S3::ListObjectsV2Result::parse(response);
+        ASSERT_FALSE(outcome.has_value());
+        EXPECT_EQ(outcome.error().code, "InternalError");
+    }
+    /// An empty listing is still a listing.
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>)");
+        auto outcome = DB::S3::ListObjectsV2Result::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        EXPECT_FALSE(outcome->is_truncated);
+    }
+
+    /// A top-level `Error` of `DeleteObjects` is a failure of the whole batch, the errors of the objects are not.
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>MalformedXML</Code><Message>m</Message></Error>)");
+        auto outcome = DB::S3::DeleteObjectsResult::parse(response);
+        ASSERT_FALSE(outcome.has_value());
+        EXPECT_EQ(outcome.error().code, "MalformedXML");
+    }
+    {
+        auto response = make_response(
+            R"(<?xml version="1.0" encoding="UTF-8"?><DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code><Message>m</Message></Error></DeleteResult>)");
+        auto outcome = DB::S3::DeleteObjectsResult::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        ASSERT_EQ(outcome->errors.size(), 1);
+        EXPECT_EQ(outcome->errors[0].key, "k");
+    }
+
+    /// The credentials of an S3 Express session are not taken without the time when they expire.
+    const std::string session_credentials = "<AccessKeyId>a</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken>";
+    {
+        auto response = make_response("<CreateSessionResult><Credentials>" + session_credentials + "</Credentials></CreateSessionResult>");
+        EXPECT_FALSE(DB::S3::CreateSessionResult::parse(response).has_value());
+    }
+    {
+        auto response = make_response(
+            "<CreateSessionResult><Credentials>" + session_credentials + "<Expiration>2030-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>");
+        auto outcome = DB::S3::CreateSessionResult::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        EXPECT_EQ(outcome->credentials.access_key_id, "a");
+        EXPECT_TRUE(outcome->credentials.expiration.has_value());
+    }
 }
 
 #endif
