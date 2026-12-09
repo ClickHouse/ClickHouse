@@ -1084,6 +1084,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
 [[maybe_unused]] static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
+    bool check_access,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
@@ -1105,10 +1106,32 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
-    auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
+    /// The planner and the reader resolve the expression over the physical columns, and for a table they require `SELECT`
+    /// on each column it uses, so only those are suggested for a typo.
+    std::optional<Names> hint_columns;
+    if (check_access)
+    {
+        const auto storage_id = storage_snapshot->storage.getStorageID();
+        /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
+        const auto access_rights = scope.context->getAccess()->getAccessRightsWithImplicit();
+        hint_columns.emplace();
+        for (const auto & physical_column : columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()))
+            if (access_rights->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name,
+                    columns.getColumnNamesForSelectAccessCheck({physical_column.name}, scope.context, storage_id).front()))
+                hint_columns->push_back(physical_column.name);
+    }
+
+    auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(columns.getAllPhysical()));
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
     auto expression_node = buildQueryTree(watermark.expression, scope.context);
-    QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
+    QueryAnalyzer(
+        /*only_analyze_=*/true,
+        /*positional_arguments_already_resolved_=*/false,
+        /*replaced_storage_=*/nullptr,
+        /*view_source_in_subqueries_=*/false,
+        /*allow_compound_table_identifier_qualification_=*/true,
+        std::move(hint_columns))
+        .resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
@@ -1164,7 +1187,7 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                     if (stream_settings->unordered)
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
-                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, /*check_access=*/ table_node != nullptr, scope);
                 }
             }
         }
