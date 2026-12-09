@@ -1,0 +1,208 @@
+---
+title: 'ClickHouse はポスト量子暗号を使用していますか?'
+sidebarTitle: 'ポスト量子暗号'
+slug: /resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography
+description: 'ClickHouse の保存時データは AES で暗号化されており、量子コンピュータで解読されることはありません。転送時データは TLS 1.3 のハイブリッドポスト量子鍵交換 X25519MLKEM768 によって保護されます。この方式はデフォルトでネゴシエーションされ、設定によって強制することもできます。'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['post-quantum', 'PQC', 'quantum', 'ML-KEM', 'X25519MLKEM768', 'ML-DSA', 'TLS', 'encryption', 'AES', 'harvest now decrypt later']
+---
+
+はい。ClickHouse におけるデータの機密性は、量子コンピュータで解読可能な暗号には依存していません。
+
+* **保存時のデータ**は、共通鍵暗号である AES で暗号化されます。鍵交換も公開鍵を用いる処理も存在しないため、量子コンピュータが Shor のアルゴリズムで攻撃できる対象がありません。
+* **転送時のデータ**は、ハイブリッドポスト量子鍵交換 `X25519MLKEM768` を用いた TLS 1.3 によって保護されます。ClickHouse はバージョン 25.11 以降、この方式をサポートするすべてのクライアントとの間でデフォルトでネゴシエーションします。また、それ以外の方式をすべて拒否するように設定することもできます。
+* **SSH インターフェイス**も、現行バージョンではハイブリッドポスト量子鍵交換をネゴシエーションします。
+
+以降では、詳細と、お使いのサーバーでそれらを確認するためのコマンド、そして制限事項 (まだポスト量子化されていない部分と、それがさほど問題にならない理由) について説明します。
+
+## 量子コンピュータによって破られるもの {#what-a-quantum-computer-breaks}
+
+十分な規模の量子コンピュータは、2 種類の暗号にそれぞれ異なる影響を及ぼします。
+
+* **素因数分解および離散対数問題に基づく公開鍵暗号** (RSA、Diffie-Hellman、楕円曲線暗号) は、Shor のアルゴリズムによって破られます。TLS では、これらのアルゴリズムが 2 つの役割を担っています。1 つはセッションを暗号化する鍵を生成する鍵交換、もう 1 つはサーバーを認証する署名です。
+* **共通鍵暗号およびハッシュ関数** (AES、ChaCha20、SHA-2) が受ける影響は、Grover のアルゴリズムによるものだけです。このアルゴリズムによる総当たり探索の高速化は、最大でも二乗の程度にとどまります。256 ビットの鍵であれば、このモデルの下でも 128 ビットのセキュリティマージンが保たれます。
+
+急を要するのは鍵交換です。攻撃者は暗号化された通信を今のうちに記録しておき、量子コンピュータが実現した時点で復号できます (いわゆる「harvest now, decrypt later」) 。そのため、現在従来型の鍵交換で送信されているデータは、すでに将来の量子コンピュータの脅威にさらされています。一方、署名の場合は事情が異なります。署名の偽造には接続の時点で量子コンピュータが必要であり、過去に記録されたセッションには影響しません。
+
+これらの脆弱なアルゴリズムは、ポスト量子アルゴリズムに置き換えられます。NIST は 2024-08-13 に最初の 3 つを標準化しました。鍵交換用の ML-KEM ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)) と、署名用の ML-DSA および SLH-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)、[FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)) です。
+
+## 保存時のデータ {#data-at-rest}
+
+保存済みデータの暗号化機能は、ユーザーが指定する鍵を用いた AES を使用します。
+
+| 機能                                                                                                   | アルゴリズム                                              | 鍵                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [暗号化ディスク](/ja/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) | `AES_128_CTR` (デフォルト), `AES_192_CTR`, `AES_256_CTR` | サーバー構成で指定するディスクの `key` または `key_hex`                                                         |
+| カラム用の[暗号化コーデック](/ja/reference/statements/create/table/codec#encryption-codecs)                          | `AES_128_GCM_SIV`, `AES_256_GCM_SIV`                | サーバー構成の [`encryption_codecs`](/ja/reference/settings/server-settings/settings/other#encryption) |
+| [`encrypt`, `decrypt`](/ja/reference/functions/regular-functions/encryption-functions) および関連関数          | 128、192、256 ビット鍵の AES (複数のモードに対応)                   | 関数の引数                                                                                        |
+
+鍵は設定から読み込まれるか、クエリで渡され、そのまま暗号化と復号に使用されます。ネゴシエーションは一切行われず、公開鍵によるラップも行われないため、これらの機能はもともと量子コンピューターに対して脆弱な暗号には依存していません。
+
+これらの機能に適用されうる量子攻撃は Grover のアルゴリズムのみであり、それも実用には程遠いものです。[NIST の見解](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs)では、「Grover のアルゴリズムが AES への攻撃にもたらす優位性はほとんど、あるいはまったくない可能性が非常に高く、AES 128 は今後数十年にわたって安全であり続ける」とされています。それでも、[CNSA 2.0](https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF) のように、組織のポリシーでこの攻撃に対する安全マージンが求められる場合は、256 ビット鍵を使用してください。暗号化ディスクではデフォルトが `AES_128_CTR` であるため、次のようにアルゴリズムを明示的に設定する必要があります。
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_encrypted>
+                <type>encrypted</type>
+                <disk>disk_local</disk>
+                <path>encrypted/</path>
+                <algorithm>AES_256_CTR</algorithm>
+                <key_hex>00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff</key_hex>
+            </disk_encrypted>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+ClickHouse の管理範囲外となるものが2つあります。
+
+* **鍵の受け渡し。** 鍵がシークレットマネージャーやデプロイメントシステムからサーバーに渡される場合、その受け渡し経路もポスト量子暗号に対応している必要があります。
+* **ストレージプロバイダーによる暗号化。** オブジェクトストレージやブロックデバイスのサーバー側暗号化は、プロバイダーが独自の鍵を使用して行います。ClickHouse Cloud では、保存時のデータは [AES-256 鍵](/ja/products/cloud/features/security#encryption)で暗号化されます。
+
+## 転送時のデータ {#data-in-transit}
+
+このセクションでは、ClickHouseサーバー自体で終端されるTLSについて説明します。TLSを終端するプロキシやロードバランサーを経由する接続では、そのコンポーネントがサポートする内容に基づいてネゴシエーションが行われます。エンドポイントの実際の動作は、[確認方法](#how-to-check)に記載のコマンドで確認できます。
+
+### デフォルトでネゴシエーションされる内容 {#what-is-negotiated-by-default}
+
+ClickHouse は OpenSSL 3.5 を使用しています。OpenSSL 3.5 は ML-KEM を実装しており、TLS 1.3 ではハイブリッドグループ `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) を優先します。このグループは、従来型の X25519 とポスト量子暗号の ML-KEM-768 という 2 つの鍵交換を組み合わせ、両方の結果からセッション鍵を導出します。
+
+2 つのうちいずれか一方が破られていない限り、セッションの安全性は保たれます。ML-KEM 単体ではなくハイブリッドをデプロイする理由はここにあります。格子暗号は楕円曲線暗号よりも歴史が浅く、その暗号解析は現在も活発に研究が進められている分野です。しかし、その研究がどれほど進展しても、ハイブリッド接続が置き換え元である従来型の接続より暗号学的強度が低くなることはありません。
+
+デフォルト設定では、次のように動作します。
+
+* サーバーは `X25519MLKEM768` を受け入れ、クライアントがこれをサポート対象として提示した場合は常にこれを選択します。クライアントが最初の推測として従来型の鍵共有を送信した場合でも、サーバーはハイブリッドグループでの再試行をクライアントに要求し、これを選択します。
+* クライアントとしての ClickHouse は、`X25519MLKEM768` を最初に提示します。これには、`clickhouse-client`、分散クエリおよびレプリケーションのためのサーバー間接続、`url` や `s3` テーブル関数などの外向きの HTTPS 接続が含まれます。
+* サーバーとクライアントはいずれも、相手側がこれより強力な方式をサポートしていない場合、従来型の鍵交換 (X25519、NIST 曲線) または TLS 1.2 にフォールバックします。
+
+これは、サーバーのすべての TLS ポートに適用されます。対象は、HTTPSインターフェース、ネイティブプロトコル (`tcp_port_secure`)、サーバー間 HTTPS ポート、MySQL および PostgreSQL のワイヤープロトコル、gRPC、そして ClickHouse Keeper のクライアントポートと Raft ポートの両方です。
+
+TLS のうち変更されるのは鍵交換のみです。データは従来と同じ共通鍵暗号スイート (デフォルトは `TLS_AES_256_GCM_SHA384`) で暗号化されます。
+
+### バージョン {#versions}
+
+ハイブリッド鍵交換は、OpenSSL 3.5 以降で構築されたすべてのリリースで利用できます。
+
+* ClickHouse 25.11 以降
+* 25.8 LTS リリース (25.8.23 以降)
+
+25.9 や 25.10 を含むそれ以前のバージョンでは、従来の楕円曲線鍵交換がネゴシエートされます。お使いのサーバーが何で構築されているかを確認するには、次を実行します。
+
+```sql
+SELECT value FROM system.build_options WHERE name = 'OPENSSL_VERSION';
+```
+
+```text
+   ┌─value─┐
+1. │ 3.5.9 │
+   └───────┘
+```
+
+### 双方の対応が必要 {#it-takes-both-sides}
+
+鍵交換はネゴシエーションで決まるため、クライアント側もハイブリッドグループに対応している必要があります。OpenSSL 3.5 以降で構築されたクライアントは対応済みで、`clickhouse-client` 25.11 以降、Go 1.24 以降、および現行バージョンの Chrome と Firefox も対応しています。もはや特殊な技術ではありません。2026-12-01 時点で、Cloudflare は自社が処理する人間由来のトラフィックの 73% がポスト量子暗号で暗号化されていると[報告](https://blog.cloudflare.com/pq-is-still-safe/)しています。
+
+ハイブリッドグループに対応していないクライアントでも、ハイブリッドを[必須にしない](#how-to-require-it)限り、従来型の鍵交換で接続できます。
+
+### 確認方法 {#how-to-check}
+
+クライアントマシンで OpenSSL 3.5 以降を使用し、サーバーの任意の TLS ポートに接続します。
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+最後の行は鍵交換方式です。`curl -v` でも、3番目のフィールドとして出力されます:
+
+```text
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / RSASSA-PSS
+```
+
+ハイブリッド鍵交換を[必須化](#how-to-require-it)した後、サーバーが従来型の鍵交換を拒否することを確認するには、X25519 のみを提示します。ハンドシェイクが失敗すれば正常です。
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -groups X25519 -brief </dev/null
+```
+
+### 必須にする方法 {#how-to-require-it}
+
+デフォルトでは、サーバーはハイブリッド鍵交換を優先しますが、必須とはしません。従来型の鍵交換を拒否するには、使用する TLS グループを制限します。サーバー構成の [`openSSL`](/ja/reference/settings/server-settings/settings/other#openssl) セクションにはグループの一覧を指定するオプションがないため、OpenSSL の設定ファイルで設定します。ClickHouse がこのファイルを読み込むのは、`OPENSSL_CONF` 環境変数でこのファイルが指定されている場合に限られます。
+
+設定ファイルを作成します (例: `/etc/clickhouse-server/openssl-pq.cnf`) 。
+
+```ini
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+Groups = X25519MLKEM768
+MinProtocol = TLSv1.3
+```
+
+次に、サーバープロセスに環境変数を設定します。systemd を使用している場合は、`sudo systemctl edit clickhouse-server` を実行して、以下を追加します。
+
+```ini
+[Service]
+Environment=OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf
+```
+
+Docker を使用する場合は、`-e OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf` を指定してこのファイルをマウントし、その後サーバーを再起動します。
+
+この設定を行う前に、次の 3 点に注意してください。
+
+* **`MinProtocol = TLSv1.3` は変更しないでください。** ポスト量子グループは TLS 1.3 にしか存在しません。TLS 1.2 を許可したままグループの一覧を制限すると、TLS 1.2 クライアントは楕円曲線による鍵交換を使用できなくなり、RSA 鍵交換にフォールバックします。RSA 鍵交換はポスト量子暗号ではなく、[前方秘匿性](/ja/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy)も備えていません。
+* **この設定はプロセス全体に適用されます**：上記のすべての TLS ポートに加え、サーバーがクライアントとして確立する接続にも適用されます。他の ClickHouseサーバー、オブジェクトストレージのエンドポイント、Dictionary やテーブル関数のソースを含め、すべてのピアがハイブリッドグループをサポートしている必要があります。サポートしていないピアは `handshake failure` で拒否されます。
+* **すべてのクライアントがこれをサポートしている必要があります。** サポートしていないクライアントは接続できなくなります。
+
+OpenSSL にはほかにもポスト量子グループが用意されており、`Groups` にコロン区切りで列挙できます。`SecP256r1MLKEM768` と `SecP384r1MLKEM1024` は、同じ RFC で定義されている NIST 曲線とのハイブリッドで、これらの曲線や ML-KEM-1024 を必須とするポリシー向けです。`MLKEM1024` のように ML-KEM のみを使用するグループも利用できますが、古典暗号部分による保護が失われるため、ハイブリッドを優先してください。
+
+ポスト量子鍵交換を行わないサーバーへの接続を拒否するクライアントが必要な場合は、同じファイルを `clickhouse-client` やその他の ClickHouse ツールでも使用できます。
+
+## 認証 {#authentication}
+
+認証は古典暗号が今も使われている領域ですが、置き換えの緊急性が最も低い領域でもあります。期限を決めるのは量子コンピュータの登場であり、現在記録されている通信ではありません。NIST の移行計画 ([IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)) では、量子コンピュータに対して脆弱な署名および鍵交換アルゴリズムを 2030 年以降は非推奨とし、2035 年以降は使用禁止としています。
+
+* **サーバー証明書** は、インターネット上の他の場所と同様に、通常 RSA または ECDSA で署名されています。これを破ってサーバーになりすますには接続の時点で量子コンピュータが必要です。また、破られたとしても、それ以前に記録されたセッションの内容が明らかになることはありません。ClickHouse はすでに置き換えに対応しています。認証局が ML-DSA 鍵を用いた証明書を発行し、クライアントがそれを検証できる (OpenSSL 3.5 以降) 場合、ClickHouse はその証明書を読み込み、TLS 1.3 接続の認証に使用します。
+* **パスワード** は `sha256_password` や `bcrypt_password` などのハッシュ値として保存されるため、Shor のアルゴリズムの影響を受けません。
+* ユーザーの認証に使用される **SSH 鍵およびクライアント証明書** は古典的な署名に依存していますが、サーバー証明書と同じ理由が当てはまります。
+
+## SSH インターフェイス {#ssh-interface}
+
+[SSH インターフェイス](/ja/concepts/features/connect-to-clickhouse/protocols/ssh)は TLS を使用せず、独自の鍵交換を行います。ClickHouse 26.7 以降、および 25.8.31 以降と 26.3.20 以降の LTS リリースでは、最新の OpenSSH クライアントで接続すると、ML-KEM-768 と X25519 のハイブリッド方式である `mlkem768x25519-sha256` がネゴシエートされます。
+
+それより前のリリースでは、バージョンに応じて、`sntrup761x25519-sha512` (Streamlined NTRU Prime をベースとした、同じくハイブリッド方式のポスト量子鍵交換) または従来型の `curve25519-sha256` のいずれかがネゴシエートされます。どちらが使われているかを確認するには、`ssh -v` の出力にある `kex: algorithm` の行を参照してください。
+
+```text
+debug1: kex: algorithm: mlkem768x25519-sha256
+```
+
+## 概要 {#summary}
+
+|                 | アルゴリズム                     | ポスト量子 | 注記                                                                            |
+| --------------- | -------------------------- | --- | ----------------------------------------------------------------------------- |
+| 保存時のデータ         | AES-128, AES-192, AES-256  | はい  | 共通鍵暗号。Grover のアルゴリズムに対して安全マージンを確保するには、256 ビットの鍵を使用してください。                     |
+| TLS セッションの暗号化   | AES-GCM, ChaCha20-Poly1305 | はい  | 共通鍵暗号。デフォルトは AES-256-GCM です。                                                  |
+| TLS 鍵交換         | `X25519MLKEM768`           | はい  | 25.11 以降、クライアントが対応していればデフォルトで使用されます。必須に設定することもできます。                           |
+| SSH 鍵交換         | `mlkem768x25519-sha256`    | はい  | 26.7 以降、最新の OpenSSH クライアントではデフォルトで使用されます。                                     |
+| TLS および SSH の認証 | RSA, ECDSA, Ed25519        | いいえ | 「今収集して後で復号する (harvest now, decrypt later) 」攻撃の対象にはなりません。ML-DSA 証明書もサポートしています。 |
+| パスワードの保存        | SHA-256, bcrypt            | はい  | ハッシュ関数。                                                                       |
