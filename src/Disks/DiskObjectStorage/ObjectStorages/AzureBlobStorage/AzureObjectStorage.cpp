@@ -443,6 +443,14 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::REMOTE_FS_WRITE_THREAD_POOL);
 
     auto params = connection_params.get();
+
+    Azure::Storage::Metadata metadata(params->blob_metadata.begin(), params->blob_metadata.end());
+    if (attributes)
+    {
+        for (const auto & [key, value] : *attributes)
+            metadata[key] = value;
+    }
+
     if (isAdlsGen2Endpoint(params->endpoint))
     {
         return std::make_unique<WriteBufferFromAzureDataLakeStorage>(
@@ -458,14 +466,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
             patchSettings(write_settings),
             settings.get(),
             params->getContainer(),
-            std::move(blob_storage_log));
-    }
-
-    Azure::Storage::Metadata metadata(params->blob_metadata.begin(), params->blob_metadata.end());
-    if (attributes)
-    {
-        for (const auto & [key, value] : *attributes)
-            metadata[key] = value;
+            std::move(blob_storage_log),
+            std::move(metadata));
     }
 
     return std::make_unique<WriteBufferFromAzureBlobStorage>(

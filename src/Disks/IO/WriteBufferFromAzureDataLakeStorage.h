@@ -31,7 +31,8 @@ public:
         const WriteSettings & write_settings_,
         std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
         const String & container_for_logging_ = {},
-        BlobStorageLogWriterPtr blob_log_ = {});
+        BlobStorageLogWriterPtr blob_log_ = {},
+        Azure::Storage::Metadata metadata_ = {});
 
     ~WriteBufferFromAzureDataLakeStorage() override;
 
@@ -66,6 +67,7 @@ private:
 
     String container_for_logging;
     BlobStorageLogWriterPtr blob_log;
+    const Azure::Storage::Metadata metadata;
 };
 
 /// `drop_credentials` ignores `auth_method` and builds a client that sends no credentials.
