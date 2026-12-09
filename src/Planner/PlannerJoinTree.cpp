@@ -477,6 +477,8 @@ bool shouldIgnoreQuota(const TableNode & table_node)
     return false;
 }
 
+}
+
 NameAndTypePair chooseSmallestColumnToReadFromStorage(
     const StoragePtr & storage,
     const StorageSnapshotPtr & storage_snapshot,
@@ -561,6 +563,9 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
     return ExpressionActions::getCheapestColumnToRead(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
 }
+
+namespace
+{
 
 /// True if the table expression carries modifiers that prevent answering a
 /// `SELECT count()` from whole-table statistics. `FINAL`, sampling and `STREAM`
