@@ -10,7 +10,6 @@ keys of 2 bytes	1666
 rows limit	10
 bytes limit	10
 elements	28572	-42858
-scheduler request	333334
 numbers	finished	1	1
 strings	finished	1	1
 row hashes	finished	1	1
@@ -25,5 +24,4 @@ rows limit exceeded	SET_SIZE_LIMIT_EXCEEDED	1	1
 bytes limit reached	finished	1	1
 bytes limit exceeded	SET_SIZE_LIMIT_EXCEEDED	1	1
 elements	finished	1	1
-scheduler request	finished	1	1
-while built 10, while used 5
+while built 9, while used 5

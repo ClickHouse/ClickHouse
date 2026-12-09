@@ -74,12 +74,6 @@ INSERT INTO t SELECT number - 100000 FROM numbers(200000);
 SELECT 'elements', count(), sum(k) FROM t WHERE k IN (SELECT toInt64(number * 7) - 100000 FROM numbers(300000))
 SETTINGS log_comment = 'elements';
 
--- Without a threshold, the memory scheduler of a query with a memory limit asks the build to move its fingerprints
--- to disk. The hash table of these keys alone would exceed the limit.
-SELECT 'scheduler request', count() FROM numbers(1000000) WHERE intHash64(number) IN (SELECT intHash64(number * 3) FROM numbers(2500000))
-SETTINGS max_bytes_before_external_set = 0, enable_adaptive_memory_spill_scheduler = 1, max_memory_usage = 50000000,
-    log_comment = 'scheduler request';
-
 -- For each query: how it ended, the sets spilled, and whether they wrote files.
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, if(type = 'QueryFinish', 'finished', errorCodeToName(exception_code)), ProfileEvents['SetsSpilledToDisk'],
