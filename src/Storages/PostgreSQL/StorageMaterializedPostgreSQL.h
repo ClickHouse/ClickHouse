@@ -203,7 +203,11 @@ public:
     /// read-only) by a refused coordinated drop: the dead local copy is dropped and recreated, and `set`
     /// re-populates the wrapper from the fresh nested table. Also used to hide a nested table while it is
     /// truncated and the snapshot is reloaded into it.
-    void resetNested() { has_nested.store(false); }
+    void resetNested()
+    {
+        nested_reset_count.fetch_add(1);
+        has_nested.store(false);
+    }
 
     /// Mark this wrapper as belonging to a coordinated (Keeper-managed) MaterializedPostgreSQL database,
     /// so that `checkTableCanBeDetached` / `checkTableCanBeDropped` refuse DETACH/DROP of individual tables.
@@ -261,6 +265,10 @@ private:
     /// table is not loaded immediately. It is made atomic, because it is accessed only by database engine,
     /// and updated by replication handler (only once).
     std::atomic<bool> has_nested = false;
+
+    /// Incremented by every `resetNested`. A coordinated `read` compares it before and after building its plan, so a
+    /// read that raced with a truncate-and-reload of the nested table fails instead of returning the emptied table.
+    std::atomic<UInt64> nested_reset_count = 0;
 
     /// Nested table context is a copy of global context, but modified to answer isInternalQuery() == true.
     /// This is needed to let database engine know whether to access nested table or a wrapper over nested (materialized table).

@@ -800,12 +800,25 @@ void StorageMaterializedPostgreSQL::read(
         size_t max_block_size,
         size_t num_streams)
 {
+    /// Read the reset counter before the availability check: `resetNested` increments it before clearing `has_nested`.
+    const UInt64 reset_count_before_read = nested_reset_count.load();
     checkCoordinatedNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
 
     auto nested_table = getNested();
 
     readFinalFromNestedStorage(query_plan, nested_table, column_names,
             query_info, context_, processed_stage, max_block_size, num_streams);
+
+    /// The plan above holds the snapshot of the nested data parts it reads. The replication handler may have reset
+    /// and truncated the nested table (to reload the initial snapshot) after the availability check, and the reader's
+    /// share lock does not block that truncate. `resetNested` always precedes the truncate, so if the counter is
+    /// unchanged here, the parts were taken before the truncate and hold the complete data. Otherwise fail the same
+    /// way as a read that starts after the reset.
+    if (is_standalone_coordinated && nested_reset_count.load() != reset_count_before_read)
+        throw Exception(ErrorCodes::NOT_INITIALIZED,
+            "Cannot read table {}: its nested table is being reloaded with a new initial snapshot. Failing closed "
+            "instead of exposing a partial result. Retry once the table is available",
+            getStorageID().getNameForLogs());
 
     auto lock = lockForShare(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
     query_plan.addTableLock(lock);
