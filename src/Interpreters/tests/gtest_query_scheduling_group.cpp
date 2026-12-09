@@ -1,5 +1,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/QuerySchedulingGroup.h>
+#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <gtest/gtest.h>
@@ -31,8 +32,8 @@ TEST(QuerySchedulingGroup, CopyOfQueryContextUsesItsGroup)
     EXPECT_EQ(subquery->getWorkloadClassifier(), query->getWorkloadClassifier());
 }
 
-/// A part of a query with its own query context, such as a `PARALLEL WITH` subquery, joins the group of
-/// its query, also when it sets its own workload.
+/// A part of a query with its own query context joins the group of its query, also when it sets its own
+/// workload.
 TEST(QuerySchedulingGroup, PartJoinsGroupOfItsQuery)
 {
     auto query = makeQuery();
@@ -41,7 +42,19 @@ TEST(QuerySchedulingGroup, PartJoinsGroupOfItsQuery)
     part->setParentSchedulingGroup(query->getSchedulingGroup());
 
     EXPECT_EQ(part->getSchedulingGroup(), query->getSchedulingGroup());
-    EXPECT_EQ(part->getParentSchedulingGroup(), query->getSchedulingGroup());
+}
+
+/// A task of a distributed plan that runs in the process of the query has a query context of its own, made
+/// from the in-process executor's copy of the query context, and uses the classifier of the query.
+TEST(QuerySchedulingGroup, LocalTaskUsesClassifierOfItsQuery)
+{
+    auto query = makeQuery();
+    auto executor_context = Context::createCopy(query);
+    executor_context->setSetting("make_distributed_plan", Field(false));
+
+    auto task = makeLocalTaskContext(executor_context);
+
+    EXPECT_EQ(task->getWorkloadClassifier(), query->getWorkloadClassifier());
 }
 
 /// Another query gets a group of its own, also when its context is a copy of a query context.

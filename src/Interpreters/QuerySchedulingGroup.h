@@ -10,9 +10,9 @@
 namespace DB
 {
 
-/// The scheduling identity of one query, shared by its parts in this process: subqueries, `PARALLEL WITH`
-/// subqueries and in-process distributed tasks. They share one classifier, so the schedulers see one flow with
-/// one weight, priority and attained service, served in arrival order. A part's own scheduling settings are not used.
+/// The scheduling identity of one query, shared by its query context, the copies of it and the tasks of its
+/// distributed plans that run in this process. They share one classifier, so the schedulers see one flow with
+/// one weight, priority and attained service.
 class QuerySchedulingGroup : private boost::noncopyable
 {
 public:
