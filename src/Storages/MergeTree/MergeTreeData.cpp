@@ -2526,11 +2526,10 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
 
 void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
 {
-    /// (is a column TTL, rule, column)
+    /// (is a column TTL, rule, column). The column that owns a column TTL is only in the message.
     using Violation = std::tuple<bool, String, String>;
     auto get_violations = [](const StorageInMemoryMetadata & metadata)
     {
-        /// With the owner for the message.
         std::vector<std::pair<Violation, String>> violations;
         auto add = [&](const String & owner, bool is_column_ttl, const TTLDescription & ttl)
         {

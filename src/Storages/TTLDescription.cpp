@@ -1568,7 +1568,6 @@ TTLDescription TTLDescription::getTTLFromAST(
     else if (validation_mode == TTLValidationMode::Attach)
         build_strictness.emplace(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
 
-    /// The stored columns that evaluating this rule would confuse with a part of it that has the same name.
     Names colliding_columns;
 
     auto ttl_ast = result.expression_ast->clone();
