@@ -1,3 +1,4 @@
+#include <base/memmem.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
@@ -10,7 +11,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
 
@@ -20,36 +20,23 @@ public:
     static constexpr auto name = "cutURLParameter";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionCutURLParameter>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        if (!isString(arguments[0]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                arguments[0]->getName(), getName());
+    [[nodiscard]] String getSignatureString() const override { return "(String, const String | Array) -> String"; }
 
-        if (!isString(arguments[1]) && !isArray(arguments[1]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                 arguments[1]->getName(), getName());
-
-        return std::make_shared<DataTypeString>();
-    }
-
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeString>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr column = arguments[0].column;
         const ColumnPtr column_needle = arguments[1].column;
@@ -83,7 +70,7 @@ public:
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", arguments[0].column->getName(), getName());
     }
 
-    static void findCutURL(const ColumnString::Chars & data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
+    static void findCutURL(ColumnString::CharsView data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
     {
         pattern += '=';
         const char * param_str = pattern.data();
@@ -128,8 +115,8 @@ public:
         cut_begin = begin_pos - url_begin;
     }
 
-    static void vector(const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+    static void vector(ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const ColumnConst * col_needle,
         const ColumnArray * col_needle_const_array,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,

@@ -1,6 +1,6 @@
 ---
 description: 'Установка ClickHouse'
-keywords: ['clickhouse', 'install', 'начало работы', 'быстрый старт']
+keywords: ['clickhouse', 'install', 'начало работы', 'быстрый старт', 'kubernetes']
 sidebarTitle: 'Установка'
 slug: /install
 title: 'Инструкция по установке'
@@ -9,16 +9,21 @@ doc_type: 'guide'
 
 <div className="ch-install-cloud-card">
   <span className="ch-install-cloud-badge">Рекомендуется</span>
-  <span className="ch-install-cloud-icon" aria-hidden="true"></span>
+
+  <span className="ch-install-cloud-icon" aria-hidden="true" />
+
   <p className="ch-install-cloud-title">ClickHouse Cloud</p>
+
   <p className="ch-install-cloud-description">
-    Начните работу сразу, без необходимости заниматься сайзингом и масштабированием кластера. ClickHouse Cloud берет на себя сайзинг, масштабирование
-    , безопасность, надежность и обновления.
+    Начните работу сразу, без необходимости заниматься сайзингом и масштабированием кластера. ClickHouse Cloud берет на себя сайзинг,
+    масштабирование, безопасность, надежность и обновления.
   </p>
+
   <div className="ch-install-cloud-actions">
     <a className="ch-install-cloud-cta" href="https://clickhouse.cloud/signUp?loc=docs-install-page-banner">
       Начать бесплатно
     </a>
+
     <a className="ch-install-cloud-cta ch-install-cloud-cta-secondary" href="/ru/get-started/setup/cloud">
       Прочитать руководство по быстрому старту
     </a>
@@ -26,15 +31,16 @@ doc_type: 'guide'
 </div>
 
 Если вы предпочитаете самостоятельное управление, выберите один из вариантов ClickHouse с открытым исходным кодом ниже.
-Используйте скрипт быстрой установки или CLI `clickhousectl` для локального развертывания либо установите
-ClickHouse Server из пакетов или бинарных файлов для развертывания в продакшне.
+Используйте скрипт быстрой установки или CLI `clickhousectl` для локального развертывания, установите
+ClickHouse Server из пакетов или бинарных файлов для развертывания в продакшне либо запустите его
+в Kubernetes с помощью официального ClickHouse Operator.
 
 <h3 className="install-group-heading">Локальная разработка</h3>
 
 <p className="install-group-description">
   Запустите ClickHouse на своей машине для разработки, тестирования и экспериментов.
-  Быстрая установка позволяет быстро получить единый бинарный файл, либо используйте clickhousectl
-  для установки и управления локальными версиями и серверами.
+  Быстрая установка загружает единый бинарный файл (и устанавливает clickhousectl);
+  также можно использовать clickhousectl для установки и управления локальными версиями и серверами.
 </p>
 
 <Columns cols={4}>
@@ -62,4 +68,21 @@ ClickHouse Server из пакетов или бинарных файлов дл�
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/ru/get-started/setup/self-managed/nixos" />
 
   <Card title="Другие дистрибутивы Linux" icon="/images/install/linux.svg" href="/ru/get-started/setup/self-managed/other-linux" />
+</Columns>
+
+<h3 className="install-group-heading">Kubernetes</h3>
+
+<p className="install-group-description">
+  Запустите кластеры ClickHouse и ClickHouse Keeper в Kubernetes с помощью
+  официального ClickHouse Operator.
+</p>
+
+<Columns cols={4}>
+  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/ru/products/kubernetes-operator/overview" />
+
+  <Card title="Helm" icon="box-archive" href="/ru/products/kubernetes-operator/install/helm" />
+
+  <Card title="kubectl" icon="terminal" href="/ru/products/kubernetes-operator/install/kubectl" />
+
+  <Card title="OLM" icon="layer-group" href="/ru/products/kubernetes-operator/install/olm" />
 </Columns>

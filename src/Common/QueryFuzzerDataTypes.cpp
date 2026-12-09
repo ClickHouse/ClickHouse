@@ -310,9 +310,15 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     const auto * type_object = typeid_cast<const DataTypeObject *>(type.get());
     if (type_object && fuzz_rand() % 4 != 0)
     {
-        std::unordered_map<String, DataTypePtr> typed_paths = type_object->getTypedPaths();
+        auto typed_paths = type_object->getTypedPaths();
+        auto shared_typed_paths = type_object->getSharedTypedPaths();
         for (auto & [path, path_type] : typed_paths)
+        {
             path_type = fuzzDataType(path_type);
+            /// Flip the `SHARED` mark; the type keys are kept, so SHARED paths stay a subset of the typed ones.
+            if (fuzz_rand() % 8 == 0 && !shared_typed_paths.erase(path))
+                shared_typed_paths.insert(path);
+        }
         try
         {
             return makeRandomObject(
@@ -320,7 +326,8 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
                 fuzzObjectPathsToSkip(type_object->getPathsToSkip()),
                 fuzzObjectPathRegexpsToSkip(type_object->getPathRegexpsToSkip()),
                 type_object->getMaxDynamicPaths(),
-                type_object->getMaxDynamicTypes());
+                type_object->getMaxDynamicTypes(),
+                std::move(shared_typed_paths));
         }
         catch (...) // NOLINT(bugprone-empty-catch) Ok: a fuzzed typed-path type may violate an Object invariant
         {
@@ -473,13 +480,15 @@ std::vector<String> QueryFuzzer::fuzzObjectPathRegexpsToSkip(std::vector<String>
 }
 
 DataTypePtr QueryFuzzer::makeRandomObject(
-    std::unordered_map<String, DataTypePtr> typed_paths,
+    DataTypeObject::TypedPathsMap typed_paths,
     std::unordered_set<String> paths_to_skip,
     std::vector<String> path_regexps_to_skip,
     std::optional<size_t> source_max_dynamic_paths,
-    std::optional<size_t> source_max_dynamic_types)
+    std::optional<size_t> source_max_dynamic_types,
+    std::unordered_set<String> shared_typed_paths)
 {
-    /// Only the numeric parameters are randomized here; the typed paths and SKIP lists are used as given.
+    /// Only the numeric parameters are randomized here; the typed paths, their SHARED marks and the SKIP lists
+    /// are used as given.
     /// An unfired roll keeps the source limit, so mutating one part of the type does not reset the others.
     const size_t max_dynamic_paths = (fuzz_rand() % 4 == 0)
         ? fuzz_rand() % (DataTypeObject::MAX_DYNAMIC_PATHS_LIMIT + 1)
@@ -493,7 +502,8 @@ DataTypePtr QueryFuzzer::makeRandomObject(
         std::move(paths_to_skip),
         std::move(path_regexps_to_skip),
         max_dynamic_paths,
-        max_dynamic_types);
+        max_dynamic_types,
+        std::move(shared_typed_paths));
 }
 
 DataTypePtr QueryFuzzer::makeAggregateFunctionType(
@@ -553,14 +563,16 @@ DataTypePtr QueryFuzzer::getRandomType()
 
     static const std::vector<TypeIndex> random_types = {TypeIndex::UInt8,      TypeIndex::UInt16,         TypeIndex::UInt32,
                                                         TypeIndex::UInt64,     TypeIndex::UInt128,        TypeIndex::UInt256,
-                                                        TypeIndex::Int8,       TypeIndex::Int16,          TypeIndex::Int32,
-                                                        TypeIndex::Int64,      TypeIndex::Int128,         TypeIndex::Int256,
+                                                        TypeIndex::UInt512,    TypeIndex::Int8,           TypeIndex::Int16,
+                                                        TypeIndex::Int32,      TypeIndex::Int64,          TypeIndex::Int128,
+                                                        TypeIndex::Int256,     TypeIndex::Int512,
                                                         TypeIndex::BFloat16,   TypeIndex::Float32,        TypeIndex::Float64,
                                                         TypeIndex::Date,       TypeIndex::Date32,         TypeIndex::DateTime,
                                                         TypeIndex::DateTime64, TypeIndex::String,         TypeIndex::FixedString,
                                                         TypeIndex::Enum8,      TypeIndex::Enum16,         TypeIndex::Decimal32,
                                                         TypeIndex::Decimal64,  TypeIndex::Decimal128,     TypeIndex::Decimal256,
-                                                        TypeIndex::UUID,       TypeIndex::Array,          TypeIndex::Tuple,
+                                                        TypeIndex::Decimal512, TypeIndex::UUID,           TypeIndex::Array,
+                                                        TypeIndex::Tuple,
                                                         TypeIndex::Nullable,   TypeIndex::LowCardinality, TypeIndex::Map,
                                                         TypeIndex::IPv4,       TypeIndex::IPv6,           TypeIndex::Variant,
                                                         TypeIndex::Dynamic,    TypeIndex::Time,           TypeIndex::Time64,
@@ -623,6 +635,7 @@ DataTypePtr QueryFuzzer::getRandomType()
             DISPATCH(Decimal64)
             DISPATCH(Decimal128)
             DISPATCH(Decimal256)
+            DISPATCH(Decimal512)
         case TypeIndex::FixedString: return std::make_shared<DataTypeFixedString>(fuzz_rand() % 20 + 1);
         case TypeIndex::Enum8: {
             DataTypeEnum<Int8>::Values values;

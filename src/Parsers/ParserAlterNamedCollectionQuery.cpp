@@ -5,8 +5,6 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
 
 namespace DB
 {
@@ -98,20 +96,17 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     return true;
 }
 
-}
-
-namespace DB
+std::map<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
 {
+    std::map<String, Documentation> documentation;
 
-void registerStatementAlterNamedCollection(StatementFactory & factory)
-{
-    factory.registerStatement("ALTER NAMED COLLECTION",
+    documentation["ALTER NAMED COLLECTION"] =
     {
         .description = R"DOCS_MD(
 This query intends to modify already existing named collections.
 
 <Note>
-DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability.
+DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
 </Note>
 
 **Syntax**
@@ -143,7 +138,9 @@ ALTER NAMED COLLECTION [IF EXISTS] name [ON CLUSTER cluster]
 )",
         .parent = "ALTER",
         .related = {"CREATE NAMED COLLECTION", "ALTER", "DROP"},
-    });
+    };
+
+    return documentation;
 }
 
 }

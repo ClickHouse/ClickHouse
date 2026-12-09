@@ -218,7 +218,10 @@ struct NgramDistanceImpl
                 ++ngram_stats[hash];
             }
             i = 0;
-        } while (start < end && (found = read_code_points(cp, start, end)));
+            if (start >= end)
+                break;
+            found = read_code_points(cp, start, end);
+        } while (found);
 
         return len;
     }
@@ -259,7 +262,10 @@ struct NgramDistanceImpl
                 --ngram_stats[hash];
             }
             iter = 0;
-        } while (start < end && (found = read_code_points(cp, start, end)));
+            if (start >= end)
+                break;
+            found = read_code_points(cp, start, end);
+        } while (found);
 
         /// Return the state of hash map to its initial.
         if constexpr (reuse_stats)
@@ -310,10 +316,10 @@ struct NgramDistanceImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -385,8 +391,8 @@ struct NgramDistanceImpl
 
     static void constantVector(
         std::string haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)
     {
@@ -449,8 +455,8 @@ struct NgramDistanceImpl
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         std::string needle,
         PaddedPODArray<Float32> & res,
         size_t input_rows_count)

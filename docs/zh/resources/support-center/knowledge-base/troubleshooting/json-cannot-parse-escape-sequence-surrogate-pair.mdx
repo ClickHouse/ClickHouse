@@ -1,0 +1,141 @@
+---
+title: '解决插入 JSON 时出现的 "Cannot parse escape sequence: missing second part of surrogate pair" 错误'
+sidebarTitle: 'JSON：代理对缺少第二部分'
+slug: /resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair
+description: '解释为何 JSON 插入会因未配对的代理项或损坏的 Unicode 转义序列而失败，并报出 CANNOT_PARSE_ESCAPE_SEQUENCE（code 25）错误，以及如何跳过此类行或将其按原样存储。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Data Formats', 'Troubleshooting']
+keywords: ['CANNOT_PARSE_ESCAPE_SEQUENCE', 'surrogate pair', 'unicode escape', 'JSONEachRow', 'input_format_json_throw_on_bad_escape_sequence']
+---
+
+当 JSON 输入中的字符串包含无法解码的 `\u` 转义序列时，ClickHouse 会引发 `CANNOT_PARSE_ESCAPE_SEQUENCE` (code 25) 错误。最常见的情况是出现未配对的 UTF-16 代理项，例如 `\ud834` 之后缺少本应紧随其后的第二个转义序列。这类输入本身格式有误，因此要彻底解决问题，需要修复生成该数据的应用程序。在 ClickHouse 侧，您可以跳过受影响的行，也可以通过设置 `input_format_json_throw_on_bad_escape_sequence = 0`，将错误的序列作为字面文本存储。
+
+## 复现该错误 {#reproduce-the-error}
+
+在 JSON 中，基本多文种平面 (Basic Multilingual Plane) 之外的字符需写成两个 `\u` 转义序列，二者构成一个 UTF-16 代理对：先是范围在 `\ud800` 至 `\udbff` 之间的高位代理项，其后紧跟范围在 `\udc00` 至 `\udfff` 之间的低位代理。例如，音乐符号 G 谱号 (U+1D11E) 写作 `\ud834\udd1e`：
+
+```sql
+CREATE TABLE messages
+(
+    id UInt32,
+    body String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO messages FORMAT JSONEachRow {"id":1,"body":"G clef: \ud834\udd1e"}
+```
+
+这条插入语句会执行成功。如果缺少这对值中的后一半，插入就会失败：
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```text
+Code: 25. DB::Exception: Cannot parse escape sequence: missing second part of surrogate pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_ESCAPE_SEQUENCE)
+```
+
+该错误消息会指出解析中断时所在的键 (`while reading the value of key body`) 以及输入中的行号 (`at row 1`) ，帮助你快速定位出错的记录。
+
+## 消息的变体 {#variants-of-the-message}
+
+根据转义序列损坏方式的不同，同一个错误代码会对应四种不同的消息：
+
+| 输入中的字符串值                             | 消息                                                                                             |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `"\ud834"`：高位代理项后面没有紧跟 `\u`           | `Cannot parse escape sequence: missing second part of surrogate pair`                          |
+| `"\ud834\u0041"`：高位代理项后面紧跟的转义不是低位代理   | `Incorrect surrogate pair of unicode escape sequences in JSON`                                 |
+| `"\u"`，且 `\u` 之后剩余的输入不足四个字节          | `Cannot parse escape sequence: less than four bytes after \u`                                  |
+| `"\ud834\u"`，且第二个 `\u` 之后剩余的输入不足四个字节 | `Cannot parse escape sequence: less than four bytes after \u of second part of surrogate pair` |
+
+如果十六进制数字不足四位的转义并非位于输入的最末尾，也可能引发另一种错误。解析器会原样读取 `\u` 之后的四个字节，因此不完整的转义会把字符串的结束引号一并消耗掉，导致插入失败，并报出类似 `Cannot parse JSON string: expected closing quote` (`CANNOT_PARSE_QUOTED_STRING`) 的错误：
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud8"}
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse JSON string: expected closing quote: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+## 错误数据从何而来 {#where-the-bad-data-comes-from}
+
+孤立的高位代理项通常意味着生产者在某个字符的中间截断了字符串。在以 UTF-16 代码单元序列表示字符串的语言中 (JavaScript、Java、C#) ，emoji 或其他任何位于基本多文种平面 (Basic Multilingual Plane) 之外的字符都占用两个单元，因此按固定单元数截断字符串时，可能会保留代理对的前半部分而丢弃后半部分。请修复生产者中的截断逻辑，确保不会拆分代理对。下面的选项仅决定 ClickHouse 如何处理已经损坏的记录。
+
+## 跳过损坏的行 {#skip-the-broken-rows}
+
+如需加载有效行并丢弃损坏的行，可通过 [`input_format_allow_errors_num`](/zh/reference/settings/formats/input-format#input_format_allow_errors_num) 或 [`input_format_allow_errors_ratio`](/zh/reference/settings/formats/input-format#input_format_allow_errors_ratio) 允许一定数量的解析错误：
+
+```sql
+INSERT INTO messages SETTINGS input_format_allow_errors_num = 10 FORMAT JSONEachRow
+{"id":2,"body":"G clef: \ud834"}
+{"id":3,"body":"no escapes here"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+发生错误后，`JSONEachRow` 会从下一行继续解析，因此只有在每行数据各占一行时，这种方法才有效。
+
+## 按原样存储错误的转义序列 {#store-the-bad-sequence-as-is}
+
+如需保留这些行，请禁用 [`input_format_json_throw_on_bad_escape_sequence`](/zh/reference/settings/formats/input-format#input_format_json_throw_on_bad_escape_sequence)。该设置默认启用，自 24.4 版本起可用。禁用后，无法解码的转义序列会按输入中的原始字符原样写入值中：
+
+```sql
+INSERT INTO messages SETTINGS input_format_json_throw_on_bad_escape_sequence = 0 FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  2 │ G clef: \ud834  │    14 │
+3. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+这里没有进行任何修复：第 2 行现在包含一个反斜杠、字母 `u` 和四个十六进制数字，即六个字节，而不是一个字符。当该值以 JSON 格式写回时，反斜杠会被转义 (`"G clef: \\ud834"`) ，因此数据的使用方收到的同样是这六个字符。之后可以使用正则表达式找出这类行：
+
+```sql
+SELECT id, body
+FROM messages
+WHERE match(body, '\\\\u[dD][89abAB][0-9a-fA-F]{2}');
+```
+
+```text
+   ┌─id─┬─body───────────┐
+1. │  2 │ G clef: \ud834 │
+   └────┴────────────────┘
+```
+
+该设置适用于 JSON 输入格式读取的 `String` 值。[`JSON`](/zh/reference/data-types/newjson) 类型的列解析对象的方式有所不同：无论该设置取何值，其中未配对的代理项都会被拒绝，并报错 `Cannot parse JSON object here` (`INCORRECT_DATA`) 。
+
+## 相关页面 {#related-pages}
+
+* [JSON 格式设置](/zh/reference/formats/JSON/format-settings)
+* [`JSONEachRow` 格式](/zh/reference/formats/JSON/JSONEachRow)

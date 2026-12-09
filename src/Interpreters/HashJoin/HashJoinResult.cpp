@@ -1,7 +1,9 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Common/memcpySmall.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -29,7 +31,7 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
 }
 
 static void correctNullabilityInplace(
-    ColumnWithTypeAndName & column, bool nullable, const IColumn::Filter & negative_null_map)
+    ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map)
 {
     if (nullable)
     {
@@ -63,7 +65,7 @@ static ColumnWithTypeAndName copyLeftKeyColumnToRight(
         correctNullabilityInplace(right_column, should_be_nullable);
 
     if (null_map_filter)
-        right_column.column = JoinCommon::filterWithBlanks(right_column.column, *null_map_filter);
+        right_column.column = JoinCommon::filterWithBlanks(right_column.column, *null_map_filter, false, right_column.type);
 
     if (!right_column.type->equals(*right_key_type))
         right_column.column = castColumnAccurate(right_column, right_key_type);
@@ -76,7 +78,7 @@ static ColumnWithTypeAndName copyLeftKeyColumnToRight(
     return right_column;
 }
 
-static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & offsets, ColumnPtr & indexes, bool force_lazy_replication)
+static void replicateColumnLazily(ColumnPtr & column, IColumn::OffsetsView offsets, ColumnPtr & indexes, bool force_lazy_replication)
 {
     if ((force_lazy_replication && !column->isConst()) || isLazyReplicationUseful(column))
     {
@@ -93,7 +95,7 @@ static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & o
 static void appendRightColumns(
     Block & block,
     MutableColumns columns,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     const IColumn::Filter & filter,
     const NamesAndTypes & type_name,
     const HashJoinResult::Properties & properties)
@@ -165,7 +167,10 @@ static void appendRightColumns(
         {
             /// All rows in the block are unmatched: emit type defaults for the right key.
             auto column = right_key.type->createColumn();
-            column->insertManyDefaults(block.rows());
+            if (right_key.type->isDefaultInsertTrivial())
+                column->insertManyDefaults(block.rows());
+            else
+                right_key.type->insertManyDefaultsInto(*column, block.rows());
             right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_col_name);
         }
         else
@@ -226,7 +231,8 @@ static MutableColumns copyEmptyColumns(const MutableColumns & columns)
     return res_columns;
 }
 
-static void applyShiftAndLimitToOffsets(const IColumn::Offsets & offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
+NO_SANITIZE_UNSIGNED_OVERFLOW
+static void applyShiftAndLimitToOffsets(IColumn::OffsetsView offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
 {
     out_offsets.clear();
     out_offsets.resize_fill(offsets.size(), 0);
@@ -332,7 +338,7 @@ Block HashJoinResult::generateBlock(
 
 static size_t numLeftRowsForNextBlock(
     size_t next_row,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     size_t max_joined_block_rows,
     size_t max_joined_block_bytes,
     size_t avg_bytes_per_row)
@@ -353,7 +359,7 @@ static size_t numLeftRowsForNextBlock(
         max_rows = max_rows ? std::min(max_rows, max_rows_by_bytes) : max_rows_by_bytes;
     }
 
-    const size_t prev_offset = next_row ? offsets[next_row - 1] : 0;
+    const size_t prev_offset = next_row ? offsets[static_cast<ssize_t>(next_row) - 1] : 0;
     const size_t next_allowed_offset = prev_offset + max_rows;
 
     if (offsets.back() <= next_allowed_offset)
@@ -379,7 +385,7 @@ HashJoinResult::HashJoinResult(
     IColumn::Offsets offsets_,
     IColumn::Filter filter_,
     IColumn::Offsets && matched_rows_,
-    size_t matched_right_rows_,
+    std::optional<size_t> matched_right_rows_,
     ScatteredBlock && block_,
     Properties properties_)
     : lazy_output(std::move(lazy_output_))
@@ -398,6 +404,35 @@ HashJoinResult::~HashJoinResult() = default;
 static size_t getAvgBytesPerRow(const Block & block)
 {
     return block.allocatedBytes() / std::max<size_t>(1, block.rows());
+}
+
+/// Per-row bytes of the right keys appendRightColumns copies from the left.
+static size_t getCopiedRightKeysBytesPerRow(const Block & block, const HashJoinResult::Properties & properties)
+{
+    const auto & table_join = properties.table_join;
+    if (properties.required_right_keys.columns() == 0 || block.rows() == 0)
+        return 0;
+
+    const bool is_asof_join = table_join.strictness() == JoinStrictness::Asof;
+    size_t bytes = 0;
+    for (size_t i = 0; i < properties.required_right_keys.columns(); ++i)
+    {
+        const auto & right_key = properties.required_right_keys.getByPosition(i);
+        if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
+            continue;
+
+        const auto & source = block.getByName(properties.required_right_keys_sources[i]);
+        size_t key_bytes = getMaterializedByteSize(*source.column);
+        /// A nullability change is not a cast, but a cast to a fixed-size type can widen every value,
+        /// e.g. String to FixedString.
+        const auto right_key_type = removeNullableOrLowCardinalityNullable(right_key.type);
+        if (right_key_type->haveMaximumSizeOfValue() && !right_key_type->equals(*removeNullableOrLowCardinalityNullable(source.type)))
+            key_bytes = std::max(key_bytes, right_key_type->getMaximumSizeOfValueInMemory() * block.rows());
+        bytes += key_bytes;
+        if (right_key.type->isNullable() && !source.type->isNullable())
+            bytes += block.rows();
+    }
+    return bytes / block.rows();
 }
 
 void HashJoinResult::setNextBlock(ScatteredBlock && block)
@@ -437,8 +472,25 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         limit_bytes_per_key = properties.max_joined_block_bytes;
     }
 
-    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + getAvgBytesPerRow(scattered_block->getSourceBlock());
-    auto num_lhs_rows = numLeftRowsForNextBlock(next_row, offsets, properties.max_joined_block_rows, properties.max_joined_block_bytes, avg_bytes_per_row);
+    if (next_row == 0 && properties.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
+        copied_right_keys_bytes_per_row = getCopiedRightKeysBytesPerRow(scattered_block->getSourceBlock(), properties);
+
+    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + getAvgBytesPerRow(scattered_block->getSourceBlock())
+        + copied_right_keys_bytes_per_row;
+    size_t max_joined_block_bytes = properties.max_joined_block_bytes;
+    /// Charge the dictionary values once per chunk or one per row, whichever allows the bigger chunk.
+    if (max_joined_block_bytes && properties.joined_dictionary_bytes_per_row)
+    {
+        const size_t rows_with_dictionaries = properties.joined_dictionary_bytes < max_joined_block_bytes
+            ? (max_joined_block_bytes - properties.joined_dictionary_bytes) / std::max<size_t>(1, avg_bytes_per_row)
+            : 0;
+        const size_t rows_with_values = max_joined_block_bytes / (avg_bytes_per_row + properties.joined_dictionary_bytes_per_row);
+        if (rows_with_dictionaries > rows_with_values)
+            max_joined_block_bytes -= properties.joined_dictionary_bytes;
+        else
+            avg_bytes_per_row += properties.joined_dictionary_bytes_per_row;
+    }
+    auto num_lhs_rows = numLeftRowsForNextBlock(next_row, offsets, properties.max_joined_block_rows, max_joined_block_bytes, avg_bytes_per_row);
 
     if (num_lhs_rows == 0 || (next_row == 0 && num_lhs_rows >= scattered_block->rows()))
     {
@@ -470,8 +522,8 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         return {std::move(block), next_block_ptr, !current_row_state.has_value()};
     }
 
-    const size_t prev_offset = next_row ? offsets[next_row - 1] : 0;
-    size_t num_rhs_rows = offsets[next_row + num_lhs_rows - 1] - prev_offset;
+    const size_t prev_offset = next_row ? offsets[static_cast<ssize_t>(next_row) - 1] : 0;
+    size_t num_rhs_rows = offsets[static_cast<ssize_t>(next_row + num_lhs_rows) - 1] - prev_offset;
 
     auto current_scattered_block = std::move(*scattered_block);
     scattered_block = current_scattered_block.cut(num_lhs_rows);
@@ -563,7 +615,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
             /// Copy data from the original columns to preserve columns size in the block.
             rhs_columns.reserve(columns.size());
             for (auto & column : columns)
-                rhs_columns.push_back(column->cut(prev_offset, num_rhs_rows)->assumeMutable());
+                rhs_columns.push_back(IColumn::mutate(column->cut(prev_offset, num_rhs_rows)));
 
             if (is_last)
                 columns.clear();

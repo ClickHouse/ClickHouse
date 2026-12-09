@@ -24,6 +24,7 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
+#include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/SipHash.h>
@@ -56,6 +57,8 @@ namespace ProfileEvents
     extern const Event KeeperChangelogStartupStitchMicroseconds;
     extern const Event KeeperChangelogStartupReadEntries;
     extern const Event KeeperChangelogStartupReadBytes;
+    extern const Event DirectorySync;
+    extern const Event DirectorySyncElapsedMicroseconds;
 }
 
 namespace CurrentMetrics
@@ -81,6 +84,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SYSTEM_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_FSYNC;
 }
 
 namespace FailPoints
@@ -92,6 +97,8 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_park_armed[];
     extern const char keeper_changelog_readahead_pre_drain[];
     extern const char keeper_changelog_readahead_fill_exception[];
+    extern const char keeper_changelog_preallocate_no_space[];
+    extern const char keeper_changelog_write_thread_before_append[];
 }
 
 namespace
@@ -238,6 +245,31 @@ std::string Changelog::formatChangelogPath(const std::string & name_prefix, uint
     return fmt::format("{}_{}_{}.{}", name_prefix, from_index, to_index, extension);
 }
 
+namespace
+{
+
+/// Throws on failure, unlike the `getDirectorySyncGuard` destructor.
+void syncParentDirectory(const DiskPtr & disk, const std::string & file_path)
+{
+    const auto * local_disk = dynamic_cast<const DiskLocal *>(disk.get());
+    if (!local_disk)
+        return;
+
+    const std::string directory = (fs::path(local_disk->getPath()) / file_path).parent_path().string();
+    int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd == -1)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open directory {}", directory);
+    SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
+
+    ProfileEvents::increment(ProfileEvents::DirectorySync);
+    Stopwatch watch;
+    if (::fsync(fd) == -1)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, directory, "Cannot fsync directory {}", directory);
+    ProfileEvents::increment(ProfileEvents::DirectorySyncElapsedMicroseconds, watch.elapsedMicroseconds());
+}
+
+}
+
 /// Appendable log writer
 /// New file on disk will be created when:
 /// - we have already "rotation_interval" amount of logs in a single file
@@ -317,10 +349,14 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
+            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
+                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             last_index_written.reset();
             current_file_description = std::move(file_description);
+            directory_sync_pending = log_file_settings.force_sync;
 
             if (log_file_settings.compress_logs)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
@@ -347,7 +383,8 @@ public:
     bool appendRecord(ChangelogRecord && record)
     {
         const auto * file_buffer = tryGetFileBaseBuffer();
-        chassert(file_buffer && current_file_description);
+        if (!file_buffer || !current_file_description)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Log writer wasn't initialized for any file");
 
         chassert(record.header.index - getStartIndex() <= current_file_description->expectedEntriesCountInLog());
         // check if log file reached the limit for amount of records it can contain
@@ -432,9 +469,20 @@ public:
 
                 if (!compressed_buffer)
                     ProfileEvents::increment(ProfileEvents::KeeperChangelogFileSyncMicroseconds, watch.elapsedMicroseconds());
+
+                if (directory_sync_pending)
+                {
+                    syncParentDirectory(current_file_description->disk, current_file_description->path);
+                    directory_sync_pending = false;
+                }
             }
             else
+            {
                 file_buffer->next();
+                /// The buffer of `DiskEncrypted` only encrypts into the buffer of the file it wraps.
+                if (auto * decorator = dynamic_cast<WriteBufferDecorator<WriteBufferFromFileBase> *>(file_buffer))
+                    decorator->getNestedBuffer()->next();
+            }
         }
         entry_storage.addLogLocations(std::move(unflushed_indices_with_log_location));
         unflushed_indices_with_log_location.clear();
@@ -525,6 +573,8 @@ private:
 
         compressed_buffer.reset();
         file_buf.reset();
+        /// The records of an abandoned file must not be published to entry_storage.
+        unflushed_indices_with_log_location.clear();
     }
 
     WriteBuffer & getBuffer()
@@ -590,6 +640,12 @@ private:
                     file_buffer->getFD(), FALLOC_FL_KEEP_SIZE, 0, log_file_settings.max_size + log_file_settings.overallocate_size);
             } while (res < 0 && errno == EINTR);
 
+            fiu_do_on(FailPoints::keeper_changelog_preallocate_no_space,
+            {
+                res = -1;
+                errno = ENOSPC;
+            });
+
             if (res != 0)
             {
                 if (errno == ENOSPC)
@@ -626,6 +682,9 @@ private:
     std::unique_ptr<ZstdDeflatingAppendableWriteBuffer> compressed_buffer;
 
     bool prealloc_done{false};
+
+    /// A file fsync does not persist its directory entry, which is not known to be durable even for a segment left by a previous run.
+    bool directory_sync_pending{false};
 
     LogFileSettings log_file_settings;
 
@@ -1206,6 +1265,23 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
 {
+}
+
+void LogEntryStorage::ignoreLatestLogsCacheLimits()
+{
+    if (latest_logs_cache.hasUnlimitedSpace())
+        return;
+
+    chassert(latest_logs_cache.empty() && logs_location.empty());
+    LOG_WARNING(
+        log,
+        "latest_logs_cache_size_threshold ({}) and latest_logs_cache_entry_count_threshold ({}) are ignored because compress_logs "
+        "is enabled or compressed changelog files exist: their entries cannot be read back from disk, so the latest logs cache is "
+        "unlimited",
+        latest_logs_cache.size_threshold,
+        latest_logs_cache.count_threshold);
+    latest_logs_cache.size_threshold = 0;
+    latest_logs_cache.count_threshold = 0;
 }
 
 LogEntryStorage::~LogEntryStorage()
@@ -2025,14 +2101,14 @@ struct ReadAheadReader
     LogEntryPtr popFrontLocked() TSA_REQUIRES(fill_serve_mutex);
     void resetToIndexLocked(uint64_t index) TSA_REQUIRES(fill_serve_mutex);
     /// Exclusive upper bound of indices the fill will produce unaided (pending cursors > resume > deque > front).
-    uint64_t fillCoverageEndLocked() const TSA_REQUIRES(fill_serve_mutex);
+    [[nodiscard]] uint64_t fillCoverageEndLocked() const TSA_REQUIRES(fill_serve_mutex);
 
     /// === Park/wake hysteresis (fill_serve_mutex held by caller) ===
     /// Fill parks at the full budget, wakes at half (hysteresis); all pop sites must agree on this.
-    size_t lowWaterMarkLocked() const TSA_REQUIRES(fill_serve_mutex) { return window_budget_bytes / 2; }
+    [[nodiscard]] size_t lowWaterMarkLocked() const TSA_REQUIRES(fill_serve_mutex) { return window_budget_bytes / 2; }
     /// Whether a pop from bytes_before crossed the low-water mark. Compare against decoded_bytes
     /// *before* the pop(s), not after.
-    bool crossedLowWaterLocked(size_t bytes_before) const TSA_REQUIRES(fill_serve_mutex)
+    [[nodiscard]] bool crossedLowWaterLocked(size_t bytes_before) const TSA_REQUIRES(fill_serve_mutex)
     {
         return bytes_before > lowWaterMarkLocked() && decoded_bytes <= lowWaterMarkLocked();
     }
@@ -3157,21 +3233,14 @@ LogEntriesPtr LogEntryStorage::drainReader(int32_t reader_id, const std::shared_
 
                 if (!ready)
                 {
-                    /// Accepted: on sustained slow storage this duplicate-read fallback can fire on every
-                    /// batch; log_readahead_serve_wait_timeout_ms is the operator lever for that case.
+                    /// Serve directly but leave the fill running: resetting it here made every entry
+                    /// lose on storage slower than the deadline, restarting the fill from nothing on
+                    /// each serve. advance_reader_to below moves the deque past what we serve, so the
+                    /// next request pops from it. Overlap is clamped by appendChunk, and a concurrent
+                    /// writeAt closes every reader in cleanAfter rather than relying on this reset.
                     fill_serve_lock.unlock();
                     ProfileEvents::increment(ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks);
-                    auto fallback_result = fallback_from(item_idx, consumed);
-                    if (fallback_result)
-                    {
-                        /// The fill may still be decoding the range just served directly above; fast-forward
-                        /// the reader past it (bumping generation discards any in-flight stale chunk) so the
-                        /// fill parks with nothing to do until the next plan resumes it from here.
-                        const uint64_t end_of_result = plan.start_index + fallback_result->size();
-                        std::lock_guard reset_lock(reader->fill_serve_mutex);
-                        reader->resetToIndexLocked(end_of_result);
-                    }
-                    return fallback_result;
+                    return fallback_from(item_idx, consumed);
                 }
             }
         }
@@ -3725,6 +3794,10 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
     const bool any_in_scope_compressed
         = std::ranges::any_of(in_scope_files, [](const auto & file_description) { return file_description->is_compressed; });
 
+    /// Positions in compressed files are decompressed offsets, so their entries must never be evicted.
+    if (compress_logs || any_in_scope_compressed)
+        entry_storage.ignoreLatestLogsCacheLimits();
+
     /// A single in-scope file has no parallelism to exploit; `startup_read_max_streams <= 1`
     /// (explicitly requested, or auto-resolved to 1 on a single-core machine) selects serial too.
     const bool use_serial_read = compress_logs || any_in_scope_compressed || force_serial_startup_read_for_test
@@ -4161,9 +4234,6 @@ void Changelog::appendCompletionThread()
     bool append_ok = false;
     while (append_completion_queue.pop(append_ok))
     {
-        if (!append_ok)
-            current_writer->finalize();
-
         // we shouldn't start the raft_server before sending it here
         if (auto raft_server_locked = raft_server.lock())
             raft_server_locked->notify_log_append_completion(append_ok);
@@ -4283,6 +4353,8 @@ void Changelog::writeThread()
             {
                 if (!batch_append_ok)
                     continue;
+
+                FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_write_thread_before_append);
 
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
@@ -4412,6 +4484,9 @@ void Changelog::compact(uint64_t up_to_log_index)
 {
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
+
+    /// wait for all appends to finish before removing the active changelog file
+    flush();
 
     std::lock_guard lock(writer_mutex);
     LOG_INFO(log, "Compact logs up to log index {}, our max log id is {}", up_to_log_index, max_log_id.load(std::memory_order_relaxed));
@@ -4582,6 +4657,8 @@ void Changelog::applyEntriesFromBuffer(uint64_t index, nuraft::buffer & buffer)
     {
         uint64_t cur_index = index + i;
         int buf_size = buffer.get_int();
+        if (buf_size < 0 || static_cast<size_t>(buf_size) > buffer.size() - buffer.pos())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Log entry {} in a log pack has invalid size {}", cur_index, buf_size);
 
         nuraft::ptr<nuraft::buffer> buf_local = nuraft::buffer::alloc(buf_size);
         buffer.get(buf_local);

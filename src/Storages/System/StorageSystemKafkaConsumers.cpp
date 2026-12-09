@@ -1,7 +1,8 @@
 #include <Storages/System/StorageSystemKafkaConsumers.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
+#include <Databases/IDatabase.h>
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnNullable.h>
@@ -20,6 +21,7 @@
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 #include <base/Decimal_fwd.h>
 #include <base/types.h>
 
@@ -48,7 +50,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"num_rebalance_assignments", std::make_shared<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
         {"is_currently_used", std::make_shared<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
         {"last_used", std::make_shared<DataTypeDateTime64>(6), "The last time this consumer was in use."},
-        {"rdkafka_stat", std::make_shared<DataTypeString>(), "Library internal statistic. Set statistics_interval_ms to 0 disable, default is 3000 (once in three seconds)."},
+        {"rdkafka_stat", std::make_shared<DataTypeString>(), "The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds)."},
         {"dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Transitive database dependencies."},
         {"missing_dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Missing transitive database dependencies."},
     };
@@ -276,9 +278,9 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
         for (auto it = db.second->getTablesIterator(context); it->isValid(); it->next())
         {
             StoragePtr storage = it->table();
-            if (auto * kafka_table = dynamic_cast<StorageKafka *>(storage.get()))
+            if (auto kafka_table = castStorage<StorageKafka>(storage, DeferredTable::Skip))
                 handle_table(it, *kafka_table);
-            else if (auto * kafka_2_table = dynamic_cast<StorageKafka2 *>(storage.get()))
+            else if (auto kafka_2_table = castStorage<StorageKafka2>(storage, DeferredTable::Skip))
                 handle_table(it, *kafka_2_table);
         }
     }

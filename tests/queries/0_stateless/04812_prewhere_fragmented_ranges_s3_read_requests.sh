@@ -30,7 +30,8 @@ CREATE TABLE t_prewhere_s3_requests
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS disk = 's3_disk', min_bytes_for_wide_part = 0, index_granularity = 16,
-    min_compress_block_size = 512, max_compress_block_size = 512;
+    min_compress_block_size = 512, max_compress_block_size = 512,
+    add_minmax_index_for_numeric_columns = 0; -- an implicit minmax index on v would prune before ix_v, changing its pinned granule counts
 
 -- v is constant within each 16-row granule; only every 10th granule matches v = 3.
 INSERT INTO t_prewhere_s3_requests SELECT number, intDiv(number, 16) % 10, number FROM numbers(60000);
@@ -81,9 +82,11 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 # The part has ~3750 granules, ~375 of them survive the index analysis. Without a task-wide
 # right bound of read requests this query issues about a hundred requests (one per bound
 # advance) for the column read by the step after PREWHERE, versus a few with the bound.
+# Requests cut to one buffer fill while the connection group of the disks is at or above
+# disk_connections_soft_limit (a state of the whole server) are not counted.
 ${CLICKHOUSE_CLIENT} -m --query "
 SELECT
-    ProfileEvents['S3ReadRequestsCount'] < 20 AS few_read_requests
+    ProfileEvents['S3ReadRequestsCount'] < 20 + ProfileEvents['ReadBufferFromS3RequestsCut'] AS few_read_requests
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish'
     AND current_database = currentDatabase()
@@ -95,7 +98,7 @@ WHERE event_date >= yesterday() AND type = 'QueryFinish'
 ${CLICKHOUSE_CLIENT} -m --query "
 SELECT
     ProfileEvents['ReadPoolRangeRefinerDroppedMarks'] > 3000 AS refiner_dropped_marks,
-    ProfileEvents['S3ReadRequestsCount'] < 20 AS few_read_requests
+    ProfileEvents['S3ReadRequestsCount'] < 20 + ProfileEvents['ReadBufferFromS3RequestsCut'] AS few_read_requests
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish'
     AND current_database = currentDatabase()

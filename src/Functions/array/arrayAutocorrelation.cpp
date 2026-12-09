@@ -30,19 +30,24 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayAutocorrelation>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
 
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return true; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Array(Integer | NativeFloat | Decimal | IsNothing), [NativeInteger]) -> Array(Float64)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.empty() || arguments.size() > 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires 1 or 2 arguments.", getName());
@@ -282,7 +287,7 @@ public:
         return executeWithConstArray<Float64>(*converted, col_max_lag, input_rows_count);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * col_max_lag = nullptr;
         if (arguments.size() > 1)
@@ -339,6 +344,8 @@ public:
             return executeWithConstArray<UInt128>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<UInt256>>(nested))
             return executeWithConstArray<UInt256>(single_array, col_max_lag, input_rows_count);
+        else if (checkColumn<ColumnVector<UInt512>>(nested))
+            return executeWithConstArray<UInt512>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<Int8>>(nested))
             return executeWithConstArray<Int8>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<Int16>>(nested))
@@ -351,6 +358,8 @@ public:
             return executeWithConstArray<Int128>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<Int256>>(nested))
             return executeWithConstArray<Int256>(single_array, col_max_lag, input_rows_count);
+        else if (checkColumn<ColumnVector<Int512>>(nested))
+            return executeWithConstArray<Int512>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<Float32>>(nested))
             return executeWithConstArray<Float32>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnVector<Float64>>(nested))
@@ -363,6 +372,8 @@ public:
             return executeWithConstDecimalArray<Decimal128>(single_array, col_max_lag, input_rows_count);
         else if (checkColumn<ColumnDecimal<Decimal256>>(nested))
             return executeWithConstDecimalArray<Decimal256>(single_array, col_max_lag, input_rows_count);
+        else if (checkColumn<ColumnDecimal<Decimal512>>(nested))
+            return executeWithConstDecimalArray<Decimal512>(single_array, col_max_lag, input_rows_count);
 
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -396,6 +407,8 @@ public:
             return executeWithType<UInt128>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<UInt256>>(nested))
             return executeWithType<UInt256>(col_array, col_max_lag);
+        else if (checkColumn<ColumnVector<UInt512>>(nested))
+            return executeWithType<UInt512>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<Int8>>(nested))
             return executeWithType<Int8>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<Int16>>(nested))
@@ -408,6 +421,8 @@ public:
             return executeWithType<Int128>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<Int256>>(nested))
             return executeWithType<Int256>(col_array, col_max_lag);
+        else if (checkColumn<ColumnVector<Int512>>(nested))
+            return executeWithType<Int512>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<Float32>>(nested))
             return executeWithType<Float32>(col_array, col_max_lag);
         else if (checkColumn<ColumnVector<Float64>>(nested))
@@ -420,6 +435,8 @@ public:
             return executeWithDecimalType<Decimal128>(col_array, col_max_lag);
         else if (checkColumn<ColumnDecimal<Decimal256>>(nested))
             return executeWithDecimalType<Decimal256>(col_array, col_max_lag);
+        else if (checkColumn<ColumnDecimal<Decimal512>>(nested))
+            return executeWithDecimalType<Decimal512>(col_array, col_max_lag);
 
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
