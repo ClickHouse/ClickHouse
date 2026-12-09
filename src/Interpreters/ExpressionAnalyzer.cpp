@@ -416,6 +416,8 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
                             /// But don't remove last key column if no aggregate functions, otherwise aggregation will not work.
                             if (!aggregate_descriptions.empty() || size > 1)
                             {
+                                ++removed_constant_aggregation_keys;
+
                                 if (i + 1 < size)
                                     group_asts[i] = std::move(group_asts.back());
 

@@ -19,7 +19,8 @@ struct GroupByModifierTransform : public IAccumulatingTransform
         SharedHeader header,
         AggregatingTransformParamsPtr params_,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        size_t removed_constant_keys_ = 0);
 
 protected:
     void consume(Chunk chunk) override;
@@ -65,6 +66,16 @@ protected:
     /// `intermediate_header`.
     std::vector<std::optional<Field>> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     std::vector<std::optional<Field>> constant_key_values_by_column; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+
+    /// The number of GROUP BY keys that the analyzer removed as constants before this step.
+    size_t removed_constant_keys = 0;
+
+    /// The number of grouping sets behind a keyless input row. The old analyzer removes every GROUP
+    /// BY key that is a constant, so a ROLLUP or CUBE over only constants arrives here without keys,
+    /// and all its grouping sets aggregate without keys into that single row. The row is then
+    /// reported once per set, like the equivalent GROUPING SETS query reports one row per set.
+    /// Zero when the step has keys or nothing was removed: a keyless row is one set then.
+    size_t keyless_grouping_sets = 0;
 };
 
 /// Takes blocks after grouping, with non-finalized aggregate functions.
@@ -76,7 +87,8 @@ public:
         SharedHeader header,
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        size_t removed_constant_keys_ = 0);
     String getName() const override { return "RollupTransform"; }
 
 protected:
@@ -91,9 +103,6 @@ private:
     bool synthesizing = false;
     bool synthesis_done = false;
     size_t synthesis_level = 0;
-    /// The legacy analyzer strips constant keys, leaving none: the aggregation's keyless row is
-    /// passed through as the constant-key level and re-merged once into the empty-set row.
-    bool keyless_row_merged = false;
 };
 
 }

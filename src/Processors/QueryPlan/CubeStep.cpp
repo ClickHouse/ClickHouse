@@ -69,13 +69,15 @@ CubeStep::CubeStep(
     Aggregator::Params params_,
     bool final_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    size_t removed_constant_keys_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(generateOutputHeader(params_.getHeader(*input_header_, final_), params_.keys, use_nulls_)), getTraits())
     , keys_size(params_.keys_size)
     , params(std::move(params_))
     , final(final_)
     , use_nulls(use_nulls_)
     , constant_key_values(std::move(constant_key_values_))
+    , removed_constant_keys(removed_constant_keys_)
 {
 }
 
@@ -120,7 +122,7 @@ void CubeStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQue
             return addGroupingSetForTotals(header, params.keys, use_nulls, settings, (UInt64(1) << keys_size) - 1);
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(header, std::move(params), final);
-        return std::make_shared<CubeTransform>(header, std::move(transform_params), use_nulls, constant_key_values);
+        return std::make_shared<CubeTransform>(header, std::move(transform_params), use_nulls, constant_key_values, removed_constant_keys);
     });
 }
 

@@ -23,11 +23,13 @@ GroupByModifierTransform::GroupByModifierTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    size_t removed_constant_keys_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
     , finalized_header(params->getHeader())
+    , removed_constant_keys(removed_constant_keys_)
 {
     keys.reserve(params->params.keys_size);
     for (const auto & key : params->params.keys)
@@ -188,10 +190,15 @@ RollupTransform::RollupTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
+    std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    size_t removed_constant_keys_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_)
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
-{}
+{
+    /// The grouping sets of a ROLLUP over `n` keys are its `n` prefixes and the empty set.
+    if (keys.empty())
+        keyless_grouping_sets = removed_constant_keys + 1;
+}
 
 Chunk RollupTransform::generate()
 {
@@ -216,23 +223,8 @@ Chunk RollupTransform::generate()
         chunks.emplace_back(std::move(columns), num_rows);
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
-    else if (keys.empty() && current_chunk.hasRows())
-    {
-        /// The legacy analyzer strips constant ROLLUP/CUBE keys before this step: a fully constant
-        /// key list arrives as an empty one, its aggregated row passed through above as the
-        /// constant-key level, and the empty grouping set still needs a row. A keyless merge of
-        /// that state is the row, with the values merged, not reset.
-        Chunks chunks;
-        auto columns = current_chunk.getColumns();
-        auto num_rows = current_chunk.getNumRows();
-        chunks.emplace_back(std::move(columns), num_rows);
-        keyless_row_merged = true;
-        gen_chunk = merge(std::move(chunks), !use_nulls, false);
-    }
-    /// With WITH TOTALS the empty set is the totals row, so the main result stays empty.
     else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
-             && !params->params.empty_result_for_aggregation_by_empty_set
-             && !params->params.overflow_row && !synthesis_done)
+             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS` still reports one row per grouping set that aggregates without
@@ -240,7 +232,8 @@ Chunk RollupTransform::generate()
         /// when aggregate functions exist, so the set loses its key), and the empty set --
         /// unless `empty_result_for_aggregation_by_empty_set` suppresses the without-key
         /// state. Emit those rows once each, finest set first, with the set numbers they
-        /// get in the non-empty flow.
+        /// get in the non-empty flow. `WITH TOTALS` adds its own row on top of them, like
+        /// it does for the levels of a non-empty input.
         if (!synthesizing)
         {
             synthesizing = true;
@@ -259,8 +252,9 @@ Chunk RollupTransform::generate()
             --synthesis_level;
     }
 
-    /// Keep the pre-finalized row so the next generate() can re-merge it into the empty-set row.
-    if (keys.empty() && gen_chunk.hasRows() && !keyless_row_merged)
+    /// A keyless row stands for every grouping set behind it (see `keyless_grouping_sets`):
+    /// keep it, not finalized, for the sets that are still to be reported.
+    if (keys.empty() && gen_chunk.hasRows() && set_counter + 1 < keyless_grouping_sets)
         current_chunk = gen_chunk.clone();
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <ranges>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <Access/AccessControl.h>
 
@@ -3126,6 +3127,10 @@ void InterpreterSelectQuery::executeRollupOrCube(QueryPlan & query_plan, Modific
 
     const auto & keys = query_analyzer->aggregationKeys().getNames();
 
+    /// The analyzer removed every GROUP BY key as a constant: the grouping sets of the modifier all
+    /// aggregate without keys, and its keyless row is reported once per set.
+    const size_t removed_constant_keys = keys.empty() ? query_analyzer->removedConstantAggregationKeys() : 0;
+
     // Arguments will not be present in Rollup / Cube input header and they don't actually needed 'cause these steps will work with AggregateFunctionState-s anyway.
     auto aggregates = query_analyzer->aggregates();
     for (auto & aggregate : aggregates)
@@ -3135,10 +3140,13 @@ void InterpreterSelectQuery::executeRollupOrCube(QueryPlan & query_plan, Modific
     const bool final = true;
 
     QueryPlanStepPtr step;
+    const std::unordered_map<String, Field> no_constant_keys;
     if (modificator == Modificator::ROLLUP)
-        step = std::make_unique<RollupStep>(query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls]);
+        step = std::make_unique<RollupStep>(
+            query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls], no_constant_keys, removed_constant_keys);
     else if (modificator == Modificator::CUBE)
-        step = std::make_unique<CubeStep>(query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls]);
+        step = std::make_unique<CubeStep>(
+            query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls], no_constant_keys, removed_constant_keys);
 
     query_plan.addStep(std::move(step));
 }

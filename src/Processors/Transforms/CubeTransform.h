@@ -17,7 +17,8 @@ public:
         SharedHeader header,
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        size_t removed_constant_keys_ = 0);
     String getName() const override { return "CubeTransform"; }
 
 protected:
@@ -36,9 +37,6 @@ private:
     bool synthesis_done = false;
     UInt64 synthesis_const_mask = 0;
     UInt64 synthesis_mask = 0;
-    /// The legacy analyzer strips constant keys, leaving none: the aggregation's keyless row is
-    /// passed through as the constant-key level and re-merged once into the empty-set row.
-    bool keyless_row_merged = false;
 };
 
 }
