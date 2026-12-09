@@ -14,9 +14,10 @@ namespace DB
 {
 
 /// RAII owner of the tables an oracle creates for a self-seeded / DDL-based check. Scratch mode:
-/// it allocates unique, collision-free names and creates nothing until the oracle issues CREATE
-/// via `execute`; on destruction it drops every allocated name (DROP TABLE IF EXISTS ... SYNC, in
-/// reverse order) unless `preserve()` was called to keep the broken state for triage.
+/// it allocates names no other live fixture of the server uses (see `allocName`) and creates nothing
+/// until the oracle issues CREATE via `execute`; on destruction it drops every table it created
+/// (DROP TABLE IF EXISTS ... SYNC, in reverse order) unless `preserve()` was called to keep the
+/// broken state for triage.
 ///
 /// All statements run under `OracleExec` (i.e. `makeOracleContext`), whose pins keep the statements
 /// single-threaded, free of recursive fuzzing and outside implicit transactions. `valid()` is false when
@@ -36,9 +37,13 @@ public:
     /// with it, so the reads run under the same settings as the writes.
     [[nodiscard]] const ContextMutablePtr & context() const { return base_context; }
 
-    /// Allocate a unique table name. A CREATE naming it runs via `execute` only while the name is
-    /// free (no table and no temporary table of the caller's session has it), and that CREATE arms
-    /// its DROP, so this instance never drops a table it did not create. `suffix` is cosmetic.
+    /// Allocate a table name: `__oracle_fx_<feature>_<tag>_<n>[_<suffix>]`, where `tag` is derived
+    /// from the id of the query the checks run for (see `ScopedOracleFixtureNaming`) and `n` counts
+    /// the names this fixture allocated, skipping a name another live fixture holds. So the names
+    /// of the probes of a query are known to whoever knows its id (a test), and depend on nothing
+    /// else on the server. A CREATE naming it runs via `execute` only while the name is free (no
+    /// table and no temporary table of the caller's session has it), and that CREATE arms its DROP,
+    /// so this instance never drops a table it did not create. `suffix` is cosmetic.
     std::string allocName(std::string_view suffix = {});
 
     /// Run a CREATE / INSERT / ALTER / OPTIMIZE / SYSTEM statement. Fail-close: false on any error.
@@ -64,6 +69,8 @@ public:
 private:
     ContextMutablePtr base_context;
     std::string feature;
+    std::string name_tag;
+    size_t next_name_number = 0;
     std::vector<std::string> teardown;  /// full DROP statements, executed in reverse creation order
     std::vector<std::string> allocated;          /// names handed out by allocName
     std::unordered_set<std::string> armed;       /// allocated names whose CREATE succeeded
@@ -77,6 +84,19 @@ private:
     /// False if `sql` is a CREATE naming an allocated table that already resolves to a table or that
     /// the caller is not allowed to drop.
     [[nodiscard]] bool canCreateTables(const std::string & sql) const;
+};
+
+/// Names the fixtures created on this thread during its lifetime after `query_id`, the id of the
+/// query whose fuzzed variants the oracles check (see `OracleFixture::allocName`). Without one, a
+/// fixture is named after the id of the query it runs in.
+class ScopedOracleFixtureNaming : private boost::noncopyable
+{
+public:
+    explicit ScopedOracleFixtureNaming(const std::string & query_id);
+    ~ScopedOracleFixtureNaming();
+
+private:
+    std::string previous_tag;
 };
 
 }

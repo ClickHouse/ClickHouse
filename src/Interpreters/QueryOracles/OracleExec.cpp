@@ -2,7 +2,15 @@
 #include <Interpreters/QueryOracles/OracleSettings.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/IInterpreter.h>
+#include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/executeQuery.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/Access/ASTDropAccessEntityQuery.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
+#include <Processors/Executors/CompletedPipelineExecutor.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Core/Block.h>
 #include <Columns/IColumn.h>
@@ -254,6 +262,42 @@ OracleExec::StatementOutcome OracleExec::tryExecuteStatement(
         outcome.error_message = getCurrentExceptionMessage(false);
     }
     return outcome;
+}
+
+bool OracleExec::executeTeardownStatement(const std::string & sql, const ContextMutablePtr & base_context)
+{
+    try
+    {
+        auto oracle_context = makeOracleContext(base_context);
+        auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
+
+        const char * begin = sql.data();
+        const char * end = begin + sql.size();
+        ParserQuery parser(end, /*allow_settings_after_format_in_insert=*/ false, /*implicit_select=*/ false);
+        ASTPtr ast = parseQuery(
+            parser, begin, end, "", DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        /// Only the teardown bypasses `executeQuery`: everything else a fixture runs is charged to the caller.
+        const auto * drop = ast->as<ASTDropQuery>();
+        if ((!drop || drop->kind != ASTDropQuery::Kind::Drop) && !ast->as<ASTDropAccessEntityQuery>())
+            return false;
+
+        auto interpreter = InterpreterFactory::instance().get(ast, oracle_context);
+        BlockIO io = interpreter->execute();
+        if (io.pipeline.initialized())
+        {
+            if (!io.pipeline.completed())
+                return false;
+            CompletedPipelineExecutor executor(io.pipeline);
+            executor.execute();
+        }
+        io.onFinish();
+        return true;
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: the table is left behind, as when a DROP run by `executeQuery` fails.
+        return false;
+    }
 }
 
 bool OracleExec::isStable(

@@ -4367,7 +4367,7 @@ bool QueryOracleChecker::checkRowPolicyEquivalence(const ASTSelectQuery &, const
     if (!ref_opt || !full_opt)
         return false;
 
-    const String policy = "__oracle_rp_" + tbl.substr(tbl.rfind('_') + 1);
+    const String policy = "__oracle_rp_" + tbl.substr(std::string_view("__oracle_fx_").size());
     if (!fixture.createAuxiliary(
             "CREATE ROW POLICY " + policy + " ON " + tbl + " AS PERMISSIVE FOR SELECT USING " + predicate + " TO ALL",
             "DROP ROW POLICY IF EXISTS " + policy + " ON " + tbl))
@@ -4548,7 +4548,7 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
     if (!fixture.execute("INSERT INTO " + src + " SELECT number * 2, toInt64(number) + 7 FROM numbers(50)"))
         return false;
 
-    const String dict = "__oracle_dict_" + src.substr(src.rfind('_') + 1);
+    const String dict = "__oracle_dict_" + src.substr(std::string_view("__oracle_fx_").size());
     if (!fixture.createAuxiliary(
             "CREATE DICTIONARY " + dict + " (id UInt64, val Int64 DEFAULT -1) PRIMARY KEY id "
             "SOURCE(CLICKHOUSE(TABLE '" + src + "' DB currentDatabase())) LAYOUT(HASHED()) LIFETIME(0)",
