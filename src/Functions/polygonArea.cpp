@@ -1,8 +1,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Measures.h>
-
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -20,7 +18,7 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename CoordinateSystem>
+template <typename Point>
 class FunctionPolygonArea final : public IFunction
 {
 public:
@@ -33,61 +31,70 @@ public:
         return std::make_shared<FunctionPolygonArea>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override
+    bool isVariadic() const override
     {
         return false;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(Any) -> Float64";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
         return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return std::make_shared<DataTypeFloat64>();
+    }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        const GeometryKind kind = getGeometryKind(arguments[0].type);
-        if (kind == GeometryKind::Point)
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
+        callOnGeometryDataType<Point>(arguments[0].type, [&] (const auto & type)
+        {
+            using TypeConverter = std::decay_t<decltype(type)>;
+            using Converter = typename TypeConverter::Type;
 
-        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data.push_back(Geo::area<CoordinateSystem>(geometries.get(i)));
+            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, Converter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
+            else
+            {
+                auto geometries = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
+
+                for (size_t i = 0; i < input_rows_count; ++i)
+                    res_data.emplace_back(boost::geometry::area(geometries[i]));
+            }
+        }
+        );
 
         return res_column;
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override
+    bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 };
 
 template <>
-const char * FunctionPolygonArea<Geo::Cartesian>::name = "polygonAreaCartesian";
+const char * FunctionPolygonArea<CartesianPoint>::name = "polygonAreaCartesian";
 
 template <>
-const char * FunctionPolygonArea<Geo::Spherical>::name = "polygonAreaSpherical";
+const char * FunctionPolygonArea<SphericalPoint>::name = "polygonAreaSpherical";
 
 }
 
@@ -115,7 +122,7 @@ SELECT polygonAreaCartesian([[[(0., 0.), (0., 5.), (5., 5.), (5., 0.)]]])
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonArea<Geo::Cartesian>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonArea<CartesianPoint>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(
 Calculates the surface area of a polygon.
@@ -139,7 +146,7 @@ SELECT round(polygonAreaSpherical([[[(4.346693, 50.858306), (4.367945, 50.852455
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonArea<Geo::Spherical>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonArea<SphericalPoint>>(function_documentation_spherical);
 }
 
 

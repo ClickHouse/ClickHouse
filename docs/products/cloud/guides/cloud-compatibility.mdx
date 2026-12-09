@@ -69,8 +69,6 @@ ClickHouse Cloud supports HTTPS, native interfaces, and the [MySQL wire protocol
 ### Dictionaries {#dictionaries}
 Dictionaries are a popular way to speed up lookups in ClickHouse.  ClickHouse Cloud currently supports dictionaries from PostgreSQL, MySQL, remote and local ClickHouse servers, Redis, MongoDB and HTTP sources.
 
-When creating a dictionary that reads from a ClickHouse table, include a dedicated user's username and password in the `SOURCE` clause. That user needs `SELECT` permission on the source table. See the [ClickHouse dictionary source example](/reference/statements/create/dictionary/sources/clickhouse).
-
 ### Federated queries {#federated-queries}
 We support federated ClickHouse queries for cross-cluster communication in the cloud, and for communication with external self-managed ClickHouse clusters. ClickHouse Cloud currently supports federated queries using the following integration engines:
 - `IcebergS3` and `IcebergAzure`
@@ -88,7 +86,7 @@ Federated queries with some external database and table engines, such as SQLite,
 
 ### User defined functions {#user-defined-functions}
 
-SQL and executable user-defined functions are generally available in ClickHouse Cloud. See [User-defined functions in Cloud](/products/cloud/features/sql-console-features/user-defined-functions).
+User-defined functions in ClickHouse Cloud are in [public beta](/reference/functions/regular-functions/udf).
 
 #### Settings behavior {#udf-settings-behavior}
 
@@ -109,9 +107,7 @@ Experimental features are disabled in ClickHouse Cloud services to ensure the st
 
 ### Named collections {#named-collections}
 
-DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Contact Support to enable them for your service. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
-
-Backups don't support named collections yet, so restoring a backup with tables or dictionaries that include them will fail. To check whether your service uses named collections, run `SELECT name FROM system.named_collections` as a user with the `SHOW NAMED COLLECTIONS` privilege. If it returns any rows, contact Support to restore a backup. This will be resolved in ClickHouse 26.12.
+DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
 
 ## Operational defaults and considerations {#operational-defaults-and-considerations}
 The following are default settings for ClickHouse Cloud services. In some cases, these settings are fixed to ensure the correct operation of the service, and in others, they can be adjusted.
