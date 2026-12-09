@@ -446,3 +446,19 @@ JOIN pg_stat_activity blocking
 WHERE NOT blocked_lock.granted;
 ```
 Once you identify the blocking query, you can decide to either wait for it to finish or cancel it if it's not critical. After the blocking query is resolved, the replication slot creation should proceed, allowing the snapshot to start and data to flow in.
+
+### Why did my ClickPipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+During a first-time initial load (snapshot), ClickPipes fails the pipe if no snapshot partition completes within 72 hours. This prevents a stalled initial load from holding resources or accumulating WAL indefinitely.
+
+Common causes include:
+
+- **Persistent errors blocking retries** — connection failures, timeouts, missing permissions, or destination errors preventing partitions from completing.
+- **Blocked snapshot setup or slow source reads** — lock contention during replication slot creation (see [ClickPipe entered Snapshot but data isn't flowing in](#snapshot-no-data-flow)), heavy load on Postgres, or partitions that are too large for the current [parallel initial load](/integrations/clickpipes/postgres/parallel-initial-load) settings.
+- **Destination ClickHouse bottlenecks** — an overloaded ClickHouse service or expensive materialized views attached to the target tables slowing down inserts.
+
+To resolve it:
+
+1. Check the **Logs** tab (and **Tables** → **Initial Load Stats**) to identify the errors or tables that stalled before the timeout.
+2. Address the underlying issue — for example, resolve connection or permission errors, clear blocking queries, tune initial load settings (such as lowering the number of rows per partition or adjusting parallelism), or scale the destination ClickHouse service.
+3. [Resync the ClickPipe](/integrations/clickpipes/postgres/resync) to start a fresh initial load.

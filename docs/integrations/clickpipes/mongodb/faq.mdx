@@ -108,3 +108,19 @@ If the raw table has no partition key, the first TTL pass rewrites existing part
 <Warning>
 The TTL is evaluated on wall-clock time and doesn't know the pipe state. If the pipe is paused or stalled for longer than the TTL, events that weren't normalized yet are deleted and never reach the target tables. Choose a retention longer than any planned pause.
 </Warning>
+
+### Why did my ClickPipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+During a first-time initial load (snapshot), ClickPipes fails the pipe if no snapshot partition completes within 72 hours. This prevents a stalled initial load from running indefinitely or outlasting your MongoDB oplog retention window.
+
+Common causes include:
+
+- **Persistent errors blocking retries** — connection failures, timeouts, cursor limits, missing permissions, or destination errors preventing partitions from completing.
+- **Slow source reads** — heavy load on the MongoDB or Amazon DocumentDB node being read, slow collection scans, or large partitions taking too long to complete.
+- **Destination ClickHouse bottlenecks** — an overloaded ClickHouse service or expensive materialized views attached to the target tables slowing down inserts.
+
+To resolve it:
+
+1. Check the **Logs** tab (and **Tables** → **Initial Load Stats**) to identify the errors or collections that stalled before the timeout.
+2. Address the underlying issue — for example, resolve connection, cursor, or permission errors, reduce load on the source node or adjust initial load settings, or scale the destination ClickHouse service.
+3. [Resync the ClickPipe](/integrations/clickpipes/mongodb/resync) to start a fresh initial load.

@@ -133,3 +133,19 @@ Effort is being made to support input of schema and table separately to get arou
 
 ### Can I include columns I initially excluded from replication? {#include-excluded-columns}
 This isn't yet supported, an alternative would be to [resync the table](/integrations/clickpipes/mysql/table-resync) whose columns you want to include.
+
+### Why did my ClickPipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+During a first-time initial load (snapshot), ClickPipes fails the pipe if no snapshot partition completes within 72 hours. This prevents a stalled initial load from running indefinitely or outlasting your MySQL binlog retention period.
+
+Common causes include:
+
+- **Persistent errors blocking retries** — connection failures, timeouts, missing permissions, or destination errors preventing partitions from completing.
+- **Slow source reads or partitioning bottlenecks** — heavy load on MySQL, an unindexed or skewed partition key column, or partitions that are too large for the current [parallel initial load](/integrations/clickpipes/mysql/parallel-initial-load) settings.
+- **Destination ClickHouse bottlenecks** — an overloaded ClickHouse service or expensive materialized views attached to the target tables slowing down inserts.
+
+To resolve it:
+
+1. Check the **Logs** tab (and **Tables** → **Initial Load Stats**) to identify the errors or tables that stalled before the timeout.
+2. Address the underlying issue — for example, resolve connection or permission errors, configure an indexed partition key column or adjust initial load settings (such as lowering the number of rows per partition or adjusting parallelism), or scale the destination ClickHouse service.
+3. [Resync the ClickPipe](/integrations/clickpipes/mysql/resync) to start a fresh initial load.

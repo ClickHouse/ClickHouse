@@ -10,3 +10,19 @@ keywords: ['clickpipes', 'bigquery', 'cdc', 'time travel', 'data ingestion']
 ### My ClickPipe fails with "change history start time is before allowed time travel interval" {#time-travel-window-exceeded}
 
 [`APPENDS`](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/time-series-functions#appends) and [`CHANGES`](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/time-series-functions#changes) can only read changes within the source table's [time travel window](https://docs.cloud.google.com/bigquery/docs/time-travel), seven days by default. If the ClickPipe falls behind by more than that window, BigQuery no longer has the changes it needs. Resync the ClickPipe to unblock it.
+
+### Why did my ClickPipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+During a first-time initial load (snapshot), ClickPipes fails the pipe if no snapshot partition completes within 72 hours. This prevents a stalled initial load from running indefinitely or outlasting your BigQuery time travel window.
+
+Common causes include:
+
+- **Persistent errors blocking retries** — failing BigQuery `EXPORT DATA` queries, Google Cloud Storage staging bucket permission or network issues, or destination errors preventing partitions from completing.
+- **Slow exports or source bottlenecks** — BigQuery slot contention, quota limits, or very large tables taking too long to export.
+- **Destination ClickHouse bottlenecks** — an overloaded ClickHouse service or expensive materialized views attached to the target tables slowing down inserts.
+
+To resolve it:
+
+1. Check the **Logs** tab (and **Tables** → **Initial Load Stats**) to identify the errors or tables that stalled before the timeout.
+2. Address the underlying issue — for example, verify BigQuery and GCS staging bucket permissions, check BigQuery job errors or quota limits, or scale the destination ClickHouse service.
+3. Resync the ClickPipe from the **Settings** tab to start a fresh initial load.
