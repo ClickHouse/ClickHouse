@@ -154,6 +154,12 @@ IProcessor::Status MergeTreeCommitOrderSource::handleShutdown()
         {
             read_state.finishReadRound(pending_round->partitions, pending_round->end_block_numbers);
         }
+        else if (finished_rounds > 0)
+        {
+            /// The round of the bounded read has already finished (the output is closed after `finishRound`), and the cursor
+            /// of `read_state` is after its parts. With `read_overflow_mode = 'break'` the round may exclude the parts beyond
+            /// the read limits, so the cursor must not be advanced to the whole snapshot: the next refresh reads them.
+        }
         else
         {
             /// The subscription is cancelled: the query fails, and the cursor does not matter.
