@@ -344,6 +344,20 @@ function isFailureStatus(status) {
          status === 'error' || status === 'ERROR';
 }
 
+function isPendingStatus(status) {
+  return status === 'PENDING' || status === 'RUNNING' || status === 'pending' || status === 'running';
+}
+
+/**
+ * Describe a workflow index with no failed jobs: "all-green" only when nothing is still pending or running.
+ */
+function describeNoFailures(jsonData) {
+  const jobs = (jsonData && Array.isArray(jsonData.results)) ? jsonData.results : [];
+  const pending = jobs.filter(j => isPendingStatus(j.status)).length;
+  if (pending === 0 && !isPendingStatus(jsonData && jsonData.status)) return 'all-green';
+  return `not finished (${jsonData.status}): ${pending} of ${jobs.length} job(s) pending or running, none failed so far`;
+}
+
 /**
  * Apply ext labels / CIDB links from a result node onto a test object.
  * Shared by the normal leaf path and the synthesized job-level entry.
@@ -788,8 +802,9 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const status = failed.length > 0 ? '❌' : '✅';
-    console.log(`[${result.index}] ${status} ${result.jobName}`);
+    const pending = failed.length === 0 && isPendingStatus(result.status);
+    const status = failed.length > 0 ? '❌' : pending ? '⏳' : '✅';
+    console.log(`[${result.index}] ${status} ${result.jobName}${pending ? ` (${result.status})` : ''}`);
     console.log(`    Total: ${testResults.length} | ✅ Passed: ${passed.length} | ❌ Failed: ${failed.length} | ⏭️  Skipped: ${skipped.length}`);
 
     // For reports with failures, show the HTML link (also for the PR report when it's the
@@ -874,7 +889,7 @@ async function fetchReport(inputUrl, options = {}) {
             failedChildCount += childUrls.length;
             console.log(`Top-level report ${topLevelUrl} is an index — descending into ${childUrls.length} failed job report(s).`);
           } else {
-            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData });
+            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData, state: describeNoFailures(top.jsonData) });
           }
         } catch (e) {
           console.log(`Note: could not expand the top-level report ${topLevelUrl} into job reports (${e.message}); showing job-level failures only.`);
@@ -884,13 +899,13 @@ async function fetchReport(inputUrl, options = {}) {
       // and --report N indices are consistent with each other. But when another workflow already
       // contributed failed jobs (e.g. a green `PR` run of a PR rejected by `MergeQueueCI`), its ~150
       // green jobs would only bury the failures, so leave it out.
-      for (const { topLevelUrl, jsonData } of allGreenTopLevel) {
+      for (const { topLevelUrl, jsonData, state } of allGreenTopLevel) {
         if (failedChildCount > 0) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded, because another workflow has failed jobs.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded, because another workflow has failed jobs.`);
           continue;
         }
         if (options.failedOnly && !options.reportIndex) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded with --failed.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded with --failed.`);
           continue;
         }
         const allChildren = allChildReportUrls(topLevelUrl, jsonData).filter(isConcreteJobUrl);
@@ -898,7 +913,7 @@ async function fetchReport(inputUrl, options = {}) {
           for (const childUrl of allChildren) {
             if (!ciUrls.includes(childUrl)) ciUrls.push(childUrl);
           }
-          console.log(`Top-level report ${topLevelUrl} is all-green — expanded into ${allChildren.length} concrete job report(s).`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — expanded into ${allChildren.length} concrete job report(s).`);
         }
       }
 
@@ -1010,7 +1025,7 @@ async function fetchReport(inputUrl, options = {}) {
           );
         }
         if (options.failedOnly && failedChildren.length === 0) {
-          console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
+          console.log(`Top-level '${nameParams[0]}' index is ${describeNoFailures(topJson)} (${displayList.length} job(s) listed).`);
           return { testResults: [], artifactLinks: [], jsonData: topJson };
         }
         const listDesc = failedChildren.length > 0 ? `${displayList.length} failed` : `all ${displayList.length}`;
@@ -1091,7 +1106,7 @@ async function fetchReport(inputUrl, options = {}) {
 
     // If this is a single report being fetched (part of multi-report fetch), just return data
     if (options.isSingleReport) {
-      return { testResults, artifactLinks, jsonData };
+      return { testResults, artifactLinks, jsonData, status: targetData.status };
     }
 
     // When --binary is requested, print only the binary URL to stdout and exit.
@@ -1117,6 +1132,9 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Print results for standalone report
     console.log('=== Test Results ===\n');
+    if (isPendingStatus(targetData.status)) {
+      console.log(`⏳ Job is not finished (${targetData.status}): the results below are incomplete.\n`);
+    }
 
     const failed = filteredResults.filter(t => isFailureStatus(t.status));
     const passed = filteredResults.filter(t => t.status === 'success' || t.status === 'OK');
