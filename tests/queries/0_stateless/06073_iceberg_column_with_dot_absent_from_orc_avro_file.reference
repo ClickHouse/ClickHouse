@@ -1,0 +1,64 @@
+ORC, plain_after
+1	column-default
+2	column-default
+1	('fr','paris')	column-default
+2	('fr','lyon')	column-default
+ORC, fields_after
+1	\N
+2	\N
+1	('fr','paris',('zip-default'))	\N
+2	('fr','lyon',('zip-default'))	\N
+1	zip-default
+2	zip-default
+2
+ORC, fields_before
+1	\N
+2	\N
+1	('fr','paris',('zip-default'))	\N
+2	('fr','lyon',('zip-default'))	\N
+1	zip-default
+2	zip-default
+2
+ORC, all_after
+1	column-default
+2	column-default
+1	('fr','paris',('zip-default'))	column-default
+2	('fr','lyon',('zip-default'))	column-default
+1	zip-default
+2	zip-default
+2
+ORC, all_before
+1	column-default
+2	column-default
+1	('fr','paris',('zip-default'))	column-default
+2	('fr','lyon',('zip-default'))	column-default
+1	zip-default
+2	zip-default
+2
+Avro, plain_after
+1	column-default
+2	column-default
+Avro, fields_after
+1	\N
+2	\N
+1	zip-default
+2	zip-default
+2
+Avro, fields_before
+1	\N
+2	\N
+1	zip-default
+2	zip-default
+2
+Avro, all_after
+1	column-default
+2	column-default
+1	zip-default
+2	zip-default
+2
+Avro, all_before
+1	column-default
+2	column-default
+1	zip-default
+2	zip-default
+2

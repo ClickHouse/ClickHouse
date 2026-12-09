@@ -76,8 +76,9 @@ bool SchemaConverter::isAbsentFromFile(const String & path) const
         auto it = struct_field_ids.find(parent);
         if (it == struct_field_ids.end())
         {
-            /// The struct is not in the file either: the field has a value only if the struct has a default.
-            const Field * parent_default = column_mapper->getIcebergInitialDefault(parent);
+            /// The struct is not in the file either: the field has a value only if the struct has a default. The struct is
+            /// the one that has this field, not a column that has its dot-joined name.
+            const Field * parent_default = column_mapper->getIcebergInitialDefault(parent, column_mapper->getIcebergParentKind(path));
             return parent_default && parent_default->getType() == Field::Types::Tuple && isAbsentFromFile(parent);
         }
         level_field_ids = &it->second;

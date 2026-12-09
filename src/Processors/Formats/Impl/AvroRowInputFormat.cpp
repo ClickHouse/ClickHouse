@@ -1334,7 +1334,9 @@ AvroDeserializer::AvroDeserializer(
             const auto & column = header.getByPosition(i);
             if (!absent_columns.contains(column.name) || absent_columns_without_default.contains(column.name))
                 continue;
-            if (auto value = column_mapper->getIcebergInitialDefault(column_mapper->getIcebergFieldPath(column.name), column.name, column.type))
+            /// A column of the header, or the field that has it as a subcolumn.
+            if (auto value = column_mapper->getIcebergInitialDefault(
+                    column_mapper->getIcebergFieldPath(column.name), column.name, column.type, ColumnMapper::IcebergPathKind::Column))
                 absent_column_defaults[i] = std::move(*value);
         }
     }
@@ -1540,17 +1542,20 @@ NameSet getColumnsAbsentFromIcebergFile(
         if (!isAbsentFromIcebergAvroFile(field, column_mapper, records, file_field_ids))
             continue;
         result.insert(column.name);
-        for (String parent = column_mapper.getIcebergParentPath(field); !parent.empty(); parent = column_mapper.getIcebergParentPath(parent))
+        String child = field;
+        for (String parent = column_mapper.getIcebergParentPath(child); !parent.empty(); parent = column_mapper.getIcebergParentPath(child))
         {
             auto parent_id = storage_encoding.find(parent);
             if (parent_id == storage_encoding.end() || file_field_ids.contains(parent_id->second))
                 break;
-            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent);
+            /// The struct is the one that has the field `child`, not a column that has its dot-joined name.
+            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent, column_mapper.getIcebergParentKind(child));
             if (!parent_default || parent_default->getType() != Field::Types::Tuple)
             {
                 columns_without_default.insert(column.name);
                 break;
             }
+            child = parent;
         }
     }
     return result;

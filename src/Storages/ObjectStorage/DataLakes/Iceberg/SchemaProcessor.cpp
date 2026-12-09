@@ -2278,6 +2278,59 @@ ColumnMapperPtr IcebergSchemaProcessor::getColumnMapperById(Int32 id) const
     return createColumnMapper(schema);
 }
 
+/// The names of the columns that are the dot-joined names of fields of structs as well (a column `s.c` and the field `c` of a
+/// struct `s`), and the paths of the fields of these columns (of a struct, or the element of a list, or the key and the value
+/// of a map): they tell which of the two fields with one name has a field.
+static std::pair<ColumnMapper::Paths, ColumnMapper::Paths> collectIcebergAmbiguousNames(Poco::JSON::Array::Ptr fields)
+{
+    /// The dot-joined name of a field in a column has a dot.
+    bool has_column_with_dot = false;
+    for (UInt32 i = 0; i < fields->size() && !has_column_with_dot; ++i)
+        has_column_with_dot = fields->getObject(i)->getValue<String>(Iceberg::f_name).contains('.');
+    if (!has_column_with_dot)
+        return {};
+
+    ColumnNameToFieldId fields_in_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        if (field->isObject(Iceberg::f_type))
+            traverseComplexType(
+                field->getObject(Iceberg::f_type), fields_in_columns, field->getValue<String>(Iceberg::f_name), /*struct_paths=*/ nullptr);
+    }
+
+    ColumnMapper::Paths ambiguous_names;
+    ColumnMapper::Paths fields_of_ambiguous_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        auto name = field->getValue<String>(Iceberg::f_name);
+        if (!fields_in_columns.contains(name))
+            continue;
+        if (field->isObject(Iceberg::f_type))
+        {
+            auto type = field->getObject(Iceberg::f_type);
+            auto type_name = type->getValue<String>(Iceberg::f_type);
+            if (type_name == Iceberg::f_struct)
+            {
+                auto struct_fields = type->getArray(Iceberg::f_fields);
+                for (UInt32 j = 0; j < struct_fields->size(); ++j)
+                    fields_of_ambiguous_columns.insert(
+                        Nested::concatenateName(name, struct_fields->getObject(j)->getValue<String>(Iceberg::f_name)));
+            }
+            else if (type_name == Iceberg::f_list)
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "element"));
+            else if (type_name == Iceberg::f_map)
+            {
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "key"));
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "value"));
+            }
+        }
+        ambiguous_names.insert(std::move(name));
+    }
+    return {std::move(ambiguous_names), std::move(fields_of_ambiguous_columns)};
+}
+
 ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
 {
     auto column_mapper = std::make_shared<ColumnMapper>();
@@ -2287,15 +2340,9 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
-    ColumnMapper::Paths dotted_column_names;
-    for (UInt32 i = 0; i < fields->size(); ++i)
-    {
-        auto name = fields->getObject(i)->getValue<String>(Iceberg::f_name);
-        if (name.contains('.'))
-            dotted_column_names.insert(std::move(name));
-    }
+    auto [ambiguous_names, fields_of_ambiguous_columns] = collectIcebergAmbiguousNames(fields);
     column_mapper->setIcebergInitialDefaults(
-        IcebergSchemaProcessor::collectIcebergInitialDefaults(fields), std::move(dotted_column_names));
+        IcebergSchemaProcessor::collectIcebergInitialDefaults(fields), std::move(ambiguous_names), std::move(fields_of_ambiguous_columns));
     column_mapper->setIcebergSchema();
     return column_mapper;
 }

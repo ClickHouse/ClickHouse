@@ -9,6 +9,7 @@ initial-default: columns, the columns are after the struct
 2
 0
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
 initial-default: fields, the columns are after the struct
 1	('fr','paris','zip-field-default')	\N	\N
 2	('fr','lyon','zip-field-default')	\N	\N
@@ -20,6 +21,7 @@ initial-default: fields, the columns are after the struct
 0
 2
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
 initial-default: all, the columns are after the struct
 1	('fr','paris','zip-field-default')	column-default	zip-column-default
 2	('fr','lyon','zip-field-default')	column-default	zip-column-default
@@ -31,6 +33,7 @@ initial-default: all, the columns are after the struct
 2
 0
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
 initial-default: columns, the columns are before the struct
 1	('fr','paris',NULL)	column-default	zip-column-default
 2	('fr','lyon',NULL)	column-default	zip-column-default
@@ -42,6 +45,7 @@ initial-default: columns, the columns are before the struct
 2
 0
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
 initial-default: fields, the columns are before the struct
 1	('fr','paris','zip-field-default')	\N	\N
 2	('fr','lyon','zip-field-default')	\N	\N
@@ -53,6 +57,7 @@ initial-default: fields, the columns are before the struct
 0
 2
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
 initial-default: all, the columns are before the struct
 1	('fr','paris','zip-field-default')	column-default	zip-column-default
 2	('fr','lyon','zip-field-default')	column-default	zip-column-default
@@ -64,3 +69,76 @@ initial-default: all, the columns are before the struct
 2
 0
 2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+initial-default: columns, the column is after the struct
+1	('fr','paris',(NULL))	column-default	\N
+2	('fr','lyon',(NULL))	column-default	\N
+1	column-default
+2	column-default
+1	\N
+2	\N
+0
+2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,NULL),(2,NULL)]	as in the whole column
+initial-default: fields, the column is after the struct
+1	('fr','paris',('zip-field-default'))	\N	zip-field-default
+2	('fr','lyon',('zip-field-default'))	\N	zip-field-default
+1	\N
+2	\N
+1	zip-field-default
+2	zip-field-default
+2
+0
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,\'zip-field-default\'),(2,\'zip-field-default\')]	as in the whole column
+initial-default: all, the column is after the struct
+1	('fr','paris',('zip-field-default'))	column-default	zip-field-default
+2	('fr','lyon',('zip-field-default'))	column-default	zip-field-default
+1	column-default
+2	column-default
+1	zip-field-default
+2	zip-field-default
+2
+0
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,\'zip-field-default\'),(2,\'zip-field-default\')]	as in the whole column
+initial-default: columns, the column is before the struct
+1	('fr','paris',(NULL))	column-default	\N
+2	('fr','lyon',(NULL))	column-default	\N
+1	column-default
+2	column-default
+1	\N
+2	\N
+0
+2
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,NULL),(2,NULL)]	as in the whole column
+initial-default: fields, the column is before the struct
+1	('fr','paris',('zip-field-default'))	\N	zip-field-default
+2	('fr','lyon',('zip-field-default'))	\N	zip-field-default
+1	\N
+2	\N
+1	zip-field-default
+2	zip-field-default
+2
+0
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,\'zip-field-default\'),(2,\'zip-field-default\')]	as in the whole column
+initial-default: all, the column is before the struct
+1	('fr','paris',('zip-field-default'))	column-default	zip-field-default
+2	('fr','lyon',('zip-field-default'))	column-default	zip-field-default
+1	column-default
+2	column-default
+1	zip-field-default
+2	zip-field-default
+2
+0
+address.city	[(1,\'paris\'),(2,\'lyon\')]	as in the whole column
+address.country	[(1,\'fr\'),(2,\'fr\')]	as in the whole column
+address.extra.zip	[(1,\'zip-field-default\'),(2,\'zip-field-default\')]	as in the whole column

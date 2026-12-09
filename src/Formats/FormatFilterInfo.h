@@ -88,13 +88,14 @@ public:
         bool is_column = false;
     };
 
-    /// Which of the fields with one dot-joined name a path is.
+    /// Which of the two fields a path is, if a column and a field of a struct have this dot-joined name. Every lookup states
+    /// it: the caller knows which field it means. A name that only one field has is this field, whatever the kind.
     enum class IcebergPathKind : uint8_t
     {
-        /// A column name of a header, or the field that has a subcolumn path of it: the column with this name if the schema
-        /// has one (a column name is resolved before a subcolumn), else the field of a struct.
+        /// The column: a column name of a header, or the field that has a subcolumn path of it (a column name is resolved
+        /// before a subcolumn).
         Column,
-        /// A field of a struct: an element of a tuple that a reader fills.
+        /// The field of a struct: an element of a tuple that a reader fills, or a struct in a column that has a requested field.
         StructField,
     };
 
@@ -147,17 +148,22 @@ public:
     [[nodiscard]] bool hasIcebergTimeFieldIds() const { return !iceberg_time_field_ids.empty(); }
 
     /// Iceberg `initial-default` of fields, keyed like the storage encoding, with the defaults of all the fields that have one
-    /// dot-joined name. `iceberg_dotted_column_names_` has the names of the columns with a dot: only such a name can be the
-    /// name of a field of a struct as well.
-    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_, Paths && iceberg_dotted_column_names_)
+    /// dot-joined name. `iceberg_ambiguous_names_` has the names of the columns that are the dot-joined names of fields of
+    /// structs as well, and `iceberg_fields_of_ambiguous_columns_` has the paths of the fields of these columns (of a struct,
+    /// or the element of a list, or the key and the value of a map).
+    void setIcebergInitialDefaults(
+        IcebergInitialDefaults && iceberg_initial_defaults_, Paths && iceberg_ambiguous_names_, Paths && iceberg_fields_of_ambiguous_columns_)
     {
         iceberg_initial_defaults = std::move(iceberg_initial_defaults_);
-        iceberg_dotted_column_names = std::move(iceberg_dotted_column_names_);
+        iceberg_ambiguous_names = std::move(iceberg_ambiguous_names_);
+        iceberg_fields_of_ambiguous_columns = std::move(iceberg_fields_of_ambiguous_columns_);
     }
-    /// The default of the field that `path` is, with its type and the id of its field, or nullptr. A column without a default
-    /// does not get the default of the field of a struct that has its name.
+    /// Whether a column and a field of a struct both have the dot-joined name `path`.
+    [[nodiscard]] bool isIcebergAmbiguousName(const String & path) const { return iceberg_ambiguous_names.contains(path); }
+    /// The default of the field that `path` is, with its type and the id of its field, or nullptr. Of a column and a field
+    /// of a struct with one name, neither gets the default of the other.
     [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path, IcebergPathKind kind) const;
-    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path, IcebergPathKind kind = IcebergPathKind::Column) const
+    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path, IcebergPathKind kind) const
     {
         const auto * initial_default = findIcebergInitialDefault(path, kind);
         return initial_default ? &initial_default->value : nullptr;
@@ -166,7 +172,7 @@ public:
     /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
     [[nodiscard]] std::optional<Field> getIcebergInitialDefault(
-        const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind = IcebergPathKind::Column) const;
+        const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const;
     /// The defaults of all the fields with the dot-joined name `path`, or nullptr if none has one.
     [[nodiscard]] const VectorWithMemoryTracking<IcebergInitialDefault> * getIcebergInitialDefaultsOfName(const String & path) const
     {
@@ -194,6 +200,12 @@ public:
     }
     /// The path of the struct, list or map that has the field `path`, empty for a top-level field.
     [[nodiscard]] String getIcebergParentPath(const String & path) const;
+    /// Which of the two fields has the field `path`, if a column and a field of a struct have the dot-joined name
+    /// `getIcebergParentPath(path)`. The field `zip` of the struct `extra` of a column `address` is not in a column `address.extra`.
+    [[nodiscard]] IcebergPathKind getIcebergParentKind(const String & path) const
+    {
+        return iceberg_fields_of_ambiguous_columns.contains(path) ? IcebergPathKind::Column : IcebergPathKind::StructField;
+    }
     /// The field of the storage encoding that is the subcolumn path `path` or has it as a subcolumn (the longest such prefix,
     /// reached from `root`, the top level or a struct under a list or map, through structs only), empty if none.
     [[nodiscard]] String getIcebergFieldPath(const String & path, const String & root = {}) const;
@@ -216,7 +228,8 @@ private:
     FieldIds iceberg_time_field_ids;
     bool is_iceberg_schema = false;
     IcebergInitialDefaults iceberg_initial_defaults;
-    Paths iceberg_dotted_column_names;
+    Paths iceberg_ambiguous_names;
+    Paths iceberg_fields_of_ambiguous_columns;
     StructPaths iceberg_struct_paths;
 };
 
