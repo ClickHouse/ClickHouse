@@ -131,7 +131,7 @@ else ()
     message (FATAL_ERROR "Cannot find objcopy.")
 endif ()
 
-# nm (used by helper scripts that inspect symbol tables, e.g. cmake/localize_rust_c_symbols.sh)
+# nm (used by helper scripts that inspect symbol tables, e.g. cmake/postprocess_rust_lib.sh)
 ch_find_program (NM_PATH NAMES "llvm-nm-${COMPILER_VERSION_MAJOR}" "llvm-nm" "nm")
 if (NM_PATH)
     message (STATUS "Using nm: ${NM_PATH}")

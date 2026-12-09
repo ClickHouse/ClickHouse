@@ -26,7 +26,7 @@ if (_build_depends)
     add_dependencies(_cargo-build__ch_rust_workspace ${_build_depends})
 endif()
 
-# Strip the internal symbols of the library after it is built.
+# Strip the internal symbols of the library after it is built (`cmake/postprocess_rust_lib.sh`).
 #
 # The crates define hundreds of thousands of global Rust symbols (268K for Vortex alone, 19 MiB of names; the parser
 # combinator of PRQL produces enormous ones). None of them is callable from C++: the entry points are C functions and
@@ -49,11 +49,8 @@ if (NOT CMAKE_AR MATCHES "dummy_compiler_linker" AND NOT SANITIZE AND NOT ENABLE
     # unlike the host ld which may not support the target architecture.
     ch_find_program(_LLD_FOR_STRIP NAMES "ld.lld-${COMPILER_VERSION_MAJOR}" "ld.lld")
     if (_LLD_FOR_STRIP)
-        clickhouse_postprocess_rust_lib(_ch_rust_workspace
-            STEP strip_rust_symbols
-            SCRIPT "${ClickHouse_SOURCE_DIR}/cmake/strip_rust_symbols.sh"
-            ARGS "${CMAKE_AR}" "${CMAKE_OBJCOPY}" "${_LLD_FOR_STRIP}" "${NM_PATH}"
-            COMMENT "Stripping internal symbols from the Rust library"
-        )
+        set(_strip_args STRIP "${_LLD_FOR_STRIP}")
     endif ()
 endif ()
+# Localizes the C symbols (see `clickhouse_config_crate_flags`) and strips, in one pass.
+clickhouse_postprocess_rust_lib(_ch_rust_workspace ${_strip_args})
