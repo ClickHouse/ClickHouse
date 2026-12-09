@@ -219,6 +219,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -387,6 +388,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -403,6 +406,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
             top_k_query_condition_cache_key);
 
@@ -472,7 +476,8 @@ void ReadFromObjectStorageStep::createIterator()
 
                 RuntimeFilterIndexAnalysisDescriptors format_descriptors;
                 for (const auto & descriptor : join_runtime_filters_for_file_pruning)
-                    if (info.formatReturnsColumnUnchanged(descriptor.key_column_name, descriptor.key_column_type))
+                    if (const auto * key_column = descriptor.tryGetKeyColumn();
+                        key_column && info.formatReturnsColumnUnchanged(key_column->result_name, key_column->result_type))
                         format_descriptors.push_back(descriptor);
                 if (format_descriptors.size() == join_runtime_filters_for_file_pruning.size())
                     format_join_runtime_filter_predicate = join_runtime_filter_predicate;
@@ -672,8 +677,10 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
     /// `StoredObject::etag`, so a concurrent in-place overwrite after the object was listed goes
     /// unnoticed. A read is pinned to the listed generation when the backend issues it with the
     /// captured `ETag` and rejects a response whose `ETag` drifted from it, which is atomic with respect
-    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), and Azure with
-    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`). The pin only takes effect
+    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), Azure with
+    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`), and the native GCS
+    /// backend with `s3_validate_etag_on_read`, which sends every read request with
+    /// `IfGenerationMatch` on the captured object generation (see `ReadBufferFromGCS`). The pin only takes effect
     /// when the captured metadata actually carries a non-empty `ETag` (see `createReadBuffer`), and
     /// `GCS` accessed through the S3 API is documented to legitimately return objects without one -
     /// so a `GCS`-provider client is not considered pinned even with the setting on.
@@ -691,6 +698,8 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
         return s3_client && s3_client->getProviderType() != S3::ProviderType::GCS;
     }
 #endif
+    if (object_storage->getType() == ObjectStorageType::GCS)
+        return getContext()->getSettingsRef()[Setting::s3_validate_etag_on_read];
     return object_storage->getType() == ObjectStorageType::Azure
         && getContext()->getSettingsRef()[Setting::azure_validate_etag_on_read];
 }
