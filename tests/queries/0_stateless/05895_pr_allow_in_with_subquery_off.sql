@@ -46,7 +46,7 @@ SELECT 'opt_out_root', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM (SELECT a FR
 SELECT '-- what the replicas are sent: the range, never the IN';
 SELECT count(), sum(a) FROM (SELECT a FROM t_pr_in) WHERE a IN (SELECT number FROM numbers(10)) AND a > 2
 SETTINGS parallel_replicas_allow_in_with_subquery = 0, parallel_replicas_local_plan = 0, parallel_replicas_filter_pushdown = 1,
-    serialize_query_plan = 0, allow_push_predicate_ast_for_distributed_subqueries = 1, log_comment = '05895_in_and_range'
+    serialize_query_plan = 0, allow_push_predicate_ast_for_distributed_subqueries = 1, optimize_flatten_redundant_subqueries = 0, log_comment = '05895_in_and_range'
 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT
