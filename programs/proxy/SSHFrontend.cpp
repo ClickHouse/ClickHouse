@@ -590,20 +590,10 @@ void runSSHSession(int owned_fd, const FrontendContext & ctx)
     SCOPE_EXIT({ if (bridge.event) ssh_event_free(bridge.event); });
     ssh_event_add_session(bridge.event, session.getInternalPtr());
 
-    const int poll_ms = 200;
-    const int max_iterations = static_cast<int>(ctx.config.ssh.auth_timeout_ms / poll_ms) + 1;
-
-    for (int iterations = 0; !bridge.client_channel && !bridge.finished && iterations < max_iterations; ++iterations)
-    {
-        if (ssh_event_dopoll(bridge.event, poll_ms) == SSH_ERROR)
-        {
-            bridge.finished = true;
-            break;
-        }
-    }
-
-    /// Releases the backend leg. The callbacks of the client channel stay installed and may still run while
-    /// the client session is polled, so the pointers they use are cleared: they then do nothing.
+    /// Releases the backend leg, also when an exception leaves the session: the callbacks of the polls below
+    /// connect to the backend, so the leg can exist before the relay starts. The callbacks of the client
+    /// channel stay installed and may still run while the client session is polled, so the pointers they use
+    /// are cleared: they then do nothing.
     auto release_backend = [&]
     {
         if (bridge.backend_channel)
@@ -626,6 +616,28 @@ void runSSHSession(int owned_fd, const FrontendContext & ctx)
         }
     };
     SCOPE_EXIT({ release_backend(); });
+
+    /// Ends the accounting of the connection to the backend, also when an exception leaves the relay.
+    auto end_connection = [&]
+    {
+        if (bridge.connection_counted && bridge.backend)
+            bridge.backend->onConnectionEnd();
+        bridge.connection_counted = false;
+    };
+    SCOPE_EXIT({ end_connection(); });
+
+    const int poll_ms = 200;
+    const int max_iterations = static_cast<int>(ctx.config.ssh.auth_timeout_ms / poll_ms) + 1;
+
+    for (int iterations = 0; !bridge.client_channel && !bridge.finished && iterations < max_iterations; ++iterations)
+    {
+        if (ssh_event_dopoll(bridge.event, poll_ms) == SSH_ERROR)
+        {
+            bridge.finished = true;
+            break;
+        }
+    }
+
 
     const auto session_ended = [](ssh_session ssh)
     {
@@ -670,8 +682,7 @@ void runSSHSession(int owned_fd, const FrontendContext & ctx)
         }
     }
 
-    if (bridge.connection_counted && bridge.backend)
-        bridge.backend->onConnectionEnd();
+    end_connection();
 
     /// Before the client is polled below: its callbacks must not find the backend channel freed.
     release_backend();
