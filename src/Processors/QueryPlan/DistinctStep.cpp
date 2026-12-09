@@ -49,7 +49,6 @@ namespace Setting
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
 }
 
 namespace QueryPlanSerializationSetting
@@ -209,9 +208,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");
     const auto & query_status = build_settings.process_list_element;
-    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk
-        && (query_status->getMemoryReservation()
-            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
+    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk && query_status->getMemoryReservation();
     /// Constant keys produce at most one row and need no external storage.
     const bool external = !pre_distinct && !external_distinct_disabled && (external_threshold || scheduler_spilling)
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
@@ -235,6 +232,10 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// The planner selects sorted final deduplication only for globally ordered, single-stream input.
     chassert(!global_limits || distinct_sort_desc.empty());
     const SizeLimits local_limits = global_limits ? SizeLimits{} : settings.set_size_limits;
+    /// After a spill, the row limit is held against estimated distinct keys; a 'throw' limit >= the `LIMIT` is never exceeded.
+    const auto & limits = settings.set_size_limits;
+    const bool estimate_rows = external && limits.max_rows
+        && (limits.overflow_mode == OverflowMode::BREAK ? !global_limits : (!limit_hint || limit_hint > limits.max_rows));
 
     /// When the stream is sorted by a prefix of the distinct columns, deduplicate by ranges of equal prefix
     /// values, hashing only the remaining columns within a range (and with no remaining columns, keeping
@@ -269,6 +270,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
             settings.temporary_files_buffer_size,
             settings.temporary_files_codec);
 
+        const auto estimated_keys = estimate_rows ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
@@ -286,7 +288,9 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     settings.max_block_size,
                     settings.prefer_external_sort_block_bytes,
                     preserve_input_order,
-                    shared_set_bytes);
+                    shared_set_bytes,
+                    settings.set_size_limits,
+                    estimated_keys);
             });
     }
     else

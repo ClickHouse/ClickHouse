@@ -215,6 +215,8 @@ public:
         nested_function->addBatchConsecutivePlaces(0, row_end - row_begin, place, place_stride, converted.pointers.data(), arena);
     }
 
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return nested_function->hasAddBatchLookupTable8(); }
+
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
         std::function<void(AggregateDataPtr &)> init, const UInt8 * key, const IColumn ** columns, Arena * arena) const override

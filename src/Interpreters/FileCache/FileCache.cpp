@@ -21,6 +21,7 @@
 #include <Common/FailPoint.h>
 #include <Common/randomSeed.h>
 #include <Common/ConcurrentBoundedQueue.h>
+#include <Common/saturatedDuration.h>
 #include <Core/ServerUUID.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/DimensionalMetrics.h>
@@ -64,7 +65,6 @@ namespace ProfileEvents
     extern const Event FilesystemCacheCheckCorrectness;
     extern const Event FilesystemCacheCheckCorrectnessMicroseconds;
     extern const Event FilesystemCacheIdleClientEvictions;
-    extern const Event FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds;
 }
 
 namespace CurrentMetrics
@@ -121,9 +121,6 @@ namespace FileCacheSetting
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
@@ -137,6 +134,9 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool skip_cache_on_disk_failure;
     extern const FileCacheSettingsUInt64 idle_client_ttl_sec;
     extern const FileCacheSettingsUInt64 idle_client_check_interval_sec;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 idle_client_eviction_threads;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
@@ -314,9 +314,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
     , keep_up_free_space_eviction_threads(settings[FileCacheSetting::keep_free_space_eviction_threads])
     , drop_cache_threads(settings[FileCacheSetting::drop_cache_threads])
-    , invalidated_entries_cleanup_threshold(settings[FileCacheSetting::invalidated_entries_cleanup_threshold])
-    , invalidated_entries_cleanup_interval_ms(settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms])
-    , invalidated_entries_cleanup_remove_batch(settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
+    , maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "FileCacheBackgroundMaintenance")
     , idle_client_ttl_sec(settings[FileCacheSetting::idle_client_ttl_sec])
     , idle_client_check_interval_sec(settings[FileCacheSetting::idle_client_check_interval_sec])
     , idle_client_eviction_threads(settings[FileCacheSetting::idle_client_eviction_threads])
@@ -446,6 +444,13 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     if (settings[FileCacheSetting::idle_client_ttl_sec].changed && idle_client_ttl_sec.load() > 0 && !is_overcommit_policy)
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
+
+    /// The jobs are added here because `initializeImpl` is retried after a failure, and a job must be added only once.
+    main_priority->registerMaintenanceJobs(maintenance_task, settings);
+    if (client_tracking_possible)
+        idle_client_eviction_job = maintenance_task.addJob(
+            "evict idle clients",
+            [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
 
     CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
@@ -586,14 +591,6 @@ void FileCache::initializeImpl(bool load_metadata)
         if (client_tracking_possible)
             metadata.setClientAccessCallback([this](const std::string & user_id) { main_priority->touchClientAccess(user_id); });
 
-        /// The single maintenance task (invalidated-entries cleanup + idle eviction).
-        /// Publish the wake notifier before loadMetadata can invalidate entries.
-        background_cleanup_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(
-            StorageID::createEmpty(), "FileCacheBackgroundCleanup", [this] { backgroundCleanupTaskFunc(); });
-        main_priority->setInvalidateNotifier(
-            invalidated_entries_cleanup_threshold, [this] { background_cleanup_task->schedule(); });
-        background_cleanup_task->scheduleAfter(backgroundCleanupIntervalMs());
-
         if (load_metadata)
             loadMetadata();
 
@@ -601,10 +598,6 @@ void FileCache::initializeImpl(bool load_metadata)
     }
     catch (...)
     {
-        /// The cleanup task may already be scheduled; stop it so a retried
-        /// initialization does not leave an orphaned task rescheduling on `this`.
-        if (background_cleanup_task)
-            background_cleanup_task->deactivate();
         /// The cleanup thread is not started, and a retried load would queue these directories again.
         metadata.dropEmptyKeyDirectoriesFromStartup();
         init_exception = std::current_exception();
@@ -638,6 +631,18 @@ void FileCache::initializeImpl(bool load_metadata)
             /* max_threads */drop_cache_threads,
             /* max_free_threads */0,
             /* queue_size */drop_cache_threads);
+    }
+
+    try
+    {
+        /// Started after the metadata is loaded. No earlier `wake` is lost: the first run calls every job.
+        maintenance_task.start();
+    }
+    catch (...)
+    {
+        init_exception = std::current_exception();
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        throw;
     }
 
     is_initialized = true;
@@ -1051,7 +1056,10 @@ FileCache::getOrSet(
             aligned_offset,
             file_segments.empty() ? result_range.left - 1 : file_segments.front()->range().left - 1);
 
-        auto prefix_file_segments = getImpl(*locked_key, prefix_range, /* file_segments_limit */0);
+        /// `ignore_bypass_threshold` = true: this looks for the existing file segments next to the requested range.
+        /// The bypass threshold applies to the requested range only (see above). For a wider range `getImpl`
+        /// would return a placeholder instead of the existing file segments.
+        auto prefix_file_segments = getImpl(*locked_key, prefix_range, /* file_segments_limit */0, /* ignore_bypass_threshold */true);
 
         if (prefix_file_segments.empty())
         {
@@ -1092,7 +1100,9 @@ FileCache::getOrSet(
     {
         auto suffix_range = FileSegment::Range(result_range.right, aligned_end_offset);
         /// We need to get 1 file segment, so file_segments_limit = 1 here.
-        auto suffix_file_segments = getImpl(*locked_key, suffix_range, /* file_segments_limit */1);
+        /// `ignore_bypass_threshold` = true for the same reason as for the prefix. Here the placeholder would also
+        /// start at `result_range.right`, and the code below would cut the last byte of the requested range off.
+        auto suffix_file_segments = getImpl(*locked_key, suffix_range, /* file_segments_limit */1, /* ignore_bypass_threshold */true);
 
         if (suffix_file_segments.empty())
         {
@@ -1876,82 +1886,27 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     assertCacheCorrectness();
 }
 
-UInt64 FileCache::backgroundCleanupIntervalMs() const
+void FileCache::runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
 {
-    /// Invalidated-entries interval, shrunk to the idle-client check cadence
-    /// (default `ttl/10`) while idle-client eviction is enabled.
+    /// A zero TTL disables the eviction. The TTL can be changed at runtime, see `applySettingsIfPossible`.
     const auto ttl_sec = idle_client_ttl_sec.load();
-    if (ttl_sec == 0)
-        return invalidated_entries_cleanup_interval_ms;
-    const auto check_sec = idle_client_check_interval_sec.load();
-    const auto interval_sec = check_sec > 0 ? check_sec : std::max<UInt64>(1, ttl_sec / 10);
-    return std::min<UInt64>(invalidated_entries_cleanup_interval_ms, interval_sec * 1000);
-}
-
-void FileCache::backgroundCleanupTaskFunc()
-{
-    size_t removed = 0;
+    if (shutdown || ttl_sec == 0)
     {
-        Stopwatch watch;
-        try
-        {
-            removed = main_priority->removeInvalidatedEntries(invalidated_entries_cleanup_remove_batch);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-        ProfileEvents::increment(
-            ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());
+        next_due_time = FileCacheMaintenanceTask::until_next_wake;
+        return;
     }
 
-    /// Idle-client eviction shares this thread; self-throttled to its own interval.
-    /// Possible only for client-tracking (overcommit) policies; the live TTL gates it.
-    if (client_tracking_possible)
-    {
-        try
-        {
-            evictIdleClients();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-    }
+    const auto configured_check_interval_sec = idle_client_check_interval_sec.load();
+    /// Capped, so that adding the interval to a time point cannot overflow.
+    const auto check_interval = saturatedSeconds(
+        configured_check_interval_sec > 0 ? configured_check_interval_sec : std::max<UInt64>(1, ttl_sec / 10));
 
-    if (shutdown || !background_cleanup_task)
-        return;
-
-    /// A full batch likely means there is more to clean: come back immediately.
-    if (removed == invalidated_entries_cleanup_remove_batch)
-        background_cleanup_task->schedule();
-    else
-        background_cleanup_task->scheduleAfter(backgroundCleanupIntervalMs());
+    next_due_time = now + check_interval;
+    evictIdleClients(std::chrono::seconds(ttl_sec));
 }
 
-void FileCache::evictIdleClients()
+void FileCache::evictIdleClients(std::chrono::seconds ttl)
 {
-    /// Wait for `is_initialized`: the cleanup task is scheduled before loadMetadata,
-    /// and purging a client mid-load could race a key still being reconstructed.
-    if (!is_initialized || shutdown)
-        return;
-
-    /// TTL is reloadable: zero means eviction is currently disabled. Access tracking
-    /// keeps running, so last-access stays fresh if it is re-enabled later.
-    const auto ttl_sec = idle_client_ttl_sec.load();
-    if (ttl_sec == 0)
-        return;
-
-    /// Self-throttle to the check interval: the cleanup task can fire more often.
-    /// Runs only on the cleanup-task thread, so `last_idle_eviction` needs no sync.
-    const auto now = std::chrono::steady_clock::now();
-    const auto configured = idle_client_check_interval_sec.load();
-    const std::chrono::seconds check_interval(configured > 0 ? configured : std::max<UInt64>(1, ttl_sec / 10));
-    if (last_idle_eviction.time_since_epoch().count() != 0 && now - last_idle_eviction < check_interval)
-        return;
-    last_idle_eviction = now;
-
-    const std::chrono::seconds ttl(ttl_sec);
     const auto idle_clients = main_priority->collectIdleClients(ttl);
     if (idle_clients.empty())
         return;
@@ -1976,11 +1931,11 @@ void FileCache::evictIdleClients()
                 if (usage->total_size == 0)
                     continue;
 
-                /// Report success only on a full purge; held segments are retried next sweep.
+                /// Report success only on a full purge; held segments are retried by the next pass.
                 if (metadata.removeAllKeys(user_id))
                 {
                     ProfileEvents::increment(ProfileEvents::FilesystemCacheIdleClientEvictions);
-                    LOG_INFO(log, "Purged cache for idle client '{}' (idle for >= {} sec)", user_id, ttl_sec);
+                    LOG_INFO(log, "Purged cache for idle client '{}' (idle for >= {} sec)", user_id, ttl.count());
                 }
             }
             catch (...)
@@ -1990,7 +1945,7 @@ void FileCache::evictIdleClients()
         }
     };
 
-    /// The current (cleanup-task) thread participates, so spawn one fewer worker.
+    /// The current (maintenance task) thread participates, so spawn one fewer worker.
     const size_t num_extra_threads = std::min<size_t>(idle_clients.size(), idle_client_eviction_threads) - 1;
     std::vector<ThreadFromGlobalPool> threads;
     try
@@ -2746,9 +2701,7 @@ void FileCache::deactivateBackgroundOperations()
 
     if (keep_up_free_space_ratio_task)
         keep_up_free_space_ratio_task->deactivate();
-    /// The single maintenance task: invalidated-entries cleanup + idle-client eviction.
-    if (background_cleanup_task)
-        background_cleanup_task->deactivate();
+    maintenance_task.stop();
 
     /// The task is stopped, so no new eviction jobs can be scheduled - drain the rest.
     if (eviction_pool)
@@ -3004,7 +2957,6 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     if (new_settings[FileCacheSetting::idle_client_ttl_sec] != actual_settings[FileCacheSetting::idle_client_ttl_sec])
     {
         const UInt64 new_ttl = new_settings[FileCacheSetting::idle_client_ttl_sec];
-        const bool was_enabled = idle_client_ttl_sec.load() > 0;
         idle_client_ttl_sec.store(new_ttl);
 
         LOG_INFO(log, "Changed idle_client_ttl_sec from {} to {}",
@@ -3014,9 +2966,9 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         if (new_ttl > 0 && !client_tracking_possible)
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
-        /// Just enabled: wake the task so the first sweep does not wait a full interval.
-        else if (new_ttl > 0 && !was_enabled && client_tracking_possible && background_cleanup_task)
-            background_cleanup_task->schedule();
+        /// The idle client job computes its next run from the TTL, or asks for none while the TTL is 0.
+        else if (new_ttl > 0)
+            idle_client_eviction_job.wake();
     }
 
     if (new_settings[FileCacheSetting::idle_client_check_interval_sec] != actual_settings[FileCacheSetting::idle_client_check_interval_sec])
@@ -3027,6 +2979,24 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
                  actual_settings[FileCacheSetting::idle_client_check_interval_sec].value,
                  new_settings[FileCacheSetting::idle_client_check_interval_sec].value);
         actual_settings[FileCacheSetting::idle_client_check_interval_sec] = new_settings[FileCacheSetting::idle_client_check_interval_sec];
+
+        /// The job waits for a time computed from the old interval; wake it so that the new interval applies now.
+        if (client_tracking_possible)
+            idle_client_eviction_job.wake();
+    }
+
+    if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
+        || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
+        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
+    {
+        LOG_INFO(log, "Changed the cleanup of invalidated entries: threshold {}, interval_ms {}, remove_batch {}",
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold].value,
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value,
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch].value);
+        main_priority->reloadSettings(new_settings);
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold];
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] = new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms];
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] = new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
     }
 
     if (new_settings[FileCacheSetting::expose_prometheus_eviction_metrics] != actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics])

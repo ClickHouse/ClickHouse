@@ -76,7 +76,9 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
+    extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
 }
@@ -90,7 +92,7 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeString(R"({"status":"error","errorType":")", out);
     writeString(error_type, out);
     writeString(R"(","error":)", out);
-    writeJSONString(message, out, FormatSettings{});
+    writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
 
@@ -410,7 +412,17 @@ public:
             }
         }
 
-        protocol.write(write_request.timeseries(), write_request.metadata());
+        try
+        {
+            protocol.write(write_request.timeseries(), write_request.metadata());
+        }
+        catch (const Exception & e)
+        {
+            /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
+        }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
         response.setChunkedTransferEncoding(false);
@@ -841,7 +853,7 @@ private:
         promql_tree.parse(query);
 
         writeString(R"({"status":"success","data":)", out);
-        writeJSONString(promql_tree.toString(), out, FormatSettings{});
+        writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
     }
 

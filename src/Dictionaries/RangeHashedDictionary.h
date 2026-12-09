@@ -242,17 +242,28 @@ private:
     template <typename ValueType>
     using ValueSetterFunc = std::function<void(size_t, const AttributeLookupValue<ValueType> &, bool)>;
 
+    /// The loops over the keys take the container of the attribute, which the caller gets from `Attribute::container`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The caller also finds the values (`findValueIndexes`): a function that owns an array has code to destroy it
+    /// when an exception is thrown, and the linker does not fold functions with such code.
     template <typename ValueType, bool is_nullable, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
-        const Columns & key_columns,
+        const AttributeContainerType<ValueType> & attribute_container,
+        const PaddedPODArray<UInt64> & value_indexes,
+        size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename ValueType, bool is_nullable>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
-        const Columns & key_columns,
+        const AttributeContainerType<ValueType> & attribute_container,
+        const PaddedPODArray<UInt64> & value_indexes,
+        size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         IColumn::Filter & default_mask) const;
 
@@ -266,9 +277,13 @@ private:
         const DataTypePtr & result_type,
         const PaddedPODArray<UInt64> & key_to_index) const;
 
+    /// Not in the loop of `getItemsInternalImpl`, because the message needs a temporary string, see above.
+    [[noreturn]] NO_INLINE void throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const;
+
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsInternalImpl(
+    NO_INLINE void getItemsInternalImpl(
         const Attribute & attribute,
+        const AttributeContainerType<AttributeType> & container,
         const PaddedPODArray<UInt64> & key_to_index,
         ValueSetter && set_value) const;
 
@@ -405,6 +420,9 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
 
         auto column = ColumnProvider::getColumn(dictionary_attribute, keys_size);
 
+        /// The type of the attribute is checked here and not in the loops over the keys, see the declaration of the loops.
+        const auto & attribute_container = std::get<AttributeContainerType<ValueType>>(attribute.container);
+
         if constexpr (is_column_attribute_value<ValueType>)
         {
             auto * out = column.get();
@@ -412,6 +430,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             if (is_attribute_nullable)
                 getItemsInternalImpl<ValueType, true>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                     {
@@ -421,6 +440,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             else
                 getItemsInternalImpl<ValueType, false>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t, const ColumnAttributeValue<ValueType> & value, bool)
                     {
@@ -434,6 +454,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             if (is_attribute_nullable)
                 getItemsInternalImpl<ValueType, true>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, std::string_view value, bool is_null)
                     {
@@ -443,6 +464,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             else
                 getItemsInternalImpl<ValueType, false>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t, std::string_view value, bool)
                     {
@@ -456,6 +478,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             if (is_attribute_nullable)
                 getItemsInternalImpl<ValueType, true>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, const auto value, bool is_null)
                     {
@@ -465,6 +488,7 @@ ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
             else
                 getItemsInternalImpl<ValueType, false>(
                     attribute,
+                    attribute_container,
                     key_to_index,
                     [&](size_t row, const auto value, bool)
                     {
@@ -783,15 +807,24 @@ typename RangeHashedDictionary<dictionary_key_type>::Attribute RangeHashedDictio
 }
 
 template <DictionaryKeyType dictionary_key_type>
+void RangeHashedDictionary<dictionary_key_type>::throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR,
+        "Dictionary {} expected attribute container index {} must be less than attribute container size {}",
+        getFullName(),
+        container_index,
+        container_size);
+}
+
+template <DictionaryKeyType dictionary_key_type>
 template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         const Attribute & attribute,
+        const AttributeContainerType<AttributeType> & container,
         const PaddedPODArray<UInt64> & key_to_index,
         ValueSetter && set_value) const
 {
     size_t keys_size = key_to_index.size();
-
-    const auto & container = std::get<AttributeContainerType<AttributeType>>(attribute.container);
     size_t container_size = container.size();
 
     for (size_t key_index = 0; key_index < keys_size; ++key_index)
@@ -799,14 +832,7 @@ void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         UInt64 container_index = key_to_index[key_index];
 
         if (unlikely(container_index >= container_size))
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Dictionary {} expected attribute container index {} must be less than attribute container size {}",
-                getFullName(),
-                container_index,
-                container_size
-            );
-        }
+            throwContainerIndexOutOfBounds(container_index, container_size);
 
         AttributeLookupValue<AttributeType> value = container[container_index];
 

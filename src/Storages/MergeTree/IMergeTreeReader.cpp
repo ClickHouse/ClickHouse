@@ -146,12 +146,7 @@ IMergeTreeReader::IMergeTreeReader(
     const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes
         && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
 
-    /// Patches are applied to the rows matched by the sorting key values read from the part and from its patch parts,
-    /// so these values must not be substituted. Read the values in full then.
-    const bool applies_patches = (alter_conversions && alter_conversions->hasPatches()) || data_part_info_for_read->getPartInfo().isPatch();
-
-    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache
-        && !applies_patches)
+    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
     {
         /// Count how many requested columns read from each storage column
         /// (e.g. a column requested together with its subcolumn).
@@ -648,7 +643,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
     const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
-        custom && typeid(*custom) == typeid(SerializationQuantizedVector))
+        custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())

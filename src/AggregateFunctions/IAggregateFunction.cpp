@@ -15,6 +15,7 @@ namespace ErrorCodes
 extern const int NOT_IMPLEMENTED;
 extern const int ARGUMENT_OUT_OF_BOUND;
 extern const int FAULT_INJECTED;
+extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -311,6 +312,19 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addBatchSinglePlace(from, to, place, &values, arena, -1);
     if (num_defaults > 0)
         addManyDefaults(place, &values, num_defaults, arena);
+}
+
+void IAggregateFunction::addBatchLookupTable8(
+    size_t /* row_begin */,
+    size_t /* row_end */,
+    AggregateDataPtr * /* places */,
+    size_t /* place_offset */,
+    std::function<void(AggregateDataPtr &)> /* init */,
+    const UInt8 * /* key */,
+    const IColumn ** /* columns */,
+    Arena * /* arena */) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate function {} has no method `addBatchLookupTable8`", getName());
 }
 
 void IAggregateFunction::predictValues(
