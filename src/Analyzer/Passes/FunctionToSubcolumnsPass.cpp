@@ -1222,10 +1222,9 @@ void optimizeJSONArrayElementChain(
         node = buildCastFunction(node, original_result_type, ctx.context);
 }
 
-/// Rewrites a SQL/JSON function with a constant JSONPath of member accesses to the subcolumn it reads in execution
-/// (`FunctionSQLJSONForObject`, the same `DataTypeObject::locateJSONPath`): `JSON_VALUE(j, '$.a.b')` to `j.a.b`,
-/// `JSON_QUERY(j, '$.a.b')` to ``j.^`a`.b``, `JSON_EXISTS(j, '$.a.b')` to ``isNotNull(j.@`a`.b)``, a typed value to its
-/// subcolumn, and the results the type decides to constants.
+/// Rewrites a SQL/JSON function with a constant JSONPath of member accesses to the subcolumn `FunctionSQLJSONForObject` reads
+/// (both use `DataTypeObject::locateJSONPath`): `JSON_VALUE(j, '$.a.b')` to `j.a.b`, `JSON_QUERY` to ``j.^`a`.b``, `JSON_EXISTS`
+/// to ``isNotNull(j.@`a`.b)``, a typed value to its subcolumn, and the results the type decides to constants.
 void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
     using Kind = DataTypeObject::JSONPathLocation::Kind;
