@@ -29,24 +29,34 @@ namespace
     /// The maximum new padded length.
     constexpr ssize_t MAX_NEW_LENGTH = 1'000'000;
 
+    template <typename T>
+    ssize_t checkPaddedLength(const T & length)
+    {
+        if constexpr (is_signed_v<T>)
+        {
+            if (length < 0)
+                throw Exception(ErrorCodes::INDEX_OF_POSITIONAL_ARGUMENT_IS_OUT_OF_RANGE,
+                    "New padded length ({}) is negative", DB::toString(length));
+        }
+        if (accurate::greaterOp(length, MAX_NEW_LENGTH))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
+                "New padded length ({}) is too big, maximum is: {}", DB::toString(length), MAX_NEW_LENGTH);
+
+        return static_cast<ssize_t>(length);
+    }
+
     ssize_t getPaddedLength(const IColumn & column, size_t row)
     {
+        WhichDataType which(column.getDataType());
+        if (which.isNativeUInt())
+            return checkPaddedLength(column.getUInt(row));
+        if (which.isNativeInt())
+            return checkPaddedLength(column.getInt(row));
+
         return Field::dispatch([]<typename T>(const T & length) -> ssize_t
         {
             if constexpr (is_integer<T>)
-            {
-                if constexpr (is_signed_v<T>)
-                {
-                    if (length < 0)
-                        throw Exception(ErrorCodes::INDEX_OF_POSITIONAL_ARGUMENT_IS_OUT_OF_RANGE,
-                            "New padded length ({}) is negative", DB::toString(length));
-                }
-                if (accurate::greaterOp(length, MAX_NEW_LENGTH))
-                    throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
-                        "New padded length ({}) is too big, maximum is: {}", DB::toString(length), MAX_NEW_LENGTH);
-
-                return static_cast<ssize_t>(length);
-            }
+                return checkPaddedLength(length);
             else
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected an integer column for the new padded length");
         }, column[row]);
