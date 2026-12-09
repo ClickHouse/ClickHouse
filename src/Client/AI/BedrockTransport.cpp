@@ -377,10 +377,23 @@ ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSetti
     auto make_transport = [&](const String & endpoint_of_settings, std::string_view service)
     {
         AWS::ServiceClient::Configuration configuration;
-        if (!endpoint_of_settings.empty())
-            configuration.endpoint = withScheme(endpoint_of_settings);
-        else if (!configured_endpoint.empty())
-            configuration.endpoint = withScheme(configured_endpoint);
+        const String & custom_endpoint = !endpoint_of_settings.empty() ? endpoint_of_settings : configured_endpoint;
+        if (!custom_endpoint.empty())
+        {
+            /// The endpoint rules of AWS do not combine a custom endpoint with the FIPS or the dual-stack endpoints:
+            /// the request is not sent to a custom host that may be neither of them.
+            if (use_fips)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A custom endpoint of Amazon Bedrock ({}) cannot be used with the FIPS endpoints, "
+                    "which are enabled by `AWS_USE_FIPS_ENDPOINT`, `use_fips_endpoint` of the AWS profile, or a FIPS Region ({})",
+                    custom_endpoint, settings.region);
+            if (use_dual_stack)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A custom endpoint of Amazon Bedrock ({}) cannot be used with the dual-stack endpoints, "
+                    "which are enabled by `AWS_USE_DUALSTACK_ENDPOINT` or `use_dualstack_endpoint` of the AWS profile",
+                    custom_endpoint);
+            configuration.endpoint = withScheme(custom_endpoint);
+        }
         else
             configuration.endpoint = getRegionalEndpoint(service, region, use_fips, use_dual_stack);
 
