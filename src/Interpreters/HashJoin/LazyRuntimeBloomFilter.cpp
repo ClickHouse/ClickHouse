@@ -303,8 +303,13 @@ void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
 {
     if (!isDeciding())
         return;
-    probed_found_keys.fetch_add(found_keys, std::memory_order_relaxed);
-    const size_t rows_so_far = probed_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
+    size_t rows_so_far = 0;
+    {
+        std::lock_guard lock(counters_mutex);
+        probed_rows += rows;
+        probed_found_keys += found_keys;
+        rows_so_far = probed_rows;
+    }
     if (rows_so_far >= next_decision_rows.load(std::memory_order_relaxed))
         decide();
 }
@@ -324,15 +329,18 @@ void LazyRuntimeBloomFilter::decide()
     if (state.load(std::memory_order_relaxed) != State::Deciding)
         return;
 
-    const size_t rows_so_far = probed_rows.load(std::memory_order_relaxed);
+    size_t rows_so_far = 0;
+    size_t found_so_far = 0;
+    {
+        std::lock_guard counters_lock(counters_mutex);
+        rows_so_far = probed_rows;
+        found_so_far = probed_found_keys;
+    }
     if (rows_so_far < next_decision_rows.load(std::memory_order_relaxed))
         return;
-    const size_t found_so_far = probed_found_keys.load(std::memory_order_relaxed);
 
-    /// `onProbedRows` adds the found keys of a batch before its rows, so the window may hold more found keys than rows.
     const size_t window_rows = rows_so_far - rows_at_last_decision;
-    const size_t window_found = found_so_far - found_keys_at_last_decision;
-    const double hit_rate = std::min(1.0, static_cast<double>(window_found) / static_cast<double>(window_rows));
+    const double hit_rate = static_cast<double>(found_so_far - found_keys_at_last_decision) / static_cast<double>(window_rows);
     /// With no usable estimate, assume the probe is halfway through.
     const size_t rows_left = probe_rows_estimate && *probe_rows_estimate >= rows_so_far ? *probe_rows_estimate - rows_so_far : rows_so_far;
 

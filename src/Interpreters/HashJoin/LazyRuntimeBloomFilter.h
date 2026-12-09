@@ -114,8 +114,10 @@ private:
     const double unmatched_probe_units;
 
     std::atomic<State> state = State::Deciding;
-    std::atomic<size_t> probed_rows = 0;
-    std::atomic<size_t> probed_found_keys = 0;
+    /// One lock adds the rows and the found keys of a batch, so that a decision counts both from the same batches.
+    std::mutex counters_mutex;
+    size_t probed_rows TSA_GUARDED_BY(counters_mutex) = 0;
+    size_t probed_found_keys TSA_GUARDED_BY(counters_mutex) = 0;
     std::atomic<size_t> next_decision_rows;
 
     std::mutex decision_mutex;
