@@ -769,7 +769,8 @@ void ReadFromRemote::addLazyPipe(
             my_shard = shard, my_shard_count = shard_count, my_distributed_fanout = shards.size(),
             my_unavailable_shard_tracker = tracker, my_cluster_name = cluster_name,
             query = shard.query, remote_query, header = shard.header,
-            my_context = context, my_throttler = throttler, my_log = log,
+            my_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount()),
+            my_throttler = throttler, my_log = log,
             my_main_table = main_table, my_table_func_ptr = table_func_ptr,
             my_scalars = scalars, my_external_tables = external_tables,
             my_stage = stage, my_storage = storage, my_shard_scope_identity = shard_scope_identity,
@@ -943,6 +944,9 @@ void ReadFromRemote::addPipe(
     /// parallel replicas custom key case
     if (shard.shard_filter_generator)
     {
+        /// An incremental refresh requires a cursor that does not depend on the replica only from a shard with several replicas.
+        const ContextPtr shard_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount());
+
         for (size_t i = 0; i < shard.shard_info.per_replica_pools.size(); ++i)
         {
             auto query = shard.query->clone();
@@ -971,7 +975,7 @@ void ReadFromRemote::addPipe(
                 shard.shard_info.pool,
                 query_string,
                 shard.header,
-                context,
+                shard_context,
                 throttler,
                 scalars,
                 external_tables,
@@ -999,6 +1003,9 @@ void ReadFromRemote::addPipe(
         if (filter_actions_dag)
             addFilters(&external_tables, context, context, shard.query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
 
+        /// An incremental refresh requires a cursor that does not depend on the replica only from a shard with several replicas.
+        const ContextPtr shard_context = ClusterProxy::getStreamingCursorContextForShard(context, shard.shard_info.getAllNodeCount());
+
         const String query_string = formattedAST(shard.query);
         auto stage_to_use = shard.query_plan ? QueryProcessingStage::QueryPlan : stage;
 
@@ -1006,7 +1013,7 @@ void ReadFromRemote::addPipe(
             shard.shard_info.pool,
             query_string,
             shard.header,
-            context,
+            shard_context,
             throttler,
             scalars,
             external_tables,

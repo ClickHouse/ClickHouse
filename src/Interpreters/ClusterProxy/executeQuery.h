@@ -144,6 +144,12 @@ size_t getReplicasCountForParallelReplicas(const ContextPtr & context, const Clu
 /// provenance atomically; a separate scalar would survive a hop that replaced only the number.
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity);
 
+/// The context of the read of a shard in an incremental refresh of a materialized view (`report_streaming_cursor`).
+/// When the shard has several replicas, the next refresh can read it from another replica, so the shard is required
+/// to report a cursor that does not depend on the replica (`streaming_cursor_requires_replica_independent_table`).
+/// A shard with a single replica is always read from it, and `context` is returned as is.
+ContextPtr getStreamingCursorContextForShard(const ContextPtr & context, size_t shard_node_count);
+
 enum class ShardScopeKind : uint8_t
 {
     None, /// no `_shard_num` scalar: the query is not running inside a distributed sub-query

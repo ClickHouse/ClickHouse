@@ -11770,7 +11770,7 @@ This is an internal setting that should not be used directly. The initiator of a
 )", 0, \
         {"26.12", false, false, "New internal setting."}) \
     DECLARE(Bool, streaming_cursor_requires_replica_independent_table, false, R"(
-This is an internal setting that should not be used directly. The initiator of an incremental refresh of a refreshable materialized view from a `Distributed` table sets it for the shards when a shard of the cluster has several replicas: the next refresh can read the shard from another replica, so the cursor of the table on the shard must not depend on the replica (as for `ReplicatedMergeTree`), and the read fails otherwise.
+This is an internal setting that should not be used directly. The initiator of an incremental refresh of a refreshable materialized view from a `Distributed` table sets it for each shard that has several replicas: the next refresh can read the shard from another replica, so the cursor of the table on the shard must not depend on the replica (as for `ReplicatedMergeTree`), and the read fails otherwise.
 )", 0, \
         {"26.12", false, false, "New internal setting."}) \
      \

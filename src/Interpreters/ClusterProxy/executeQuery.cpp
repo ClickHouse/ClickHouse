@@ -77,6 +77,8 @@ namespace Setting
 {
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsUInt64 force_optimize_skip_unused_shards_nesting;
@@ -762,16 +764,10 @@ void executeQuery(
         /// connections, an exception before processing (`skip_unavailable_shards_mode`) or a missing local table.
         new_context->setSetting("skip_unavailable_shards", false);
 
-        /// The next refresh can read a shard from another replica, so the cursor must not depend on the replica.
-        /// The initiator does not know the tables on the shards, so they check it.
-        for (const auto & shard_info : cluster->getShardsInfo())
-        {
-            if (shard_info.getAllNodeCount() > 1)
-            {
-                new_context->setSetting("streaming_cursor_requires_replica_independent_table", true);
-                break;
-            }
-        }
+        /// The next refresh can read a shard with several replicas from another replica, so the cursor of such a shard
+        /// must not depend on the replica. The initiator does not know the tables on the shards, so they check it.
+        /// The requirement is set for each shard separately (see `getStreamingCursorContextForShard`): a shard with a
+        /// single replica is always read from it, so its table does not have to be replicated.
     }
 
     /// A serialized query plan (`ReadFromTableStep`, `ReadFromTableFunctionStep`) does not keep the settings of STREAM,
@@ -831,7 +827,7 @@ void executeQuery(
             /// A local shard reports the cursor of its read under the shard number (a remote one, by the `RemoteQueryExecutor`).
             if (report_streaming_cursor)
             {
-                auto mutable_shard_context = Context::createCopy(new_context);
+                auto mutable_shard_context = Context::createCopy(getStreamingCursorContextForShard(new_context, shard_info.getAllNodeCount()));
                 mutable_shard_context->setStreamingCursor(
                     StreamingCursor::createChild(new_context->getStreamingCursor(), {toString(shard_info.shard_num)}));
                 shard_context = std::move(mutable_shard_context);
@@ -907,6 +903,18 @@ void executeQuery(
 
     auto union_step = std::make_unique<UnionStep>(std::move(input_headers));
     query_plan.unitePlans(std::move(union_step), std::move(plans));
+}
+
+ContextPtr getStreamingCursorContextForShard(const ContextPtr & context, size_t shard_node_count)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::report_streaming_cursor] || settings[Setting::streaming_cursor_requires_replica_independent_table]
+        || shard_node_count <= 1)
+        return context;
+
+    auto shard_context = Context::createCopy(context);
+    shard_context->setSetting("streaming_cursor_requires_replica_independent_table", true);
+    return shard_context;
 }
 
 /// Second column of the `_shard_num` scalar block: which shard numbering the shard number belongs to.
