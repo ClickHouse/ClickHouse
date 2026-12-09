@@ -1204,19 +1204,18 @@ std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & progr
     /// `deleteCompiledModule` (called from `~CompiledRegexpHolder`). Until the holder is constructed and
     /// takes ownership, there is an unmanaged gap: if a symbol is missing or `make_shared` throws (e.g.
     /// `bad_alloc`), the module would stay mapped until a full reset of the regexp JIT instance. Delete it
-    /// explicitly on that path. The raw pointer stays valid even after `jit` is moved from, because
-    /// `regexp_jit_instance` keeps the `CHJIT` alive.
-    CHJIT * jit_ptr = jit.get();
+    /// explicitly on that path. `jit` is copied into the holder, not moved: the instance can be reset meanwhile,
+    /// and unwinding destroys the holder's copy, so `jit` must keep the `CHJIT` alive until the module is deleted.
     std::shared_ptr<CompiledRegexpHolder> holder;
     try
     {
         auto func = get_function("regexp_match");
         auto code_points_func = program.matches_code_points ? get_function("regexp_code_points") : nullptr;
-        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, std::move(jit), func, code_points_func, program.num_captures);
+        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, jit, func, code_points_func, program.num_captures);
     }
     catch (...)
     {
-        jit_ptr->deleteCompiledModule(compiled_module);
+        jit->deleteCompiledModule(compiled_module);
         throw;
     }
 
