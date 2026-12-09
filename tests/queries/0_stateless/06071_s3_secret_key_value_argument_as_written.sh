@@ -2,7 +2,7 @@
 # Tags: no-fasttest
 # Tag no-fasttest: needs the S3 table engine and the S3 server
 
-# A secret `key = value` argument of an `S3` table, and a value that reads the server configuration (`getMacro`),
+# A secret `key = value` argument of an `S3` table, and a value that reads the server configuration (`getMacro`, `getServerSetting`),
 # stay in the stored definition as written: the metadata file and a backup do not hold the secret, and a new value
 # of a macro reaches the table after a restart. Other expression values are stored as the value they had at CREATE.
 
@@ -64,6 +64,9 @@ run_local -n -q "
     CREATE TABLE t_gcs (x UInt8) ENGINE = GCS('http://localhost:11111/test/06071_gcs.csv', 'CSV',
         access_key_id = 'k', secret_access_key = concat('SEC', 'RET'));
 
+    CREATE TABLE t_server_setting (x UInt8) ENGINE = S3('http://localhost:11111/test/06071_server_setting.csv', 'CSV',
+        access_key_id = toString(getServerSetting('max_thread_pool_size')), secret_access_key = 'k');
+
     SET use_hive_partitioning = 1;
     CREATE TABLE t_expr (p UInt8, x UInt8) ENGINE = S3('http://localhost:11111/test/{_partition_id}.csv', 'NOSIGN', 'CSV',
         partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none'))
@@ -71,7 +74,7 @@ run_local -n -q "
 
     BACKUP TABLE t_macro, TABLE t_secret_expr, TABLE t_gcs TO File('${BACKUP}') FORMAT Null;"
 
-for table in t_macro t_secret_expr t_gcs t_expr; do
+for table in t_macro t_secret_expr t_gcs t_server_setting t_expr; do
     echo "${table}"
     for file in "${DATA}/db/metadata/default/${table}.sql" "${BACKUP}/metadata/default/${table}.sql"; do
         if [[ -f "${file}" ]]; then
