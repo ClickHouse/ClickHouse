@@ -91,7 +91,7 @@ TEST(ParquetReaderPrewhere, SuppressesUnclaimedTailColumn)
     Fixture f;
     f.reader.preparePrewhere();
 
-    ASSERT_EQ(f.reader.planned_step_plan.steps.size(), 1u);
+    ASSERT_EQ(f.reader.planned_file_steps.steps.size(), 1u);
 
     /// The witness: nothing claimed `tail`, and its slot is dropped after the last step, so it must
     /// never be scheduled.
@@ -146,6 +146,14 @@ PrewhereInfoPtr twoConditions()
     return prewhere_info;
 }
 
+/// A context with `adaptive_prewhere_step_order` on.
+ContextPtr contextWithAdaptiveStepOrder()
+{
+    auto context = Context::createCopy(getContext().context);
+    context->setSetting("adaptive_prewhere_step_order", true);
+    return context;
+}
+
 /// A step measured on 128 granules that passes `rows_passed` of its rows, and all of its granules.
 PrewhereStepMeasurement passing(Float64 rows_passed)
 {
@@ -157,27 +165,25 @@ PrewhereStepMeasurement passing(Float64 rows_passed)
 
 }
 
-/// A file whose PREWHERE is the read's shares the read's plans. One whose PREWHERE differs, as when a data lake substitutes partition
-/// columns in it, makes its own, measured in the read's store: its row subgroups choose an order as the read's files do.
-TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
+/// The readers of the files that share a `FormatFilterInfo` share one step order, and so its store: the row subgroups of a file
+/// choose their order from what any of the files measured.
+TEST(ParquetReaderPrewhere, ReadersOfOneFormatFilterInfoShareTheStepOrder)
 {
-    const auto store = std::make_shared<PrewhereStepMeasurementStore>();
-
-    Fixture same;
-    same.filter_info->prewhere_info = twoConditions();
-    const auto read_order = AdaptivePrewhereStepOrder::create(same.filter_info->prewhere_info, store);
-    same.reader.prewhere_step_order = read_order;
-    same.reader.preparePrewhere();
-    EXPECT_EQ(same.reader.prewhere_step_order, read_order);
+    const auto context = contextWithAdaptiveStepOrder();
+    Fixture first;
+    first.filter_info->context = context;
+    first.filter_info->prewhere_info = twoConditions();
+    first.reader.preparePrewhere();
+    const auto read_order = first.reader.prewhere_step_order;
+    ASSERT_TRUE(read_order);
+    auto & store = read_order->getStore();
 
     Fixture f;
-    f.filter_info->prewhere_info = twoConditions();
-    f.reader.prewhere_step_order = read_order;
+    f.reader.format_filter_info = first.filter_info;
     f.reader.preparePrewhere();
-    ASSERT_NE(f.reader.prewhere_step_order, read_order);
-    EXPECT_EQ(f.reader.prewhere_step_order->getPrewhereInfo(), f.filter_info->prewhere_info);
+    ASSERT_EQ(f.reader.prewhere_step_order, read_order);
 
-    const auto & planned = f.reader.planned_step_plan;
+    const auto & planned = f.reader.planned_file_steps;
     ASSERT_EQ(planned.steps.size(), 2u);
     ASSERT_TRUE(planned.steps[0].measured && planned.steps[1].measured);
     const Reader::RowGroup row_group;
@@ -186,13 +192,13 @@ TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
     row_subgroup.filter.rows_pass = 8192;
     auto choose = [&]
     {
-        f.reader.chooseStepPlan(row_subgroup, row_group);
-        return row_subgroup.step_plan;
+        f.reader.chooseFileSteps(row_subgroup, row_group);
+        return row_subgroup.file_steps;
     };
     EXPECT_EQ(choose(), &planned);
 
-    store->add(planned.steps[0].measured->measurement_key, passing(0.95));
-    store->add(planned.steps[1].measured->measurement_key, passing(0.01));
+    store.add(planned.steps[0].measured->measurement_key, passing(0.95));
+    store.add(planned.steps[1].measured->measurement_key, passing(0.01));
     const auto * reordered = choose();
     ASSERT_NE(reordered, &planned);
     ASSERT_EQ(reordered->steps.size(), 2u);
@@ -202,20 +208,18 @@ TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
     /// The moved order is on trial: the next row subgroup runs it again, with the same steps.
     EXPECT_EQ(choose(), reordered);
 
-    /// A file of the read that reads `b` not as stored takes no part in the read's order: its steps are the planned ones, not
-    /// measured.
+    /// A file that reads `b` not as stored takes no part in the shared step order: its steps are the planned ones, not measured.
     Fixture other;
-    other.filter_info->prewhere_info = same.filter_info->prewhere_info;
+    other.reader.format_filter_info = first.filter_info;
     other.reader.output_columns[1].is_missing_column = true;
-    other.reader.prewhere_step_order = read_order;
     other.reader.preparePrewhere();
-    const auto & other_planned = other.reader.planned_step_plan;
+    const auto & other_planned = other.reader.planned_file_steps;
     ASSERT_EQ(other_planned.steps.size(), 2u);
     EXPECT_FALSE(other_planned.steps[0].measured || other_planned.steps[1].measured);
     Reader::RowSubgroup other_row_subgroup;
     other_row_subgroup.filter.rows_total = other_row_subgroup.filter.rows_pass = 8192;
-    other.reader.chooseStepPlan(other_row_subgroup, row_group);
-    EXPECT_EQ(other_row_subgroup.step_plan, &other_planned);
+    other.reader.chooseFileSteps(other_row_subgroup, row_group);
+    EXPECT_EQ(other_row_subgroup.file_steps, &other_planned);
 }
 
 /// The moved order is on trial against a planned order measured at no cost, on row subgroups of one granule whose rows pass both
@@ -223,18 +227,18 @@ TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
 /// planned order runs. One whose row group is no longer processed adds none, and leaves the trial as it is.
 TEST(ParquetReaderPrewhere, RowSubgroupWithoutACallOfTheSegmentLeavesTheTrialAsItIs)
 {
+    const auto context = contextWithAdaptiveStepOrder();
     Fixture f;
+    f.filter_info->context = context;
     f.filter_info->prewhere_info = twoConditions();
-    f.reader.prewhere_step_order
-        = AdaptivePrewhereStepOrder::create(f.filter_info->prewhere_info, std::make_shared<PrewhereStepMeasurementStore>());
     f.reader.preparePrewhere();
-    const auto & planned = f.reader.planned_step_plan;
+    const auto & planned = f.reader.planned_file_steps;
     ASSERT_EQ(planned.steps.size(), 2u);
     const auto & segment = planned.plan->segments.at(0);
-    f.reader.prewhere_step_order->getStore()->add(
+    f.reader.prewhere_step_order->getStore().add(
         planned.steps[0].measured->measurement_key, passing(0.95), segment.store_segment, segment.order,
         {.granules_in = 16, .rows_in = 16 * 8192});
-    f.reader.prewhere_step_order->getStore()->add(planned.steps[1].measured->measurement_key, passing(0.01));
+    f.reader.prewhere_step_order->getStore().add(planned.steps[1].measured->measurement_key, passing(0.01));
 
     Reader::RowGroup row_group;
     /// Whether the next row subgroup runs the planned order.
@@ -245,10 +249,10 @@ TEST(ParquetReaderPrewhere, RowSubgroupWithoutACallOfTheSegmentLeavesTheTrialAsI
         row_subgroup.filter.rows_total = row_subgroup.filter.rows_pass = 8192;
         row_subgroup.output = VectorWithMemoryTracking<Reader::OutputColumnState>(4);
         row_subgroup.output[0].column = row_subgroup.output[1].column = ColumnUInt64::create(8192, 0);
-        f.reader.chooseStepPlan(row_subgroup, row_group);
+        f.reader.chooseFileSteps(row_subgroup, row_group);
         for (size_t step = 1; step <= 2 && row_subgroup.filter.rows_pass != 0; ++step)
             f.reader.applyPrewhereAndMeasure(row_subgroup, row_group, step);
-        return row_subgroup.step_plan == &planned;
+        return row_subgroup.file_steps == &planned;
     };
     for (size_t i = 0; i < 15; ++i)
         EXPECT_FALSE(runs_planned(true));

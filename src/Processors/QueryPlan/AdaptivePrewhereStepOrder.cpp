@@ -75,24 +75,11 @@ bool canRunOnOtherRows(const ActionsDAG::Node * condition)
 {
     return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
     {
-        return !isFunctionNamed(node, "__topKFilter") && allNodeFunctions(*node, [](const IFunctionBase & function)
+        return allNodeFunctions(*node, [](const IFunctionBase & function)
         {
             return function.isDeterministicInScopeOfQuery() && !function.isStateful() && !function.hasObservableSideEffects();
         });
     });
-}
-
-/// The columns `condition` reads.
-NameSet getInputColumns(const ActionsDAG::Node * condition)
-{
-    NameSet columns;
-    visitReachableNodes({condition}, [&](const ActionsDAG::Node * reached)
-    {
-        if (reached->type == ActionsDAG::ActionType::INPUT)
-            columns.insert(reached->result_name);
-        return VisitResult::Continue;
-    });
-    return columns;
 }
 
 UInt64 getMeasurementKey(std::span<const ActionsDAG::Node * const> conditions)
@@ -113,9 +100,11 @@ bool isConditionMovable(const ActionsDAG::Node * condition, const NameSet & colu
     /// conjuncts, so its steps and their keys would change with the order.
     if (isFunctionNamed(condition->getWithoutAlias(), "and"))
         return false;
-    const bool can_move = isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition);
-    return can_move
-        && std::ranges::all_of(getInputColumns(condition), [&](const String & column) { return columns_read_as_stored.contains(column); });
+    return (isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition))
+        && allReachableNodes({condition}, [&](const ActionsDAG::Node * node)
+        {
+            return node->type != ActionsDAG::ActionType::INPUT || columns_read_as_stored.contains(node->result_name);
+        });
 }
 
 /// The number of `__applyFilter` calls in `dag`.
@@ -212,12 +201,6 @@ AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const S
 {
     if (!settings[Setting::adaptive_prewhere_step_order] || !settings[Setting::allow_reorder_prewhere_conditions])
         return nullptr;
-    return create(prewhere_info, std::make_shared<PrewhereStepMeasurementStore>());
-}
-
-std::shared_ptr<AdaptivePrewhereStepOrder>
-AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, std::shared_ptr<PrewhereStepMeasurementStore> store)
-{
     /// Split the way `Parquet::Reader::addSteps` does: only a PREWHERE that filters, on a copy.
     if (!prewhere_info || !prewhere_info->need_filter)
         return nullptr;
@@ -228,23 +211,18 @@ AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, std::sh
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
     if (!splitIntoSteps(split_prewhere_info, planned_prewhere, step_conditions))
         return nullptr;
-    return std::shared_ptr<AdaptivePrewhereStepOrder>(new AdaptivePrewhereStepOrder(
-        prewhere_info, std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions), std::move(store)));
+    return std::shared_ptr<AdaptivePrewhereStepOrder>(
+        new AdaptivePrewhereStepOrder(std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions)));
 }
 
 AdaptivePrewhereStepOrder::AdaptivePrewhereStepOrder(
-    PrewhereInfoPtr read_prewhere_info_,
     PrewhereInfoPtr split_prewhere_info_,
     PrewhereExprInfo planned_prewhere_,
-    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_,
-    std::shared_ptr<PrewhereStepMeasurementStore> store_)
-    : read_prewhere_info(std::move(read_prewhere_info_))
-    , split_prewhere_info(std::move(split_prewhere_info_))
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_)
+    : split_prewhere_info(std::move(split_prewhere_info_))
     , planned_prewhere(std::move(planned_prewhere_))
     , planned_steps(std::move(planned_steps_))
-    , store(std::move(store_))
 {
-    chassert(store);
 }
 
 /// Holds the lock while it computes, so that files starting together don't each compute the plan.
@@ -268,7 +246,7 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::getPlannedPlan(con
             continue;
         const VectorWithMemoryTracking<UInt64> keys(std::from_range, run | std::views::transform(getMeasurementKey));
         segments.push_back(
-            {static_cast<size_t>(run.begin() - planned_steps.begin()), &store->getSegment(keys),
+            {static_cast<size_t>(run.begin() - planned_steps.begin()), &store.getSegment(keys),
              PrewhereStepOrder(std::from_range, std::views::iota(size_t{0}, run.size()))});
     }
 
@@ -286,14 +264,14 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::getPlannedPlan(con
 }
 
 /// The plan of a new order is made under the lock, so that row subgroups choosing it together don't each make it.
-AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choose()
+AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan()
 {
     auto segments = planned->segments;
     /// The order of the steps: each segment in the order `store` chooses, the others in place.
     PrewhereStepOrder order(std::from_range, std::views::iota(size_t{0}, planned_steps.size()));
     for (auto & segment : segments)
     {
-        segment.order = store->chooseOrder(*segment.store_segment);
+        segment.order = store.chooseOrder(*segment.store_segment);
         for (size_t j = 0; j < segment.order.size(); ++j)
             order[segment.first_step + j] = segment.first_step + segment.order[j];
     }

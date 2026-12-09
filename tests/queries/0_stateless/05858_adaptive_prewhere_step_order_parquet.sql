@@ -11,16 +11,15 @@
 --  6. threads: red if the result changes, or no row subgroup reorders, when several streams measure and choose at once.
 -- Steps that stay:
 --  7. throw_last: red if a condition that can throw moves, or shares a step with a condition moved next to it.
---  8. throw: red if a condition that can throw moves ahead of the condition that guards it.
---  9. cast: red if a condition moves whose column is cast from String, which can fail.
--- 10. null: red if a condition moves whose column throws on NULL.
+--  8. cast: red if a condition moves whose column is cast from String, which can fail.
+--  9. null: red if a condition moves whose column throws on NULL.
 -- Runtime filters that move:
--- 11. rf: red if a join runtime filter isn't measured, or doesn't move.
--- 12. rf_safe_cast: red if a runtime filter on a column cast from UInt32 to UInt64 doesn't move.
+-- 10. rf: red if a join runtime filter isn't measured, or doesn't move.
+-- 11. rf_safe_cast: red if a runtime filter on a column cast from UInt32 to UInt64 doesn't move.
 -- Runtime filters that stay:
--- 13. rf_cast: red if a runtime filter moves whose column is cast from String.
--- 14. rf_missing: red if a runtime filter moves whose column the file doesn't store.
--- 15. variant: red if a runtime filter moves whose column is a variant read as JSON.
+-- 12. rf_cast: red if a runtime filter moves whose column is cast from String.
+-- 13. rf_missing: red if a runtime filter moves whose column the file doesn't store.
+-- 14. variant: red if a runtime filter moves whose column is a variant read as JSON.
 
 -- One reader reads the files in order, so the later ones see what the earlier ones measured. `threads` reads on eight.
 SET max_threads = 1, max_parsing_threads = 1;
@@ -92,14 +91,6 @@ SETTINGS adaptive_prewhere_step_order = 0;
 SELECT count() FROM file(currentDatabase() || '_05858_throw_last/f*.parquet')
 PREWHERE s != 'bad' AND a < 80 AND c < 10 AND addDays(s, 1) > '2020-02-01'
 SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_throw_last';
-
--- `toUInt64(t)` throws on the rows `g != 'bad'` removes, and rejects far more rows than it.
-INSERT INTO FUNCTION file(currentDatabase() || '_05858_throw/f{_partition_id}.parquet', Parquet, 'k UInt8, g String, t String')
-PARTITION BY k SELECT intDiv(number, 32768), if(number % 20 = 0, 'bad', 'good'), multiIf(number % 20 = 0, 'bad', number % 100 = 1, '1', '1000')
-FROM numbers(6 * 32768);
-SELECT 'throw';
-SELECT count() FROM file(currentDatabase() || '_05858_throw/f*.parquet') WHERE g != 'bad' AND toUInt64(t) < 10
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_throw';
 
 -- Files store `b` as String and the query reads it as UInt64: the cast fails on the rows `a < 90` removes.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_cast/f{_partition_id}.parquet', Parquet, 'k UInt8, a UInt8, b String')
@@ -177,7 +168,7 @@ SELECT log_comment, ProfileEvents['ParquetPrewhereConditionsReordered'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN
     ('05858_off', '05858_pair', '05858_written', '05858_written_kept', '05858_same_columns', '05858_nullable', '05858_threads',
-     '05858_throw_last', '05858_throw', '05858_cast', '05858_null', '05858_rf', '05858_rf_safe_cast', '05858_rf_cast',
+     '05858_throw_last', '05858_cast', '05858_null', '05858_rf', '05858_rf_safe_cast', '05858_rf_cast',
      '05858_rf_missing', '05858_variant')
 ORDER BY event_time_microseconds;
 

@@ -5,6 +5,7 @@
 
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -154,24 +155,27 @@ std::vector<std::vector<size_t>> splitIntoSteps(const ActionsDAG & dag, const Ac
     return indices;
 }
 
-/// A read whose PREWHERE is the `and` of `conditions`, over files that read `a`, `b` and `c` as stored.
+/// A step order whose PREWHERE is the `and` of `conditions`, over files that read `a`, `b` and `c` as stored.
 struct Read
 {
-    std::shared_ptr<PrewhereStepMeasurementStore> store = std::make_shared<PrewhereStepMeasurementStore>();
     std::shared_ptr<AdaptivePrewhereStepOrder> order;
+    PrewhereStepMeasurementStore * store = nullptr;
     AdaptivePrewhereStepOrder::PlanPtr planned;
 
     Read(const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & conditions)
-        : order(AdaptivePrewhereStepOrder::create(prewhereOf(dag, conditions), store))
-        , planned(order->getPlannedPlan({"a", "b", "c"}))
     {
+        Settings settings;
+        settings.set("adaptive_prewhere_step_order", true);
+        order = AdaptivePrewhereStepOrder::create(prewhereOf(dag, conditions), settings);
+        store = &order->getStore();
+        planned = order->getPlannedPlan({"a", "b", "c"});
     }
 
     /// The measurement key of the planned step `step`, which is in a segment.
     [[nodiscard]] UInt64 key(size_t step) const { return planned->measured_steps.at(step)->measurement_key; }
 
     /// The plan of the next row subgroup.
-    [[nodiscard]] AdaptivePrewhereStepOrder::PlanPtr choose() const { return order->choose(); }
+    [[nodiscard]] AdaptivePrewhereStepOrder::PlanPtr choose() const { return order->choosePlan(); }
 };
 
 /// For each planned step of the `and` of `conditions`: whether it is in a segment, so it can move.
@@ -351,7 +355,7 @@ TEST(AdaptivePrewhereStepOrder, StepEmptyingGranulesGoesFirst)
 /// Both steps cost 200 µs per call plus 7.6 ns per row, a shape seen on Parquet. A, in front, gets calls of 60000 rows; B gets the
 /// 18000 rows A passes. B's time per row is 18.7 ns against A's 10.9 only because its calls are three times smaller, so the two
 /// aren't compared: B goes first because it rejects more rows.
-TEST(AdaptivePrewhereStepOrder, TimePerRowOverCallsThreeTimesSmallerIsNotCompared)
+TEST(AdaptivePrewhereStepOrder, TimePerRowIsComparedOnlyOverCallsOfSimilarSize)
 {
     const auto ahead = measuredOnCalls(200000, 7.6, 0.3, 60000);
     const auto behind = measuredOnCalls(200000, 7.6, 0.03, 18000);
@@ -391,6 +395,12 @@ TEST(AdaptivePrewhereStepOrder, StepOnSmallCallsMovesAheadOfOneRejectingEveryRow
 {
     EXPECT_EQ(order({onCallsOf(large_calls, 0.09, 0.1), onCallsOf(small_calls, 0)}), (PrewhereStepOrder{1, 0}));
     EXPECT_EQ(order({onCallsOf(large_calls, 0.09, 0.1), onCallsOf(small_calls, 0.085)}), (PrewhereStepOrder{0, 1}));
+    /// Passing 40% and counting as rejecting 120%, the step on large calls goes behind one passing 5%, whichever is written first.
+    const auto on_large_calls = onCallsOf(large_calls, 0.4, 0.6);
+    const auto on_small_calls = onCallsOf(small_calls, 0.05);
+    EXPECT_EQ(order({on_large_calls, on_small_calls}), (PrewhereStepOrder{1, 0}));
+    EXPECT_EQ(order({on_small_calls, on_large_calls}), (PrewhereStepOrder{0, 1}));
+    EXPECT_EQ(order({on_small_calls, on_large_calls, onCallsOf(small_calls, 0.9)}), (PrewhereStepOrder{0, 1, 2}));
 }
 
 /// A call that passes no row adds its rows to the rows in calls passing none only if it is large.
@@ -451,25 +461,17 @@ TEST(AdaptivePrewhereStepOrder, ProposalPassesTheTrialThreePercentCheaperAndFail
     EXPECT_EQ(order_after_trial(10), planned_order);
 }
 
-/// The moved order fails the trial, and the planned order runs although the model keeps proposing the moved one. Once 2^23 rows have
-/// entered the segment since the moved order's last call, it goes on trial again, and its cost starts over: 8 granules at half the
-/// planned order's cost don't end the trial, and 16 pass it.
-TEST(AdaptivePrewhereStepOrder, ProposalThatFailsTheTrialGoesOnTrialAgainAfter2To23RowsWithItsCostStartingOver)
+/// The moved order fails the trial, and the planned order runs although the model keeps proposing the moved one. The moved order
+/// keeps its measured cost, so it isn't tried again: not on any of the next 1000 calls of the planned order, 819 million rows.
+TEST(AdaptivePrewhereStepOrder, ProposalThatFailsTheTrialIsNotTriedAgain)
 {
     const auto store = storeMovingStepOne();
     addSegment(*store, moved_order, 12);
-    /// 11 calls of 100 granules are past 2^23 rows.
-    for (size_t i = 0; i < 10; ++i)
+    for (size_t i = 0; i < 1000; ++i)
     {
         addSegment(*store, planned_order, 10);
         EXPECT_EQ(choose(*store), planned_order);
     }
-    addSegment(*store, planned_order, 10);
-    EXPECT_EQ(choose(*store), moved_order);
-    addSegment(*store, moved_order, 5, /*granules=*/ 8);
-    EXPECT_EQ(choose(*store), moved_order);
-    addSegment(*store, moved_order, 5, /*granules=*/ 8);
-    EXPECT_EQ(choose(*store), moved_order);
 }
 
 /// The model proposes the planned order, the current one. The moved order was measured 2% cheaper, which isn't enough to replace it.
@@ -485,7 +487,7 @@ TEST(AdaptivePrewhereStepOrder, CurrentOrderGivesWayToACheaperOrderTheModelDoesN
     EXPECT_EQ(choose(store), moved_order);
 }
 
-/// The plans of a read.
+/// The plans of one step order.
 
 /// `a < 90 AND b < 10`, both movable. The segments and the plan of the planned order are made once, and a file with another set
 /// of columns read as stored gets none; the plan of another order once, when it is first chosen. Each row subgroup chooses: the

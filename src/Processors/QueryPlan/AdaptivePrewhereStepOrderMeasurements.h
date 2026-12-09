@@ -51,8 +51,8 @@ struct PrewhereOrderMeasurement
 /// The order to run the steps of one segment in. `steps` are in the planned order.
 PrewhereStepOrder orderPrewhereSteps(std::span<const PrewhereStepMeasurement> steps);
 
-/// The measurements of the PREWHERE steps of one read, summed over its streams, and the order chosen for each segment. A step's key is
-/// a hash of the names of its conditions, so it doesn't depend on the step's position.
+/// The measurements of the PREWHERE steps, summed over the files that share the `FormatFilterInfo`, and the order chosen for each
+/// segment. A step's key is a hash of the names of its conditions, so it doesn't depend on the step's position.
 class PrewhereStepMeasurementStore
 {
 public:
@@ -71,34 +71,20 @@ public:
         const PrewhereStepOrder & order = {},
         const PrewhereOrderMeasurement & segment_call = {});
 
-    /// The order to run `segment` in on one row subgroup: the model's proposal while it is on trial, else the current order. See the
-    /// `.cpp`.
+    /// The order to run `segment` in on one row subgroup: the model's proposal while it is on trial, else the current order, which
+    /// gives way to a clearly cheaper measured order.
     PrewhereStepOrder chooseOrder(Segment & segment);
 
     /// The state of one segment. Callers hold it only as a handle: its fields are read and written under the store's `mutex`.
     struct Segment
     {
-        /// What one order of the segment has cost.
-        struct OrderCost
-        {
-            /// The sum of the segment's calls in that order, decayed as a step's measurements are.
-            PrewhereOrderMeasurement calls;
-            /// `rows_in` of the segment at the last of them.
-            Float64 segment_rows_in_at_last_call = 0;
-        };
-
         /// The measurement keys of its steps in the planned order. The orders below are indices into it.
         std::span<const UInt64> planned_keys;
         /// The order that runs when the model's proposal isn't on trial; the planned one until another passes a trial.
         PrewhereStepOrder current;
-        /// The rows that entered the segment so far.
-        Float64 rows_in = 0;
-        /// By order: the orders proposed or run so far.
-        MapWithMemoryTracking<PrewhereStepOrder, OrderCost> costs;
-
-        /// See `chooseOrder` in the `.cpp`.
-        [[nodiscard]] bool isStale(const OrderCost & cost) const;
-        [[nodiscard]] bool isOnTrial(const OrderCost & cost) const;
+        /// By order, for the orders proposed or run so far: the sum of the segment's calls in that order, decayed as a step's
+        /// measurements are.
+        MapWithMemoryTracking<PrewhereStepOrder, PrewhereOrderMeasurement> costs;
     };
 
 private:

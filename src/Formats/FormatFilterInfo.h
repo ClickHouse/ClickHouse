@@ -27,6 +27,7 @@ using FilterDAGInfoPtr = std::shared_ptr<FilterDAGInfo>;
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
 class RuntimeFilterPruningPredicate;
+class AdaptivePrewhereStepOrder;
 
 /// The settings of the file format readers that change which row groups a read prunes or which
 /// physical column it binds a column to. They are folded into the query condition cache keys of files.
@@ -214,9 +215,6 @@ struct FormatFilterInfo
     ContextWeakPtr context; // required only if `filter_actions_dag` is set
     FilterDAGInfoPtr row_level_filter;
     PrewhereInfoPtr prewhere_info; // assigned only if the format supports prewhere
-    /// The read's PREWHERE. Set only if `prewhere_info` is not it: this file has its own (a data lake substituted partition columns in
-    /// it) or none.
-    PrewhereInfoPtr read_prewhere_info;
 
     /// Optionally created from filter_actions_dag, if the format needs it.
     std::shared_ptr<const KeyCondition> key_condition;
@@ -277,6 +275,10 @@ private:
     bool prewhere_pass_condition_built TSA_GUARDED_BY(prewhere_pass_condition_mutex) = false;
     std::shared_ptr<const KeyCondition> prewhere_pass_condition TSA_GUARDED_BY(prewhere_pass_condition_mutex);
 
+    std::mutex prewhere_step_order_mutex;
+    bool prewhere_step_order_built TSA_GUARDED_BY(prewhere_step_order_mutex) = false;
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order TSA_GUARDED_BY(prewhere_step_order_mutex);
+
 public:
     using SetHashes = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
 
@@ -314,6 +316,11 @@ public:
     /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).
     /// Call after `initKeyConditionOnce`.
     std::shared_ptr<const KeyCondition> getPrewherePassCondition(const Block & keys);
+
+    /// The step order shared by the formats that share this struct, see `AdaptivePrewhereStepOrder`. Null if
+    /// the context has expired or `create` makes none, as when `adaptive_prewhere_step_order` is off. Only
+    /// Parquet uses it.
+    std::shared_ptr<AdaptivePrewhereStepOrder> getPrewhereStepOrder();
 
     /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
     /// the condition is deterministic and covers `prewhere_info`.

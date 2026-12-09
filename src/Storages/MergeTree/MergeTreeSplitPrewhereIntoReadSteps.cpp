@@ -611,9 +611,6 @@ bool tryBuildPrewhereSteps(
     /// `MergeTreeWhereOptimizer` groups conditions by the columns they read, which makes a guard and
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
-    ///
-    /// A condition in `step_starts` also starts a step: the caller reordered the conditions and
-    /// doesn't want a moved one grouped with its new neighbor.
     std::vector<ConditionGroup> condition_groups;
     appendGroups(condition_groups, condition_nodes, condition_nodes, nodes_info, step_starts);
     splitter.splitAliases(condition_groups, nodes_info);

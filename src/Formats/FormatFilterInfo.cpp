@@ -24,6 +24,7 @@
 #include <Common/assert_cast.h>
 
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 namespace DB
@@ -593,6 +594,18 @@ std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(c
     prewhere_pass_condition = std::move(condition);
     prewhere_pass_condition_built = true;
     return prewhere_pass_condition;
+}
+
+std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrder()
+{
+    std::lock_guard lock(prewhere_step_order_mutex);
+    if (prewhere_step_order_built)
+        return prewhere_step_order;
+
+    if (auto ctx = context.lock())
+        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef());
+    prewhere_step_order_built = true;
+    return prewhere_step_order;
 }
 
 }
