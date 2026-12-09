@@ -106,6 +106,7 @@ CSN UniqueKeyTxnManager::creationCSN(const IMergeTreeDataPart & part)
     CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid);
     if (csn == Tx::UnknownCSN)
     {
+        LOG_TRACE(log, "UNIQUE KEY: part {} waits for tid {} to commit", part.name, info.creation_tid);
         waitForCommitsInFlight(part.info.getPartitionId());
         csn = TransactionManager::getCSN(info.creation_tid);
     }
@@ -144,9 +145,10 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(
     return MergeTreeTransactionHolder(txn, /*autocommit=*/false);
 }
 
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation)
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts)
 {
-    return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation);
+    return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation, source_parts);
 }
 
 CSN UniqueKeyTxnManager::commitTransaction(

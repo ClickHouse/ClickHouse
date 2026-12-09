@@ -77,12 +77,13 @@ public:
 void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
+/// Its snapshot covers the creation csn of every part in `source_parts`.
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
 
 /// For a caller with no query context that knows the answer -- today only the background merge task,
 /// which is handed the OPTIMIZE query's transaction as a member. Prefer the overload above: it
 /// cannot be passed the wrong transaction.
-/// Its snapshot covers the creation csn of every part in `source_parts`.
 MergeTreeTransactionHolder beginUniqueKeyTransaction(
     const MergeTreeTransactionPtr & current, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
 

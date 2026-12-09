@@ -645,14 +645,16 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     global_ctx->virtual_columns = global_ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
 
     /// The input filter, the row map and the commit's late-kill diff read the sources' bitmaps at
-    /// the merge transaction's snapshot, so a kill committed after it began is a late kill. A dry
-    /// run has no transaction and pins its own. A projection sub-merge's metadata has no unique key.
+    /// the merge transaction's snapshot, so a kill committed after it began is a late kill. A projection
+    /// sub-merge's metadata has no unique key.
     global_ctx->is_unique_key_merge = global_ctx->metadata_snapshot->hasUniqueKey();
 
     if (global_ctx->is_unique_key_merge)
-        global_ctx->delete_bitmap_snapshot = global_ctx->txn
-            ? global_ctx->data->makeDeleteBitmapSnapshot(global_ctx->txn)
-            : global_ctx->data->makeDeleteBitmapSnapshot(global_ctx->context);
+    {
+        if (!global_ctx->txn)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY merge into {} has no transaction", global_ctx->future_part->name);
+        global_ctx->delete_bitmap_snapshot = global_ctx->data->makeDeleteBitmapSnapshot(global_ctx->txn);
+    }
 
     ctx->need_remove_expired_values = false;
     ctx->force_ttl = false;

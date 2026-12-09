@@ -13133,6 +13133,11 @@ void MergeTreeData::optimizeDryRun(
 
     auto future_part = std::move(*constructed_part);
 
+    /// Reads at a snapshot covering the sources' commits, as a real merge does; rolled back on destruction.
+    MergeTreeTransactionHolder unique_key_txn_holder;
+    if (metadata_snapshot->hasUniqueKey())
+        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
+
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
     future_part->updatePath(*this, reservation.get());
@@ -13179,7 +13184,7 @@ void MergeTreeData::optimizeDryRun(
         deduplicate_by_columns,
         cleanup,
         merging_params,
-        nullptr /* txn */,
+        unique_key_txn_holder.getTransaction(),
         /*projection=*/ nullptr,
         /*parent_part=*/ nullptr,
         dry_run_suffix);
