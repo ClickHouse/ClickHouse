@@ -98,7 +98,7 @@ check_denied "grant, selective row policy" "$user_name"
 set_policies "1" "1" "1"
 check_values "grant, row policy USING 1" "$user_name"
 
-# Without the grant, the grant check rejects the query first.
+# The functions do not require the grant, but the row policy still rejects them.
 set_policies "0" "0" "0"
 check_denied "no grant, row policy USING 0" "$no_grant_user_name"
 
