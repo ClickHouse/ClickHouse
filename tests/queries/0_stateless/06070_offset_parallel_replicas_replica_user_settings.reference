@@ -3,19 +3,27 @@
 100	4950
 -- sampling key, a readonly remote user without them: the query fails and names the lost settings
 the parallel replicas settings enable_parallel_replicas, parallel_replicas_mode that the initiator passed
+SETTING_CONSTRAINT_VIOLATION
 -- custom key, two shards, a readonly remote user that has the parallel replicas settings: each row once per shard
 200	9900
 -- custom key, two shards, a readonly remote user without them: the query fails and names the lost settings
 the parallel replicas settings enable_parallel_replicas, parallel_replicas_mode, parallel_replicas_custom_key that the initiator passed
+SETTING_CONSTRAINT_VIOLATION
 -- custom key range, two shards, a readonly remote user that has the parallel replicas settings: each row once per shard
 200	9900
 -- custom key range, a readonly remote user that has the mode but not the passed range bound: the query fails and names it
 the parallel replicas settings parallel_replicas_custom_key_range_upper that the initiator passed
+SETTING_CONSTRAINT_VIOLATION
+-- custom key range, a readonly remote user whose profile has other range bounds: the query fails and names both
+the parallel replicas settings parallel_replicas_custom_key_range_lower, parallel_replicas_custom_key_range_upper that the initiator passed
+SETTING_CONSTRAINT_VIOLATION
 -- one replica gets no part: a readonly remote user reads all the data
 100	4950
 -- the initiator's default max_parallel_replicas is passed: a remote user with max_parallel_replicas = 1 reads its part
 100	4950
+100	4950
 -- sampling key, a remote user whose constraint pins max_parallel_replicas = 1: the query fails and names it
 the parallel replicas settings max_parallel_replicas that the initiator passed
+SETTING_CONSTRAINT_VIOLATION
 -- sampling key, a SQL SECURITY DEFINER view on the replicas, compatibility passed: each row once
 100	4950
