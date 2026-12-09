@@ -211,7 +211,7 @@ SELECT count() FROM mssql('localhost:1433', 'sales', 'orders', 'sa', '...', SETT
 ## Related {#related}
 
 - [The `MSSQL` table engine](/reference/engines/table-engines/integrations/mssql)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
 }
 
 }

@@ -1169,6 +1169,7 @@ void registerStorageMSSQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::MSSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MSSQLSettings::hasBuiltin,
     },
     Documentation{
