@@ -69,6 +69,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsMilliseconds session_shutdown_timeout;
     extern const CoordinationSettingsMilliseconds stream_in_flight_drain_timeout_ms;
     extern const CoordinationSettingsMilliseconds stream_suspect_retry_delay_ms;
+    extern const CoordinationSettingsUInt64 write_log_entry_version;
 }
 
 namespace ErrorCodes
@@ -235,7 +236,6 @@ void KeeperRequestDispatcher::shutdownRequests()
                 .session_id = session_id,
                 .time = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(),
                 .request = std::move(request),
-                .digest = std::nullopt
             };
 
             close_requests.push_back(std::move(request_info));
@@ -257,10 +257,11 @@ void KeeperRequestDispatcher::shutdownRequests()
         auto temp_stream = server->raft_instance->open_client_req_stream(saturatedWaitMillisecondsCountNonZero(timeout_ms));
         if (temp_stream)
         {
-            std::vector<nuraft::ptr<nuraft::buffer>> entries;
-            entries.reserve(close_requests.size());
-            for (const auto & r : close_requests)
-                entries.push_back(KeeperStateMachine::getZooKeeperLogEntry(r));
+            KeeperRequestBatch close_batch;
+            close_batch.requests = std::move(close_requests);
+            close_batch.dispatcher_server_id = server->getServerID();
+            auto entries = KeeperStateMachine::serializeRequestBatch(
+                close_batch, keeper_context->getCoordinationSettings()[CoordinationSetting::write_log_entry_version]);
 
             temp_stream->append(std::move(entries));
 
@@ -342,13 +343,22 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
             ///  shorter than the time it takes to process a full queue of requests.)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
+            if (keeper_context->isShutdownCalled())
+                return false;
+
             if (try_push())
                 break;
 
             std::chrono::milliseconds operation_timeout = saturatedWaitMilliseconds(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds());
             if (std::chrono::steady_clock::now() - start_time > operation_timeout)
-                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Cannot push request to queue within operation timeout");
+                throw Exception(
+                    ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Cannot push request to queue within operation timeout ({} ms). "
+                    "The request queue may be full or keeper is overloaded: "
+                    "consider increasing operation_timeout_ms in keeper_server.coordination_settings "
+                    "or checking keeper load",
+                    operation_timeout.count());
         }
     }
 
@@ -414,6 +424,10 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
         auto start_time = std::chrono::steady_clock::now();
         while (true)
         {
+            /// Once shutting_down is set, queued responses are never delivered, so drop this one.
+            if (shutting_down.load())
+                return;
+
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
             if (try_push())
@@ -702,6 +716,7 @@ void KeeperRequestDispatcher::dispatchThread()
             size_t max_read_batch_bytes_size = coordination_settings[CoordinationSetting::max_read_batch_bytes_size];
             bool optimize_read_order = coordination_settings[CoordinationSetting::optimize_read_order];
             bool is_exceeding_memory_soft_limit = server->isExceedingMemorySoftLimit();
+            uint64_t write_log_entry_version = coordination_settings[CoordinationSetting::write_log_entry_version];
 
             /// Write requests to put in the batch.
             /// (And possibly some read requests that need to go through raft.)
@@ -798,17 +813,17 @@ void KeeperRequestDispatcher::dispatchThread()
                 {
                     Session * session = nullptr;
                     auto op = request.request->getOpNum();
-                    if (op != Coordination::OpNum::Close &&
-                        op != Coordination::OpNum::SessionID &&
-                        request.session_id >= 0)
+                    if (op != Coordination::OpNum::SessionID && request.session_id >= 0)
                     {
                         auto it = sessions.find(request.session_id);
-                        if (it == sessions.end() || it->second.dead.load())
+                        /// `Close` is never dropped: it may be for a session that is not registered here or already dead.
+                        if (it != sessions.end() && (op == Coordination::OpNum::Close || !it->second.dead.load()))
+                            session = &it->second;
+                        else if (op != Coordination::OpNum::Close)
                         {
                             ProfileEvents::increment(ProfileEvents::KeeperStaleRequestsSkipped);
                             continue;
                         }
-                        session = &it->second;
                     }
 
                     if (request.request->getOpNum() == Coordination::OpNum::Reconfig)
@@ -922,16 +937,17 @@ void KeeperRequestDispatcher::dispatchThread()
 
                 LOG_TEST(log, "Starting batch {}, {} bytes, {} writes, {} reads ({} of them are at the end of batch). First request: {}", batch_idx, batch_bytes, requests.size(), reads_requests, late_reads.size(), requests[0].request->toString());
 
-                std::vector<nuraft::ptr<nuraft::buffer>> entries;
-                entries.reserve(requests.size());
-                for (const auto & r : requests)
-                    entries.push_back(KeeperStateMachine::getZooKeeperLogEntry(r));
+                KeeperRequestBatch log_entry_batch;
+                log_entry_batch.requests = std::move(requests);
+                log_entry_batch.dispatcher_server_id = server->getServerID();
+                auto entries = KeeperStateMachine::serializeRequestBatch(
+                    log_entry_batch, write_log_entry_version);
 
                 /// Add information about the batch to the queue of in-flight requests.
 
                 auto & batch = in_flight_batches[batch_idx % in_flight_batches.size()];
                 batch.start_time = std::chrono::steady_clock::now();
-                batch.requests = std::move(requests);
+                batch.requests = std::move(log_entry_batch.requests);
                 batch.intermediate_reads = std::move(intermediate_reads);
                 batch.activate(std::move(late_reads));
                 tail_idx.store(batch_idx + 1);
@@ -1045,7 +1061,7 @@ void KeeperRequestDispatcher::finalizeWaitForWriteSpans(const KeeperRequestsForS
     }
 }
 
-void KeeperRequestDispatcher::onCommit(const KeeperRequestForSession & request_for_session)
+void KeeperRequestDispatcher::onCommit(const KeeperRequestForSession & request_for_session, int32_t dispatcher_server_id)
 {
     /// When Close commits, mark the session as dead so that
     /// stale requests still sitting in the backed-up queue will be filtered.
@@ -1060,6 +1076,12 @@ void KeeperRequestDispatcher::onCommit(const KeeperRequestForSession & request_f
         if (it != sessions.end())
             it->second.dead.store(true);
     }
+
+    /// Only requests that this dispatcher produced can be in its in-flight batches. With the owner
+    /// known, skip the matching below for other servers' requests. (Compare with the same id that
+    /// stamped our batches, see dispatchThread.)
+    if (dispatcher_server_id != -1 && dispatcher_server_id != server->getServerID())
+        return;
 
     std::lock_guard stream_lock(request_completion_mutex);
 

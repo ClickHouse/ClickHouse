@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
+#include <Common/SetWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
@@ -108,7 +109,7 @@ struct Part
     mutable RangesInDataPartDescription description;
     // FIXME: This is needed to put this struct in set
     // and modify through iterator
-    mutable std::set<size_t> replicas;
+    mutable SetWithMemoryTracking<size_t> replicas;
 
     bool operator<(const Part & rhs) const { return description.info < rhs.description.info; }
 };
@@ -1321,7 +1322,7 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
     if (is_reading_completed)
         return response;
 
-    std::set<size_t> replicas_to_exclude;
+    SetWithMemoryTracking<size_t> replicas_to_exclude;
     bool reading_assignment_has_been_completed = false;
     {
         std::lock_guard lock(mutex);
@@ -1479,9 +1480,23 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
 
 void ParallelReplicasReadingCoordinator::markReplicaAsUnavailable(size_t replica_number)
 {
-    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
-
     std::lock_guard lock(mutex);
+    markReplicaAsUnavailableLocked(replica_number);
+}
+
+bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t replica_number)
+{
+    std::lock_guard lock(mutex);
+    if (replicas_used.contains(replica_number))
+        return false;
+
+    markReplicaAsUnavailableLocked(replica_number);
+    return true;
+}
+
+void ParallelReplicasReadingCoordinator::markReplicaAsUnavailableLocked(size_t replica_number)
+{
+    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
 
     auto [_, inserted] = unavailable_replicas.insert(replica_number);
     if (!inserted)

@@ -14,6 +14,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <base/getThreadId.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace ProfileEvents
@@ -143,12 +144,31 @@ bool AsynchronousReadBufferFromFileDescriptor::nextImpl()
         result = asyncReadInto(buf, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
     }
 
+    size_t bytes_read = finishRead(result);
+
+    if (bytes_read)
+    {
+        /// Adjust the working buffer so that it ignores `offset` bytes.
+        if (result.buf == memory.data())
+            working_buffer = WorkingBuffer::fromPaddedStorage(memory, result.offset, bytes_read);
+        else if (result.buf == prefetch_buffer.data())
+            working_buffer = WorkingBuffer::fromPaddedStorage(prefetch_buffer, result.offset, bytes_read);
+        else
+            working_buffer = WorkingBuffer(result.buf + result.offset, result.buf + result.size);
+        pos = working_buffer.begin();
+    }
+
+    return bytes_read;
+}
+
+
+size_t AsynchronousReadBufferFromFileDescriptor::finishRead(const IAsynchronousReader::Result & result)
+{
     /// The skipped bytes belong to the request just consumed; until then getPosition counts them.
     bytes_to_ignore = 0;
 
     chassert(!result.page_cache_cell);
     chassert(result.size >= result.offset);
-    size_t bytes_read = result.size - result.offset;
     file_offset_of_buffer_end = result.file_offset_of_buffer_end;
 
     /// The local read throttler exists to keep the load on the block device within the configured
@@ -163,13 +183,71 @@ bool AsynchronousReadBufferFromFileDescriptor::nextImpl()
             throttler->throttle(result.size);
     }
 
-    if (bytes_read)
+    return result.size - result.offset;
+}
+
+
+size_t AsynchronousReadBufferFromFileDescriptor::readBig(char * to, size_t n)
+{
+    size_t bytes_copied = 0;
+    while (bytes_copied < n)
     {
-        /// Adjust the working buffer so that it ignores `offset` bytes.
-        working_buffer = Buffer(result.buf + result.offset, result.buf + result.size);
-        pos = working_buffer.begin();
+        if (hasPendingData())
+        {
+            size_t bytes_to_copy = std::min(available(), n - bytes_copied);
+            ::memcpy(to + bytes_copied, pos, bytes_to_copy);
+            pos += bytes_to_copy;
+            bytes_copied += bytes_to_copy;
+            continue;
+        }
+
+        const bool through_buffer = n - bytes_copied < internal_buffer.size() || prefetch_future.valid() || bytes_to_ignore
+            || direct_io || required_alignment > 1;
+        if (through_buffer)
+        {
+            if (!next())
+                break;
+            continue;
+        }
+
+        size_t bytes_read = readBufferInto(to + bytes_copied);
+        if (!bytes_read)
+            break;
+        bytes_copied += bytes_read;
+    }
+    return bytes_copied;
+}
+
+
+size_t AsynchronousReadBufferFromFileDescriptor::readBufferInto(char * to)
+{
+    chassert(!isCanceled(), "ReadBuffer is canceled. Can't read from it.");
+    if (isNextReadAtOrPastKnownEOF())
+        return 0;
+
+    /// As next() does.
+    bytes += offset();
+    /// The old data no longer ends at file_offset_of_buffer_end, so seek() must not use it.
+    resetWorkingBuffer();
+
+    size_t bytes_read = 0;
+    try
+    {
+        IAsynchronousReader::Result result;
+        {
+            ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousReadWaitMicroseconds);
+            result = asyncReadInto(to, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
+        }
+        bytes_read = finishRead(result);
+    }
+    catch (...)
+    {
+        /// As next() does.
+        cancel();
+        throw;
     }
 
+    bytes += bytes_read;
     return bytes_read;
 }
 
@@ -230,12 +308,17 @@ off_t AsynchronousReadBufferFromFileDescriptor::seek(off_t offset, int whence)
     size_t new_pos = 0;
     if (whence == SEEK_SET)
     {
-        chassert(offset >= 0);
-        new_pos = offset;
+        if (offset < 0)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
+        new_pos = static_cast<size_t>(offset);
     }
     else if (whence == SEEK_CUR)
     {
-        new_pos = static_cast<size_t>(getPosition()) + offset;
+        /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
+        off_t target = 0;
+        if (common::addOverflow(getPosition(), offset, target) || target < 0)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", getPosition(), offset);
+        new_pos = static_cast<size_t>(target);
     }
     else
     {
