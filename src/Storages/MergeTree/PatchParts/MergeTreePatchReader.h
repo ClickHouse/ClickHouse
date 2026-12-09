@@ -35,7 +35,6 @@ public:
 
 protected:
     ReadResult readPatchRanges(MarkRanges ranges);
-    void extractSubcolumns(Block & block) const;
 
     PatchPartInfoForReader patch_part;
     MergeTreeReaderPtr reader;

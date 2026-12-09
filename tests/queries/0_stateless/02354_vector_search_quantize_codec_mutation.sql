@@ -20,6 +20,9 @@ DROP TABLE IF EXISTS t_lwu_ref;
 DROP TABLE IF EXISTS t_lwu_v1_merge;
 DROP TABLE IF EXISTS t_lwu_v1_join;
 DROP TABLE IF EXISTS t_lwu_product;
+DROP TABLE IF EXISTS t_lwu_superseded;
+DROP TABLE IF EXISTS t_lwu_superseded_v1;
+DROP TABLE IF EXISTS t_lwu_superseded_ref;
 
 -- `product` (always a Wide part).
 CREATE TABLE t_product (id UInt64, v Array(Float32) CODEC(Quantized('product', 8, 2, 2)))
@@ -210,6 +213,36 @@ SELECT count(), sum(length(v.quantized)), countIf(length(v.product_quantization_
 SELECT count() FROM (SELECT id FROM t_lwu_product ORDER BY L2Distance(v, [1., 1., 1., 1., 1., 1., 1., 1.]::Array(Float32)) LIMIT 5)
 SETTINGS vector_search_use_quantized_codes = 1;
 
+-- A vector of the wrong length written by an UPDATE and replaced by a newer UPDATE before the patches are applied: the codes
+-- are computed from the newest vector only, also when the two patches update different sets of the read columns.
+CREATE TABLE t_lwu_superseded (id UInt64, v Array(Float32) CODEC(Quantized('rabitq', 8)), w UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+CREATE TABLE t_lwu_superseded_v1 AS t_lwu_superseded ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1';
+CREATE TABLE t_lwu_superseded_ref AS t_lwu_superseded ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_lwu_superseded SELECT number, arrayMap(j -> toFloat32(sipHash64(number, j) % 2000 / 1000.0 - 1.0), range(8)), 0 FROM numbers(100);
+INSERT INTO t_lwu_superseded_v1 SELECT * FROM t_lwu_superseded;
+INSERT INTO t_lwu_superseded_ref SELECT id, if(id = 50, [8, 7, 6, 5, 4, 3, 2, 1]::Array(Float32), v), if(id = 50, 1, 0) FROM t_lwu_superseded;
+
+SYSTEM STOP MERGES t_lwu_superseded;
+SYSTEM STOP MERGES t_lwu_superseded_v1;
+UPDATE t_lwu_superseded SET v = [1] WHERE id = 50;
+UPDATE t_lwu_superseded SET v = [8, 7, 6, 5, 4, 3, 2, 1], w = 1 WHERE id = 50;
+UPDATE t_lwu_superseded_v1 SET v = [1] WHERE id = 50;
+UPDATE t_lwu_superseded_v1 SET v = [8, 7, 6, 5, 4, 3, 2, 1], w = 1 WHERE id = 50;
+
+SELECT 'lwu superseded', table, count() FROM system.parts
+WHERE database = currentDatabase() AND table IN ('t_lwu_superseded', 't_lwu_superseded_v1') AND active AND name LIKE 'patch-%'
+GROUP BY table ORDER BY table;
+SELECT 'lwu superseded',
+    (SELECT sum(cityHash64(id, v.quantized)) FROM t_lwu_superseded) = (SELECT sum(cityHash64(id, v.quantized)) FROM t_lwu_superseded_ref),
+    (SELECT sum(cityHash64(id, v.quantized, w)) FROM t_lwu_superseded) = (SELECT sum(cityHash64(id, v.quantized, w)) FROM t_lwu_superseded_ref),
+    (SELECT sum(cityHash64(id, v.quantized)) FROM t_lwu_superseded_v1) = (SELECT sum(cityHash64(id, v.quantized)) FROM t_lwu_superseded_ref),
+    (SELECT sum(cityHash64(id, v.quantized, w)) FROM t_lwu_superseded_v1) = (SELECT sum(cityHash64(id, v.quantized, w)) FROM t_lwu_superseded_ref);
+
 DROP TABLE t_product;
 DROP TABLE t_rabitq;
 DROP TABLE t_rabitq_ref;
@@ -224,3 +257,6 @@ DROP TABLE t_lwu_ref;
 DROP TABLE t_lwu_v1_merge;
 DROP TABLE t_lwu_v1_join;
 DROP TABLE t_lwu_product;
+DROP TABLE t_lwu_superseded;
+DROP TABLE t_lwu_superseded_v1;
+DROP TABLE t_lwu_superseded_ref;

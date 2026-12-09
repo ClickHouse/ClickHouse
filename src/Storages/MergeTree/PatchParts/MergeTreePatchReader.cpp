@@ -11,7 +11,6 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/getColumnFromBlock.h>
 #include <base/range.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
@@ -62,20 +61,6 @@ MergeTreePatchReader::MergeTreePatchReader(PatchPartInfoForReader patch_part_, M
 {
 }
 
-void MergeTreePatchReader::extractSubcolumns(Block & block) const
-{
-    for (const auto & subcolumn : subcolumns_to_extract)
-    {
-        const auto * parent = block.findByName(subcolumn.getNameInStorage());
-        if (block.has(subcolumn.name) || !parent || !parent->column)
-            continue;
-
-        /// Null if the subcolumn cannot be computed from the column in memory (`product` codes): it is then not patched.
-        if (auto column = tryGetSubcolumnFromBlock(block, subcolumn.getTypeInStorage(), subcolumn))
-            block.insert({column, subcolumn.type, subcolumn.name});
-    }
-}
-
 MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRanges ranges)
 {
     Stopwatch watch;
@@ -118,8 +103,6 @@ PatchReadResultPtr MergeTreePatchReaderMerge::readPatch(const MarkRange & range)
 
     if (!patch_part.perform_alter_conversions)
         fixPatchBlockTypes(patch_read_result->block, *reader);
-
-    extractSubcolumns(patch_read_result->block);
 
     if (read_result.num_rows == 0)
         return patch_read_result;
@@ -245,7 +228,6 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
         auto block = sample_block.cloneWithColumns(read_result.columns);
         if (!patch_part.perform_alter_conversions)
             fixPatchBlockTypes(block, *reader);
-        extractSubcolumns(block);
         entry->addBlock(std::move(block));
         results.push_back(std::move(patch_read_result));
         return results;
@@ -275,7 +257,6 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
         auto block = sample_block.cloneWithColumns(read_result.columns);
         if (!patch_part.perform_alter_conversions)
             fixPatchBlockTypes(block, *reader);
-        extractSubcolumns(block);
         return block;
     };
 
@@ -304,8 +285,6 @@ PatchReadResultPtr MergeTreePatchReaderMergeOnKey::readPatch(const MarkRange & r
 
     if (!patch_part.perform_alter_conversions)
         fixPatchBlockTypes(patch_read_result->block, *reader);
-
-    extractSubcolumns(patch_read_result->block);
 
     if (read_result.num_rows == 0)
         return patch_read_result;

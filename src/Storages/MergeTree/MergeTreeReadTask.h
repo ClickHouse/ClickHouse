@@ -106,7 +106,7 @@ struct MergeTreeReadTaskColumns
     NamesAndTypesLists pre_columns;
     /// Column names to read from patch parts.
     NamesAndTypesLists patch_columns;
-    /// Per patch part: subcolumns it does not store, extracted from their columns read from it.
+    /// Per patch part: subcolumns it does not store, computed from their columns read from it.
     NamesAndTypesLists patch_subcolumns_to_extract;
 
     [[nodiscard]] String dump() const;

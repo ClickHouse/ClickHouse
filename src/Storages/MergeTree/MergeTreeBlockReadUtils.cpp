@@ -517,7 +517,7 @@ void addPatchPartsColumns(
                 continue;
 
             /// The type of a patch part can lack a subcolumn of the type in storage (the codes of a `Quantized` codec): it is
-            /// extracted from the column read from the patch, unless the part extracts it from its own, patched, column.
+            /// computed from the patched column, unless the part extracts it from its own, patched, column.
             if (column_in_storage.isSubcolumn()
                 && !patch_part_columns.hasColumnOrSubcolumn(
                     GetColumnsOptions::All, Nested::concatenateName(column_name_in_patch, column_in_storage.getSubcolumnName())))

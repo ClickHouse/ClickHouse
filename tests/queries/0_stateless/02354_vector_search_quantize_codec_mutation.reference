@@ -32,3 +32,6 @@ lwu v1 merge	50
 lwu product	Wide
 100	200	100
 5
+lwu superseded	t_lwu_superseded	2
+lwu superseded	t_lwu_superseded_v1	2
+lwu superseded	1	1	1	1
