@@ -1224,19 +1224,27 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
     const auto key = IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path);
+    auto load_cell = [&]()
+    {
+        auto metadata_json_str = read_fn();
+        auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
+            parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
+        cell->etag = current_etag.value_or("");
+        return cell;
+    };
     if (current_etag)
         metadata_cache->removeTableMetadataIfEtagDiffers(key, *current_etag);
-    return metadata_cache->getOrSetTableMetadataCell(
-        key,
-        [&]()
-        {
-            auto metadata_json_str = read_fn();
-            auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
-                parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
-            cell->etag = current_etag.value_or("");
-            return cell;
-        },
-        validate_fn);
+    auto cell = metadata_cache->getOrSetTableMetadataCell(key, load_cell, validate_fn);
+
+    /// The removal above drops only a resident cell: a loader that started before it, with an older etag, can still
+    /// publish its cell, and this call gets it. Such a cell is not returned; the file is read again without the cache.
+    if (current_etag && !current_etag->empty() && cell->etag != *current_etag)
+    {
+        cell = load_cell();
+        if (validate_fn)
+            validate_fn(*cell->getMetadataObject());
+    }
+    return cell;
 }
 
 static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
