@@ -10,4 +10,5 @@ SELECT arrayReverse(materialize(CAST([-100, 200, -300], 'Array(Int32)')));
 SELECT arrayReverse(materialize(CAST([1.5, -2.5, 3.5], 'Array(Float32)')));
 
 -- A `Nullable` element type is reversed by the kernel of the nested type and a second one for the null map.
-SELECT arrayReverse(materialize(CAST([4, NULL, 6], 'Array(Nullable(Int32))')));
+-- The null sits off-centre, so the result differs if the null map is not reversed together with the values.
+SELECT arrayReverse(materialize(CAST([4, NULL, 6, 7], 'Array(Nullable(Int32))')));
