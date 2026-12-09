@@ -11,21 +11,25 @@ namespace DB
 namespace
 {
 
-/// Rewrites every `-0` value of `row` (a TabSeparated row) to `0`: a `-0` between the delimiters of a
+/// `row` (a TabSeparated row) with every `-0` value rewritten to `0`: a `-0` between the delimiters of a
 /// field or of an element of an array, a tuple or a map. A quoted String element starts with a quote,
-/// so its contents are not touched.
-void normalizeZeroSign(std::string & row)
+/// so its contents are not touched. One pass over the row: a row can be megabytes long, and this runs
+/// after the query, outside its time limit.
+std::string normalizeZeroSign(const std::string & row)
 {
     constexpr std::string_view before = "\t[(,{:";
     constexpr std::string_view after = "\t])},:";
-    for (size_t pos = row.find("-0"); pos != std::string::npos; pos = row.find("-0", pos + 1))
+    std::string normalized;
+    normalized.reserve(row.size());
+    for (size_t pos = 0; pos < row.size(); ++pos)
     {
-        const bool left_boundary = pos == 0 || before.contains(row[pos - 1]);
-        const size_t end = pos + 2;
-        const bool right_boundary = end == row.size() || after.contains(row[end]);
-        if (left_boundary && right_boundary)
-            row.erase(pos, 1);
+        const bool drop_minus = row[pos] == '-' && pos + 1 < row.size() && row[pos + 1] == '0'
+            && (pos == 0 || before.contains(row[pos - 1]))
+            && (pos + 2 == row.size() || after.contains(row[pos + 2]));
+        if (!drop_minus)
+            normalized.push_back(row[pos]);
     }
+    return normalized;
 }
 
 }
@@ -36,15 +40,16 @@ bool OracleCompare::equalBagsUpToZeroSign(const Rows & a, const Rows & b)
         return true;
     if (a.size() != b.size())
         return false;
-    Rows normalized_a = a;
-    Rows normalized_b = b;
-    for (auto * rows : {&normalized_a, &normalized_b})
+    auto normalize = [](const Rows & rows)
     {
-        for (auto & row : *rows)
-            normalizeZeroSign(row);
-        std::sort(rows->begin(), rows->end());
-    }
-    return normalized_a == normalized_b;
+        Rows normalized;
+        normalized.reserve(rows.size());
+        for (const auto & row : rows)
+            normalized.push_back(normalizeZeroSign(row));
+        std::sort(normalized.begin(), normalized.end());
+        return normalized;
+    };
+    return normalize(a) == normalize(b);
 }
 
 std::string OracleCompare::diffSummary(const Rows & a, const Rows & b, size_t max_diff)
