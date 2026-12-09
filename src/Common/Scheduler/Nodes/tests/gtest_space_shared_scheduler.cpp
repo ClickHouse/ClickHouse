@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/SpaceSharedScheduler.h>
@@ -1702,7 +1703,7 @@ TEST(SchedulerSpaceShared, ConcurrentSpillChurn)
 /// --gtest_filter='*ReclaimablePerf*'`).
 static size_t perfIters()
 {
-    if (const char * env = std::getenv("SCHED_PERF_ITERS")) // NOLINT(concurrency-mt-unsafe): test setup, single-threaded
+    if (const char * env = clickhouseGetEnv("SCHED_PERF_ITERS"))
     {
         if (Int64 v = strtoll(env, nullptr, 10); v > 0)
             return static_cast<size_t>(v);

@@ -2,6 +2,7 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <unistd.h>
 #include <boost/core/noncopyable.hpp>
 #include <gtest/gtest.h>
 #include <Common/CurrentThread.h>
@@ -31,6 +32,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/JoinOperator.h>
@@ -50,6 +52,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
@@ -125,7 +128,7 @@ class PrintTSVSink : public ISink
 public:
     explicit PrintTSVSink(SharedHeader header_)
         : ISink(std::move(header_))
-        , out("/dev/stdout")
+        , out(STDOUT_FILENO) /// Not a file "/dev/stdout": opening it truncates the log when the output of the tests is redirected to a file.
         , output_format(std::make_shared<TabSeparatedRowOutputFormat>(out, input.getSharedHeader(), false, false, false, DB::FormatSettings{}))
     {}
 
@@ -145,7 +148,7 @@ protected:
     }
 
 private:
-    WriteBufferFromFile out;
+    WriteBufferFromFileDescriptor out;
     OutputFormatPtr output_format;
 };
 
@@ -427,7 +430,7 @@ public:
         Poco::AutoPtr<Poco::PatternFormatter> formatter(new Poco::PatternFormatter("%Y-%m-%d %H:%M:%S.%i [ %I ] %T <%p> (%s) %t"));
         Poco::AutoPtr<Poco::FormattingChannel> channel(new Poco::FormattingChannel(formatter, console_channel));
         Poco::Logger::root().setChannel(channel);
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
@@ -511,7 +514,7 @@ try
 {
     DistributedQueryPlan distributed_query_plan;
 
-    const char * env_val = std::getenv("DISTRIBUTED_PLAN_SINGLE_STAGE"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_val = clickhouseGetEnv("DISTRIBUTED_PLAN_SINGLE_STAGE");
     bool distributed_plan_single_stage = env_val && std::string(env_val) != "0";
 
     ThreadStatus thread_status;

@@ -777,6 +777,15 @@ if ($CACHE{WITH_COVERAGE})
             COMPILER_RT_HAS_FLOCK=1
             COMPILER_RT_HAS_UNAME=1
     )
+
+    # `LLVM_PROFILE_FILE`: where the profile is written. Every coverage job in CI sets it, and without it
+    # all processes write to `default.profraw` in their current directory. Also `LLVM_PROFILE_VERBOSE`,
+    # `LLVM_VP_*`, `GCOV_PREFIX` and `TMPDIR` for the `%t` pattern.
+    clickhouse_allow_getenv(
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingFile.c"
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingUtil.c"
+        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingValue.c"
+    )
 endif()
 
 #

@@ -43,6 +43,7 @@
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
+#include <base/clickhouseGetEnv.h>
 #include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/types.h>
@@ -3307,7 +3308,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                             /// variable's value as `<from_env>VALUE</from_env>` and imports its
                             /// children, so parse it the same way and exempt those imported keys.
                             const auto & env_name = elem->getAttribute("from_env");
-                            if (const char * env_val = std::getenv(env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                            if (const char * env_val = clickhouseGetEnv(env_name.c_str()))
                             {
                                 try
                                 {
@@ -3561,7 +3562,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
             {
                 if (effective_include_from.has_from_env)
                 {
-                    if (const char * env_val = std::getenv(effective_include_from.from_env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                    if (const char * env_val = clickhouseGetEnv(effective_include_from.from_env_name.c_str()))
                         src = env_val;
                 }
                 else if (effective_include_from.has_from_zk)

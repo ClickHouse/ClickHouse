@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
@@ -618,7 +619,7 @@ int mainEntryClickHouseServer(int argc, char ** argv)
     /// Can be overridden by environment variable (cannot use server config at this moment).
     if (argc > 0)
     {
-        const char * env_watchdog = getenv("CLICKHOUSE_WATCHDOG_ENABLE"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_watchdog = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE");
         if (env_watchdog)
         {
             if (0 == strcmp(env_watchdog, "1"))

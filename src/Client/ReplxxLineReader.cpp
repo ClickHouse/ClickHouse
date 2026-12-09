@@ -5,6 +5,7 @@
 #include <Client/HistoryPicker.h>
 #include <Client/ReplxxLineReader.h>
 #include <Parsers/Lexer.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/pathToString.h>
 
@@ -125,7 +126,7 @@ void rightTrim(String & s)
 
 std::string getEditor()
 {
-    const char * editor = std::getenv("EDITOR"); // NOLINT(concurrency-mt-unsafe)
+    const char * editor = clickhouseGetEnv("EDITOR");
 
     if (!editor || !*editor)
         editor = "vim";

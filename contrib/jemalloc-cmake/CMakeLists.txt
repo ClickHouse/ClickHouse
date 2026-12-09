@@ -156,6 +156,9 @@ endif ()
 
 add_library(_jemalloc ${SRCS})
 
+# `MALLOC_CONF`: the options of the allocator, documented as the way to turn on the heap profiler at startup.
+clickhouse_allow_getenv("${LIBRARY_DIR}/src/conf.c")
+
 # First include jemalloc-cmake files, to override anything that jemalloc has.
 # (for example if you were trying to build jemalloc inside contrib/jemalloc you
 # will have some files that may be out of date)

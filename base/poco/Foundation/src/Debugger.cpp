@@ -13,6 +13,7 @@
 
 
 #include "Poco/Debugger.h"
+#include <base/clickhouseGetEnv.h>
 #include <sstream>
 #include <cstdlib>
 #include <cstdio>
@@ -34,7 +35,7 @@ bool Debugger::isAvailable()
 {
 #if defined(_DEBUG)
 	#if   defined(POCO_OS_FAMILY_UNIX)
-		return std::getenv("POCO_ENABLE_DEBUGGER") ? true : false;
+		return clickhouseGetEnv("POCO_ENABLE_DEBUGGER") ? true : false;
 	#endif
 #else
 	return false;

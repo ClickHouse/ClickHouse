@@ -204,6 +204,8 @@ else ()
 endif ()
 
 target_include_directories (_poco_foundation SYSTEM PUBLIC "include")
+# For <base/clickhouseGetEnv.h>, the only way to read the environment (the header does not need the `common` library).
+target_include_directories (_poco_foundation PRIVATE "${ClickHouse_SOURCE_DIR}/base")
 
 target_link_libraries (_poco_foundation
     PRIVATE

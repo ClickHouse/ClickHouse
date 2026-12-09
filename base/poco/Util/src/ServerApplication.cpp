@@ -13,6 +13,7 @@
 
 
 #include "Poco/Util/ServerApplication.h"
+#include <base/clickhouseGetEnv.h>
 #include "Poco/Util/Option.h"
 #include "Poco/Util/OptionSet.h"
 #include "Poco/Util/OptionException.h"
@@ -100,7 +101,7 @@ void ServerApplication::waitForTerminationRequest()
 #if POCO_OS != POCO_OS_ANDROID
 	sigset_t sset;
 	sigemptyset(&sset);
-	if (!std::getenv("POCO_ENABLE_DEBUGGER"))
+	if (!clickhouseGetEnv("POCO_ENABLE_DEBUGGER"))
 	{
 		sigaddset(&sset, SIGINT);
 	}

@@ -1,5 +1,6 @@
 #include <Common/DateLUT.h>
 #include <Common/ServerOwnedMemory.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
@@ -273,12 +274,12 @@ std::string determineDefaultTimeZone()
 {
     namespace fs = std::filesystem;
 
-    const char * tzdir_env_var = std::getenv("TZDIR"); // NOLINT(concurrency-mt-unsafe) // ok, because it does not run concurrently with other getenv calls
+    const char * tzdir_env_var = clickhouseGetEnv("TZDIR");
     fs::path tz_database_path = tzdir_env_var ? tzdir_env_var : "/usr/share/zoneinfo/";
 
     fs::path tz_file_path;
     std::string error_prefix;
-    const char * tz_env_var = std::getenv("TZ"); // NOLINT(concurrency-mt-unsafe) // ok, because it does not run concurrently with other getenv calls
+    const char * tz_env_var = clickhouseGetEnv("TZ");
 
     /// In recent tzdata packages some files now are symlinks and canonical path resolution
     /// may give wrong timezone names - store the name as it is, if possible.

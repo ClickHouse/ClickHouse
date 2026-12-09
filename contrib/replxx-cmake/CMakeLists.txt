@@ -24,6 +24,10 @@ endif ()
 add_library (_replxx ${SRCS})
 target_include_directories(_replxx SYSTEM PUBLIC "${LIBRARY_DIR}/include")
 
+# `TERM`: the line editor of the client does not send escape sequences to a terminal that does not understand them
+# (`dumb`, `emacs`). It is the only place of this file that reads the environment.
+clickhouse_allow_getenv("${LIBRARY_DIR}/src/replxx_impl.cxx")
+
 if (OS_WINDOWS)
     # See replxx-windows-compat.h: supplies `dprintf`/`fsync` for the descriptor writes that
     # ClickHouse's fork added without a Windows branch.

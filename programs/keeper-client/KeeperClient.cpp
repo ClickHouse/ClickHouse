@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <KeeperClient.h>
 #include <Client/ReplxxLineReader.h>
@@ -448,11 +449,11 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
 
     EventNotifier::init();
 
-    const char * env_password = getenv("CLICKHOUSE_KEEPER_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_password = clickhouseGetEnv("CLICKHOUSE_KEEPER_PASSWORD");
     if (env_password && !config().has("password"))
         config().setString("password", env_password);
 
-    const char * env_identity = getenv("CLICKHOUSE_KEEPER_IDENTITY"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_identity = clickhouseGetEnv("CLICKHOUSE_KEEPER_IDENTITY");
     if (env_identity && !config().has("identity"))
         config().setString("identity", env_identity);
 }

@@ -1,4 +1,5 @@
 #include <Client/AI/AIClientFactory.h>
+#include <base/clickhouseGetEnv.h>
 
 #if defined(AI_SDK_HAS_BEDROCK)
 #    include <Common/HTTPConnectionPool.h>
@@ -50,7 +51,7 @@ namespace
 /// authenticate anyway.
 const char * getFromEnvironment(const char * name)
 {
-    const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv(name);
     return (value != nullptr && *value != '\0') ? value : nullptr;
 }
 

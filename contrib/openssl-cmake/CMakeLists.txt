@@ -1450,6 +1450,16 @@ else()
     add_library(crypto ${CRYPTO_SRC})
     add_library(ssl ${SSL_SRC})
 endif()
+
+# `ossl_safe_getenv`, the function through which OpenSSL reads `OPENSSL_CONF` (documented: the configuration file,
+# which is loaded only when this variable is set) and `SSL_CERT_FILE` / `SSL_CERT_DIR` (documented: the default
+# certificate authorities), along with the variables that a configuration file refers to (`$ENV::name`).
+# The same function serves the rest of what OpenSSL reads this way: `OPENSSL_CONF_INCLUDE`, `OPENSSL_MODULES`
+# (there is no dynamic loading in a static binary), `CTLOG_FILE`, `RANDFILE`, `QLOGDIR`, and the proxy variables of its
+# own HTTP client, which we do not use. `SSLKEYLOGFILE` is not compiled in (`OPENSSL_NO_SSLKEYLOG`).
+# What OpenSSL reads directly with `getenv` (the `OPENSSL_ia32cap` and `OPENSSL_armcap` overrides of the CPU
+# capabilities, `OPENSSL_MALLOC_FAILURES`) is not read anymore.
+clickhouse_allow_getenv(${OPENSSL_SOURCE_DIR}/crypto/getenv.c)
 # Enable legacy crypto support for OpenSSL 3.+
 # to avoid runtime `dlopen(legacy.so)` in both static and dynamic builds.
 add_definitions(-DSTATIC_LEGACY)
