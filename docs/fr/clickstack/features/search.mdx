@@ -58,6 +58,28 @@ Cette même syntaxe de recherche est également utilisée pour filtrer les évé
   jusqu’à maintenant.
 * L’intervalle de temps sera toujours converti en intervalle de temps interprété lors de la recherche, afin de faciliter le débogage des requêtes temporelles.
 * Vous pouvez également sélectionner une barre de l’histogramme pour zoomer sur un intervalle de temps spécifique.
+* Dans la recherche et les tableaux de bord, les heures sont affichées et saisies selon le time zone défini dans **User preferences → Time zone**.
+* Pour utiliser un autre time zone sur une seule page, sélectionnez-le sous **Time zone** dans le sélecteur de période.
+* Lorsque l’option **Plages de suivi en temps réel** est activée dans le sélecteur de période, le suivi en temps réel peut démarrer à partir de n’importe quel préréglage, jusqu’à **Last 6 hours**.
+
+### Histogramme {#histogram}
+
+L&#39;histogramme situé au-dessus des résultats affiche le volume d&#39;événements au fil du temps.
+
+Pour ventiler ce volume, utilisez le contrôle **Regrouper Par** situé au-dessus de l&#39;histogramme :
+
+* **Champs** : sélectionnez un ou plusieurs champs de type chaîne, y compris les clés des colonnes `Map` telles que `LogAttributes`.
+* **SQL** : saisissez une expression SQL pour un champ qui ne figure pas dans la liste ou pour une valeur calculée.
+
+Cliquez sur **Appliquer** pour mettre à jour l&#39;histogramme. Pour supprimer le regroupement, cliquez sur **Effacer**, puis sur **Appliquer**. **Rétablir la valeur par défaut** rétablit le regroupement par défaut de la source.
+
+### Barre latérale des filtres {#filter-sidebar}
+
+La barre latérale des filtres répertorie les champs et leurs valeurs. Sélectionnez une valeur pour filtrer les résultats sur celle-ci.
+
+* Par défaut, la barre latérale suggère des valeurs sans tenir compte de la recherche ni des filtres en cours ; une valeur sélectionnée peut donc ne renvoyer aucun résultat. Pour que les suggestions en tiennent compte, ouvrez **Filter Settings** (l&#39;icône en forme d&#39;engrenage) et décochez **Show All Values**.
+* Les colonnes `Map`, telles que `LogAttributes` et `ResourceAttributes`, sont regroupées sous leur nom de colonne. Les groupes volumineux disposent de leur propre champ **Search keys...**.
+* Chaque colonne `Map` récupère ses propres clés, de sorte qu&#39;une colonne volumineuse n&#39;évince pas les autres. Pour afficher davantage de clés par colonne, augmentez **Filter Keys Fetch Limit** dans les [paramètres du client ClickHouse](/fr/clickstack/managing/config#clickhouse-client-settings) (non disponible en mode local).
 
 <div id="sql-syntax">
   ### Syntaxe de recherche SQL {#sql-syntax}
@@ -74,6 +96,12 @@ exprimées avec la syntaxe Lucene.
 Pour spécifier les colonnes à afficher dans les résultats de recherche, vous pouvez utiliser le champ `SELECT`.
 Cette expression SQL SELECT définit les colonnes à sélectionner sur la page Search.
 Les alias ne sont pas pris en charge pour le moment (par ex. vous ne pouvez pas utiliser `column as "alias"`).
+
+### Copier et exporter des lignes {#copy-export-rows}
+
+Sélectionnez des lignes dans le tableau des résultats à l&#39;aide des cases à cocher qui apparaissent au survol d&#39;une ligne, et faites `Shift`-clic sur une case à cocher pour sélectionner une plage. Ouvrez ensuite le menu de sélection situé au-dessus du tableau (par exemple **3 selected**) et choisissez **Download CSV**, **Copy as CSV**, **Copy as JSON** ou **Clear selection**.
+
+L&#39;exportation ne contient que les lignes sélectionnées et les colonnes actuellement affichées. La sélection de lignes désactive le suivi en temps réel. Exportez les données avant de relancer la recherche ou de modifier l&#39;intervalle de temps ou l&#39;ordre de tri, car ces actions peuvent effacer la sélection.
 
 ## Recherches enregistrées {#saved-searches}
 
