@@ -53,6 +53,12 @@ extract tuple	3	(0,'')	(0,'')	(0,'')
 extract json	1	{"b":1,"c":"x"}	{"x":3}
 extract json	2	{"b":2}	{"x":4}
 extract json	3	{}	{"x":0}
+extract json paths	1	Date	2020-01-01	Decimal(10, 2)	1.23	Int128	170141183460469231731687303715884105727	UUID	Array(Int64)	[1,2,3]	String	str
+extract json paths	2	Date	1970-01-01	Decimal(10, 2)	0	Int128	0	UUID	Array(Int64)	[]	String	y
+extract json paths	3	Date	1970-01-01	Decimal(10, 2)	0	Int128	0	UUID	Array(Int64)	[]	None	\N
+extract json shared	1	Date	2020-01-01	Decimal(10, 2)	1.23	Int128	170141183460469231731687303715884105727	UUID	Array(Int64)	[1,2,3]	String	str
+extract json shared	2	Date	1970-01-01	Decimal(10, 2)	0	Int128	0	UUID	Array(Int64)	[]	String	y
+extract json shared	3	Date	1970-01-01	Decimal(10, 2)	0	Int128	0	UUID	Array(Int64)	[]	None	\N
 extract dynamic	1	{"b":1,"c":"x"}	JSON	2020-01-01	Date
 extract dynamic	2	{"b":2}	JSON	1970-01-01	Date
 extract dynamic	3	\N	None	1970-01-01	Date
@@ -62,6 +68,9 @@ case insensitive	3	0	0		\N	[]
 case insensitive dotted	1	1	3	2	10	x
 case insensitive dotted	2	2	4	0	0	
 case insensitive dotted	3	0	0	0	0	
+case insensitive overlap	1	2	2	2
+case insensitive overlap	2	0	0	0
+case insensitive overlap	3	0	0	0
 -- (b) return types
 Dynamic	Array(Dynamic)	Array(Tuple(String, Dynamic))	Dynamic
 Dynamic	Array(Dynamic)
@@ -151,6 +160,9 @@ skip null keys	3	0	0	0	0	0	0	0	\N	0	0	\N
 skip null keys shared	1	1	1	1	1	1	0	0	\N	1	1	{"r":7}
 skip null keys shared	2	2	2	2	1	1	1	1	3	1	1	{"q":5}
 skip null keys shared	3	0	0	0	0	0	0	0	\N	0	0	\N
+skip null keys case insensitive	1	1	1	7	7
+skip null keys case insensitive	2	2	2	0	0
+skip null keys case insensitive	3	0	0	0	0
 -- shared data and the shared variant
 shared data strings	1	1	20
 shared data	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
@@ -161,6 +173,10 @@ shared variant	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
 case insensitive dotted shared	1	1
 case insensitive dotted shared	2	2
 case insensitive dotted shared	3	0
+case insensitive overlap shared	1	2	2
+case insensitive overlap shared	2	0	0
+case insensitive overlap shared	3	0	0
+case insensitive overlap object	['z']	['z']	3	3
 -- Nullable(JSON)
 nullable	1	1	1	1	[1,2]	[1,2]	Object
 nullable	2	\N	\N	\N	\N	[]	\N

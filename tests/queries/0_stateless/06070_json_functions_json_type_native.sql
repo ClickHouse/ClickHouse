@@ -47,9 +47,12 @@ SELECT 'kv raw', id, JSONExtractKeysAndValuesRaw(j, 'a'), JSONExtractKeysAndValu
 SELECT 'extract', id, JSONExtract(j, 'arr', 'Array(Int64)'), JSONExtract(j, 'a', 'Tuple(b Int64, c String)'), JSONExtract(j, 'a', 'Map(String, String)'), JSONExtract(j, 's', 'LowCardinality(String)'), JSONExtract(j, 'zz', 'Nullable(Int64)'), JSONExtract(j, 'n', 'Nullable(Int64)') FROM t_json_native ORDER BY id;
 SELECT 'extract tuple', id, JSONExtract(j, 'Tuple(t1 Int64, s String)'), JSONExtract(j, 'tt', 'Tuple(a Int64, b String)'), JSONExtract(j, 'tt', 'Tuple(Int64, String)') FROM t_json_native ORDER BY id;
 SELECT 'extract json', id, JSONExtract(j, 'a', 'JSON'), JSONExtract(j, 'tj', 'JSON(x Int64)') FROM t_json_native ORDER BY id;
+SELECT 'extract json paths', id, dynamicType(x.td), x.td, dynamicType(x.tdec), x.tdec, dynamicType(x.tbig), x.tbig, dynamicType(x.tuuid), dynamicType(x.ta), x.ta, dynamicType(x.s), x.s FROM (SELECT id, JSONExtract(j, 'JSON') AS x FROM t_json_native) ORDER BY id;
+SELECT 'extract json shared', id, dynamicType(x.td), x.td, dynamicType(x.tdec), x.tdec, dynamicType(x.tbig), x.tbig, dynamicType(x.tuuid), dynamicType(x.ta), x.ta, dynamicType(x.s), x.s FROM (SELECT id, JSONExtract(j, 'JSON(max_dynamic_paths = 0)') AS x FROM t_json_native) ORDER BY id;
 SELECT 'extract dynamic', id, JSONExtract(j, 'a', 'Dynamic') AS d, dynamicType(d), JSONExtract(j, 'td', 'Dynamic') AS dd, dynamicType(dd) FROM t_json_native ORDER BY id;
 SELECT 'case insensitive', id, JSONExtractIntCaseInsensitive(j, 'T1'), JSONExtractIntCaseInsensitive(j, 'KC'), JSONExtractStringCaseInsensitive(j, 'S'), JSONExtractRawCaseInsensitive(j, 'A'), JSONExtractKeysCaseInsensitive(j, 'A') FROM t_json_native ORDER BY id;
 SELECT 'case insensitive dotted', id, JSONExtractIntCaseInsensitive(j, 'A.B'), JSONExtractIntCaseInsensitive(j, 'TJ.X'), JSONExtractIntCaseInsensitive(j, 'TM.X.Y'), JSONExtractIntCaseInsensitive(j, 'K.D'), JSONExtractStringCaseInsensitive(j, 'A.C') FROM t_json_native ORDER BY id;
+SELECT 'case insensitive overlap', id, JSONExtractIntCaseInsensitive(j, 'DUP.Q'), JSONExtractIntCaseInsensitive(j, 'dup.q'), JSONExtractInt(j, 'dup.q') FROM t_json_native ORDER BY id;
 
 SELECT '-- (b) return types';
 SELECT toTypeName(JSONExtractRaw(j, 'a')), toTypeName(JSONExtractArrayRaw(j, 'arr')), toTypeName(JSONExtractKeysAndValuesRaw(j, 'a')), toTypeName(JSONExtractRawCaseInsensitive(j, 'a')) FROM t_json_native LIMIT 1;
@@ -122,6 +125,7 @@ INSERT INTO t_json_native_skip_null VALUES (1, '{"a.b":1,"p":{"r":7}}'), (2, '{"
 INSERT INTO t_json_native_skip_null_shared SELECT * FROM t_json_native_skip_null;
 SELECT 'skip null keys', id, JSONExtractInt(j, 'a.b'), JSONExtractInt(j, materialize('a.b')), JSONExtractInt(j, materialize('a'), materialize('b')), JSONHas(j, 'a', 'b'), JSONHas(j, materialize('a.b')), JSONHas(j, 'tn'), JSONHas(j, materialize('tn')), JSONExtractRaw(j, materialize('tn')), JSONHas(j, 'p'), JSONHas(j, materialize('p')), JSONExtractRaw(j, materialize('p')) FROM t_json_native_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1;
 SELECT 'skip null keys shared', id, JSONExtractInt(j, 'a.b'), JSONExtractInt(j, materialize('a.b')), JSONExtractInt(j, materialize('a'), materialize('b')), JSONHas(j, 'a', 'b'), JSONHas(j, materialize('a.b')), JSONHas(j, 'tn'), JSONHas(j, materialize('tn')), JSONExtractRaw(j, materialize('tn')), JSONHas(j, 'p'), JSONHas(j, materialize('p')), JSONExtractRaw(j, materialize('p')) FROM t_json_native_skip_null_shared ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1;
+SELECT 'skip null keys case insensitive', id, JSONExtractIntCaseInsensitive(j, 'A.B'), JSONExtractInt(j, 'a.b'), JSONExtractIntCaseInsensitive(j, 'P.R'), JSONExtractInt(j, 'p.r') FROM t_json_native_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1;
 
 SELECT '-- shared data and the shared variant';
 CREATE TABLE t_json_native_shared_data (id UInt64, j JSON(max_dynamic_paths = 0)) ENGINE = MergeTree ORDER BY id;
@@ -133,6 +137,8 @@ SELECT 'shared data strings', arrayAll(x -> x.2 = repeat(substring(x.1, 2), 100)
 SELECT 'shared data', id, JSONExtractInt(j, 'a', 'b'), JSONExtractString(j, 'a', 'c'), JSONLength(j), JSONExtractKeys(j), JSONType(j, 's'), JSONExtractRaw(j, 's') AS r, dynamicType(r), JSONExtractString(j, 'd'), JSONExtractInt(j, 'dup', 'q'), JSONExtractInt(j, materialize('dup'), materialize('q')), JSONExtractArrayRaw(j, 'arr') FROM t_json_native_shared_data ORDER BY id;
 SELECT 'shared variant', id, JSONExtractInt(j, 'a', 'b'), JSONExtractString(j, 'a', 'c'), JSONLength(j), JSONExtractKeys(j), JSONType(j, 's'), JSONExtractRaw(j, 's') AS r, dynamicType(r), JSONExtractString(j, 'd'), JSONExtractInt(j, 'dup', 'q'), JSONExtractInt(j, materialize('dup'), materialize('q')), JSONExtractArrayRaw(j, 'arr') FROM t_json_native_shared_variant ORDER BY id;
 SELECT 'case insensitive dotted shared', id, JSONExtractIntCaseInsensitive(j, 'A.B') FROM t_json_native_shared_data ORDER BY id;
+SELECT 'case insensitive overlap shared', id, JSONExtractIntCaseInsensitive(j, 'DUP.Q'), JSONExtractInt(j, 'dup.q') FROM t_json_native_shared_data ORDER BY id;
+SELECT 'case insensitive overlap object', JSONExtractKeysCaseInsensitive(j, 'X.Y'), JSONExtractKeys(j, 'x.y'), JSONExtractIntCaseInsensitive(j, 'X.Y.Z'), JSONExtractInt(j, 'x.y.z') FROM (SELECT materialize('{"x":1,"x.y.z":3}'::JSON) AS j);
 
 SELECT '-- Nullable(JSON)';
 CREATE TABLE t_json_native_nullable (id UInt64, nj Nullable(JSON(ta Array(Int64)))) ENGINE = MergeTree ORDER BY id;
