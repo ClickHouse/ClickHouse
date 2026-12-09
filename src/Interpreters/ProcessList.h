@@ -657,10 +657,13 @@ protected:
 
     /// Maintain the early-release teardown counters for a query of `query_kind` belonging to `user`,
     /// scoped per-kind and per-user plus the global `admission_pending_teardowns` (see their comments).
-    /// Increase on early slot release; decrease when the query's `ProcessListEntry` is destroyed.
+    /// Increase on early slot release; decrease when the query's `ProcessListEntry` is destroyed, each
+    /// counter together with the live counter it stands for: the global and per-kind ones with
+    /// `decreaseAdmissionPendingTeardowns`, the per-user one with `decreaseUserAdmissionPendingTeardowns`.
     /// Caller must hold `mutex`.
     void increaseAdmissionPendingTeardowns(const IAST::QueryKind & query_kind, const String & user);
-    void decreaseAdmissionPendingTeardowns(const IAST::QueryKind & query_kind, const String & user);
+    void decreaseAdmissionPendingTeardowns(const IAST::QueryKind & query_kind);
+    static void decreaseUserAdmissionPendingTeardowns(ProcessListForUser & user_process_list);
     /// WARNING: for non-internal queries only. The increase throws if `max_waiting_queries_amount`
     /// is reached, in which case the query does not become a waiter and must not be decreased.
     void increaseWaitingQueryAmount();

@@ -43,6 +43,7 @@ namespace CurrentMetrics
     extern const Metric Query;
     extern const Metric QueryNonInternal;
     extern const Metric QueryAdmissionQueueLength;
+    extern const Metric QueryConcurrencyLimitWaiting;
     extern const Metric WaitingQuery;
 }
 
@@ -374,10 +375,14 @@ ProcessList::EntryPtr ProcessList::insert(
                 const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                 const auto replace_deadline = std::chrono::steady_clock::now()
                     + saturatedMilliseconds(replace_running_query_max_wait_ms);
+                /// Bind the cancellation to the query being replaced: the waits below release `mutex`, so once
+                /// it has left, an unrelated query may register under the same id. That one must not be
+                /// killed; the duplicate id check before the registration rejects this replacement instead.
+                const QueryStatusPtr victim = running_query->second;
                 auto old_query_finished = [&]
                 {
                     running_query = user_process_list_ptr->queries.find(client_info.current_query_id);
-                    if (running_query == user_process_list_ptr->queries.end())
+                    if (running_query == user_process_list_ptr->queries.end() || running_query->second != victim)
                         return true;
                     running_query->second->is_killed.store(true, std::memory_order_relaxed);
                     return false;
@@ -607,6 +612,9 @@ ProcessList::EntryPtr ProcessList::insert(
             /// precise `TOO_MANY_SIMULTANEOUS_QUERIES` message for the limit in question.
             auto should_stop = [&] { return waiter.cancelled || under_limit() || !drain_can_clear(); };
             bool waited = false;
+            std::optional<CurrentMetrics::Increment> limit_waiting_increment;
+            if (!should_stop() && std::chrono::steady_clock::now() < admission_deadline)
+                limit_waiting_increment.emplace(CurrentMetrics::QueryConcurrencyLimitWaiting);
             if (is_alive && alive_check_interval_ms > 0)
             {
                 while (!should_stop())
@@ -663,6 +671,8 @@ ProcessList::EntryPtr ProcessList::insert(
         /// their legacy `queue_max_wait_ms`-bounded wait. All of them share one deadline, so that rechecking
         /// the limits after a wait does not restart the wait for each of them.
         const auto legacy_limits_deadline = std::chrono::steady_clock::now() + saturatedMilliseconds(queue_max_wait_ms);
+        /// Like the other waits, it gives up once the client is gone (polling `is_alive` without holding `mutex`,
+        /// see `client_alive`), so that a query of a disconnected client is not run once the limit clears.
         auto passes_legacy_limit = [&](auto && under_limit)
         {
             if (under_limit())
@@ -670,9 +680,40 @@ ProcessList::EntryPtr ProcessList::insert(
             if (!queue_max_wait_ms || std::chrono::steady_clock::now() >= legacy_limits_deadline)
                 return false;
             limits_waited = true;
-            query_finished.wait_until(lock, legacy_limits_deadline, [&] { return waiter.cancelled || under_limit(); });
+            CurrentMetrics::Increment limit_waiting_increment(CurrentMetrics::QueryConcurrencyLimitWaiting);
+            auto should_stop = [&] { return waiter.cancelled || under_limit(); };
+            if (is_alive && alive_check_interval_ms > 0)
+            {
+                while (!should_stop())
+                {
+                    auto now = std::chrono::steady_clock::now();
+                    if (now >= legacy_limits_deadline)
+                        break;
+
+                    auto chunk = std::min(
+                        std::chrono::milliseconds(alive_check_interval_ms),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(legacy_limits_deadline - now));
+                    query_finished.wait_for(lock, chunk, should_stop);
+
+                    if (!should_stop() && !client_alive())
+                        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
+                                        "Query cancelled: client disconnected while waiting at a concurrency limit");
+                }
+            }
+            else
+            {
+                query_finished.wait_until(lock, legacy_limits_deadline, should_stop);
+            }
             throw_if_cancelled();
-            return under_limit();
+
+            /// The loop above exits as soon as the limit clears, so a client that went away meanwhile is noticed
+            /// only here. The check releases `mutex`, which is fine: `limits_waited` makes the caller check all
+            /// limits again.
+            const bool passes = under_limit();
+            if (passes && is_alive && !client_alive())
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
+                                "Query cancelled: client disconnected while waiting at a concurrency limit");
+            return passes;
         };
 
         /// Every wait below releases `mutex`, and another query may register meanwhile, so a limit that
@@ -1114,6 +1155,7 @@ ProcessListEntry::~ProcessListEntry()
     ProcessListForUser & user_process_list = user_process_list_it->second;
 
     bool found = false;
+    bool user_pending_teardown_removed = false;
 
     if (auto running_query = user_process_list.queries.find(query_id); running_query != user_process_list.queries.end())
     {
@@ -1123,6 +1165,14 @@ ProcessListEntry::~ProcessListEntry()
             if (!is_internal)
             {
                 --user_process_list.non_internal_queries;
+            }
+            /// Remove the per-user pending teardown together with the live count it stands for: the wait for
+            /// the cancellation below releases `mutex`, and a teardown that can no longer decrease the live
+            /// count must not keep the per-user limit waiters waiting for it.
+            if (process_list_element_ptr->admission_slot_released_early)
+            {
+                parent.decreaseUserAdmissionPendingTeardowns(user_process_list);
+                user_pending_teardown_removed = true;
             }
             found = true;
         }
@@ -1161,7 +1211,12 @@ ProcessListEntry::~ProcessListEntry()
     /// user entry in `user_to_queries` still exists here (it is not erased by this destructor), so the
     /// per-user counter is decremented through it.
     if (process_list_element_ptr->admission_slot_released_early)
-        parent.decreaseAdmissionPendingTeardowns(query_kind, user);
+    {
+        parent.decreaseAdmissionPendingTeardowns(query_kind);
+        /// The slot may have been released early while `mutex` was released above.
+        if (!user_pending_teardown_removed)
+            parent.decreaseUserAdmissionPendingTeardowns(user_process_list);
+    }
 
     /// Broadcast to `replace_running_query` waiters (they use `query_finished`).
     parent.query_finished.notify_all();
@@ -1966,7 +2021,7 @@ void ProcessList::increaseAdmissionPendingTeardowns(const IAST::QueryKind & quer
         ++found->second.admission_pending_teardowns;
 }
 
-void ProcessList::decreaseAdmissionPendingTeardowns(const IAST::QueryKind & query_kind, const String & user)
+void ProcessList::decreaseAdmissionPendingTeardowns(const IAST::QueryKind & query_kind)
 {
     chassert(admission_pending_teardowns > 0);
     --admission_pending_teardowns;
@@ -1974,12 +2029,12 @@ void ProcessList::decreaseAdmissionPendingTeardowns(const IAST::QueryKind & quer
     auto kind_found = query_kind_pending_teardowns.find(query_kind);
     chassert(kind_found != query_kind_pending_teardowns.end() && kind_found->second > 0);
     --kind_found->second;
+}
 
-    if (auto found = user_to_queries.find(user); found != user_to_queries.end())
-    {
-        chassert(found->second.admission_pending_teardowns > 0);
-        --found->second.admission_pending_teardowns;
-    }
+void ProcessList::decreaseUserAdmissionPendingTeardowns(ProcessListForUser & user_process_list)
+{
+    chassert(user_process_list.admission_pending_teardowns > 0);
+    --user_process_list.admission_pending_teardowns;
 }
 
 /// --- Admission control helpers ---
