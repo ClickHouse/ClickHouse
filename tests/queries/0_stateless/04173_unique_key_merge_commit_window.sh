@@ -160,7 +160,7 @@ wait_for_server_log() {
     exit 1
 }
 
-# 3. lost reply: red if the merge is still waiting 30 seconds after SYSTEM STOP MERGES
+# 3. lost reply: red if the merge is still waiting 30 seconds after SYSTEM STOP MERGES uk_lost_reply
 # (`merge never left the wait`), or the table loses or duplicates a row once the transaction resolves.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_lost_reply SYNC"
 $CLICKHOUSE_CLIENT --query "
