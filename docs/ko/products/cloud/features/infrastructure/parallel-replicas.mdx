@@ -330,12 +330,16 @@ Keeper 클러스터는 메타데이터에 대한 단일 기준점을
   ## 병렬 레플리카 관련 설정 {#settings-related-to-parallel-replicas}
 </div>
 
-| Setting                                            | Description                                                                                                                                 |
+| Setting                                            | 설명                                                                                                                                 |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enable_parallel_replicas`                         | `0`: 비활성화<br /> `1`: 활성화 <br />`2`: 병렬 레플리카 사용을 강제하며, 사용되지 않으면 예외를 발생시킵니다.                                                                  |
-| `cluster_for_parallel_replicas`                    | 병렬 레플리카에 사용할 클러스터 이름입니다. ClickHouse Cloud를 사용하는 경우 `default`를 사용합니다.                                                                        |
+| `cluster_for_parallel_replicas`                    | 병렬 복제에 사용할 클러스터 이름입니다. ClickHouse Cloud를 사용하는 경우 `default`를 사용합니다.                                                                        |
 | `max_parallel_replicas`                            | 여러 레플리카에서 쿼리를 실행할 때 사용할 최대 레플리카 수입니다. 클러스터의 레플리카 수보다 작은 값을 지정하면 노드가 무작위로 선택됩니다. 이 값은 수평 스케일링을 고려해 오버커밋할 수도 있습니다.                            |
 | `parallel_replicas_min_number_of_rows_per_replica` | 처리해야 하는 행 수를 기준으로 사용할 레플리카 수를 제한하는 데 도움이 됩니다. 사용되는 레플리카 수는 다음과 같이 정의됩니다. <br /> `estimated rows to read` / `min_number_of_rows_per_replica` |
+
+<Note>
+  ClickHouse가 쿼리별로 병렬 레플리카 사용 여부를 결정하도록 하려면 [자동 병렬 복제본(Automatic Parallel Replicas)](/ko/cloud/features/automatic-parallel-replicas)을 참조하십시오.
+</Note>
 
 ## 병렬 레플리카 문제 조사 {#investigating-issues-with-parallel-replicas}
 
@@ -501,7 +505,7 @@ FORMAT TSV;
 
 <div className="ch-image-lg">
   <Frame>
-    ![parallel\_replica 없이 EXPLAIN](/images/deployment-guides/parallel-replicas-8.webp)
+    ![parallel_replica 없이 EXPLAIN](/images/deployment-guides/parallel-replicas-8.webp)
   </Frame>
 </div>
 
@@ -520,6 +524,6 @@ FORMAT TSV;
 
 <div className="ch-image-lg">
   <Frame>
-    ![parallel\_replica를 사용한 EXPLAIN](/images/deployment-guides/parallel-replicas-9.webp)
+    ![parallel_replica를 사용한 EXPLAIN](/images/deployment-guides/parallel-replicas-9.webp)
   </Frame>
 </div>

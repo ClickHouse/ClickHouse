@@ -70,7 +70,6 @@ namespace Setting
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
-    extern const SettingsBool enable_keyed_recursive_cte;
 }
 
 
@@ -134,7 +133,6 @@ private:
         std::string_view cte_name;
         bool is_materialized = false;
         bool is_not_materialized = false;
-        Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
     [[nodiscard]] QueryTreeNodePtr buildSelectOrUnionExpression(
@@ -346,7 +344,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
     union_node->setIsNotMaterialized(cte_data.is_not_materialized);
-    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
@@ -415,7 +412,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
     union_node->setIsNotMaterialized(cte_data.is_not_materialized);
-    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
     auto union_context = union_node->getContext();
@@ -871,25 +867,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
             .cte_name = with_element->name,
             .is_materialized = with_element->is_materialized,
             .is_not_materialized = with_element->is_not_materialized,
-            .key_columns = {},
         };
-
-        if (with_element->key_columns)
-        {
-            if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "Keyed recursive common table expressions (USING KEY) are experimental. "
-                    "Set enable_keyed_recursive_cte = 1 to enable them");
-
-            for (const auto & key_column : with_element->key_columns->children)
-                cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
-        }
-
         auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
-
-        if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "USING KEY is supported only for recursive UNION common table expressions");
 
         result = std::move(query_node);
     }
