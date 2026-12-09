@@ -42,6 +42,8 @@ public:
     std::string allocName(std::string_view suffix = {});
 
     /// Run a CREATE / INSERT / ALTER / OPTIMIZE / SYSTEM statement. Fail-close: false on any error.
+    /// A CREATE also fails when a row policy filters the reads of a table it made, since reads of
+    /// fixture tables are compared with each other.
     /// A CREATE naming an allocated table runs only if the name is free and the caller may also drop
     /// that table, so a fixture never creates a table its destructor cannot clean up.
     bool execute(const std::string & sql, const SettingsOverlay & overlay = {});
@@ -61,8 +63,9 @@ private:
     bool valid_ = false;
     bool preserved = false;
 
-    /// If `sql` is a CREATE statement, arm the DROP of every allocated name it mentions.
-    void armDropsForCreate(const std::string & sql);
+    /// If `sql` is a CREATE statement, arm the DROP of every allocated name it mentions; returns
+    /// the names armed now.
+    std::vector<std::string> armDropsForCreate(const std::string & sql);
 
     /// False if `sql` is a CREATE naming an allocated table that already resolves to a table or that
     /// the caller is not allowed to drop.
