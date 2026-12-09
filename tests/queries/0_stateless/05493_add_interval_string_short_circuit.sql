@@ -33,5 +33,10 @@ SETTINGS enable_multiple_prewhere_read_steps = 1;
 SELECT count() FROM t_add_interval_mt PREWHERE ds != 'x' AND addDays(ds, 1) > toDateTime('2000-01-01')
 SETTINGS enable_multiple_prewhere_read_steps = 0;
 
+-- Time64 ticks, and a UInt64 or floating-point delta of subtract*, which negates it.
+SELECT sum(number % 10 != 0 AND addSeconds(toTime64('00:00:00', 9), if(number % 10 = 0, toInt64(10000000000), toInt64(1))) > toTime64('00:00:00', 9)) FROM numbers(100000);
+SELECT sum(number % 10 != 0 AND subtractDays(toDate('2020-01-01'), if(number % 10 = 0, toUInt64(18446744073709551615), toUInt64(1))) > toDate('2000-01-01')) FROM numbers(100000);
+SELECT sum(number % 10 != 0 AND subtractDays(toDate('2020-01-01'), if(number % 10 = 0, 1e30, 1)) > toDate('2000-01-01')) FROM numbers(100000);
+
 DROP TABLE t_add_interval_log;
 DROP TABLE t_add_interval_mt;
