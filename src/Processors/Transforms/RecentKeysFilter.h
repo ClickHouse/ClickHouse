@@ -207,9 +207,6 @@ private:
     /// value is better than the worst of them when the entry is full.
     void keepOrderValue(Entry & entry, size_t set_index, UInt64 order_value);
 
-    /// Compacts `key_bytes` when replaced keys hold enough of it.
-    void compactKeyBytesIfNeeded();
-
     /// Moves the bytes of the keys that hold entries into a new store, leaving the bytes of replaced keys
     /// behind.
     void compactKeyBytes();

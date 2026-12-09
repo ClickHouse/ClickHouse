@@ -221,7 +221,6 @@ size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, HashRo
         watch(columns, num_rows, hash_rows);
     }
 
-    compactKeyBytesIfNeeded();
     return dropped;
 }
 
@@ -324,12 +323,6 @@ RecentKeysFilter::Lookups RecentKeysFilter::watchKeys(const ColumnRawPtrs & keys
     });
 }
 
-void RecentKeysFilter::compactKeyBytesIfNeeded()
-{
-    if (key_bytes.size() > 2 * live_key_bytes + MIN_COMPACTION_BYTES)
-        compactKeyBytes();
-}
-
 template <bool by_sort_order>
 bool RecentKeysFilter::lookUp(UInt32 hash, UInt128 key, UInt64 order_value)
 {
@@ -368,7 +361,10 @@ bool RecentKeysFilter::lookUp(UInt32 hash, std::string_view key, UInt64 order_va
         return passesHeldKey<by_sort_order>(entries[0], set_index, order_value);
     }
 
-    /// The bytes of the replaced key stay in the store until the next compaction.
+    /// The bytes of a replaced key stay in the store until a compaction. The store is checked before every
+    /// append, because a block can replace many keys: 65536 rows of 256-byte keys would add 16 MiB.
+    if (key_bytes.size() > 2 * live_key_bytes + MIN_COMPACTION_BYTES)
+        compactKeyBytes();
     if (entries[1].used)
         live_key_bytes -= entries[1].key_size;
     const UInt64 offset = key_bytes.size();
