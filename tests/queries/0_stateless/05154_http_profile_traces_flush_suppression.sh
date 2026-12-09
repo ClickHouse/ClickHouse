@@ -44,6 +44,7 @@ transport_functions = (
     "HTTPWriteBuffer::nextImpl",
     "ZlibDeflatingWriteBuffer::nextImpl",
     "LibdeflateDeflatingWriteBuffer::nextImpl",
+    "ParallelGzipDeflatingWriteBuffer::nextImpl",
     "CompressedWriteBuffer::nextImpl",
 )
 
