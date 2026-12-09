@@ -205,6 +205,9 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
+    /// No object storage engine removes rows in `OPTIMIZE`, so the modifiers that ask for it are refused.
+    static void checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name);
+
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
@@ -213,6 +216,8 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
     bool optimize(
         const ASTPtr & /*query*/,

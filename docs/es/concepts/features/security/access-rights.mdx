@@ -52,6 +52,7 @@ Si acaba de empezar a usar ClickHouse, tenga en cuenta el siguiente escenario:
 * Se pueden otorgar permisos para bases de datos y tablas aunque no existan.
 * Si se elimina una tabla, no se revoca ninguno de los privilegios correspondientes a esa tabla. Esto significa que, incluso si más adelante crea una tabla nueva con el mismo nombre, todos los privilegios siguen siendo válidos. Para revocar los privilegios correspondientes a la tabla eliminada, debe ejecutar, por ejemplo, la consulta `REVOKE ALL PRIVILEGES ON db.table FROM ALL`.
 * No hay ajustes de vigencia para los privilegios.
+* Los cambios en los derechos de acceso, como los privilegios revocados y las políticas de filas nuevas o modificadas, no se aplican a los resultados de la consulta que ya están almacenados en la [caché de consultas](/es/concepts/features/performance/caches/query-cache#changes-of-access-rights). Un usuario puede seguir recibiendo el resultado almacenado en caché de una consulta después de que se hayan revocado los privilegios necesarios para ejecutarla, hasta que la entrada de la caché caduque o se elimine.
 
 ### Cuenta de usuario {#user-account-management}
 
@@ -114,7 +115,7 @@ Una política de filas se aplica cuando los datos de la tabla se leen localmente
 Una política de filas filtra las filas que devuelve una consulta, pero no oculta el número de filas: los metadata de la tabla, como `total_rows` en [`system.tables`](/es/reference/system-tables/tables) y `rows` en [`system.parts`](/es/reference/system-tables/parts), y las estadísticas de la consulta, como [`EXPLAIN ESTIMATE`](/es/reference/statements/explain#explain-estimate), `read_rows` en el progreso de la consulta y el límite [`max_rows_to_read`](/es/reference/settings/session-settings/max-rows#max_rows_to_read), pueden incluir filas que la política oculta.
 
 <Note>
-  Las políticas de filas solo tienen sentido si tienes acceso de solo lectura. Si puedes modificar una tabla o copiar particiones entre tablas, las restricciones de las políticas de filas dejan de tener efecto.
+  Las políticas de filas solo son fiables para usuarios con acceso de solo lectura en todo el servidor. Los privilegios de escritura o DDL, incluso sobre otras tablas, pueden permitir eludir las políticas de filas.
 </Note>
 
 Consultas de gestión:
