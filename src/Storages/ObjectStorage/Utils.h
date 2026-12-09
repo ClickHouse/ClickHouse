@@ -103,7 +103,8 @@ std::string formatObjectPath(
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path);
 
 ASTs::iterator getFirstKeyValueArgument(ASTs & args);
-/// Replaces each value that is neither a literal nor an identifier by the literal it evaluates to, so a stored definition keeps the value.
+/// Replaces each value that is neither a literal nor an identifier by the literal it evaluates to, so a stored definition keeps the value,
+/// except the value of a secret key (`isS3SecretKey`) and a value that calls `getMacro` or `getServerSetting`.
 std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context);
 
 template <typename T>

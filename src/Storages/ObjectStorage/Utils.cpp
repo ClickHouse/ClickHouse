@@ -14,6 +14,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -25,6 +26,8 @@
 #include <Poco/UUIDGenerator.h>
 #include <Common/ObjectStorageKey.h>
 #include <base/pathToString.h>
+
+#include <algorithm>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -259,6 +262,19 @@ ASTs::iterator getFirstKeyValueArgument(ASTs & args)
     return first_key_value_arg_it;
 }
 
+namespace
+{
+
+/// Whether `ast` calls `getMacro` or `getServerSetting`, which read the server configuration.
+bool readsServerConfiguration(const ASTPtr & ast)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
+        return true;
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsServerConfiguration(child); });
+}
+
+}
+
 std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context)
 {
     std::unordered_map<std::string, Field> key_value_args;
@@ -281,15 +297,18 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
         auto key_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[0], context);
         auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[1], context);
 
-        if (!children[1]->as<ASTLiteral>() && !children[1]->as<ASTIdentifier>())
-            children[1] = value_literal;
-
         auto arg_name_value = key_literal->as<ASTLiteral>()->value;
         if (arg_name_value.getType() != Field::Types::Which::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as credential name");
 
         auto arg_name = arg_name_value.safeGet<String>();
         auto arg_value = value_literal->as<ASTLiteral>()->value;
+
+        /// A secret and a value read from the server configuration stay as written: the stored definition must not hold
+        /// them, and a changed configuration must reach the table.
+        if (!children[1]->as<ASTLiteral>() && !children[1]->as<ASTIdentifier>() && !isS3SecretKey(arg_name)
+            && !readsServerConfiguration(children[1]))
+            children[1] = value_literal;
 
         auto inserted = key_value_args.emplace(arg_name, arg_value).second;
         if (!inserted)
