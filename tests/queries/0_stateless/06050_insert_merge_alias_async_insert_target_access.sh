@@ -21,6 +21,9 @@ $CLICKHOUSE_CLIENT --multiquery -q "
 "
 
 USER_CLIENT="$CLICKHOUSE_CLIENT --user $USER_NAME --password pw --async_insert 1 --wait_for_async_insert 0"
+# The successful inserts wait for their flush: `SYSTEM FLUSH ASYNC INSERT QUEUE` for a list of tables does not wait
+# for a batch that a background flush has already taken from the queue.
+USER_CLIENT_WAIT="$CLICKHOUSE_CLIENT --user $USER_NAME --password pw --async_insert 1 --wait_for_async_insert 1"
 
 echo "--- no grant on the target of the alias"
 $USER_CLIENT -q "INSERT INTO merge_dst VALUES (1)" 2>&1 | grep -c -m1 "ACCESS_DENIED"
@@ -28,10 +31,9 @@ $USER_CLIENT -q "INSERT INTO alias_dst VALUES (2)" 2>&1 | grep -c -m1 "ACCESS_DE
 
 echo "--- with the grant on the target of the alias"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON $CLICKHOUSE_DATABASE.dst TO $USER_NAME"
-$USER_CLIENT -q "INSERT INTO merge_dst VALUES (3)"
-$USER_CLIENT -q "INSERT INTO alias_dst VALUES (4)"
+$USER_CLIENT_WAIT -q "INSERT INTO merge_dst VALUES (3)"
+$USER_CLIENT_WAIT -q "INSERT INTO alias_dst VALUES (4)"
 
-$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE merge_dst, alias_dst, dst"
 $CLICKHOUSE_CLIENT -q "SELECT a FROM dst ORDER BY a"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $USER_NAME"
