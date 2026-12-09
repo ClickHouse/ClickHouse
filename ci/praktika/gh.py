@@ -1594,12 +1594,18 @@ class GH:
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
         )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
         with tempfile.TemporaryDirectory() as tmp_dir:
             # Written to a file, so that the diff is not stripped as the output is.
             diff_path = Path(tmp_dir) / "change.diff"
             # GitHub generates a large diff in the background for a later request.
             cls.get_output_with_retries(
-                f"{compare} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
                 strict=True,
                 retries=6,
             )
