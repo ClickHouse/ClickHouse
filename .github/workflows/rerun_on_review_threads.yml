@@ -100,23 +100,24 @@ jobs:
           owner="${GH_REPO%%/*}"
           name="${GH_REPO##*/}"
 
-          # Open PRs whose head commit's `Code Review` check concluded failure
-          # (the recorded gate block). The status-check rollup collapses re-runs
-          # to the latest check run per name, so a resolved-and-re-run PR drops
-          # out on its own. "Code Review" is hard-coded in the filter, like the
-          # bot login above: keep it in sync with CODE_REVIEW_JOB_NAME.
-          candidates=$(gh api graphql --paginate \
+          # Phase 1: the GitHub Actions (app 15368) check suites of each open PR's
+          # head commit that ended with a failed or cancelled job. Only PRs into
+          # master run the `PR` workflow. Suite fields only: the full check rollup
+          # of a page is too slow for GitHub's 10-second GraphQL limit. A head with
+          # more suites than one page lists is passed on as a candidate as it is.
+          suites=$(gh api graphql --paginate \
             -f query='query($owner: String!, $name: String!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
-                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                pullRequests(states: OPEN, baseRefName: "master", first: 50, after: $endCursor) {
                   pageInfo { hasNextPage endCursor }
                   nodes {
                     number
                     headRefOid
                     commits(last: 1) {
-                      nodes { commit { oid statusCheckRollup { contexts(first: 100) {
-                        nodes { __typename ... on CheckRun { name conclusion } }
-                      } } } }
+                      nodes { commit { oid checkSuites(first: 100, filterBy: {appId: 15368}) {
+                        pageInfo { hasNextPage }
+                        nodes { id conclusion }
+                      } } }
                     }
                   }
                 }
@@ -124,12 +125,28 @@ jobs:
             }' \
             -f owner="$owner" -f name="$name" \
             --jq '.data.repository.pullRequests.nodes[]
-                  | .number as $pr
+                  | . as $pr
                   | (.commits.nodes[0].commit // {}) as $commit
                   | select($commit.oid == .headRefOid)
-                  | select([($commit.statusCheckRollup.contexts.nodes // [])[]
-                            | select(.__typename == "CheckRun" and .name == "Code Review" and .conclusion == "FAILURE")] | length > 0)
-                  | "\(.number) \(.headRefOid)"')
+                  | if $commit.checkSuites.pageInfo.hasNextPage then "- \($pr.number) \($pr.headRefOid)"
+                    else ($commit.checkSuites.nodes[]
+                          | select(.conclusion != null and (.conclusion
+                                   | IN("SUCCESS", "NEUTRAL", "SKIPPED", "ACTION_REQUIRED", "STARTUP_FAILURE") | not))
+                          | "\(.id) \($pr.number) \($pr.headRefOid)")
+                    end')
+
+          # Phase 2: the suites whose latest `Code Review` attempt failed (the
+          # recorded gate block), 50 per query. "Code Review" is hard-coded in the
+          # filter, like the bot login above: keep it in sync with CODE_REVIEW_JOB_NAME.
+          failed_suites=$(awk 'NF && $1 != "-" {print $1}' <<< "$suites" \
+            | jq -R . | jq -sc '.[range(0; length; 50):][:50]' \
+            | while read -r ids; do
+                gh api graphql -f query="query { nodes(ids: $ids) { ... on CheckSuite { id
+                  checkRuns(first: 1, filterBy: {checkName: \"Code Review\"}) { nodes { conclusion } } } } }" \
+                  --jq '.data.nodes[] | select(.checkRuns.nodes[0].conclusion == "FAILURE") | .id'
+              done)
+          candidates=$(awk 'NR == FNR { failed[$1]; next } $1 == "-" || $1 in failed { print $2, $3 }' \
+            <(printf '%s\n' "$failed_suites") <(printf '%s\n' "$suites") | sort -u)
 
           dispatched=0
           while read -r pr head_sha; do
