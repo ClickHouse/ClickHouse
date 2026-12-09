@@ -2,6 +2,7 @@
 
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -51,21 +52,30 @@ struct LivePart
 };
 
 /// The codebook stream of `physical_name` in `part` if it holds a codebook of the shape `serialization` encodes with: the
-/// size of the codebook stream fixes `nbits` (for these dimensions), the size of the codes stream `m`.
+/// size of the vectors stream fixes the dimensions, the size of the codebook stream `nbits`, the size of the codes stream `m`.
 std::optional<String> getInheritableCodebookStream(
     const IMergeTreeDataPart & part, const String & physical_name, const SerializationQuantizedVector & serialization)
 {
     ISerialization::SubstreamPath codebook_path;
     ISerialization::SubstreamPath codes_path;
+    ISerialization::SubstreamPath elements_path;
     static_cast<const ISerialization &>(serialization).enumerateStreams([&](const ISerialization::SubstreamPath & path)
     {
         if (ISerialization::isSingleValuePerPartStream(path))
             codebook_path = path;
         else if (!path.empty() && path.back().type == ISerialization::Substream::QuantizedCodes)
             codes_path = path;
+        else if (!path.empty() && path.back().type == ISerialization::Substream::Regular)
+            elements_path = path;
     });
-    if (codebook_path.empty() || codes_path.empty())
+    if (codebook_path.empty() || codes_path.empty() || elements_path.empty())
         return {};
+
+    const auto source_column = part.getColumnsDescription().tryGetPhysical(physical_name);
+    const auto * source_array = source_column ? typeid_cast<const DataTypeArray *>(source_column->type.get()) : nullptr;
+    if (!source_array || !source_array->getNestedType()->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+        return {};
+    const size_t element_bytes = source_array->getNestedType()->getSizeOfValueInMemory();
 
     const auto storage_settings = part.storage.getSettings();
     auto get_stream_of_size = [&](const ISerialization::SubstreamPath & path, size_t uncompressed_size) -> std::optional<String>
@@ -80,7 +90,8 @@ std::optional<String> getInheritableCodebookStream(
         return stream_name;
     };
 
-    if (!get_stream_of_size(codes_path, part.rows_count * serialization.getBytesPerVector()))
+    if (!get_stream_of_size(elements_path, part.rows_count * serialization.getDimensions() * element_bytes)
+        || !get_stream_of_size(codes_path, part.rows_count * serialization.getBytesPerVector()))
         return {};
     return get_stream_of_size(codebook_path, serialization.getCodebookBytes());
 }
