@@ -3364,6 +3364,10 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
   */
 ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
 {
+    /// They are for this matcher only, not for the matchers inside of its transformers.
+    auto * matched_column_of_nodes = std::exchange(matched_column_of_matcher_nodes, nullptr);
+    const auto column_to_resolve = std::exchange(matched_column_to_resolve, std::nullopt);
+
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
 
     std::unordered_map<std::string, QueryTreeNodePtr> replace_transformer_mappings;
@@ -3476,6 +3480,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     for (size_t matched_node_index = 0; matched_node_index < matched_expression_nodes_with_names.size(); ++matched_node_index)
     {
+        if (column_to_resolve && matched_node_index != *column_to_resolve)
+            continue;
+
         auto & [node, column_name] = matched_expression_nodes_with_names[matched_node_index];
 
         bool apply_transformer_was_used = false;
@@ -3731,7 +3738,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             /// Push all but the last element now; the last stays in `node` so
                             /// the loop tail pushes it, keeping the node/name counts in sync.
                             if (i + 1 < node_list_nodes_size)
+                            {
                                 list->getNodes().push_back(node_list_nodes[i]);
+                                if (matched_column_of_nodes)
+                                    matched_column_of_nodes->push_back(matched_node_index);
+                            }
                         }
                         node = node_list_nodes.back();
                         node_projection_names.clear();
@@ -3846,6 +3857,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         if (node)
         {
             list->getNodes().push_back(node);
+            if (matched_column_of_nodes)
+                matched_column_of_nodes->push_back(matched_node_index);
         }
         else
         {
@@ -3855,6 +3868,10 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     }
 
     validateMatchedColumnsFromJoinCanBeQualified(matcher_node, matched_columns_before_transformers, result_projection_names, scope);
+
+    /// The strict transformers are checked when all the matched columns are resolved.
+    if (column_to_resolve)
+        strict_transformer_to_used_column_names.clear();
 
     for (auto & [strict_transformer, used_column_names] : strict_transformer_to_used_column_names)
     {
@@ -5069,7 +5086,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     bool allow_table_expression,
     bool allow_niladic_functions,
     bool is_top_level_projection,
-    VectorWithMemoryTracking<size_t> * expanded_sizes
+    VectorWithMemoryTracking<size_t> * expanded_sizes,
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * matched_columns
 )
 {
     auto & node_list_typed = node_list->as<ListNode &>();
@@ -5083,6 +5101,15 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     for (auto & node : node_list_typed.getNodes())
     {
         auto node_to_resolve = node;
+
+        if (matched_columns)
+        {
+            matched_columns->emplace_back();
+            if (node->getNodeType() == QueryTreeNodeType::MATCHER)
+                matched_column_of_matcher_nodes = &matched_columns->back();
+        }
+        SCOPE_EXIT({ matched_column_of_matcher_nodes = nullptr; });
+
         auto expression_node_projection_names = resolveExpressionNode(node_to_resolve, scope, allow_lambda_expression, allow_table_expression, false /*ignore_alias*/, allow_niladic_functions, is_top_level_projection);
         size_t expected_projection_names_size = 1;
         if (auto * expression_list = node_to_resolve->as<ListNode>())

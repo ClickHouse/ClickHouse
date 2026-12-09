@@ -1550,7 +1550,43 @@ struct QueryAnalyzer::ArgumentsAsWritten
     /// For every argument as it is written, the number of nodes it is resolved into:
     /// it can be several arguments of the lambda, for example `f(*)`.
     VectorWithMemoryTracking<size_t> expanded_sizes;
+
+    /// For every argument as it is written that is a matcher, the index of the matched column that every node
+    /// it is resolved into is made of. It is empty for the other arguments.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> matched_columns;
 };
+
+namespace
+{
+
+/** `untuple(tuple(e_1, ..., e_n))` is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element `e_k` as it is written,
+  * or nullptr if the argument is not such a call, or its nodes do not correspond to the elements one to one.
+  */
+QueryTreeNodePtr tryGetUntupledElementAsWritten(const QueryTreeNodePtr & argument, size_t element_index, size_t expanded_size)
+{
+    const auto * untuple_function = argument->as<FunctionNode>();
+    if (!untuple_function || untuple_function->getFunctionName() != "untuple" || untuple_function->getArguments().getNodes().size() != 1)
+        return {};
+
+    const auto & untuple_argument = untuple_function->getArguments().getNodes().front();
+    const auto * tuple_function = untuple_argument->as<FunctionNode>();
+    if (!tuple_function || tuple_function->getFunctionName() != "tuple" || tuple_function->hasAlias()
+        || !tuple_function->getParameters().getNodes().empty() || tuple_function->hasWindow())
+        return {};
+
+    const auto & elements = tuple_function->getArguments().getNodes();
+    if (elements.size() != expanded_size)
+        return {};
+
+    /// A matcher can be resolved into any number of elements of the tuple.
+    for (const auto & element : elements)
+        if (element->getNodeType() == QueryTreeNodeType::MATCHER)
+            return {};
+
+    return elements.at(element_index)->clone();
+}
+
+}
 
 /** The functions below are not parts of `resolveFunction` to keep its stack frame small: `resolveFunction` calls itself
   * for every level of nesting of the functions, so every local variable of it takes the stack as many times
@@ -1594,13 +1630,42 @@ NO_INLINE void QueryAnalyzer::setExpressionArgumentResolver(
             ++written_index;
         }
 
+        /** Only what the argument is made of is resolved, not the whole argument as it is written: the other arguments
+          * that it is resolved into can be valid only after the aggregation.
+          *
+          * WITH ((x, y) -> sum(x) + y) AS f SELECT f(untuple((number, toUInt64(if(isNullable(number), '1', 'invalid')))))
+          * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+          */
+        const auto & written_argument = written_arguments.at(written_index);
+        const auto & matched_columns = arguments_as_written->matched_columns.at(written_index);
+        QueryTreeNodePtr argument_to_resolve;
+        std::optional<size_t> matched_column;
+
+        if (!matched_columns.empty())
+        {
+            /// The nodes made of a matched column are next to each other.
+            matched_column = matched_columns.at(expanded_index);
+            expanded_index -= static_cast<size_t>(std::ranges::find(matched_columns, *matched_column) - matched_columns.begin());
+        }
+        else if (auto element = tryGetUntupledElementAsWritten(written_argument, expanded_index, expanded_sizes.at(written_index)))
+        {
+            argument_to_resolve = std::move(element);
+            expanded_index = 0;
+        }
+
+        if (!argument_to_resolve)
+            argument_to_resolve = written_argument->clone();
+
         BeforeAggregationGuard guard(scope);
 
         /// The argument already has its projection name, so this does not take `_subquery_N` names.
         auto saved_subquery_counter = subquery_counter;
         SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
 
-        QueryTreeNodePtr argument_list = std::make_shared<ListNode>(QueryTreeNodes{written_arguments.at(written_index)->clone()});
+        matched_column_to_resolve = matched_column;
+        SCOPE_EXIT({ matched_column_to_resolve.reset(); });
+
+        QueryTreeNodePtr argument_list = std::make_shared<ListNode>(QueryTreeNodes{std::move(argument_to_resolve)});
         resolveExpressionNodeList(argument_list, scope, true /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
         return argument_list->as<ListNode &>().getNodes().at(expanded_index);
     };
@@ -2564,7 +2629,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(
         allow_table_expressions /*allow_table_expression*/,
         allow_niladic_functions,
         false /*is_top_level_projection*/,
-        arguments_as_written ? &arguments_as_written->expanded_sizes : nullptr);
+        arguments_as_written ? &arguments_as_written->expanded_sizes : nullptr,
+        arguments_as_written ? &arguments_as_written->matched_columns : nullptr);
 
     /// An aggregate function applied by a column transformer: its argument was resolved by the caller,
     /// as it is after the aggregation.

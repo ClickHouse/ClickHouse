@@ -348,6 +348,7 @@ private:
         bool is_top_level_projection = false);
 
     /// `expanded_sizes` gets, for every node of the list, the number of nodes it is resolved into.
+    /// `matched_columns` gets, for every node of the list, what `resolveMatcher` records if the node is a matcher, see `matched_column_of_matcher_nodes`.
     ProjectionNames resolveExpressionNodeList(
         QueryTreeNodePtr & node_list,
         IdentifierResolveScope & scope,
@@ -355,7 +356,8 @@ private:
         bool allow_table_expression,
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false,
-        VectorWithMemoryTracking<size_t> * expanded_sizes = nullptr);
+        VectorWithMemoryTracking<size_t> * expanded_sizes = nullptr,
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * matched_columns = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
@@ -451,6 +453,18 @@ private:
 
     /// Subquery counter
     size_t subquery_counter = 1;
+
+    /** A matcher that is an argument of a lambda is resolved into several arguments of the lambda. With `group_by_use_nulls`,
+      * an argument can be resolved again, as it is before the aggregation, see `tryResolveExpressionArgumentBeforeAggregation`.
+      * Then only the matched column that the argument is made of is resolved: the other columns can be valid only after
+      * the aggregation.
+      *
+      * If set, the next `resolveMatcher` records here, for every node the matcher is resolved into, the index of the matched
+      * column that the node is made of.
+      */
+    VectorWithMemoryTracking<size_t> * matched_column_of_matcher_nodes = nullptr;
+    /// If set, the next `resolveMatcher` resolves only the nodes made of the matched column with this index.
+    std::optional<size_t> matched_column_to_resolve;
 
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
