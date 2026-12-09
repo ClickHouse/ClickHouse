@@ -2,11 +2,19 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
 
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/MemoryTracker.h>
+#include <Common/TargetSpecific.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
 #include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/FFOR.h>
+#include <Compression/MinLZ.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
@@ -41,6 +49,9 @@
 
 #include <cstring>
 
+#include <fmt/format.h>
+#include <pcg_random.hpp>
+
 /// For the expansion of gtest macros.
 #include <gtest/gtest.h>
 
@@ -55,6 +66,7 @@ using namespace DB;
 namespace DB::ErrorCodes
 {
 extern const int CORRUPTED_DATA;
+extern const int MEMORY_LIMIT_EXCEEDED;
 extern const int TOO_LARGE_SIZE_COMPRESSED;
 }
 
@@ -708,25 +720,6 @@ auto SequentialGenerator = [](auto stride = 1)
     };
 };
 
-// Generator that helps debugging output of other generators
-// by logging every output value alongside iteration index and input.
-//auto LoggingProxyGenerator = [](auto other_generator, const char * name, std::ostream & ostr, const int limit = std::numeric_limits<int>::max())
-//{
-//    ostr << "\n\nValues from " << name << ":\n";
-//    auto count = std::make_shared<int>(0);
-//    return [&, count](auto i)
-//    {
-//        using ValueType = decltype(i);
-//        const auto ret = static_cast<ValueType>(other_generator(i));
-//        if (++(*count) < limit)
-//        {
-//            ostr << "\t" << *count << " : " << i << " => " << ret << "\n";
-//        }
-
-//        return ret;
-//    };
-//};
-
 template <typename T>
 using uniform_distribution =
 typename std::conditional_t<std::is_floating_point_v<T>, std::uniform_real_distribution<T>,
@@ -1354,77 +1347,6 @@ auto DDperformanceTestSequence()
         + generateSeq<ValueType>(G(SameValueGenerator(42)), 0, times); // best
 }
 
-// prime numbers in ascending order with some random repetitions hit all the cases of Gorilla.
-// auto PrimesWithMultiplierGenerator = [](int multiplier = 1)
-// {
-//     return [multiplier](auto i)
-//     {
-//         static const int vals[] = {
-//              2, 3, 5, 7, 11, 11, 13, 17, 19, 23, 29, 29, 31, 37, 41, 43,
-//             47, 47, 53, 59, 61, 61, 67, 71, 73, 79, 83, 89, 89, 97, 101, 103,
-//             107, 107, 109, 113, 113, 127, 127, 127
-//         };
-//         static const size_t count = sizeof(vals)/sizeof(vals[0]);
-//
-//         return static_cast<UInt64>(vals[i % count]) * multiplier;
-//     };
-// };
-
-// These 'tests' try to measure performance of encoding and decoding and hence only make sense to be run locally,
-// also they require pretty big data to run against and generating this data slows down startup of unit test process.
-// So un-comment only at your discretion.
-
-// Just as if all sequences from generatePyramidOfSequences were appended to one-by-one to the first one.
-//template <typename T, typename Generator>
-//CodecTestSequence generatePyramidSequence(const size_t sequences_count, Generator && generator, const char* generator_name)
-//{
-//    CodecTestSequence sequence;
-//    sequence.data_type = makeDataType<T>();
-//    sequence.serialized_data.reserve(sequences_count * sequences_count * sizeof(T));
-//
-//    for (size_t i = 1; i < sequences_count; ++i)
-//    {
-//        std::string name = generator_name + std::string(" from 0 to ") + std::to_string(i);
-//        sequence.append(generateSeq<T>(std::forward<decltype(generator)>(generator), name.c_str(), 0, i));
-//    }
-//
-//    return sequence;
-//};
-
-//INSTANTIATE_TEST_SUITE_P(DoubleDelta,
-//    CodecTestPerformance,
-//    ::testing::Combine(
-//        ::testing::Values(Codec("DoubleDelta")),
-//        ::testing::Values(
-//            DDperformanceTestSequence<Int8 >(),
-//            DDperformanceTestSequence<UInt8 >(),
-//            DDperformanceTestSequence<Int16 >(),
-//            DDperformanceTestSequence<UInt16>(),
-//            DDperformanceTestSequence<Int32 >(),
-//            DDperformanceTestSequence<UInt32>(),
-//            DDperformanceTestSequence<Int64 >(),
-//            DDperformanceTestSequence<UInt64>()
-//        )
-//    ),
-//);
-
-//INSTANTIATE_TEST_SUITE_P(Gorilla,
-//    CodecTestPerformance,
-//    ::testing::Combine(
-//        ::testing::Values(Codec("Gorilla")),
-//        ::testing::Values(
-//            generatePyramidSequence<Int8 >(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<UInt8 >(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<Int16 >(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<UInt16>(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<Int32 >(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<UInt32>(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<Int64 >(42, G(PrimesWithMultiplierGenerator())) * 6'000,
-//            generatePyramidSequence<UInt64>(42, G(PrimesWithMultiplierGenerator())) * 6'000
-//        )
-//    ),
-//);
-
 TEST(LZ4Test, DecompressMalformedInput)
 {
     /// This malformed input was initially found by lz4_decompress_fuzzer and causes failure under UBSAN.
@@ -1923,6 +1845,405 @@ TEST(CompressionCodecMultipleTest, DecompressMalformedInputShortBlockHeader)
     auto codec = CompressionCodecFactory::instance().get(static_cast<UInt8>(CompressionMethodByte::Multiple));
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
+
+/// A level of the `compression` section of the server configuration is an integer, and not a literal made by the
+/// parser, and the fastest level of `MinLZ` is negative.
+TEST(MinLZTest, LevelGivenAsInteger)
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    for (const int level : {-1, 1, 2, 4, 5, 6, 7})
+    {
+        const auto codec = factory.get("MinLZ", level);
+        EXPECT_EQ(codec->getCodecDescription()->formatForErrorMessage(), "MinLZ(" + std::to_string(level) + ")");
+
+        EXPECT_NO_THROW(factory.validateCodec("MinLZ", level, CodecValidationSettings::trusted()));
+    }
+
+    for (const int level : {-2, 0, 3, 8, 260})
+        EXPECT_THROW((void)factory.get("MinLZ", level), Exception) << level;
+}
+
+namespace
+{
+
+/// Data of several kinds, so that every stream of a block with entropy coding gets something to do: text of
+/// skewed words, numbers that grow by small steps, a few distinct wide values, runs of one byte, noise, and
+/// a mix of pieces of all of them.
+PaddedPODArray<UInt8> generateDataForMinLZ(size_t kind, size_t size, UInt64 seed)
+{
+    pcg64 rng(seed);
+    PaddedPODArray<UInt8> data;
+    data.reserve(size + 4096);
+
+    std::vector<std::string> words;
+    for (size_t i = 0; i < 300; ++i)
+    {
+        std::string word(1 + rng() % 9, ' ');
+        for (auto & c : word)
+            c = "etaoinshrdlucmfwypvbgkqjxz"[std::min<UInt64>(rng() % 26, rng() % 26)];
+        words.push_back(std::move(word));
+    }
+
+    auto append = [&](const void * bytes, size_t length)
+    {
+        const auto * begin = static_cast<const UInt8 *>(bytes);
+        data.insert(begin, begin + length);
+    };
+
+    auto piece = [&](size_t piece_kind, size_t piece_size)
+    {
+        const size_t end = data.size() + piece_size;
+        UInt32 counter = static_cast<UInt32>(rng());
+        while (data.size() < end)
+        {
+            switch (piece_kind)
+            {
+                case 0:
+                {
+                    const auto & word = words[std::min<UInt64>(rng() % words.size(), rng() % words.size())];
+                    append(word.data(), word.size());
+                    append(rng() % 8 ? " " : ", ", 1);
+                    break;
+                }
+                case 1:
+                {
+                    counter += rng() % 5;
+                    append(&counter, sizeof(counter));
+                    break;
+                }
+                case 2:
+                {
+                    const UInt64 value = 0x0123456789ABCDEFULL * (1 + std::min<UInt64>(rng() % 12, rng() % 12));
+                    append(&value, sizeof(value));
+                    break;
+                }
+                case 3:
+                {
+                    const size_t length = 1 + rng() % 700;
+                    const std::string run(length, static_cast<char>(rng() % 7));
+                    append(run.data(), run.size());
+                    break;
+                }
+                default:
+                {
+                    const UInt64 noise = rng();
+                    append(&noise, sizeof(noise));
+                    break;
+                }
+            }
+        }
+    };
+
+    if (kind < 5)
+    {
+        piece(kind, size);
+    }
+    else
+    {
+        while (data.size() < size)
+            piece(rng() % 5, 16 + rng() % 3000);
+    }
+
+    data.resize(size);
+    return data;
+}
+
+}
+
+/// The working memory of `MinLZ` is kept between the blocks, and is not a state: a block does not depend on what
+/// the memory was used for before, whatever the order of the levels and of the sizes (a part of the memory grows
+/// for a larger block and is used as it is for a smaller one).
+TEST(MinLZTest, ScratchIsNotAState)
+{
+    MinLZ::Scratch used;
+    size_t largest = 0;
+    size_t blocks_with_entropy_coding = 0;
+    size_t compressed_without_scratch = 0;
+
+    for (const size_t kind : std::initializer_list<size_t>{5, 0, 3, 4, 1, 2})
+    {
+        for (const size_t size : std::initializer_list<size_t>{300000, 17, 65537, 1, 1048576, 4096, 255, 2500000})
+        {
+            const auto data = generateDataForMinLZ(kind, size, kind * 1000003 + size);
+
+            for (const int level : {6, -1, 7, 4, 2, 5, 1})
+            {
+                SCOPED_TRACE(fmt::format("kind {}, size {}, level {}", kind, size, level));
+
+                PaddedPODArray<UInt8> expected(MinLZ::maxCompressedSize(size));
+                {
+                    MinLZ::Scratch fresh;
+                    expected.resize(MinLZ::compress(data.data(), size, expected.data(), level, fresh));
+                }
+
+                PaddedPODArray<UInt8> block(MinLZ::maxCompressedSize(size));
+                block.resize(MinLZ::compress(data.data(), size, block.data(), level, used));
+                ASSERT_EQ(expected.size(), block.size());
+                ASSERT_EQ(0, memcmp(expected.data(), block.data(), block.size()));
+
+                /// Small data of the levels -1 and 1 is compressed without the working memory, and the data
+                /// of a few bytes is stored as is at every level.
+                if (!MinLZ::needsScratchToCompress(size, level))
+                {
+                    ASSERT_TRUE(level < 2 || size < 16);
+                    ASSERT_LE(size, 65536);
+                    MinLZ::Scratch unused;
+                    PaddedPODArray<UInt8> again(MinLZ::maxCompressedSize(size));
+                    again.resize(MinLZ::compress(data.data(), size, again.data(), level, unused));
+                    ASSERT_EQ(expected.size(), again.size());
+                    ASSERT_EQ(0, memcmp(expected.data(), again.data(), again.size()));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                    ++compressed_without_scratch;
+                }
+
+                PaddedPODArray<UInt8> decoded(size);
+                ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, used));
+                ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+
+                /// A block that is cut short is rejected, and the memory is as good as before.
+                ASSERT_FALSE(MinLZ::decompress(block.data(), block.size() / 2, decoded.data(), size, used));
+
+                /// Only a block with entropy coding is decompressed with the working memory, and only the levels
+                /// from 4 write such blocks.
+                if (MinLZ::needsScratchToDecompress(block.data(), block.size()))
+                {
+                    ASSERT_GE(level, 4);
+                    ++blocks_with_entropy_coding;
+                }
+                else
+                {
+                    MinLZ::Scratch unused;
+                    memset(decoded.data(), 0, size);
+                    ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, unused));
+                    ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                }
+
+                /// The memory does not become smaller by itself.
+                ASSERT_GE(used.allocatedBytes(), largest);
+                largest = used.allocatedBytes();
+            }
+
+            /// A caller may free the largest parts of the memory at any time: they are allocated again.
+            if (size == 65537)
+            {
+                used.shrinkTo(largest / 2);
+                ASSERT_LE(used.allocatedBytes(), largest / 2);
+                largest = used.allocatedBytes();
+            }
+        }
+    }
+
+    EXPECT_GT(largest, 0);
+    used.shrinkTo(0);
+    EXPECT_EQ(used.allocatedBytes(), 0);
+    EXPECT_GT(blocks_with_entropy_coding, 0);
+    EXPECT_GT(compressed_without_scratch, 0);
+}
+
+/// The working memory is under the memory limit, as the other buffers are: a part that cannot become larger
+/// is left empty, and the object is usable afterwards.
+TEST(MinLZTest, ScratchIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    MinLZ::Scratch scratch;
+    memset(scratch.get(MinLZ::Scratch::TABLES, 4096), 1, 4096);
+    memset(scratch.get(MinLZ::Scratch::STREAMS, 4096), 2, 4096);
+    const size_t allocated_bytes = scratch.allocatedBytes();
+    ASSERT_GE(allocated_bytes, 2 * 4096);
+
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&] { thread_tracker.setHardLimit(saved_hard_limit); };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// The size is far above what a thread may leave untracked, so the allocation reaches the tracker at once.
+    constexpr size_t large_size = 64 << 20;
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        scratch.get(MinLZ::Scratch::TABLES, large_size);
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the allocation was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    /// The part that did not grow is empty, and the other part is as it was.
+    EXPECT_LT(scratch.allocatedBytes(), allocated_bytes);
+    EXPECT_GE(scratch.allocatedBytes(), 4096);
+
+    memset(scratch.get(MinLZ::Scratch::TABLES, 8192), 3, 8192);
+    EXPECT_GE(scratch.allocatedBytes(), 4096 + 8192);
+}
+
+/// The memory limit applies to the working memory of the codec the same way whether a context is new or from a pool:
+/// what happens to a query that has no memory for it does not depend on what other queries left in the pools.
+TEST(MinLZTest, PooledContextIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    const auto codec = CompressionCodecFactory::instance().get("MinLZ", 6);
+    const auto data = generateDataForMinLZ(0, 1 << 20, 1);
+    const char * const source = reinterpret_cast<const char *>(data.data());
+    const UInt32 source_size = static_cast<UInt32>(data.size());
+    PaddedPODArray<char> first(codec->getCompressedReserveSize(source_size));
+    PaddedPODArray<char> second(first.size());
+
+    /// The encoder of the level 6 needs megabytes for this much data: the context of this call goes to a pool.
+    const UInt32 first_size = codec->compress(source, source_size, first.data());
+
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&]
+    {
+        thread_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+    };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// Every charge reaches the tracker at once.
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        codec->compress(source, source_size, second.data());
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+    const Int64 charged_after_refusal = thread_tracker.get();
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the compression was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    /// The charge for the context that the call did not get is not left behind.
+    EXPECT_LT(charged_after_refusal, 1 << 20);
+
+    /// The context is where it was, and the codec writes the same data as before.
+    const UInt32 second_size = codec->compress(source, source_size, second.data());
+    ASSERT_EQ(first_size, second_size);
+    EXPECT_EQ(0, memcmp(first.data(), second.data(), first_size));
+}
+
+#if USE_X86_64_MULTITARGET_CODE
+
+/// The kernels with AVX-512 of `MinLZ` are chosen at run time, and the machines of CI have AVX-512, so the kernels
+/// that the build has for its baseline (with AVX2 in the usual build) would never run there. This runs both:
+/// they must write the same block, decode the blocks of each other, and agree about every damaged block.
+TEST(MinLZTest, KernelTiersAgree)
+{
+    const UInt32 icelake = static_cast<UInt32>(TargetArch::x86_64_icelake);
+    const UInt32 detected = supported_archs;
+    if (!(detected & icelake))
+        GTEST_SKIP() << "The CPU does not have AVX-512 of the Ice Lake level";
+
+    /// The test changes what the runtime detection reports: nothing else may compress at the same time.
+    SCOPE_EXIT({ supported_archs = detected; });
+    auto useAVX512 = [&](bool enable) { supported_archs = enable ? detected : (detected & ~icelake); };
+
+    pcg64 rng(137180);
+    size_t accepted = 0;
+    size_t rejected = 0;
+    MinLZ::Scratch scratch;
+
+    for (const size_t kind : std::initializer_list<size_t>{0, 1, 2, 3, 4, 5})
+    {
+        for (const size_t size : std::initializer_list<size_t>{1, 17, 255, 4096, 65537, 300000, 1048576})
+        {
+            const auto data = generateDataForMinLZ(kind, size, kind * 1000003 + size);
+
+            for (const int level : {-1, 1, 2, 4, 5, 6, 7})
+            {
+                SCOPED_TRACE(fmt::format("kind {}, size {}, level {}", kind, size, level));
+
+                PaddedPODArray<UInt8> wide(MinLZ::maxCompressedSize(size));
+                PaddedPODArray<UInt8> narrow(MinLZ::maxCompressedSize(size));
+
+                useAVX512(true);
+                wide.resize(MinLZ::compress(data.data(), size, wide.data(), level, scratch));
+                useAVX512(false);
+                narrow.resize(MinLZ::compress(data.data(), size, narrow.data(), level, scratch));
+
+                ASSERT_EQ(wide.size(), narrow.size());
+                ASSERT_EQ(0, memcmp(wide.data(), narrow.data(), wide.size()));
+
+                PaddedPODArray<UInt8> decoded_wide(size);
+                PaddedPODArray<UInt8> decoded_narrow(size);
+
+                ASSERT_TRUE(MinLZ::decompress(narrow.data(), narrow.size(), decoded_narrow.data(), size, scratch));
+                ASSERT_EQ(0, memcmp(decoded_narrow.data(), data.data(), size));
+                useAVX512(true);
+                ASSERT_TRUE(MinLZ::decompress(wide.data(), wide.size(), decoded_wide.data(), size, scratch));
+                ASSERT_EQ(0, memcmp(decoded_wide.data(), data.data(), size));
+
+                /// Damaged blocks: a block that one tier accepts, the other accepts too, with the same data.
+                if (size < 4096 || size > 65537)
+                    continue;
+
+                for (size_t iteration = 0; iteration < 60; ++iteration)
+                {
+                    PaddedPODArray<UInt8> damaged(wide.begin(), wide.end());
+                    const size_t changes = 1 + rng() % 3;
+                    for (size_t i = 0; i < changes; ++i)
+                    {
+                        /// Half of the changes go to the beginning of the block, where the headers of its streams are.
+                        const size_t range = rng() % 2 ? std::min<size_t>(damaged.size(), 96) : damaged.size();
+                        const size_t position = rng() % range;
+                        if (rng() % 2)
+                            damaged[position] ^= static_cast<UInt8>(1U << (rng() % 8));
+                        else
+                            damaged[position] = static_cast<UInt8>(rng());
+                    }
+                    if (rng() % 8 == 0)
+                        damaged.resize(1 + rng() % damaged.size());
+
+                    useAVX512(true);
+                    const bool ok_wide = MinLZ::decompress(damaged.data(), damaged.size(), decoded_wide.data(), size, scratch);
+                    useAVX512(false);
+                    const bool ok_narrow = MinLZ::decompress(damaged.data(), damaged.size(), decoded_narrow.data(), size, scratch);
+
+                    ASSERT_EQ(ok_wide, ok_narrow) << "iteration " << iteration;
+                    if (ok_wide)
+                    {
+                        ASSERT_EQ(0, memcmp(decoded_wide.data(), decoded_narrow.data(), size)) << "iteration " << iteration;
+                        ++accepted;
+                    }
+                    else
+                        ++rejected;
+                }
+            }
+        }
+    }
+
+    /// Both outcomes must be there, or the damaged blocks test nothing.
+    EXPECT_GT(accepted, 0);
+    EXPECT_GT(rejected, 0);
+}
+
+#endif
 
 #if USE_SZ3
 TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)

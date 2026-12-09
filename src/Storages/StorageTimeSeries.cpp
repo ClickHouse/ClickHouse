@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/StorageTimeSeries.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -16,6 +17,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTRenameQuery.h>
+#include <Backups/BackupPathUtils.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
@@ -35,7 +37,6 @@
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <base/insertAtEnd.h>
-#include <filesystem>
 #include <mutex>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
@@ -84,8 +85,6 @@ namespace ErrorCodes
     extern const int UNEXPECTED_TABLE_ENGINE;
     extern const int UNKNOWN_TABLE;
 }
-
-namespace fs = std::filesystem;
 
 
 namespace
@@ -173,9 +172,10 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
     const ASTCreateQuery & create_query,
     const StorageID & table_id,
     const ContextPtr & local_context,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    bool is_restore_from_backup)
 {
-    if (mode <= LoadingStrictnessLevel::CREATE && !local_context->getSettingsRef()[Setting::enable_time_series_table])
+    if (isFreshDefinition(mode) && !local_context->getSettingsRef()[Setting::enable_time_series_table])
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                         "TimeSeries table engine "
@@ -185,7 +185,7 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
     auto targets = findTargets(create_query);
 
     /// Inner target tables are created only for a new table, ATTACH expects them to exist already.
-    if (mode <= LoadingStrictnessLevel::SECONDARY_CREATE)
+    if (!expectsExistingState(mode))
     {
         for (const auto & target : targets)
         {
@@ -204,7 +204,8 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
                     ? create_query.getTargetInnerEngine(target.kind)->ptr()
                     : ASTPtr{});
             createTimeSeriesInnerTable(
-                target.kind, target.table_id.uuid, *inner_columns, inner_engine, table_id, getTimeSeriesVersion(create_query), local_context);
+                target.kind, target.table_id.uuid, *inner_columns, inner_engine, table_id, getTimeSeriesVersion(create_query), local_context,
+                is_restore_from_backup);
         }
     }
 
@@ -236,8 +237,8 @@ StorageTimeSeries::StorageTimeSeries(
     /// A new table with an unsupported version is rejected by `checkTimeSeriesSettings` during the normalization below.
     bool is_version_supported = isTimeSeriesVersionSupported(version);
 
-    /// An unsupported version is tolerated only for ATTACH.
-    if (!is_version_supported && (mode >= LoadingStrictnessLevel::ATTACH))
+    /// An unsupported version is tolerated only for a stored definition.
+    if (!is_version_supported && expectsExistingState(mode) && !isFreshDefinition(mode))
     {
         /// Only the identifiers of the target tables are taken from the definition.
         targets = findTargets(query);
@@ -247,11 +248,17 @@ StorageTimeSeries::StorageTimeSeries(
     else
     {
         auto normalized_create_query = makeNormalizedCreateQuery(query, local_context, mode, is_restore_from_backup);
-        targets = buildTargets(*normalized_create_query, table_id, local_context, mode);
 
         /// Load TimeSeries settings from the `SETTINGS` clause.
         if (normalized_create_query->storage)
             settings->loadFromQuery(*normalized_create_query->storage);
+
+        /// The normalization checks a new table only, and `RESTORE` creates one from a definition in the backup.
+        /// Before `buildTargets`, which creates the inner tables that a rejected definition would leave behind.
+        if (isFreshDefinition(mode))
+            checkTimeSeriesSettings(*settings);
+
+        targets = buildTargets(*normalized_create_query, table_id, local_context, mode, is_restore_from_backup);
 
         /// Re-derive columns from the normalized AST rather than trusting the `columns` argument.
         /// For CREATE / RESTORE the query arrives already normalized.
@@ -842,7 +849,7 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
             /// A table of an older version keeps the folder name "metrics", so an older server can restore the backup.
             if (target_kind == ViewTarget::MetricFamilies && getVersion() < TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME)
                 kind_str = "metrics";
-            table->backupData(backup_entries_collector, fs::path{data_path_in_backup} / kind_str, {});
+            table->backupData(backup_entries_collector, joinBackupPath(data_path_in_backup, kind_str), {});
         }
     }
 }
@@ -862,13 +869,13 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
             auto table = getTargetTable(target_kind, restorer.getContext());
             String kind_str{magic_enum::enum_name(target_kind)};
             boost::algorithm::to_lower(kind_str);
-            String target_data_path = fs::path{data_path_in_backup} / kind_str;
+            String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
             /// Support legacy backups where the samples folder was named "data" instead of "samples".
             if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = fs::path{data_path_in_backup} / "data";
+                target_data_path = joinBackupPath(data_path_in_backup, "data");
             /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
             if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = fs::path{data_path_in_backup} / "metrics";
+                target_data_path = joinBackupPath(data_path_in_backup, "metrics");
             table->restoreDataFromBackup(restorer, target_data_path, {});
         }
     }
