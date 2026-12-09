@@ -1,0 +1,115 @@
+---
+title: 'كيفية اختبار الاستعلامات على إصدارات مختلفة من ClickHouse دون تثبيته'
+sidebarTitle: 'اختبار الاستعلامات على إصدارات مختلفة'
+slug: /resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions
+description: 'استخدم ClickHouse Fiddle لتشغيل استعلام على إصدار تختاره من ClickHouse داخل المتصفح، وتعرّف على ما يمكن أن يكشفه لك إعداد التوافق والجدول system.settings_changes.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Tools and Utilities', 'Troubleshooting']
+keywords: ['ClickHouse Fiddle', 'versions', 'compatibility', 'system.settings_changes', 'reproduce', 'upgrade testing']
+---
+
+لمعرفة سلوك استعلام أو دالة على إصدار معيّن من ClickHouse دون الحاجة إلى تثبيت أي شيء، استخدم [ClickHouse Fiddle](https://fiddle.clickhouse.com/). وهي صفحة ويب عامة تكتب فيها شيفرة SQL، وتختار إصدار ClickHouse، ثم تشغّل الاستعلام وتحصل على رابط للنتيجة يمكنك مشاركته. ويطلب نموذج الإبلاغ عن الأخطاء البرمجية في [مستودع ClickHouse](https://github.com/ClickHouse/ClickHouse/issues) تقديم أمثلة إعادة إنتاج المشكلة بهذه الصيغة.
+
+## اكتب مثالًا مكتفيًا ذاتيًا {#write-a-self-contained-example}
+
+يبدأ كل تشغيل على خادم فارغ، لذا ضع كل ما يحتاج إليه الاستعلام في برنامج نصي واحد: `CREATE TABLE` و`INSERT` و`SELECT`.
+
+```sql
+CREATE TABLE readings
+(
+    sensor_id UInt32,
+    temperature Float32
+)
+ENGINE = MergeTree
+ORDER BY sensor_id;
+
+INSERT INTO readings VALUES (1, 20.5), (2, 23.25), (3, 19);
+
+SELECT
+    version(),
+    max(temperature)
+FROM readings;
+```
+
+يُبيّن تضمين `version()` في النتيجة بوضوح الإصدار الذي أنتجها. وعلى الإصدار الذي اختُبرت عليه هذه المقالة، يُعيد البرنامج النصي ما يلي:
+
+```text
+   ┌─version()────┬─max(temperature)─┐
+1. │ 26.12.1.1315 │            23.25 │
+   └──────────────┴──────────────────┘
+```
+
+Fiddle خدمة عامة، لذا لا تلصق فيها أي بيانات سرية أو بيانات اعتماد أو عناوين خوادمك الخاصة. فهي مخصصة للأمثلة الصغيرة المكتفية ذاتيًا، لا للاستعلامات التي تعتمد على بياناتك أو خوادمك الخاصة.
+
+## مقارنة إصدارين {#compare-two-versions}
+
+شغّل البرنامج النصي نفسه مرتين، مع اختيار إصدار مختلف في كل مرة. على سبيل المثال، وُسّع نطاق النوع `Date32` في ClickHouse 22.8 ليبدأ من عام 1900، بعد أن كان يبدأ من عام 1925 (راجع [سجل التغييرات لعام 2022](/ar/resources/changelogs/oss/2022)). يوضّح الاستعلام التالي الفرق:
+
+```sql
+SELECT toDate32('1912-06-15');
+```
+
+في الإصدار 22.8 وجميع الإصدارات اللاحقة، تكون النتيجة هي التاريخ الذي مرّرته نفسه:
+
+```text
+   ┌─toDate32('1912-06-15')─┐
+1. │             1912-06-15 │
+   └────────────────────────┘
+```
+
+لا تستطيع الإصدارات الأقدم من 22.8 تمثيل هذا التاريخ، فتُعيد قيمة مختلفة.
+
+## ما يفعله إعداد التوافق وما لا يفعله {#what-the-compatibility-setting-does-and-does-not-do}
+
+على خادم قائم لديك، يجعل الإعداد [`compatibility`](/ar/reference/settings/session-settings/compatibility#compatibility) الخادم يستخدم القيم الافتراضية للإعدادات كما كانت في إصدار أقدم. لكنه لا يحوّل الخادم إلى ذلك الإصدار، إذ تظل الدوال وأنواع البيانات وإصلاحات الأخطاء هي تلك الخاصة بالملف التنفيذي قيد التشغيل.
+
+```sql
+SELECT getSetting('async_insert') AS async_insert;
+```
+
+```text
+   ┌─async_insert─┐
+1. │ true         │
+   └──────────────┘
+```
+
+```sql
+SELECT getSetting('async_insert') AS async_insert
+SETTINGS compatibility = '25.12';
+```
+
+```text
+   ┌─async_insert─┐
+1. │ false        │
+   └──────────────┘
+```
+
+تغيّرت القيمة الافتراضية لـ `async_insert` في الإصدار 26.2، ولذلك يُعيد الإعداد `compatibility = '25.12'` القيمة الافتراضية القديمة. أما استعلام `toDate32` أعلاه، فيُعيد `1912-06-15` أيًّا كانت قيمة `compatibility`.
+
+لمعرفة القيم الافتراضية التي تغيّرت في كل إصدار دون الحاجة إلى تشغيل أي شيء على الإصدار القديم، استعلم عن الجدول [`system.settings_changes`](/ar/reference/system-tables/settings_changes):
+
+```sql
+SELECT
+    version,
+    change.name AS setting,
+    change.previous_value AS previous_value,
+    change.new_value AS new_value
+FROM system.settings_changes
+ARRAY JOIN changes AS change
+WHERE type = 'Session'
+    AND version = '26.2'
+    AND setting IN ('async_insert', 'deduplicate_insert')
+ORDER BY setting;
+```
+
+```text
+   ┌─version─┬─setting────────────┬─previous_value─────────────┬─new_value─┐
+1. │ 26.2    │ async_insert       │ 0                          │ 1         │
+2. │ 26.2    │ deduplicate_insert │ backward_compatible_choice │ enable    │
+   └─────────┴────────────────────┴────────────────────────────┴───────────┘
+```
+
+## عندما تحتاج إلى خادم فعلي بذلك الإصدار {#when-you-need-a-real-server-of-that-version}
+
+لكل ما يتعذّر على Fiddle تشغيله، شغّل الإصدار الذي تحتاجه داخل حاوية. تتضمن صورة Docker الرسمية وسمًا لكل إصدار ولكل إصدار شهري، كما هو موضح في [تثبيت ClickHouse باستخدام Docker](/ar/get-started/setup/self-managed/docker#versions). وقبل الترقية، اطّلع أيضًا على إدخالات سجل التغييرات بين إصدارك الحالي والإصدار الهدف؛ إذ يشرح [أي إصدار من ClickHouse يجب استخدامه في بيئة الإنتاج؟](/ar/resources/support-center/knowledge-base/setup-installation/production) كيفية اختبار إصدار جديد على عبء العمل لديك.
