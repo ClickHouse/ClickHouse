@@ -8,7 +8,8 @@
 DROP TABLE IF EXISTS t_04892;
 
 CREATE TABLE t_04892 (a UInt64, expr_alias UInt64 ALIAS a + 1)
-ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 1;
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 INSERT INTO t_04892 SELECT number FROM numbers(100000);
 
@@ -27,9 +28,11 @@ SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase()
 SELECT 'physical values', count() FROM t_04892 WHERE expr_alias = 0;
 
 -- An unrelated settings-only ALTER must not rehydrate the deliberately absent index: its files
--- still hold the alias-expression values until a rewrite creates replacement files.
+-- still hold the alias-expression values until a rewrite creates replacement files. Disabling both
+-- `enable_block_number_column` and `enable_block_offset_column` is the only change of these settings
+-- allowed after the table is created, and it recomputes the implicit indices.
 SELECT 'unrelated setting alter';
-ALTER TABLE t_04892 MODIFY SETTING enable_block_number_column = 1;
+ALTER TABLE t_04892 MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0;
 SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_04892' ORDER BY name;
 SELECT 'physical values after unrelated setting alter', count() FROM t_04892 WHERE expr_alias = 0;
 
