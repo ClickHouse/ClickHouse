@@ -739,6 +739,176 @@ private:
     std::vector<std::unique_ptr<cudf_group_by::GroupBy>> buckets;
 };
 
+class CudfGroups::Impl
+{
+public:
+    __host__ Impl(
+        std::unique_ptr<cudf::table> groups_, std::vector<GPUElementType> types_, size_t num_keys_, cuda::stream_ref stream_)
+        : groups(std::move(groups_)), types(std::move(types_)), num_keys(num_keys_), stream(stream_), widened_offsets(types.size())
+    {
+    }
+
+    __host__ size_t rows() const { return groups ? static_cast<size_t>(groups->num_rows()) : 0; }
+
+    __host__ DeviceColumnView column(size_t index) const
+    {
+        if (index >= types.size())
+            throwGPUError(("column " + std::to_string(index) + " of " + std::to_string(types.size()) + " of groups").c_str());
+        return viewOf(groups.get(), index, types[index], widened_offsets[index], stream);
+    }
+
+private:
+    const std::unique_ptr<cudf::table> groups;
+    /// The keys, then the results of the aggregates.
+    const std::vector<GPUElementType> types;
+
+public:
+    const size_t num_keys;
+
+private:
+    const cuda::stream_ref stream;
+    mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
+};
+
+class CudfSortedGroupBy::Impl
+{
+public:
+    __host__ Impl(GPUSpan<GPUElementType> keys_, GPUSpan<GPUElementType> values_, GPUSpan<GPUGroupByAggregate> aggregates_)
+        : keys(keys_.begin(), keys_.end()), values(values_.begin(), values_.end()), aggregates(aggregates_.begin(), aggregates_.end())
+    {
+        for (const auto key : keys)
+            if (columnKindOf(key) != GPUColumnKind::Fixed)
+                throwGPUError("a `GROUP BY` of sorted batches of a key of varying width");
+        group_types = keys;
+        for (const auto & aggregate : aggregates)
+            group_types.push_back(aggregate.result_type);
+    }
+
+    __host__ ~Impl()
+    {
+        /// The ends are freed in the order of their streams, which may still read them on an exception.
+        for (const auto & end : ends)
+            cudaStreamSynchronize(end.stream.get());
+    }
+
+    __host__ void addBatch(
+        GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream,
+        CudfGroups & groups)
+    {
+        if (batch_keys.size() != keys.size() || batch_values.size() != values.size())
+            throwGPUError(
+                ("a batch of " + std::to_string(batch_keys.size()) + " keys and " + std::to_string(batch_values.size()) + " values, expected "
+                 + std::to_string(keys.size()) + " and " + std::to_string(values.size())).c_str());
+        if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+            throwGPUError("a `GROUP BY` of sorted batches on the device's default stream");
+
+        const size_t rows = batch_keys[0].rows();
+        if (rows == 0)
+            return;
+        std::vector<cudf::column_view> columns;
+        appendColumns(columns, batch_keys, keys, rows);
+        appendColumns(columns, batch_values, values, rows);
+
+        /// Compacted, as cuDF takes the runs of sorted keys with nulls among them as their own: alive until the runs are.
+        std::unique_ptr<cudf::table> compacted;
+        rmm::device_buffer all_true(0, stream);
+        if (!kept.keepsAll())
+        {
+            if (kept.rows != rows)
+                throwGPUError(("a filter of " + std::to_string(kept.rows) + " rows over " + std::to_string(rows)).c_str());
+            const cudf::size_type left_out = leftOutBy(kept, stream);
+            if (static_cast<size_t>(left_out) == rows)
+                return;
+            if (left_out != 0)
+            {
+                compacted = keptRows(cudf::table_view(columns), kept, left_out, all_true, stream);
+                const cudf::table_view kept_rows = compacted->view();
+                columns.assign(kept_rows.begin(), kept_rows.end());
+            }
+        }
+
+        const cudf_group_by::Partials partials(aggregates, values, keys.size(), stream);
+        std::unique_ptr<cudf::table> runs = partials.aggregate(columns, cudf::sorted::YES);
+        const cudf::size_type num_runs = runs->num_rows();
+
+        /// The first and the last run, which may go on in another batch, as partial results.
+        std::vector<cudf::table_view> ends_of_batch{cudf::slice(runs->view(), {0, 1}).front()};
+        if (num_runs > 1)
+            ends_of_batch.push_back(cudf::slice(runs->view(), {num_runs - 1, num_runs}).front());
+        auto end = guarded("copying the groups at the ends of a sorted batch", [&] { return cudf::concatenate(ends_of_batch, stream); });
+        {
+            const std::lock_guard lock(mutex);
+            if (finalized)
+                throwGPUError("a sorted batch after the groups of a `GROUP BY` were finalized");
+            ends.push_back({.table = std::move(end), .stream = stream});
+        }
+
+        if (num_runs <= 2)
+            return;
+        const cudf::table_view inner = cudf::slice(runs->view(), {1, num_runs - 1}).front();
+        auto inner_runs = guarded("copying the inner groups of a sorted batch", [&] { return std::make_unique<cudf::table>(inner, stream); });
+        runs.reset();
+        groups.impl = std::make_unique<CudfGroups::Impl>(partials.finish(std::move(inner_runs), 0), group_types, keys.size(), stream);
+    }
+
+    __host__ void finalize(cuda::stream_ref stream, CudfGroups & groups)
+    {
+        std::vector<End> taken;
+        {
+            const std::lock_guard lock(mutex);
+            if (finalized)
+                throwGPUError("the groups of a `GROUP BY` of sorted batches were finalized twice");
+            finalized = true;
+            taken.swap(ends);
+        }
+        if (taken.empty())
+            return;
+
+        std::vector<cuda::stream_ref> streams;
+        for (const auto & end : taken)
+            if (std::find(streams.begin(), streams.end(), end.stream) == streams.end())
+                streams.push_back(end.stream);
+        for (const auto & of_batches : streams)
+            waitFor(stream, of_batches);
+
+        std::unique_ptr<cudf::table> merged;
+        try
+        {
+            std::vector<cudf::table_view> views;
+            for (const auto & end : taken)
+                views.push_back(end.table->view());
+            const cudf_group_by::Partials partials(aggregates, values, keys.size(), stream);
+            merged = partials.finish(partials.merge(views), 0);
+        }
+        catch (...)
+        {
+            for (const auto & of_batches : streams)
+                waitFor(of_batches, stream);
+            throw;
+        }
+        /// The ends are freed in the order of their streams, after the merge has read them.
+        for (const auto & of_batches : streams)
+            waitFor(of_batches, stream);
+        groups.impl = std::make_unique<CudfGroups::Impl>(std::move(merged), group_types, keys.size(), stream);
+    }
+
+private:
+    struct End
+    {
+        std::unique_ptr<cudf::table> table;
+        cuda::stream_ref stream;
+    };
+
+    const std::vector<GPUElementType> keys;
+    const std::vector<GPUElementType> values;
+    const std::vector<GPUGroupByAggregate> aggregates;
+    std::vector<GPUElementType> group_types;
+
+    std::mutex mutex;
+    std::vector<End> ends;
+    bool finalized = false;
+};
+
 class CudfRowFilter::Impl
 {
 public:
@@ -854,6 +1024,53 @@ __host__ DeviceColumnView CudfGroupBy::key(size_t part, size_t index) const
 __host__ DeviceColumnView CudfGroupBy::value(size_t part, size_t index) const
 {
     return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(part, index); });
+}
+
+__host__ CudfGroups::CudfGroups() = default;
+
+__host__ CudfGroups::~CudfGroups() = default;
+
+__host__ size_t CudfGroups::rows() const
+{
+    return impl ? impl->rows() : 0;
+}
+
+__host__ DeviceColumnView CudfGroups::key(size_t index) const
+{
+    return guarded("viewing a key of groups", [&] { return impl->column(index); });
+}
+
+__host__ DeviceColumnView CudfGroups::value(size_t index) const
+{
+    return guarded("viewing an aggregate of groups", [&] { return impl->column(impl->num_keys + index); });
+}
+
+__host__ CudfSortedGroupBy::CudfSortedGroupBy(
+    GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
+{
+    if (keys.empty() || values.empty() || aggregates.empty())
+        throwGPUError("a `GROUP BY` of sorted batches without keys, values or aggregates");
+    for (const auto & aggregate : aggregates)
+    {
+        if ((aggregate.aggregation == GPUAggregationKind::Count) != (aggregate.column == GPUGroupByAggregate::no_column))
+            throwGPUError("a `count` of a column, or another aggregate of none");
+        if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= values.size())
+            throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(values.size())).c_str());
+    }
+    impl = guarded("making a `GROUP BY` of sorted batches", [&] { return std::make_unique<Impl>(keys, values, aggregates); });
+}
+
+__host__ CudfSortedGroupBy::~CudfSortedGroupBy() = default;
+
+__host__ void CudfSortedGroupBy::addBatch(
+    GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream, CudfGroups & groups)
+{
+    guarded("adding a sorted batch to a `GROUP BY`", [&] { impl->addBatch(keys, values, kept, stream, groups); });
+}
+
+__host__ void CudfSortedGroupBy::finalize(cuda::stream_ref stream, CudfGroups & groups)
+{
+    guarded("merging the groups at the ends of sorted batches", [&] { impl->finalize(stream, groups); });
 }
 
 __host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, cuda::stream_ref stream)

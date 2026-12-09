@@ -40,6 +40,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool gpu_aggregation_hash_table;
+    extern const SettingsBool gpu_aggregation_in_order;
     extern const SettingsUInt64 gpu_aggregation_batch_bytes;
     extern const SettingsUInt64 gpu_aggregation_readers;
     extern const SettingsBool serialize_query_plan;
@@ -332,6 +333,73 @@ Columns resultOverNoRows(const Aggregator::Params & params)
     return columns;
 }
 
+#define GPU_IN_ORDER_REFUSE(reason) \
+    do \
+    { \
+        LOG_TRACE(getLogger("GPUCompressedColumns"), "Not aggregating in the order of the keys: {}", (reason)); \
+        return false; \
+    } while (false)
+
+/// Whether the device may group the batches of the read in the order of the keys, see `GPU::CudfSortedGroupBy`: the keys
+/// are the first columns of the primary key, of a fixed width, and the parts cover ranges of them that do not overlap, so
+/// that a key is in one part only, sorted. The first and the last row of a part are in its index, of its final mark. Ranges of
+/// the first columns of the keys that do not overlap are enough, as an index in memory may be without the others.
+bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<NameAndTypePair> & keys, const RangesInDataParts & parts)
+{
+    if (keys.empty())
+        GPU_IN_ORDER_REFUSE("no keys");
+    const Names & primary_key = reading.getStorageMetadata()->getPrimaryKey().column_names;
+    if (primary_key.size() < keys.size())
+        GPU_IN_ORDER_REFUSE("more keys than the primary key has columns");
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        if (std::ranges::none_of(keys, [&](const NameAndTypePair & key) { return key.name == primary_key[i]; }))
+            GPU_IN_ORDER_REFUSE("the keys are not the first columns of the primary key");
+    }
+    for (const auto & key : keys)
+    {
+        if (GPU::isStringKey(*key.type))
+            GPU_IN_ORDER_REFUSE("a key of varying width");
+    }
+
+    /// The first and the last key of each part, as the rows of its index.
+    struct Range
+    {
+        IMergeTreeDataPart::IndexPtr index;
+        size_t last = 0;
+    };
+    std::vector<Range> ranges;
+    size_t compared_keys = keys.size();
+    for (const auto & part : parts)
+    {
+        const auto & granularity = *part.data_part->index_granularity;
+        if (!granularity.hasFinalMark())
+            GPU_IN_ORDER_REFUSE("a part without a final mark, whose index does not have its last row");
+        auto index = part.data_part->getIndex();
+        if (!index || index->empty() || index->front()->size() != granularity.getMarksCount())
+            GPU_IN_ORDER_REFUSE("a part whose index does not have every mark");
+        compared_keys = std::min(compared_keys, index->size());
+        ranges.push_back({.index = index, .last = granularity.getMarksCount() - 1});
+    }
+
+    const auto compare = [&](const Range & left, size_t left_row, const Range & right, size_t right_row)
+    {
+        for (size_t i = 0; i < compared_keys; ++i)
+        {
+            if (const int order = (*left.index)[i]->compareAt(left_row, right_row, *(*right.index)[i], 1))
+                return order;
+        }
+        return 0;
+    };
+    std::ranges::sort(ranges, [&](const Range & left, const Range & right) { return compare(left, 0, right, 0) < 0; });
+    for (size_t i = 1; i < ranges.size(); ++i)
+    {
+        if (compare(ranges[i - 1], ranges[i - 1].last, ranges[i], 0) >= 0)
+            GPU_IN_ORDER_REFUSE("parts whose ranges of the keys overlap");
+    }
+    return true;
+}
+
 /// A `HAVING` right above a `GROUP BY` the device computes, which the device evaluates over the groups before it sends
 /// them back: `to_host` takes them from a `GPUFilterStep` below it. The filter step stays and evaluates it again over the
 /// groups that are left.
@@ -590,6 +658,8 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     if (readers == 0)
         readers = std::max<size_t>(reading->getNumStreams(), 1);
 
+    const bool in_order = query_settings[Setting::gpu_aggregation_in_order] && aggregatesInOrder(*reading, keys, *parts);
+
     QueryPlan::Node * top = add_node(
         std::make_unique<ReadFromGPUCompressedColumns>(
             headerOf(read_columns),
@@ -627,7 +697,8 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::move(aggregates),
             std::move(result_over_no_rows),
             GPUGroupsStatistics(params.stats_collecting_params),
-            query_settings[Setting::gpu_aggregation_hash_table]),
+            query_settings[Setting::gpu_aggregation_hash_table],
+            in_order),
         top,
         "GROUP BY on the device, one row per group");
 
