@@ -7223,7 +7223,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         size_t streams = pipe.numOutputPorts();
         if (streams > parts_to_read && !query_settings[Setting::use_indexes_refiner_in_read_pools]
             && !reader_settings.use_asynchronous_read_from_pool && query_settings[Setting::max_threads_for_indexes] == 0)
-            projection_index_reader_ptr->setMaxThreadsPerPart(std::min(streams, settings.max_threads));
+            projection_index_reader_ptr->setMaxThreadsPerPart(std::min(streams, build_pipeline_settings.max_threads));
     }
 
     for (const auto & processor : pipe.getProcessors())
