@@ -3588,7 +3588,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
         add_missing_param("dictionary_block_frontcoding_compression", UInt64(fuzz_rand() % 2));
         add_missing_param("posting_list_block_size", UInt64(fuzz_rand() % 2048 + 1));
         add_missing_param("posting_list_codec", String(pickRandomly(fuzz_rand, posting_list_codecs)));
-        /// `support_phrase_search = 1` requires the `allow_experimental_text_index_phrase_search` MergeTree setting.
+        /// `support_phrase_search = 1` requires the `enable_text_index_phrase_search` MergeTree setting.
         add_missing_param("support_phrase_search", UInt64(fuzz_rand() % 2));
 
         /// `preprocessor` transforms the column before tokenization, `postprocessor` each token.

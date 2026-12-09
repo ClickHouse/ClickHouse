@@ -3271,7 +3271,7 @@ static bool executeDeterministicDag(
     /// however, there could be other functions that can throw on some inputs.
     try
     {
-        dag.actions->execute(block, false, true);
+        dag.actions->execute(block, false, true, nullptr, true);
     }
     catch (const Exception & e)
     {
