@@ -33,7 +33,7 @@ SELECT c0, grouping(c0), count() FROM t_empty_rollup GROUP BY CUBE(c0);
 SELECT count() FROM (SELECT c0, count() AS n FROM t_empty_rollup GROUP BY GROUPING SETS ((c0), ()));
 SET empty_result_for_aggregation_by_empty_set = 0;
 
--- WITH TOTALS: the empty set is the totals row and the main result stays empty.
+-- WITH TOTALS adds its own row on top of the grand-total row of the main result.
 SELECT 'x', count() FROM t_empty_rollup GROUP BY ROLLUP(c0) WITH TOTALS;
 
 -- Sanity check: non-empty input output is unchanged (finest level + grand total).
@@ -138,11 +138,32 @@ SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 
--- The legacy analyzer strips constant keys before the step: the constant-key level arrives
--- as the aggregation's keyless row and the empty set is merged on top of it.
+-- The old analyzer removes every constant GROUP BY key before the modifier step: all the
+-- grouping sets then aggregate without keys, and the keyless row is reported once per set,
+-- like the GROUPING SETS equivalent reports one row per set.
 SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
 SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
 SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
 SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+
+-- The same on a non-empty input, and with two constant keys.
+SELECT grouping('k'), count() FROM numbers(3) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), count() FROM numbers(3) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k', 'j'), count() FROM numbers(0) GROUP BY CUBE('k', 'j') ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k', 'j'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', 'j'), ('k'), ('j'), ()) ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+
+-- Regression: a modifier without GROUP BY keys (GROUP BY ALL expands to none next to aggregate
+-- functions only) reports its keyless row once and finishes. It used to emit the row without end.
+SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH ROLLUP);
+SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH CUBE);
+
+-- 64 constant keys of a CUBE hit the same limit as 64 plain keys, on the old analyzer path too:
+-- all of them are removed, and 2^64 grouping sets is the same combinatorial explosion.
+SELECT count() FROM numbers(0) GROUP BY CUBE(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) SETTINGS enable_analyzer = 0; -- { serverError 536 }
+
