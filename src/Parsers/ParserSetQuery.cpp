@@ -19,6 +19,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -378,7 +380,7 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     SettingsChanges changes;
     NameToNameVector query_parameters;
-    std::vector<String> default_settings;
+    Strings default_settings;
 
     while (true)
     {
@@ -452,9 +454,9 @@ bool isCommittedToSetQuery(IParser::Pos pos)
     return pos->type == TokenType::Comma || pos->type == TokenType::Semicolon || pos->type == TokenType::EndOfStream;
 }
 
-std::map<String, Documentation> ParserSetQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSetQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SET"] =
     {

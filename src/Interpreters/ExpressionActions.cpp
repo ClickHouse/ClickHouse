@@ -2,6 +2,7 @@
 #include <Interpreters/Set.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
@@ -20,6 +21,7 @@
 #include <Columns/ColumnConst.h>
 #include <queue>
 #include <stack>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -1035,9 +1037,28 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
     }
 }
 
-void ExpressionActions::execute(
-    Block & block, size_t & num_rows, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+static thread_local bool query_cancellation_check_enabled = false;
+
+void ExpressionActions::checkQueryCancellationIfRequested()
 {
+    if (query_cancellation_check_enabled)
+        CurrentThread::checkIfNotCancelled();
+}
+
+void ExpressionActions::execute(
+    Block & block,
+    size_t & num_rows,
+    bool dry_run,
+    bool allow_duplicates_in_input,
+    const std::atomic<bool> * is_cancelled,
+    bool check_query_cancellation) const
+{
+    /// Lambda bodies are executed by nested `execute` calls, so the check has to reach them too.
+    const bool reset_query_cancellation_check = check_query_cancellation && !query_cancellation_check_enabled;
+    if (reset_query_cancellation_check)
+        query_cancellation_check_enabled = true;
+    SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
+
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1078,6 +1099,8 @@ void ExpressionActions::execute(
             e.addMessage(fmt::format("while executing '{}'", action.toString()));
             throw;
         }
+
+        checkQueryCancellationIfRequested();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
@@ -1232,11 +1255,12 @@ Columns ExpressionActions::executeOnColumns(
     return res;
 }
 
-void ExpressionActions::execute(Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+void ExpressionActions::execute(
+    Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled, bool check_query_cancellation) const
 {
     size_t num_rows = block.rows();
 
-    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled);
+    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
         block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});

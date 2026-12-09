@@ -107,6 +107,7 @@
     {"prefix":"max_view","mode":"token","target":"/reference/settings/server-settings/settings/max-view"},
     {"prefix":"tcp_port","mode":"token","target":"/reference/settings/server-settings/settings/tcp-port"},
     {"prefix":"workload","mode":"token","target":"/reference/settings/server-settings/settings/workload"},
+    {"prefix":"ai_call","mode":"token","target":"/reference/settings/server-settings/settings/ai-call"},
     {"prefix":"backups","mode":"token","target":"/reference/settings/server-settings/settings/backups"},
     {"prefix":"default","mode":"token","target":"/reference/settings/server-settings/settings/default"},
     {"prefix":"disable","mode":"token","target":"/reference/settings/server-settings/settings/disable"},
