@@ -172,7 +172,8 @@ static DataTypesWithConstInfo getDataTypesWithConstInfoFromNodes(const ActionsDA
     for (const auto & child : nodes)
     {
         bool is_const = child->column != nullptr;
-        types.push_back({child->result_type, is_const});
+        /// The value of a constant is needed by `canThrowIfKnown` of some functions, for example to check the pattern of `LIKE`.
+        types.push_back({child->result_type, is_const, typeid_cast<const ColumnConst *>(child->column.get())});
     }
     return types;
 }
