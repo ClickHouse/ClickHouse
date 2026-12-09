@@ -29,14 +29,14 @@ SYSTEM FLUSH LOGS query_log;
 -- join holds rather than a step, so no second read appears.
 SELECT
     'lookup_join',
-    countIf(JSONExtractString(node, 'NodeType') = 'FilledJoin'),
-    countIf(JSONExtractString(node, 'NodeType') = 'ReadFromMergeTree'),
-    countIf(JSONExtractString(node, 'NodeType') = 'JoinStepLogicalLookup')
+    countIf(node.NodeType = 'FilledJoin'),
+    countIf(node.NodeType = 'ReadFromMergeTree'),
+    countIf(node.NodeType = 'JoinStepLogicalLookup')
 FROM
 (
     WITH one_plan AS
     (
-        SELECT toJSONString(query_plan) AS plan
+        SELECT query_plan.Nodes AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'
@@ -44,18 +44,18 @@ FROM
         ORDER BY event_time_microseconds DESC
         LIMIT 1
     )
-    SELECT arrayJoin(JSONExtractArrayRaw(plan, 'Nodes')) AS node FROM one_plan
+    SELECT arrayJoin(nodes) AS node FROM one_plan
 );
 
 -- The join reports what it matched, which is what makes the step worth logging.
 SELECT
     'matched',
-    JSONExtractUInt(node, 'Statistics', 'IO', 'OutputRows') > 0
+    node.Statistics.IO.OutputRows > 0
 FROM
 (
     WITH one_plan AS
     (
-        SELECT toJSONString(query_plan) AS plan
+        SELECT query_plan.Nodes AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'
@@ -63,9 +63,9 @@ FROM
         ORDER BY event_time_microseconds DESC
         LIMIT 1
     )
-    SELECT arrayJoin(JSONExtractArrayRaw(plan, 'Nodes')) AS node FROM one_plan
+    SELECT arrayJoin(nodes) AS node FROM one_plan
 )
-WHERE JSONExtractString(node, 'NodeType') = 'FilledJoin';
+WHERE node.NodeType = 'FilledJoin';
 
 DROP TABLE t_05627_fact;
 DROP TABLE t_05627_dim;

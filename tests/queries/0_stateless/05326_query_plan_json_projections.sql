@@ -26,20 +26,21 @@ SETTINGS optimize_use_projections = 1 FORMAT Null;
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- The projection is named on the step that read the table, and its counters are present.
+-- The projection is named on the step that read the table, and its counters report what was read
+-- through it: the part that has the projection.
 SELECT
     'projections',
-    anyLast(JSONExtractString(node, 'NodeType')),
-    anyLast(JSONExtractString(projection, 'Name')),
-    anyLast(JSONHas(projection, 'Selected Parts')),
-    anyLast(JSONHas(projection, 'Selected Marks')),
-    anyLast(JSONHas(projection, 'Selected Rows'))
+    anyLast(node.NodeType),
+    anyLast(projection.Name),
+    anyLast(projection.`Selected Parts`) > 0,
+    anyLast(projection.`Selected Marks`) > 0,
+    anyLast(projection.`Selected Rows`) > 0
 FROM
 (
-    SELECT
-        arrayJoin(JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes')) AS node,
-        arrayJoin(JSONExtractArrayRaw(node, 'Projections')) AS projection
+    SELECT node, projection
     FROM system.query_log
+    ARRAY JOIN query_plan.Nodes AS node
+    ARRAY JOIN node.Projections AS projection
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
       AND position(query, '05326_projection') > 0
 );

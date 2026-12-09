@@ -15,7 +15,6 @@
 #include <Common/JSONBuilder.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
-#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -77,7 +76,7 @@ void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
 /// Applies `query_masking_rules` and `maskCredentialsInText` to the text the statistics hold, as `CapturedPlan::capture` does
 /// for the rest of the plan. Some of it comes from the query: a join reports the columns of its
 /// inputs, and a constant column is named by its value. Only values are masked -- the keys of the
-/// document are fixed names, given by the renderer.
+/// column are fixed names, given by its type.
 void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker * masker)
 {
     for (auto & group : statistics.step_metric_groups)

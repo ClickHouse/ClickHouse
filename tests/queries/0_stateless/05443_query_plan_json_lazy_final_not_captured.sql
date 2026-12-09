@@ -35,15 +35,14 @@ SYSTEM FLUSH LOGS query_log;
 -- that plan, and the steps below it would be logged as though they had run.
 SELECT
     'lazy_final',
-    countIf(JSONExtractString(node, 'NodeType') = 'LazyReadReplacingFinal'),
-    countIf(JSONExtractString(node, 'NodeType') = 'LazyReadReplacingFinal'
-            AND JSONExtractRaw(node, 'Children') = '[]')
+    countIf(node.NodeType = 'LazyReadReplacingFinal'),
+    countIf(node.NodeType = 'LazyReadReplacingFinal' AND empty(node.Children))
 FROM
 (
     -- One plan is picked before it is split into nodes, so that the row limit applies to plans.
     WITH one_plan AS
     (
-        SELECT toJSONString(query_plan) AS plan
+        SELECT query_plan.Nodes AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05443_lazy_final'
@@ -51,7 +50,7 @@ FROM
         ORDER BY event_time_microseconds DESC
         LIMIT 1
     )
-    SELECT arrayJoin(JSONExtractArrayRaw(plan, 'Nodes')) AS node FROM one_plan
+    SELECT arrayJoin(nodes) AS node FROM one_plan
 );
 
 DROP TABLE t_05443;

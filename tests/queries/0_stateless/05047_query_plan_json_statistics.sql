@@ -1,7 +1,7 @@
 -- Tags: no-old-analyzer
 
 -- Verifies that the statistics stored in `system.query_log.query_plan` are the numbers the query
--- actually produced, not merely that the keys are present. `05045` checks the shape; this checks
+-- actually produced, not merely that the plan has some. `05045` checks the shape; this checks
 -- the values.
 --
 -- The query is deliberately the shallowest plan that still reads rows -- one Expression over one
@@ -21,20 +21,20 @@ SELECT
     -- nodes are addressed by type rather than by position: a flat array has no guaranteed order,
     -- and that is also the shape the column exists for -- every step reachable without knowing
     -- how deep it sits.
-    anyLast(JSONExtractUInt(source, 'Statistics', 'IO', 'OutputRows')),
-    anyLast(JSONExtractUInt(root, 'Statistics', 'IO', 'InputRows')),
-    anyLast(JSONExtractUInt(root, 'Statistics', 'IO', 'OutputRows')),
+    anyLast(source.Statistics.IO.OutputRows),
+    anyLast(root.Statistics.IO.InputRows),
+    anyLast(root.Statistics.IO.OutputRows),
     -- 12345 UInt64 values.
-    anyLast(JSONExtractUInt(source, 'Statistics', 'IO', 'OutputBytes')),
+    anyLast(source.Statistics.IO.OutputBytes),
     -- Two steps, and the root names the one below it.
     anyLast(length(nodes)),
-    anyLast(JSONExtractUInt(arrayElement(JSONExtractArrayRaw(root, 'Children'), 1))) = anyLast(JSONExtractUInt(source, 'NodeId'))
+    anyLast(root.Children) = [anyLast(source.NodeId)]
 FROM
 (
     SELECT
-        JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes') AS nodes,
-        arrayFilter(n -> JSONExtractString(n, 'NodeType') = 'ReadFromSystemNumbers', nodes)[1] AS source,
-        arrayFilter(n -> JSONExtractUInt(n, 'NodeId') = JSONExtractUInt(toJSONString(query_plan), 'Root'), nodes)[1] AS root
+        query_plan.Nodes AS nodes,
+        arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', nodes)[1] AS source,
+        arrayFilter(n -> n.NodeId = query_plan.Root, nodes)[1] AS root
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05047_stats'
 );
@@ -43,27 +43,25 @@ FROM
 -- rather than the values: a step that ran took a positive amount of wall clock, it cannot have
 -- taken more than the query did, and the per-processor distribution has to be ordered.
 --
--- The column stores nothing a reader could derive from it, so the assertions are over the
--- quantities a share of query time or a degree of parallelism would be computed from: the
--- query-level totals at the root and the per-stage primaries.
+-- The assertions are over the quantities a share of query time or a degree of parallelism is
+-- computed from: the query-level totals at the root and the per-stage primaries.
 SELECT
     'timings',
-    anyLast(JSONExtractUInt(stage, 'WallClockTimeNs')) > 0,
-    anyLast(JSONExtractUInt(stage, 'Processors')) > 0,
-    anyLast(JSONExtractUInt(stage, 'ProcessorTimeNs', 'Min')) <= anyLast(JSONExtractUInt(stage, 'ProcessorTimeNs', 'Max')),
-    anyLast(JSONExtractUInt(stage, 'ProcessorTimeNs', 'Sum')) > 0,
+    anyLast(stage.WallClockTimeNs) > 0,
+    anyLast(stage.Processors) > 0,
+    anyLast(stage.ProcessorTimeNs.Min) <= anyLast(stage.ProcessorTimeNs.Max),
+    anyLast(stage.ProcessorTimeNs.Sum) > 0,
     -- The query-level figures every stage is read against. A step cannot have been busy for
     -- longer than the query executed, which is what keeps a derived share at or below 100%.
-    anyLast(JSONExtractUInt(plan, 'ExecutionTimeNs')) > 0,
-    anyLast(JSONExtractUInt(stage, 'WallClockTimeNs')) <= anyLast(JSONExtractUInt(plan, 'ExecutionTimeNs')),
-    anyLast(JSONExtractUInt(plan, 'MaxThreads')) > 0
+    anyLast(execution_time_ns) > 0,
+    anyLast(stage.WallClockTimeNs) <= anyLast(execution_time_ns),
+    anyLast(max_threads) > 0
 FROM
 (
     SELECT
-        toJSONString(query_plan) AS plan,
-        arrayFilter(n -> JSONExtractString(n, 'NodeType') = 'ReadFromSystemNumbers',
-                    JSONExtractArrayRaw(plan, 'Nodes'))[1] AS source,
-        JSONExtractArrayRaw(source, 'Statistics', 'Stages')[1] AS stage
+        query_plan.ExecutionTimeNs AS execution_time_ns,
+        query_plan.MaxThreads AS max_threads,
+        arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)[1].Statistics.Main AS stage
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05047_stats'
 );

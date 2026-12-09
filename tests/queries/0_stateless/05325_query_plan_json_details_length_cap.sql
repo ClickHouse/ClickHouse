@@ -27,9 +27,7 @@ SELECT
     countIf(length(detail) = 64) > 0
 FROM
 (
-    SELECT arrayJoin(arrayFlatten(arrayMap(
-        node -> JSONExtract(node, 'Details', 'Array(String)'),
-        JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes')))) AS detail
+    SELECT arrayJoin(arrayFlatten(arrayMap(node -> node.Details, query_plan.Nodes))) AS detail
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
       AND position(query, '05325_capped') > 0

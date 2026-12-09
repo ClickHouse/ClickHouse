@@ -2883,11 +2883,11 @@ See also:
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
     DECLARE(Bool, log_query_plans, false, R"(
-Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
+Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column is a typed `Tuple` whose fields are the parts of the plan, so the statistics are stored as numbers and can be filtered on and aggregated by a query rather than only read, for example `arrayExists(n -> n.Statistics.Join.Probe.WallClockTimeNs > 1e9, query_plan.Nodes)`.
 
 The plan carries the same information [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, what each step does, and per-step rows, bytes, wall-clock time and parallelism.
 
-Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The column is empty on `QueryStart` rows, because no plan exists yet when they are written.
+Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The plan is empty on `QueryStart` rows, with `Version` 0, because no plan exists yet when they are written.
 
 The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
@@ -3488,11 +3488,11 @@ Maximum length, in bytes, of a query plan step description. Longer descriptions 
         {"25.9", 1000000000, 500, "New setting"}) \
     \
     DECLARE(UInt64, log_query_plans_max_size, 1048576, R"(
-Maximum size, in bytes, of the document written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans).
+Maximum size, in bytes, of the text in the plan written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans): all of its strings, such as the descriptions and details of its steps and the conditions of its indexes.
 
-A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what rendering one plan can allocate.
+A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the plan stops being built soon after it crosses the limit, so it also bounds what logging one plan can allocate.
 
-A plan that does not fit is not stored truncated, because half a document is not a plan. The column holds the reason instead, as `{"Error": ...}`.
+A plan that does not fit is not stored truncated, because half a plan is not a plan. The column holds the reason instead, in `query_plan.Error`.
 
 `0` means no limit.
 )", EXPERIMENTAL, \

@@ -26,13 +26,11 @@ SYSTEM FLUSH LOGS query_log;
 SELECT
     'recursive_cte',
     count(),
-    -- Present and parseable at all.
-    anyLast(isValidJSON(toJSONString(query_plan))),
+    -- A plan was stored at all, rather than the reason it could not be.
+    anyLast(query_plan.Version != 0 AND query_plan.Error IS NULL AND notEmpty(query_plan.Nodes)),
     -- The stored plan is the one whose output is the aggregate, not the recursive step's `n`.
-    anyLast(position(arrayStringConcat(JSONExtractArrayRaw(toJSONString(query_plan), 'Output')), 'sum')) > 0,
-    -- And the root it names really is a node of the same document.
-    anyLast(arrayExists(
-        n -> JSONExtractUInt(n, 'NodeId') = JSONExtractUInt(toJSONString(query_plan), 'Root'),
-        JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes')))
+    anyLast(arrayExists(o -> position(o, 'sum') > 0, query_plan.Output)),
+    -- And the root it names really is a node of the same plan.
+    anyLast(arrayExists(n -> n.NodeId = query_plan.Root, query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05182_recursive_cte';

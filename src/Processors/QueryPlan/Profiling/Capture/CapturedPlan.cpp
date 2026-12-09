@@ -27,9 +27,8 @@ namespace
 /// filter constants, `IN` lists, output constants -- so without this the plan would show what the
 /// `query` column hides.
 ///
-/// Each string is masked on its own, before it becomes a value of the plan document: the keys are
-/// added later by the renderer, and a rule never sees a quote or an escape of the `JSON` it ends
-/// up in, so it cannot make the document invalid.
+/// Each string is masked on its own, before it becomes a value of the plan: the names of the fields
+/// it is stored under are fixed, so a rule never sees them.
 void maskSensitiveData(String & text, const SensitiveDataMasker * masker)
 {
     if (masker)
@@ -141,7 +140,7 @@ PlanIndexStats stepIndexes(const IQueryPlanStep & step, const ExplainPlanOptions
         for (auto & key : index.used_keys)
             maskSensitiveData(key, masker);
 
-        /// The logged plan does not say which replica analysed what, see `indexStatsToJSON`.
+        /// The logged plan does not say which replica analysed what: the type of `query_plan` has no field for it.
         for (auto & replica : index.distributed)
             replica.address.clear();
     }
@@ -191,7 +190,7 @@ const PrettyNames * findPrettyNames(const PrettyNamesPerPlan * pretty_names, con
     return it == pretty_names->names.end() ? nullptr : &it->second;
 }
 
-/// Everything the document needs about one step, read while the step and its pipeline are alive.
+/// Everything the logged plan needs about one step, read while the step and its pipeline are alive.
 /// `children` is left empty: only the walk knows the shape.
 CapturedStep captureStep(
     const IQueryPlanStep & step,

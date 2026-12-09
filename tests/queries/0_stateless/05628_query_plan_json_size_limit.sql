@@ -1,13 +1,13 @@
 -- Tags: no-old-analyzer
 
--- `log_query_plans_max_size` bounds the document written to `system.query_log.query_plan`.
+-- `log_query_plans_max_size` bounds the text of the plan written to `system.query_log.query_plan`.
 --
 -- A query decides how much text its own plan contains: a large `IN` list, a long alias and a
 -- folded constant are all rendered into it, and the capture runs with the memory tracker blocked.
 -- Without a bound, one query can make a server store, and allocate, an arbitrarily large row.
 --
--- A plan that does not fit is not stored truncated, because half a document is not a plan. The
--- column holds the reason instead.
+-- A plan that does not fit is not stored truncated, because half a plan is not a plan. The
+-- column holds the reason instead, in `Error`.
 
 SET log_query_plans = 1;
 
@@ -30,9 +30,8 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT
     log_comment,
-    length(toJSONString(query_plan)) <= 4096 AS within_limit,
-    JSONHas(toJSONString(query_plan), 'Error') AS says_why,
-    JSONHas(toJSONString(query_plan), 'Nodes') AS has_plan
+    startsWith(query_plan.Error, 'The text of the query plan is longer than 4096 bytes') AS says_why,
+    notEmpty(query_plan.Nodes) AS has_plan
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment IN ('05628_small', '05628_over', '05628_unlimited')

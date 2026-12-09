@@ -1,13 +1,13 @@
 #pragma once
 
-/// Keys of the plan document stored in `system.query_log.query_plan`, shared by the code that writes
-/// it (`FlatJSONPlanRenderer`, `indexStatsToJSON`, `projectionStatsToJSON`) and the code that reads
-/// it (`planToASCII`), so that a key cannot be renamed on one side only. The keys of metric groups and
-/// metrics come from `jsonKey`. The index and projection keys are also those of `EXPLAIN json = 1`.
+/// Names of the fields of `system.query_log.query_plan`, shared by the code that writes it
+/// (`QueryPlanLogColumn`) and the code that reads it (`planToASCII`), so that a field cannot be renamed on
+/// one side only. The fields of the statistics come from `PlanStatisticsLayout.h`. The index and
+/// projection names are also the keys of `EXPLAIN json = 1` (`indexStatsToJSON`, `projectionStatsToJSON`).
 namespace DB::PlanJSONKeys
 {
 
-/// The document.
+/// The plan.
 constexpr const char * version = "Version";
 constexpr const char * root = "Root";
 constexpr const char * execution_time_ns = "ExecutionTimeNs";
@@ -38,13 +38,10 @@ constexpr const char * indexes = "Indexes";
 constexpr const char * projections = "Projections";
 constexpr const char * children = "Children";
 
-/// The stages of a step, under `Statistics`.
-constexpr const char * stages = "Stages";
-constexpr const char * name = "Name"; /// also of an index and of a projection
+/// A stage of a step, under `Statistics`.
 constexpr const char * group_id = "GroupId";
 constexpr const char * wall_clock_time_ns = "WallClockTimeNs";
 constexpr const char * processors = "Processors";
-constexpr const char * metrics = "Metrics";
 constexpr const char * processor_time_ns = "ProcessorTimeNs";
 
 /// The `Time` and `Concurrency` groups, which hold a value for the step and one for its branch.
@@ -61,6 +58,7 @@ constexpr const char * denominator = "Denominator";
 
 /// An index of a read.
 constexpr const char * type = "Type";
+constexpr const char * name = "Name"; /// also of a projection
 constexpr const char * keys = "Keys";
 constexpr const char * condition = "Condition";
 constexpr const char * search_algorithm = "Search Algorithm";
@@ -71,7 +69,7 @@ constexpr const char * selected_granules = "Selected Granules";
 
 /// What each replica contributed to a distributed index analysis.
 constexpr const char * distributed = "Distributed";
-constexpr const char * address = "Address";
+constexpr const char * address = "Address"; /// `EXPLAIN` only
 constexpr const char * parts_send = "Parts send";
 constexpr const char * parts_received = "Parts received";
 constexpr const char * granules_send = "Granules send";

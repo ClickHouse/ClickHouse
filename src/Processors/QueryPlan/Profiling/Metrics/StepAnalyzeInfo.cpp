@@ -24,6 +24,7 @@ std::string_view toString(MetricGroupKey key)
         case MetricGroupKey::InputLeft: return "Input (left)";
         case MetricGroupKey::InputRight: return "Input (right)";
         case MetricGroupKey::RuntimeFilter: return "Runtime filter";
+        case MetricGroupKey::FilterProbe: return "Probe";
     }
 }
 
