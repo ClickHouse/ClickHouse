@@ -1,0 +1,41 @@
+small numbers	1000
+small dense	1000	1000	3997
+small strings	1000
+small fixed string	1000
+small row hashes	1000
+small within the byte limit	8192
+small empty	0
+dense	150000	1000	300998
+bitmap slices	[1000,4195300,4195330,8389600,8389630,9000970]
+bitmap slices of uint32	300000
+hashes	199999	999996	999984	1
+large hash table	333334	1000000
+bounded	[1000,100004000,15000350997]
+narrow cells	150000
+uint32	300054
+uint128	70000
+tuple	100000
+tuple of 32 bytes	40000
+ipv6	70000
+long strings	142858	1000000
+short strings	75000
+fixed string	60000
+row hashes	100000
+low cardinality	1000
+repeats	1000
+cycle	5000
+runs	15000
+int64	150000
+int32	266667
+float64	150000
+decimal	150000
+nullable	105000	795000
+transform_null_in	205000	795000
+rows limit reached	10
+elements of a small set	2000	193903000
+elements of a bitmap	28572	2857157142
+elements of narrow cells	28572	2857157142000
+elements of wide cells	75000	5624925000000
+elements with nulls	25914	200	-28568
+elements over the limit	28572	2857157142
+sets built in parallel	31	0

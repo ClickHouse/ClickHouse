@@ -1,0 +1,29 @@
+numbers	270000	630000
+strings	100000
+row hashes	100000
+form over the threshold	333334
+small table	100
+small bitmap	1000
+small strings	1000
+keys of 1 byte	100000
+keys of 2 bytes	1666
+rows limit	10
+bytes limit	10
+elements	28572	-42858
+scheduler request	333334
+numbers	finished	1	1
+strings	finished	1	1
+row hashes	finished	1	1
+form over the threshold	finished	1	1
+small table	finished	1	1
+small bitmap	finished	1	1
+small strings	finished	1	1
+keys of 1 byte	finished	1	1
+keys of 2 bytes	finished	1	1
+rows limit reached	finished	1	1
+rows limit exceeded	SET_SIZE_LIMIT_EXCEEDED	1	1
+bytes limit reached	finished	1	1
+bytes limit exceeded	SET_SIZE_LIMIT_EXCEEDED	1	1
+elements	finished	1	1
+scheduler request	finished	1	1
+while built 10, while used 5
