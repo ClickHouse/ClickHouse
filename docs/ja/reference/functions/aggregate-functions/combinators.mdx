@@ -115,7 +115,11 @@ WITH anySimpleState(number) AS c SELECT toTypeName(c), c FROM numbers(1);
 
 ## -Merge {#-merge}
 
-このコンビネータを適用すると、集約関数は中間的な集約状態を引数として受け取り、それらの状態を結合して集約を完了し、結果の値を返します。
+この集約関数コンビネータを適用すると、集約関数は中間的な集約状態を引数として受け取り、それらの状態を結合して集約を完了し、結果の値を返します。
+
+同じ集約関数の状態が唯一の引数として渡される場合、この集約関数コンビネータは省略できます。たとえば、`AggregateFunction(uniq, UInt64)` 型の状態に対しては、`uniq(state)` は `uniqMerge(state)` と同じです。これは他の集約関数コンビネータと組み合わせた場合にも有効で、`uniqIf(state, cond)` は `uniqMergeIf(state, cond)` と同じです。この動作は `implicit_merge_of_aggregate_function_states` 設定で制御されます。
+
+集約関数名を一切指定せずに状態をマージするには、[`merge`](/ja/reference/functions/aggregate-functions/merge) 集約関数を使用します。この関数は、引数の型から関数とそのパラメータを取得します。
 
 ## -MergeState {#-mergestate}
 

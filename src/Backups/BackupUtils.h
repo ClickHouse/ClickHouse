@@ -60,7 +60,8 @@ AccessRightsElements getRequiredAccessToBackup(
 bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create);
 
 /// Checks the definition of a restored table - it must correspond to the definition from the backup.
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
+/// `restoring_user_name` is the user who runs the `RESTORE`, if the comparison is done for one (empty otherwise).
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name = {});
 bool compareRestoredDatabaseDef(
     const IAST & restored_database_create_query,
     const IAST & create_query_from_backup,
