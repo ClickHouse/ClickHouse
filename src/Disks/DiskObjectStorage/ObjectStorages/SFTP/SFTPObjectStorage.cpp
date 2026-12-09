@@ -80,6 +80,21 @@ ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bo
     return *metadata;
 }
 
+bool SFTPObjectStorage::checkReadAccess(const std::string & path, bool must_exist) const
+{
+    auto session = session_pool->get();
+    String full_path = getPath(path);
+    if (!must_exist)
+    {
+        auto info = session->tryStat(full_path);
+        if (!info || info->is_directory)
+            return false;
+    }
+    /// Throws if the file cannot be opened, e.g. without the permission to read it.
+    SFTPFile file(std::move(session), full_path);
+    return true;
+}
+
 void SFTPObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const
 {
     auto session = session_pool->get();

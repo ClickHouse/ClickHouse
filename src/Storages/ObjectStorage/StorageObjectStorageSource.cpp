@@ -70,12 +70,16 @@
 #include <Common/FailPoint.h>
 #include <Poco/String.h>
 #include <Common/assert_cast.h>
+#include <Common/demangle.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/parseGlobs.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
+#if USE_SSH
+#include <Disks/DiskObjectStorage/ObjectStorages/SFTP/SFTPObjectStorage.h>
+#endif
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
@@ -1945,12 +1949,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     continue;
 
                 object_info->setObjectMetadata(metadata.value());
-                object_read_authorized = true;
+                /// A successful `stat` on SFTP needs only the permission to traverse the directories.
+                object_read_authorized = object_storage->getType() != ObjectStorageType::SFTP;
             }
             else
             {
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
-                object_read_authorized = true;
+                object_read_authorized = object_storage->getType() != ObjectStorageType::SFTP;
             }
         }
 
@@ -1960,7 +1965,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         /// Before the shortcuts below that answer from a cache without reading the object (the query condition cache,
         /// the row-count cache), see `authorizeObjectRead`.
-        if (!object_read_authorized && object_storage->getType() == ObjectStorageType::GCS)
+        if (!object_read_authorized
+            && (object_storage->getType() == ObjectStorageType::GCS || object_storage->getType() == ObjectStorageType::SFTP))
         {
             auto metadata_object = object_info->relative_path_with_metadata;
             metadata_object.relative_path = object_info->isArchive() ? object_info->getPathToArchive() : object_info->getPath();
@@ -2909,6 +2915,16 @@ std::optional<ObjectMetadata> tryGetObjectMetadataForRead(
 
 bool authorizeObjectRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool must_exist)
 {
+#if USE_SSH
+    if (object_storage.getType() == ObjectStorageType::SFTP)
+    {
+        const auto * sftp_object_storage = dynamic_cast<const SFTPObjectStorage *>(&object_storage);
+        if (!sftp_object_storage)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot check the read access for an SFTP object storage of type {}",
+                demangle(typeid(object_storage).name()));
+        return sftp_object_storage->checkReadAccess(object.getPath(), must_exist);
+    }
+#endif
     if (object_storage.getType() != ObjectStorageType::GCS)
         return true;
     if (must_exist)

@@ -101,6 +101,10 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
                 auto meta = tryGetObjectMetadataForRead(*object_storage, metadata_object, /*with_tags=*/ false);
                 if (meta)
                     object_info->setObjectMetadata(*meta);
+                /// A successful `stat` on SFTP needs only the permission to traverse the directories.
+                if (meta && object_storage->getType() == ObjectStorageType::SFTP
+                    && !authorizeObjectRead(*object_storage, metadata_object, /* must_exist */ false))
+                    return std::nullopt;
             }
 
             const auto metadata = object_info->getObjectMetadata();

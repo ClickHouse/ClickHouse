@@ -79,8 +79,8 @@ std::optional<ObjectMetadata> tryGetObjectMetadataForRead(
 /// from a listing: for native GCS a listing needs only `storage.objects.list`, while the caches that answer without
 /// reading the object (the query condition, schema and row-count caches, the filesystem cache, the caches of the input
 /// formats) have no identity of the credentials in their keys. The metadata the request returns is discarded: the read
-/// stays pinned to the generation it has already seen, and a concurrent overwrite is detected by that pin. Other
-/// backends need no such check. Returns false if the object does not exist, and throws then if `must_exist`.
+/// stays pinned to the generation it has already seen, and a concurrent overwrite is detected by that pin. For SFTP,
+/// a `stat` needs only the permission to traverse the directories, so the file is opened. Other backends need no such check. Returns false if the object does not exist, and throws then if `must_exist`.
 bool authorizeObjectRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool must_exist);
 
 /// Joins an object's path under a storage prefix (a namespace, or a data source description).
