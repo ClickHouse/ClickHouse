@@ -13,7 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 URL="${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1"
 CHECKSUM='\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-REFUSED='is not accepted in compressed data received from a client or another server'
+REFUSED='not accepted in compressed data received from a client or another server'
 
 # Prints whether the body was refused by the gate. A codec that is not compiled into this build is not known by its
 # method byte at all, which also refuses the block before anything is decoded.
@@ -36,7 +36,7 @@ done
 
 # These codecs are implemented in the repository, so they are known in every build: the refusal comes from the gate.
 echo -ne "$CHECKSUM"'\xa3\x19\x00\x00\x00\x10\x00\x00\x00payloadpayloadxx' |
-    ${CLICKHOUSE_CURL} -sS "$URL" --data-binary @- 2>&1 | grep -oF -m1 "Codec MinLZ (method byte 0xa3) $REFUSED"
+    ${CLICKHOUSE_CURL} -sS "$URL" --data-binary @- 2>&1 | grep -oF -m1 "Codec MinLZ (method byte 0xa3) is $REFUSED"
 echo -ne "$CHECKSUM"'\x9e\x19\x00\x00\x00\x10\x00\x00\x00payloadpayloadxx' |
     ${CLICKHOUSE_CURL} -sS "$URL" --data-binary @- 2>&1 | grep -oF -m1 'SUPPORT_IS_DISABLED'
 
