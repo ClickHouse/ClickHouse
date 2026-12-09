@@ -93,6 +93,8 @@ def test_rows_and_queries(started_cluster, mysql):
     )
     assert node.query(f"SELECT * FROM {db}.composite ORDER BY b, a") == "1\tx\t10\n2\tx\t20\n1\ty\t30\n"
     assert node.query(f"SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name") == "composite\nt\n"
+    # The tables are read, and the binary log is read from then on.
+    assert node.query(f"SELECT status FROM system.materialized_mysql_databases WHERE database = '{db}'") == "Replicating\n"
     assert (
         node.query(f"SELECT status FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 'no_key'")
         == "skipped\n"

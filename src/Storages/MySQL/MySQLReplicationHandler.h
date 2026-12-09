@@ -441,6 +441,8 @@ private:
     /// have to be read from MySQL (again): such a table does not have what the position tells about. They are
     /// published together, under one lock: a query which waits must not see the position without the tables.
     Position synchronized_position;
+    /// The server whose binary log `synchronized_position` is a position in, if it is not a set of GTIDs.
+    String synchronized_server_identity;
     bool has_synchronized_position = false;
     bool has_pending_snapshots = false;
     UInt64 events_read = 0;

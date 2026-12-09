@@ -375,8 +375,11 @@ void MySQLReplicationHandler::runAttempt()
     {
         std::lock_guard lock(info_mutex);
         synchronized_position = state.position;
+        synchronized_server_identity = state.server_identity;
         has_synchronized_position = true;
         has_pending_snapshots = hasPendingSnapshots();
+        /// The tables are read, the binary log is read from now on.
+        info.status = "Replicating";
         if (!hasBrokenTables())
             info.last_synchronized_time = time(nullptr);
         info_condition.notify_all();
@@ -1161,6 +1164,8 @@ void MySQLReplicationHandler::snapshotPendingTables()
     {
         std::lock_guard lock(info_mutex);
         has_pending_snapshots = false;
+        /// The tables are read, and the binary log is read again (at the start, the status is set when the reading starts).
+        info.status = "Replicating";
         info_condition.notify_all();
     }
 
@@ -1785,14 +1790,31 @@ void MySQLReplicationHandler::waitUntilSynchronized(
     /// What is committed in MySQL by now.
     Position target;
     bool use_gtid = false;
+    bool target_has_gtid_mode = false;
+    String target_server_identity;
     {
         Connection connection(connection_parameters);
         auto current_server_info = connection.getServerInfo();
         target = connection.getPosition(current_server_info);
+        target_has_gtid_mode = current_server_info.gtid_mode;
+        target_server_identity = current_server_info.identity;
     }
 
     std::unique_lock lock(info_mutex);
     use_gtid = info.use_gtid;
+
+    /// The position of MySQL is compared with the position of the replication only if they are positions in the same
+    /// sequence: the replication itself fails on such a server (`runAttempt`), but the position which it has reached
+    /// before is still here, and an empty set of GTIDs of a server without them is contained in any set.
+    bool is_incomparable = false;
+    auto check_comparable = [&]
+    {
+        if (use_gtid)
+            is_incomparable = !target_has_gtid_mode;
+        else
+            is_incomparable = synchronized_server_identity != target_server_identity;
+        return !is_incomparable;
+    };
 
     auto is_reached = [&]
     {
@@ -1800,6 +1822,8 @@ void MySQLReplicationHandler::waitUntilSynchronized(
         /// and the tables do not correspond to them yet.
         if (!has_synchronized_position || has_pending_snapshots || has_removed_tables || applied_lists_version < requested_lists_version)
             return false;
+        if (!check_comparable())
+            return true;
         if (use_gtid)
             return synchronized_position.gtid_set.contains(target.gtid_set);
         return !synchronized_position.file.empty()
@@ -1814,6 +1838,18 @@ void MySQLReplicationHandler::waitUntilSynchronized(
 
     if (stop_requested)
         throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
+
+    if (is_incomparable)
+    {
+        if (use_gtid)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "The position of the replication of the database {} is a set of GTIDs, but the MySQL server {}:{} does not have GTIDs enabled",
+                getDatabaseName(), connection_parameters.host, connection_parameters.port);
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The position of the replication of the database {} is a position in the binary log of the MySQL server {}, "
+            "but the server {}:{} is {}: the positions in their binary logs cannot be compared",
+            getDatabaseName(), synchronized_server_identity, connection_parameters.host, connection_parameters.port, target_server_identity);
+    }
 
     if (!reached)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
