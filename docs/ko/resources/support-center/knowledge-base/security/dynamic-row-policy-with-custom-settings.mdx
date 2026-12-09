@@ -1,0 +1,133 @@
+---
+title: '사용자 지정 설정으로 동적 행 정책(row policy)을 구성하는 방법'
+sidebarTitle: '사용자 지정 설정을 활용한 동적 행 정책(row policy)'
+slug: /resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings
+description: '하나의 행 정책(row policy)으로 테넌트별로 테이블을 필터링합니다. 정책은 getSetting으로 사용자 지정 SQL_ 설정을 읽고, 그 값은 각 쿼리, 세션 또는 사용자 단위로 지정됩니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings', 'Use Cases']
+keywords: ['row policy', 'custom settings', 'getSetting', 'multi-tenancy', 'row-level security']
+---
+
+[행 정책(row policy)](/ko/reference/statements/create/row-policy)의 조건에서는 `getSetting` 함수로 [사용자 지정 설정](/ko/concepts/features/configuration/settings/settings-query-level#custom_settings)을 읽을 수 있습니다. 이를 활용하면 하나의 정책만으로 쿼리마다 전달하거나, 세션 단위로 설정하거나, 사용자별로 고정한 값(예: 테넌트 ID)을 기준으로 테이블을 필터링할 수 있습니다.
+
+## 예시 {#example}
+
+관리자 계정으로 테이블, 해당 테이블을 읽을 수 있는 역할, 사용자, 정책을 생성합니다:
+
+```sql
+CREATE TABLE events
+(
+    tenant_id String,
+    value UInt64
+)
+ENGINE = MergeTree
+ORDER BY tenant_id;
+
+INSERT INTO events VALUES ('tenant_a', 1), ('tenant_a', 2), ('tenant_b', 10), ('tenant_c', 100);
+
+CREATE ROLE tenant_reader;
+GRANT SELECT ON events TO tenant_reader;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT tenant_reader TO app_user;
+
+CREATE ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSetting('SQL_tenant_id')
+TO tenant_reader;
+```
+
+`app_user`로 연결한 상태에서 쿼리에 설정을 함께 전달하십시오.
+
+```sql
+SELECT * FROM events ORDER BY value SETTINGS SQL_tenant_id = 'tenant_a';
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_a  │     1 │
+2. │ tenant_a  │     2 │
+   └───────────┴───────┘
+```
+
+또는 세션 단위로 한 번만 설정할 수도 있습니다:
+
+```sql
+SET SQL_tenant_id = 'tenant_b';
+
+SELECT * FROM events ORDER BY value;
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_b  │    10 │
+   └───────────┴───────┘
+```
+
+HTTP 인터페이스를 사용하는 경우 설정을 URL 매개변수로 전달하세요:
+
+```bash
+curl 'https://<host>:8443/?SQL_tenant_id=tenant_a' \
+    --user 'app_user:<password>' \
+    --data-binary 'SELECT * FROM events ORDER BY value'
+```
+
+## 누락된 값과 예기치 않은 값 {#missing-and-unexpected-values}
+
+어떤 테넌트와도 일치하지 않는 값을 지정하면 행이 반환되지 않습니다. 설정을 아예 지정하지 않으면 쿼리가 실패합니다:
+
+```text
+Code: 115. DB::Exception: Unknown setting 'SQL_tenant_id': In scope tenant_id = getSetting('SQL_tenant_id'). (UNKNOWN_SETTING)
+```
+
+오류 대신 빈 결과(result)를 반환하려면 정책에서 `getSettingOrDefault`를 사용하십시오.
+
+```sql
+ALTER ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSettingOrDefault('SQL_tenant_id', '');
+```
+
+사용자 지정 설정은 할당된 값의 유형을 그대로 유지합니다. 따라서 비교 대상 컬럼과 같은 유형으로 값을 지정하십시오. 이 예시의 `String` 컬럼과 비교할 때 `SETTINGS SQL_tenant_id = 42`를 사용하면 `NO_COMMON_TYPE` 오류가 발생합니다.
+
+## 사용자 지정 설정의 접두사 {#the-prefix-of-custom-settings}
+
+사용자 지정 설정의 이름은 [`custom_settings_prefixes`](/ko/reference/settings/server-settings/settings/custom#custom_settings_prefixes) 서버 설정에 나열된 접두사 중 하나로 시작해야 합니다. ClickHouse에 기본 포함된 `config.xml` 파일에서는 이 값이 `SQL_`로 설정되어 있으며, ClickHouse Cloud에서는 접두사가 항상 `SQL_`입니다. 이 접두사가 설정되지 않은 서버에서 `SET SQL_tenant_id = 'tenant_a'`를 실행하면 `Unknown setting 'SQL_tenant_id'` 오류가 발생합니다.
+
+## 값을 설정할 수 있는 주체 {#who-is-allowed-to-set-the-value}
+
+<Warning>
+  SQL을 직접 실행할 수 있는 사용자는 `SQL_tenant_id`를 임의의 값으로 설정하여 모든 테넌트의 행을 읽을 수 있습니다. 정책은 최종 사용자가 값을 직접 선택할 수 없는 경우에만 데이터를 보호합니다.
+</Warning>
+
+이를 보장하는 방법은 두 가지입니다.
+
+* 신뢰할 수 있는 애플리케이션이 값을 설정하도록 합니다. 애플리케이션은 `app_user`로 연결하고, 인증된 최종 사용자의 테넌트를 모든 요청에 추가하며, 최종 사용자가 보낸 SQL이나 설정은 절대 그대로 전달하지 않습니다.
+* `CONST` [제약 조건](/ko/concepts/features/configuration/settings/constraints-on-settings)을 사용하여 데이터베이스 사용자(database user)별로 값을 고정합니다.
+
+  ```sql
+  CREATE USER tenant_a_user IDENTIFIED WITH sha256_password BY '<password>'
+  SETTINGS SQL_tenant_id = 'tenant_a' CONST;
+
+  GRANT tenant_reader TO tenant_a_user;
+  ```
+
+  이 사용자는 설정을 전달하지 않아도 `tenant_a`의 행을 조회할 수 있으며, 설정을 변경하려고 하면 거부됩니다.
+
+  ```sql
+  SET SQL_tenant_id = 'tenant_b';
+  ```
+
+  ```text
+  Code: 452. DB::Exception: Setting SQL_tenant_id should not be changed. (SETTING_CONSTRAINT_VIOLATION)
+  ```
+
+정책은 `tenant_reader` 역할이 활성화된 세션에 적용됩니다. 기본 서버 구성에서는 테이블에 대한 `SELECT` 권한이 있지만 적용되는 정책이 없는 사용자는 모든 행을 조회할 수 있습니다. 테이블에 대한 `SELECT` 권한은 정책에 지정된 역할을 통해서만 부여하거나, 다른 사용자에게 적용할 정책을 추가하십시오. 자세한 내용은 `CREATE ROW POLICY`의 [`TO` 절](/ko/reference/statements/create/row-policy#to-clause)을 참고하십시오.
+
+## 관련 문서 {#related-documentation}
+
+* [사용자 지정 설정](/ko/concepts/features/configuration/settings/settings-query-level#custom_settings)
+* [`getSetting`](/ko/reference/functions/regular-functions/other-functions#getSetting) 및 [`getSettingOrDefault`](/ko/reference/functions/regular-functions/other-functions#getSettingOrDefault)
+* [`CREATE ROW POLICY`](/ko/reference/statements/create/row-policy)
+* [ClickHouse에서 행 수준(row-level) 및 열 수준(column-level) 보안을 지원합니까?](/ko/resources/support-center/knowledge-base/security/row-column-policy)
