@@ -108,6 +108,15 @@ $CLICKHOUSE_CLIENT --query "
 wait_for_rows expired_before_1970 1
 $CLICKHOUSE_CLIENT --query "SELECT count(), sum(v) FROM expired_before_1970"
 
+# The same for a TTL deleting rows: the part is taken for its row expired before 1970 while its other row has not expired.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE deleted_before_1970 (k UInt8, d DateTime64(0, 'UTC'))
+    ENGINE = MergeTree ORDER BY k TTL d
+    SETTINGS merge_with_ttl_timeout = 0, max_number_of_merges_with_ttl_in_pool = 100;
+    INSERT INTO deleted_before_1970 VALUES (1, '1960-01-01 00:00:00'), (2, '2100-01-01 00:00:00');"
+wait_for_rows deleted_before_1970 1
+$CLICKHOUSE_CLIENT --query "SELECT k FROM deleted_before_1970"
+
 # The merges aggregating rows and the ones deleting rows are postponed separately. The first part stays partly expired
 # for the `GROUP BY` rule, so it is due again after every `merge_with_ttl_timeout`; its merge does not postpone the
 # deletion of the expired row of the second part. `min_parts_to_merge_at_once` keeps the regular merges away.
@@ -133,7 +142,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'merges', count(), arraySort(groupUniqArray(merge_reason)) FROM system.part_log
     WHERE database = currentDatabase() AND table = 'deletion_not_postponed' AND event_type = 'MergeParts' AND error = 0;"
 
-for name in $tables expired_before_1970 deletion_not_postponed
+for name in $tables expired_before_1970 deleted_before_1970 deletion_not_postponed
 do
     $CLICKHOUSE_CLIENT --query "DROP TABLE ${name}"
 done

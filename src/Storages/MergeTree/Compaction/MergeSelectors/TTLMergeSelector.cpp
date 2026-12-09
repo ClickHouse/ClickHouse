@@ -267,8 +267,12 @@ time_t TTLRowDeleteMergeSelector::getTTLForPart(const PartProperties & part) con
     const time_t row_delete_ttl = part.general_ttl_info->row_delete_min_ttl;
     const time_t column_ttl = part.general_ttl_info->column_min_ttl;
 
-    if (!row_delete_ttl || !column_ttl)
-        return std::max(row_delete_ttl, column_ttl);
+    /// Zero is for no such TTL. A TTL before 1970 is negative, so the maximum cannot pick the present one.
+    if (!row_delete_ttl)
+        return column_ttl;
+
+    if (!column_ttl)
+        return row_delete_ttl;
 
     return std::min(row_delete_ttl, column_ttl);
 }
