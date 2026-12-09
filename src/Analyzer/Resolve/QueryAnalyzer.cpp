@@ -77,6 +77,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
+#include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -1081,6 +1082,23 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
         applyVisitor(FieldVisitorToString(), limit_offset_constant_node->getValue()) , expression_description);
 }
 
+static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
+{
+    if (isTableExpressionNodeType(node->getNodeType()))
+        return true;
+
+    /// The analysis replaces a scalar subquery with a constant whose source expression is the subquery.
+    if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression()
+        && hasTableExpressionNode(constant->getSourceExpression()))
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (child && hasTableExpressionNode(child))
+            return true;
+
+    return false;
+}
+
 [[maybe_unused]] static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
@@ -1108,11 +1126,22 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
     auto expression_node = buildQueryTree(watermark.expression, scope.context);
+    if (hasTableExpressionNode(expression_node))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
+
+    /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
+    if (hasTableExpressionNode(expression_node))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
+
+    if (hasAggregateFunctionNodes(expression_node) || hasWindowFunctionNodes(expression_node)
+        || expressionContainsArrayJoin(watermark.expression))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
