@@ -1,0 +1,148 @@
+---
+title: 'JSON 応答内のオブジェクト配列をテーブルの行に変換する方法'
+sidebarTitle: 'JSON のオブジェクト配列を行に変換'
+slug: /resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows
+description: 'REST API の応答のように、レコードがオブジェクトの配列内にネストされた JSON ドキュメントを読み込み、ARRAY JOIN を使用して配列をオブジェクトごとに 1 行ずつテーブルの行へ展開します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Data Ingestion']
+keywords: ['JSON', 'ARRAY JOIN', 'array of objects', 'url table function', 'REST API', 'JSONEachRow', 'nested JSON']
+---
+
+REST API は多くの場合、レコードが配列内にネストされた単一の JSON ドキュメント (例: `results` キーの下に配列があるもの) を返します。[`url`](/ja/reference/functions/table-functions/url) や [`file`](/ja/reference/functions/table-functions/file) などのテーブル関数を使用して `JSONEachRow` フォーマットでドキュメントを読み込み、[`ARRAY JOIN`](/ja/reference/statements/select/array-join) で配列を展開します。これにより、配列内の各オブジェクトがそれぞれ 1 行になり、そのキーがカラムになります。
+
+## 例 {#example}
+
+次のドキュメントを `response.json` として保存します：
+
+```json
+{
+    "status": 200,
+    "request_id": "req-0001",
+    "results": [
+        {"id": 1, "name": "apple", "price": 1.5},
+        {"id": 2, "name": "banana", "price": 0.25},
+        {"id": 3, "name": "cherry", "price": 12}
+    ]
+}
+```
+
+スキーマ推論では、ドキュメント全体が1行として、`results` 配列が名前付きタプルの配列として読み取られます：
+
+```sql
+DESCRIBE file('response.json', 'JSONEachRow')
+SETTINGS describe_compact_output = 1;
+```
+
+```text
+   ┌─name───────┬─type───────────────────────────────────────────────────────────────────────────────────────┐
+1. │ status     │ Nullable(Int64)                                                                            │
+2. │ request_id │ Nullable(String)                                                                           │
+3. │ results    │ Array(Nullable(Tuple(id Nullable(Int64), name Nullable(String), price Nullable(Float64)))) │
+   └────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`ARRAY JOIN results` は、配列の要素ごとに1行を生成します。クエリ内では、`results.id` は現在の要素の `id` キーを指します。`request_id` など配列外のカラムは、すべての行で繰り返されます:
+
+```sql
+SELECT
+    request_id,
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM file('response.json', 'JSONEachRow')
+ARRAY JOIN results;
+```
+
+```text
+   ┌─request_id─┬─id─┬─name───┬─price─┐
+1. │ req-0001   │  1 │ apple  │   1.5 │
+2. │ req-0001   │  2 │ banana │  0.25 │
+3. │ req-0001   │  3 │ cherry │    12 │
+   └────────────┴────┴────────┴───────┘
+```
+
+## HTTP エンドポイントからの応答を読み取る {#read-from-an-http-endpoint}
+
+同じクエリは、リアルタイムに取得した応答にもそのまま使えます。`file` を `url` テーブル関数に置き換え、認証トークンなどのリクエストヘッダーを `headers(...)` で指定します。
+
+```sql
+SELECT
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM url(
+    'https://example.com/api/products',
+    'JSONEachRow',
+    headers('Authorization' = 'Bearer <token>'))
+ARRAY JOIN results;
+```
+
+エンドポイントに繰り返しクエリを実行するには、[`URL`](/ja/reference/engines/table-engines/special/url) テーブルエンジンでテーブルを作成し、そのテーブルに対して同じ `SELECT ... ARRAY JOIN results` を実行します。`SELECT` を実行するたびに、新しいリクエストが送信されます。
+
+```sql
+CREATE TABLE api_products
+(
+    results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))
+)
+ENGINE = URL('https://example.com/api/products', 'JSONEachRow', headers('Authorization' = 'Bearer <token>'));
+```
+
+## 行をテーブルに挿入する {#insert-the-rows-into-a-table}
+
+同じ `ARRAY JOIN` を指定して `INSERT ... SELECT` を使用します。テーブル関数の第 3 引数に配列の構造を渡すと、値は推論された `Nullable` 型ではなく、テーブルの型で読み取られます。
+
+```sql
+CREATE TABLE products
+(
+    id UInt32,
+    name String,
+    price Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO products
+SELECT
+    results.id,
+    results.name,
+    results.price
+FROM file(
+    'response.json',
+    'JSONEachRow',
+    'results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))')
+ARRAY JOIN results;
+
+SELECT * FROM products ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name───┬─price─┐
+1. │  1 │ apple  │   1.5 │
+2. │  2 │ banana │  0.25 │
+3. │  3 │ cherry │    12 │
+   └────┴────────┴───────┘
+```
+
+明示的に構造を指定しない場合、この `INSERT` は失敗します：
+
+```text
+Code: 47. DB::Exception: Unknown expression identifier `results`. In scope SELECT results.id, results.name, results.price FROM file('response.json', 'JSONEachRow') ARRAY JOIN results. (UNKNOWN_IDENTIFIER)
+```
+
+`INSERT ... SELECT` の `SELECT` リストにカラム名のみが含まれている場合、ClickHouse はデータからスキーマを推論しません。代わりにターゲットテーブルのカラムからテーブル関数の構造を構築します。そのため、ファイルはトップレベルのカラム `results.id`、`results.name`、`results.price` を持つものとして読み込まれ、展開対象となる `results` カラムは存在しないことになります。上記のように構造を明示的に指定するか、クエリに `SETTINGS use_structure_from_insertion_table_in_table_functions = 0` を追加してください。詳細は [挿入先テーブルの構造の使用](/ja/concepts/features/operations/insert/schema-inference#using-structure-from-insertion-table) を参照してください。
+
+## 注意事項 {#things-to-know}
+
+* 一部のオブジェクトに存在しないキーは、推定したスキーマでは `NULL` として返されます。
+* `ARRAY JOIN` は、配列が空のドキュメントに対しては行を返しません。そのようなドキュメントも1行として残すには、`LEFT ARRAY JOIN` を使用してください。
+* 配列がさらに深い階層にネストされている場合は、完全なパスと別名を指定します。たとえば `ARRAY JOIN data.results AS r` とし、`r.id`、`r.name` を選択します。
+* 応答が `[{"id": 1}, {"id": 2}]` のようにトップレベルで配列になっている場合、`JSONEachRow` がそのままオブジェクトごとに1行を返すため、`ARRAY JOIN` は不要です。
+* オブジェクト間で共通のキーの集合が決まっていない場合は、カラムを [`JSON`](/ja/reference/data-types/newjson) 型の配列として宣言します。具体的には、構造として `'results Array(JSON)'` を渡します。この場合、`ARRAY JOIN results AS r` を使用すると `r.id` は `Dynamic` 型になります。具体的な型が必要な箇所では、`r.id::UInt32` のようにキャストしてください。
+
+## 関連ページ {#related-pages}
+
+* [`ARRAY JOIN` 句](/ja/reference/statements/select/array-join)
+* [`url` テーブル関数](/ja/reference/functions/table-functions/url)
+* [JSON フォーマットのスキーマ推論](/ja/concepts/features/operations/insert/schema-inference#json-formats)
+* [JSON配列オブジェクトのインポートとクエリ](/ja/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects)
