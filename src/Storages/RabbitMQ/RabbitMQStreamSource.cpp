@@ -1,5 +1,6 @@
 #include <Storages/RabbitMQ/RabbitMQStreamSource.h>
 
+#include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <Core/Streaming/CursorTree.h>
 #include <Core/UUID.h>
@@ -28,28 +29,6 @@ extern const int CANNOT_CONNECT_RABBITMQ;
 /// Waiting for a message is split into slices of this length, so that a cancelled query does not wait for the whole poll.
 static constexpr uint64_t RECEIVE_SLICE_MS = 100;
 
-/// The columns of the table that the parser fills: the ordinary columns and the requested `MATERIALIZED` ones
-/// (filled with the defaults of their types, as by a direct `SELECT` from the table), including the parents
-/// of the requested subcolumns.
-static Block getParserHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names)
-{
-    const auto & columns = storage_snapshot->metadata->getColumns();
-    auto all_columns_header = storage_snapshot->metadata->getSampleBlock();
-    auto header = storage_snapshot->metadata->getSampleBlockNonMaterialized();
-
-    for (const auto & column_name : column_names)
-    {
-        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
-        if (!column)
-            continue;   /// A virtual column.
-        const auto name_in_storage = column->getNameInStorage();
-        if (!header.has(name_in_storage))
-            header.insert(all_columns_header.getByName(name_in_storage));
-    }
-
-    return header;
-}
-
 RabbitMQStreamSource::RabbitMQStreamSource(
     Params params_,
     const StorageSnapshotPtr & storage_snapshot_,
@@ -63,7 +42,9 @@ RabbitMQStreamSource::RabbitMQStreamSource(
     , context(context_)
     , stream_settings(stream_settings_)
     , log(std::move(log_))
-    , non_virtual_header(getParserHeader(storage_snapshot_, columns))
+    /// The parser fills only the ordinary columns. The requested `MATERIALIZED` columns get the defaults of their types,
+    /// as documented for the engine: their values are never taken from a message, even if it has a matching field.
+    , non_virtual_header(storage_snapshot_->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
     , channel_id("stream_" + toString(UUIDHelpers::generateV4()))
 {
@@ -340,11 +321,16 @@ Chunk RabbitMQStreamSource::generate()
     {
         if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, output.name))
         {
-            const auto & parent = result_block.getByName(column->getNameInStorage());
-            if (column->isSubcolumn())
-                output_columns.push_back(column->getTypeInStorage()->getSubcolumn(column->getSubcolumnName(), parent.column));
+            ColumnPtr parent;
+            if (const auto * parsed = result_block.findByName(column->getNameInStorage()))
+                parent = parsed->column;
             else
-                output_columns.push_back(parent.column);
+                parent = column->getTypeInStorage()->createColumnConstWithDefaultValue(total_rows)->convertToFullColumnIfConst();
+
+            if (column->isSubcolumn())
+                output_columns.push_back(column->getTypeInStorage()->getSubcolumn(column->getSubcolumnName(), parent));
+            else
+                output_columns.push_back(std::move(parent));
         }
         else
         {

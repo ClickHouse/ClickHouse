@@ -4359,7 +4359,8 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         connection = pika.BlockingConnection(parameters)
         channel = connection.channel()
         for key in keys:
-            body = key if isinstance(key, str) else json.dumps({"key": key, "value": key})
+            # The field `m` of a message is ignored: the materialized column gets the default of its type.
+            body = key if isinstance(key, str) else json.dumps({"key": key, "value": key, "m": 99})
             channel.basic_publish(exchange=exchange, routing_key="", body=body)
         connection.close()
 
