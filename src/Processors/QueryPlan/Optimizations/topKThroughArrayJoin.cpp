@@ -123,8 +123,9 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
         return 0;
 
     auto * array_join_step = typeid_cast<ArrayJoinStep *>(array_join_node->step.get());
-    /// a fused element filter can empty a non-empty array
-    if (!array_join_step || array_join_step->hasElementFilter() || array_join_node->children.size() != 1)
+    /// a fused element filter can empty a non-empty array; the input can be the sizes of an array, not the array
+    if (!array_join_step || array_join_step->hasElementFilter() || !array_join_step->getOnlySizesColumns().empty()
+        || array_join_node->children.size() != 1)
         return 0;
 
     /// aligned arrays must throw `SIZES_OF_ARRAYS_DONT_MATCH` also for the rows the moved sort drops

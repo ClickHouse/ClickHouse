@@ -263,25 +263,24 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
-    /// a pass over the whole plan, so the local optimizations run again after it
-    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
-    {
-        ++total_applied_optimizations;
-        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
-            return;
-    }
-
-    if (!optimization_settings.remove_unused_columns)
-        return;
-
     /// Removing unused columns looks at the whole plan at once, so it runs after the local optimizations. Fewer columns
     /// can let more of them apply, so they run again, and the local mode of removing unused columns with them: a change
     /// of a step can leave columns below it unread. It counts as one optimization, under the same limit.
-    if (limit_reached() || !removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
-        return;
+    const bool remove_unused_columns = optimization_settings.remove_unused_columns;
+    if (remove_unused_columns && !limit_reached() && removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
+    {
+        ++total_applied_optimizations;
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/true))
+            return;
+    }
 
-    ++total_applied_optimizations;
-    apply_local_optimizations(/*remove_unused_columns_locally=*/true);
+    /// a pass over the whole plan, so the local optimizations run again after it
+    /// it runs after the unused columns are gone: a column that nothing reads must not keep its source whole
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        apply_local_optimizations(remove_unused_columns);
+    }
 }
 
 void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
