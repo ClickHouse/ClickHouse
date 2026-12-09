@@ -13,6 +13,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/PlannerJoinTree.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -223,6 +224,11 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return {};
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 res.push_back(&query_node_to_process);
@@ -688,6 +694,11 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return nullptr;
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 break;
