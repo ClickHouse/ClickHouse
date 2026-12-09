@@ -1377,8 +1377,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
                 if (const auto smaller = smallerPlan(keys, plan))
                     plan = with_old_buffers(*smaller);
         }
-        /// An unchecked round cannot be refused, but it still reserves its tables in the workload when there is room, so that
-        /// another query does not count on the same memory.
+        /// A round that the budget only counts cannot be refused, but it still reserves its tables in the workload when there is
+        /// room, so that another query does not count on the same memory. A join without a spill threshold does not reserve.
         if (!state.unlimited)
             reserveRoundGrowth(*round, plan.bytes());
         spill_budget->acquireUnchecked(plan.reserved_bytes);
