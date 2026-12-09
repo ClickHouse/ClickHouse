@@ -184,6 +184,7 @@ IQueryTreeNode::~IQueryTreeNode()
 {
     /// Destroy a deep tree without recursion and without allocations. A child owned only by this node is not destroyed
     /// with its children: it goes to the `pending` list, which is linked through the last child of each node.
+    /// The source expression of a constant is not its child, so it takes the place of the constant.
     QueryTreeNodePtr pending;
     QueryTreeNodePtr current_owner;
     QueryTreeNodes * current = &children;
@@ -195,7 +196,16 @@ IQueryTreeNode::~IQueryTreeNode()
             QueryTreeNodePtr child = std::move(current->back());
             current->pop_back();
 
-            if (!child || child.use_count() != 1 || child->children.empty())
+            if (!child || child.use_count() != 1)
+                continue;
+
+            if (auto * constant = child->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                current->push_back(std::move(constant->getSourceExpression()));
+                continue;
+            }
+
+            if (child->children.empty())
                 continue;
 
             /// Takes the place of `child`, so it does not allocate.

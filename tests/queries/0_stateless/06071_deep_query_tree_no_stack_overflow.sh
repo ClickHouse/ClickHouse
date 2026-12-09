@@ -45,7 +45,7 @@ do
 done
 run_query "${query}"
 
-# The tree of a query is dumped without analysis, when secrets are displayed.
+# The tree of a query is dumped without analysis when secrets are displayed.
 config="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.xml"
 trap 'rm -f "${config}"' EXIT
 echo '<clickhouse><display_secrets_in_show_and_select>1</display_secrets_in_show_and_select></clickhouse>' > "${config}"
@@ -55,3 +55,13 @@ do
     query+=" JOIN t ON 1"
 done
 run_query "${query} FORMAT Null" --config-file "${config}" --format_display_secrets_in_show_and_select 1
+
+# Each alias refers to the previous one, and all of them are folded to constants.
+columns="0 AS a0"
+for ((i = 1; i < 6000; i++))
+do
+    columns+=", a$((i - 1)) + 1 AS a${i}"
+done
+run_query "SELECT a5999 FROM (SELECT ${columns}) FORMAT Null" --max_expanded_ast_elements 1000000000
+run_query "EXPLAIN QUERY TREE SELECT a5999 FROM (SELECT ${columns}) FORMAT Null" --max_expanded_ast_elements 1000000000
+run_query "SELECT ${columns}, grouping(a5999), count() FROM numbers(1) GROUP BY GROUPING SETS ((a5999), ()) FORMAT Null" --max_expanded_ast_elements 1000000000
