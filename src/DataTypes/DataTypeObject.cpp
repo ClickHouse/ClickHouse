@@ -1272,8 +1272,8 @@ and **not**:
 
 Read a `JSON` column with subcolumns and the introspection functions below.
 This is the recommended way to query a `JSON` column.
-In a MergeTree table, a subcolumn does not read the whole column, only the data of its path.
-In a Compact MergeTree part, this needs the part to be written with [`write_marks_for_substreams_in_compact_parts`](/reference/settings/merge-tree-settings/write#write_marks_for_substreams_in_compact_parts) enabled, the default.
+In a `MergeTree` table, a subcolumn does not read the whole column, only the data of its path.
+In a Compact `MergeTree` part, this needs the part to be written with [`write_marks_for_substreams_in_compact_parts`](/reference/settings/merge-tree-settings/write#write_marks_for_substreams_in_compact_parts) enabled, the default.
 Reading a path stored in [shared data](#shared-data-structure) can also read the other paths stored there.
 
 | Syntax | Returns |
@@ -1283,7 +1283,7 @@ Reading a path stored in [shared data](#shared-data-structure) can also read the
 | `json.^a` | The object at `a`, as `JSON`. See [Reading JSON sub-objects as sub-columns](#reading-json-sub-objects-as-sub-columns). |
 | `json.@a` | The value at `a`, or the object at `a` if there is no value, as `Dynamic`. If `a` has a type hint, the value of `a`, with the type of the hint. Available since version 26.4. See [Reading JSON combined sub-columns](#reading-json-combined-sub-columns). |
 | `json.a.b[].c` | The values at `c` in the objects of the array `a.b`. See [Handling arrays of JSON objects](#handling-arrays-of-json-objects). |
-| `json['a']['b']` | Usually the value of `json.@a.b`, as `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns) for when it is not. |
+| `json['a']['b']` | For a path `a` without a type hint, usually the value of `json.@a.b`, as `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns) for when it is not. |
 
 If a row has no value at `a.b`, `json.a.b` returns `NULL`, or the default value of the type hint.
 
@@ -1342,13 +1342,13 @@ SELECT JSONExtractString('{"user" : {"name" : "Alice"}}', 'user', 'name') AS nam
 
 Some of these functions also accept a `JSON` column, but they read the whole column.
 On a `JSON` column, use subcolumns and introspection functions instead.
-They are not drop-in replacements: the types of the results, and the results for a missing path or a `null` value, differ.
+They are not drop-in replacements: the types of the results, the conversions of values, and the results for a missing path or a `null` value, differ.
 In this table, `a` and `a.b` are paths without a type hint.
 
 | Task | JSON text in a `String` value `s` | A `JSON` column `json` |
 |---|---|---|
-| Read a value | `JSONExtractString(s, 'a', 'b')`: the string at `a.b`, or `''` | `json.a.b`: the value at `a.b` as `Dynamic`, or `NULL` |
-| Read an integer | `JSONExtractInt(s, 'a')`: the integer at `a`, or `0` | `json.a.:Int64`: the value at `a` if it is an `Int64`, otherwise `NULL` |
+| Read a value | `JSONExtractString(s, 'a', 'b')`: the string at `a.b`, another value as JSON text, or `''` | `json.a.b`: the value at `a.b` as `Dynamic`, or `NULL` |
+| Read an integer | `JSONExtractInt(s, 'a')`: the value at `a` converted to an integer (`1.5` gives `1`, `"2"` gives `2`), or `0` | `json.a.:Int64`: the value at `a` if it is an `Int64`, otherwise `NULL` |
 | Read an object | `JSONExtractRaw(s, 'a')`: the JSON text of the value at `a`, or `''` | `json.^a`: the object at `a` as `JSON`, or `{}` |
 | Check a path | `JSONHas(s, 'a')`: `1` if `a` exists | `json.@a IS NOT NULL`: `1` if `a` holds a value or an object |
 | Get the type of a value | `JSONType(s, 'a')`: a JSON type, such as `Object` or `Int64` | `dynamicType(json.@a)`: a ClickHouse type, such as `Int64` or `JSON` |
@@ -1421,12 +1421,14 @@ equivalent dot syntax, following the same nullability rules as `json.key`: a pat
 `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row,
 while a non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
-Chained bracket access is flattened into a single JSON path when `optimize_functions_to_subcolumns`
-is enabled and the query can read the subcolumn, so `json['a']['b']` reads the combined subcolumn `json.@a.b`:
-a row where `a` holds a scalar instead of an object has no `a.b` and yields `NULL`.
-Otherwise, for example when the same query also reads the whole `json` column, the outer access is applied
-to the `Dynamic` value of `json['a']` instead, and such a row follows the `dynamic_throw_on_type_mismatch`
-setting: by default, the query throws an exception.
+For a path `a` without a type hint, chained bracket access is flattened into a single JSON path when
+`optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
+Then `json['a']['b']` reads the combined subcolumn `json.@a.b`, and a row where `a` holds a scalar
+instead of an object has no `a.b` and yields `NULL`.
+Otherwise, for example when the same query also reads the whole `json` column, `['b']` is applied
+to the `Dynamic` value of `json['a']`.
+Then a row where `a` holds a scalar follows the `dynamic_throw_on_type_mismatch` setting: by default,
+the query throws an exception.
 To get `NULL` for such rows, read `json.@a.b` directly.
 
 If the requested path wasn't found in the data, it will be filled with `NULL` values:
