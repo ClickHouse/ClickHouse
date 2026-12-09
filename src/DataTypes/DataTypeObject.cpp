@@ -1273,16 +1273,17 @@ and **not**:
 Read a `JSON` column with subcolumns and the introspection functions below.
 This is the recommended way to query a `JSON` column.
 A subcolumn does not read the whole column, only the data of its path.
-A path stored in [shared data](#shared-data-structure) can be read together with the other paths stored there.
+In a Compact MergeTree part, this needs the part to be written with [`write_marks_for_substreams_in_compact_parts`](/reference/settings/merge-tree-settings/write#write_marks_for_substreams_in_compact_parts) enabled, the default.
+Reading a path stored in [shared data](#shared-data-structure) can also read the other paths stored there.
 
 | Syntax | Returns |
 |---|---|
 | `json.a.b` | The value at the path `a.b`. Its type is the type hint of the path, or `Dynamic` if there is none. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns). |
 | `json.a.b.:Int64` | The value at `a.b` if it is an `Int64`, otherwise `NULL`. |
 | `json.^a` | The object at `a`, as `JSON`. See [Reading JSON sub-objects as sub-columns](#reading-json-sub-objects-as-sub-columns). |
-| `json.@a` | The value at `a`, or the object at `a` if there is no value, as `Dynamic`. Available since version 26.4. See [Reading JSON combined sub-columns](#reading-json-combined-sub-columns). |
+| `json.@a` | The value at `a`, or the object at `a` if there is no value, as `Dynamic`. If `a` has a type hint, the value of `a`, with the type of the hint. Available since version 26.4. See [Reading JSON combined sub-columns](#reading-json-combined-sub-columns). |
 | `json.a.b[].c` | The values at `c` in the objects of the array `a.b`. See [Handling arrays of JSON objects](#handling-arrays-of-json-objects). |
-| `json['a']['b']` | The same as `json.@a.b` while `optimize_functions_to_subcolumns` is enabled, the default. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns). |
+| `json['a']['b']` | The value of `json.@a.b` while `optimize_functions_to_subcolumns` is enabled, the default. If `a.b` has a type hint, the type is `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns). |
 
 If a row has no value at `a.b`, `json.a.b` returns `NULL`, or the default value of the type hint.
 
@@ -1421,7 +1422,7 @@ equivalent dot syntax, following the same nullability rules as `json.key`: a pat
 while a non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
 Chained bracket access is flattened into a single JSON path when `optimize_functions_to_subcolumns`
-is enabled, so `json['a']['b']` reads the path `a.b` just like `json.a.b` does: a row where `a` holds
+is enabled, so `json['a']['b']` reads the combined subcolumn `json.@a.b`: a row where `a` holds
 a scalar instead of an object has no `a.b` and yields `NULL`. Without that optimization the outer
 access is applied to the `Dynamic` value of `json['a']` instead, and such a row follows the
 `dynamic_throw_on_type_mismatch` setting.
