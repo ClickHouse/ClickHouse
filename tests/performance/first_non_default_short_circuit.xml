@@ -4,10 +4,10 @@
         <short_circuit_function_evaluation>enable</short_circuit_function_evaluation>
     </settings>
 
-    <!-- The first argument supplies every row. -->
+    <!-- Hash every row for a stable measurement when the regex is skipped entirely. -->
     <query>
         SELECT sum(firstNonDefault(
-            materialize(toUInt64(1)),
+            bitOr(cityHash64(toString(number)), toUInt64(1)),
             length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
         FROM numbers(3000000)
     </query>
@@ -26,5 +26,17 @@
             materialize(toUInt64(0)),
             length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
         FROM numbers(3000000)
+    </query>
+
+    <!-- Cheap native integer casts in the second argument. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <!-- Division with a variable divisor on the rows where the first argument is default. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt64(number % 2), intDiv(toUInt64(50000000), number + 1)))
+        FROM numbers(50000000)
     </query>
 </test>

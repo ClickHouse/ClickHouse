@@ -4126,6 +4126,13 @@ public:
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
+        /// Native integer casts are cheap enough to evaluate on the whole block.
+        if constexpr (IsDataTypeNumber<ToDataType> && !std::is_same_v<Name, NameToUnixTimestamp>)
+        {
+            if (WhichDataType(TypeToTypeIndex<typename ToDataType::FieldType>).isNativeInteger() && isNativeInteger(*arguments[0].type))
+                return false;
+        }
+
         return !(IsDataTypeDateOrDateTime<ToDataType> && isNumber(*arguments[0].type));
     }
 

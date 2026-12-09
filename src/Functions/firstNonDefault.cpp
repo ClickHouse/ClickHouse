@@ -94,11 +94,19 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
     return probe;
 }
 
-void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
+struct FirstNonDefaultRows
+{
+    size_t argument = 0;
+    IColumn::Offsets indices;
+};
+
+FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
 {
     executeColumnIfNeeded(arguments.front());
 
+    FirstNonDefaultRows first;
     IColumn::Filter unresolved;
+    IColumn::Offsets later_non_default_rows;
     size_t unresolved_rows = input_rows_count;
     for (size_t i = 0; i < last_lazy_argument; ++i)
     {
@@ -107,10 +115,13 @@ void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_a
         const auto num_defaults = probe->getNumberOfDefaultRows();
         if (num_defaults != 0 && num_defaults != input_rows_count)
         {
-            if (unresolved.empty())
+            const bool first_mixed_argument = unresolved.empty();
+            if (first_mixed_argument)
                 unresolved.resize_fill(input_rows_count, 1);
 
-            IColumn::Offsets non_default_rows;
+            /// Reuse the first mixed argument's row indices when assembling the result.
+            auto & non_default_rows = first_mixed_argument ? first.indices : later_non_default_rows;
+            non_default_rows.clear();
             probe->getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
             for (const auto row : non_default_rows)
             {
@@ -118,11 +129,13 @@ void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_a
                 unresolved[row] = 0;
             }
         }
+        else if (num_defaults == input_rows_count && unresolved.empty())
+            ++first.argument;
 
         if (num_defaults == 0 || unresolved_rows == 0)
         {
             arguments.resize(i + 1);
-            return;
+            return first;
         }
 
         if (unresolved.empty())
@@ -130,6 +143,7 @@ void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_a
         else
             maskedExecute(arguments[i + 1], unresolved);
     }
+    return first;
 }
 
 /// Implements the function which takes a set of arguments and
@@ -195,13 +209,14 @@ public:
     {
         const auto last_lazy_argument = checkShortCircuitArguments(input_arguments);
         ColumnsWithTypeAndName evaluated;
+        FirstNonDefaultRows first_rows;
         if (last_lazy_argument >= 0)
         {
             if (input_rows_count == 0)
                 return result_type->createColumn();
 
             evaluated = input_arguments;
-            executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
+            first_rows = executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
         }
 
         const auto & arguments = last_lazy_argument >= 0 ? evaluated : input_arguments;
@@ -244,8 +259,8 @@ public:
             return *default_probes[arg_idx];
         };
 
-        size_t first = 0;
-        for (; first < num_columns; ++first)
+        auto & [first, non_default_rows] = first_rows;
+        for (; non_default_rows.empty() && first < num_columns; ++first)
         {
             size_t num_defaults = get_default_probe(first).getNumberOfDefaultRows();
             if (num_defaults == 0)
@@ -265,8 +280,8 @@ public:
         }
 
         /// Only `ColumnAggregateFunction` lacks `getIndicesOfNonDefaultRows`, and it has no default rows.
-        IColumn::Offsets non_default_rows;
-        get_default_probe(first).getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
+        if (non_default_rows.empty())
+            get_default_probe(first).getIndicesOfNonDefaultRows(non_default_rows, 0, 0);
 
         result_col->reserve(input_rows_count);
         VectorWithMemoryTracking<const IColumn *> probe_columns(num_columns, nullptr);

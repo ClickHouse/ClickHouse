@@ -6,6 +6,7 @@ FROM numbers(1) SETTINGS short_circuit_function_evaluation = 'enable';
 SELECT
     number,
     firstNonDefault(
+        materialize(toUInt64(0)),
         toUInt64(number = 0),
         toUInt64(intDiv(toUInt64(9), number) % 2),
         intDiv(toUInt64(12), toUInt64(number - 1)))
