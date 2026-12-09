@@ -5179,6 +5179,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5246,6 +5247,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
