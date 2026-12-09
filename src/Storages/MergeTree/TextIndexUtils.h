@@ -89,7 +89,7 @@ public:
         MergeTreeMutableDataPartPtr new_data_part_,
         size_t num_rows_,
         MergeTreeIndexPtr index_ptr_,
-        std::shared_ptr<MergedPartOffsets> merged_part_offsets_,
+        MergedPartOffsetsPtr merged_part_offsets_,
         const MergeTreeReaderSettings & reader_settings_,
         const MergeTreeWriterSettings & writer_settings_,
         bool need_fsync_);
@@ -164,7 +164,9 @@ private:
     MergeTreeIndexTextParams params;
 
     /// If not null, posting list values must be recalculated using merged offsets.
-    std::shared_ptr<MergedPartOffsets> merged_part_offsets;
+    MergedPartOffsetsPtr merged_part_offsets;
+    /// `merged_part_offsets` if the merge may drop rows, otherwise null.
+    const MergedPartOffsetsWithDrops * merged_part_offsets_with_drops;
     MergeTreeWriterSettings writer_settings;
 
     /// Whether to fsync the produced index files in finalize

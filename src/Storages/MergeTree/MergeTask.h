@@ -49,8 +49,8 @@ class MergeTask;
 using MergeTaskPtr = std::shared_ptr<MergeTask>;
 class RowsSourcesTemporaryFile;
 
-class MergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
+class IMergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 class MergeTextIndexesTask;
 using MergeTextIndexesTaskPtr = std::unique_ptr<MergeTextIndexesTask>;
@@ -211,7 +211,7 @@ private:
         /// The merge keeps all source rows.
         None,
         /// The merge may drop source rows, but never changes values of the surviving rows or their relative order within one part.
-        /// Text indexes and projections with `_parent_part_offset` can be merged, with `MergedPartOffsets` recording the dropped rows.
+        /// Text indexes and projections with `_parent_part_offset` can be merged, with `MergedPartOffsetsWithDrops` recording the dropped rows.
         OnlyDrops,
         /// The merge may drop, aggregate or rewrite rows.
         Any,

@@ -67,6 +67,7 @@
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 
 #include "config.h"
 
@@ -1795,7 +1796,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
 
         /// Projections with `_parent_part_offset` can be merged even if the merge drops rows:
         /// rows of projection parts whose parent rows were dropped are filtered out at read time
-        /// using the mapping in `MergedPartOffsets` (see MergeTreeSequentialSource).
+        /// using the mapping in `MergedPartOffsetsWithDrops` (see MergeTreeSequentialSource).
         const bool can_merge_with_drops =
             global_ctx->rows_reduction == RowsReduction::OnlyDrops
             && projection.with_parent_part_offset
@@ -2208,28 +2209,25 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         /// Record _part_offset mapping and remove unneeded columns
         if (global_ctx->merged_part_offsets && global_ctx->parent_part == nullptr)
         {
-            if (global_ctx->merged_part_offsets->isMappingEnabled())
+            chassert(block.has("_part_index"));
+            auto part_index_column = block.getByName("_part_index").column->convertToFullColumnIfSparse();
+            const auto & index_data = assert_cast<const ColumnUInt64 &>(*part_index_column).getData();
+
+            if (auto * offsets_with_drops = typeid_cast<MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get()))
             {
-                chassert(block.has("_part_index"));
-                auto part_index_column = block.getByName("_part_index").column->convertToFullColumnIfSparse();
-                const auto & index_data = assert_cast<const ColumnUInt64 &>(*part_index_column).getData();
-
-                if (global_ctx->merged_part_offsets->isMappingWithDrops())
-                {
-                    /// Source rows missing from the sequence of original offsets were dropped by the merge.
-                    chassert(block.has("_part_offset"));
-                    auto part_offset_column = block.getByName("_part_offset").column->convertToFullColumnIfSparse();
-                    const auto & offset_data = assert_cast<const ColumnUInt64 &>(*part_offset_column).getData();
-                    global_ctx->merged_part_offsets->insert(index_data.begin(), index_data.end(), offset_data.begin());
-                    block.erase("_part_offset");
-                }
-                else
-                {
-                    global_ctx->merged_part_offsets->insert(index_data.begin(), index_data.end());
-                }
-
-                block.erase("_part_index");
+                /// Source rows missing from the sequence of original offsets were dropped by the merge.
+                chassert(block.has("_part_offset"));
+                auto part_offset_column = block.getByName("_part_offset").column->convertToFullColumnIfSparse();
+                const auto & offset_data = assert_cast<const ColumnUInt64 &>(*part_offset_column).getData();
+                offsets_with_drops->insert(index_data.begin(), index_data.end(), offset_data.begin());
+                block.erase("_part_offset");
             }
+            else
+            {
+                assert_cast<MergedPartOffsets &>(*global_ctx->merged_part_offsets).insert(index_data.begin(), index_data.end());
+            }
+
+            block.erase("_part_index");
         }
 
         size_t starting_offset = global_ctx->rows_written;
@@ -2508,7 +2506,7 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
     /// The key columns are merged, so the number of surviving rows is known. If the merge keeps few rows,
     /// the text indexes of this column are built for the resulting part instead of merging the source indexes.
     const bool build_text_indexes_of_result = global_ctx->rebuild_text_indexes
-        || (global_ctx->merged_part_offsets && global_ctx->merged_part_offsets->isMappingWithDrops()
+        || (typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get())
             && global_ctx->rows_written != 0
             && global_ctx->rows_written * SOURCE_ROWS_PER_BUILT_ROW <= global_ctx->merge_list_element_ptr->total_rows_count);
 
@@ -3192,6 +3190,8 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         }
         else
         {
+            const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get());
+
             for (size_t part_idx = 0; part_idx < global_ctx->future_part->parts.size(); ++part_idx)
             {
                 const auto & part = global_ctx->future_part->parts[part_idx];
@@ -3201,8 +3201,7 @@ bool MergeTask::MergeTextIndexStage::prepare() const
                     continue;
 
                 /// Nor does a part whose rows were all dropped by the merge.
-                if (global_ctx->merged_part_offsets->isMappingWithDrops()
-                    && global_ctx->merged_part_offsets->getPartSurvivingRowsCount(part_idx) == 0)
+                if (offsets_with_drops && offsets_with_drops->getPartSurvivingRowsCount(part_idx) == 0)
                     continue;
 
                 if (canMergeTextIndexFromIndexFiles(*index_ptr, *part))
@@ -3888,7 +3887,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     /// In a merge that may drop rows the mapping must record the dropped rows as well,
     /// which additionally requires reading the original `_part_offset` of every surviving row.
-    auto make_enabled_part_offsets = [&]
+    auto make_merged_part_offsets = [&]() -> MergedPartOffsetsPtr
     {
         if (global_ctx->rows_reduction != RowsReduction::None)
         {
@@ -3897,9 +3896,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             part_rows.reserve(global_ctx->future_part->parts.size());
             for (const auto & part : global_ctx->future_part->parts)
                 part_rows.push_back(part->rows_count);
-            return std::make_shared<MergedPartOffsets>(std::move(part_rows));
+            return std::make_shared<MergedPartOffsetsWithDrops>(std::move(part_rows));
         }
-        return std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size(), MergedPartOffsets::MappingMode::Enabled);
+        return std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size());
     };
 
     Names merging_column_names = global_ctx->merging_columns.getNames();
@@ -3928,23 +3927,19 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     for (const auto * projection : global_ctx->projections_to_merge)
     {
-        /// If projection needs part offset mapping, add _part_index column to build this mapping
+        /// If projection needs part offset mapping, add _part_index column to build this mapping.
+        /// Without a sorting key the merge concatenates the source parts, so no mapping is needed:
+        /// `_parent_part_offset` is shifted by the starting offset of the part (see MergeTreeSequentialSource).
+        /// Such projections are merged only if the merge cannot drop rows, see prepareProjectionsToMergeAndRebuild.
         if (projection->with_parent_part_offset)
         {
+            chassert(global_ctx->metadata_snapshot->hasSortingKey() || global_ctx->rows_reduction == RowsReduction::None);
             if (global_ctx->metadata_snapshot->hasSortingKey())
             {
                 chassert(global_ctx->merged_part_offsets == nullptr);
                 chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
-                global_ctx->merged_part_offsets = make_enabled_part_offsets();
+                global_ctx->merged_part_offsets = make_merged_part_offsets();
                 merging_column_names.push_back("_part_index");
-            }
-            else
-            {
-                /// Projections with `_parent_part_offset` are merged without a sorting key
-                /// only if the merge cannot drop rows, see prepareProjectionsToMergeAndRebuild.
-                chassert(global_ctx->rows_reduction == RowsReduction::None);
-                global_ctx->merged_part_offsets
-                    = std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size(), MergedPartOffsets::MappingMode::Disabled);
             }
             break;
         }
@@ -3952,13 +3947,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     if (!global_ctx->rebuild_text_indexes
         && !global_ctx->text_indexes_to_merge.empty()
-        && (!global_ctx->merged_part_offsets || !global_ctx->merged_part_offsets->isMappingEnabled()))
+        && !global_ctx->merged_part_offsets)
     {
-        global_ctx->merged_part_offsets = make_enabled_part_offsets();
+        global_ctx->merged_part_offsets = make_merged_part_offsets();
         merging_column_names.push_back("_part_index");
     }
 
-    if (global_ctx->merged_part_offsets && global_ctx->merged_part_offsets->isMappingWithDrops())
+    if (typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get()))
         merging_column_names.push_back("_part_offset");
 
     const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, merging_column_names, global_ctx->context);
@@ -4281,8 +4276,7 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
     /// The filter must be applied to whole rows exactly once, which the vertical algorithm
     /// cannot guarantee because its gather stage re-reads every column independently.
     if (global_ctx->parent_part != nullptr
-        && global_ctx->merged_part_offsets
-        && global_ctx->merged_part_offsets->isMappingWithDrops())
+        && typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get()))
         return MergeAlgorithm::Horizontal;
 
     if ((*merge_tree_settings)[MergeTreeSetting::enable_vertical_merge_algorithm] == 0)

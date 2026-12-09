@@ -6,6 +6,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
+#include <Common/typeid_cast.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
@@ -547,7 +548,7 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     MergeTreeMutableDataPartPtr new_data_part_,
     size_t num_rows_,
     MergeTreeIndexPtr index_ptr_,
-    std::shared_ptr<MergedPartOffsets> merged_part_offsets_,
+    MergedPartOffsetsPtr merged_part_offsets_,
     const MergeTreeReaderSettings & reader_settings_,
     const MergeTreeWriterSettings & writer_settings_,
     bool need_fsync_)
@@ -556,6 +557,7 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     , num_rows(num_rows_)
     , index_ptr(std::move(index_ptr_))
     , merged_part_offsets(std::move(merged_part_offsets_))
+    , merged_part_offsets_with_drops(typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get()))
     , writer_settings(writer_settings_)
     , need_fsync(need_fsync_)
     , step_time_ms((*new_data_part->storage.getSettings())[MergeTreeSetting::background_task_preferred_step_execution_time_ms].totalMilliseconds())
@@ -660,7 +662,7 @@ void MergeTextIndexesTask::initializeTokensQueue()
 /// Whether all row ids of the token belong to rows dropped by the merge, decided from the embedded row ids
 /// or from the row ranges of the posting list segments, without decoding a posting list.
 /// A row id outside of the part is left to the checks of the merge, which report the corruption.
-static bool isTokenOfDroppedRows(const TokenPostingsInfo & info, const MergedPartOffsets & merged_part_offsets, size_t part_index)
+static bool isTokenOfDroppedRows(const TokenPostingsInfo & info, const MergedPartOffsetsWithDrops & merged_part_offsets, size_t part_index)
 {
     if (info.cardinality == 0)
         return false;
@@ -695,7 +697,7 @@ static bool isTokenOfDroppedRows(const TokenPostingsInfo & info, const MergedPar
 
 /// Removes the tokens whose row ids all belong to rows dropped by the merge, so that they do not enter the merge queue.
 /// Such tokens are not written to the merged dictionary anyway (see flushPostingList).
-static void removeTokensOfDroppedRows(DictionaryBlock & block, const MergedPartOffsets & merged_part_offsets, size_t part_index)
+static void removeTokensOfDroppedRows(DictionaryBlock & block, const MergedPartOffsetsWithDrops & merged_part_offsets, size_t part_index)
 {
     const size_t num_tokens = block.token_infos.size();
     IColumn::Filter filter(num_tokens);
@@ -739,10 +741,10 @@ void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 
         /// Only a part that lost rows can have tokens of dropped rows. A block left without tokens is skipped.
         const size_t part_index = segments[source_num].part_index;
-        if (merged_part_offsets && merged_part_offsets->isMappingWithDrops()
-            && merged_part_offsets->getPartSurvivingRowsCount(part_index) < merged_part_offsets->getPartRowsCount(part_index))
+        if (merged_part_offsets_with_drops
+            && merged_part_offsets_with_drops->getPartSurvivingRowsCount(part_index) < merged_part_offsets_with_drops->getPartRowsCount(part_index))
         {
-            removeTokensOfDroppedRows(inputs[source_num], *merged_part_offsets, part_index);
+            removeTokensOfDroppedRows(inputs[source_num], *merged_part_offsets_with_drops, part_index);
             if (inputs[source_num].tokens->empty())
                 continue;
         }
@@ -783,10 +785,11 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t part_index = segments[cursor.source->source_num].part_index;
     checkRowIdsInPart(row_ids, part_index);
 
-    if (!merged_part_offsets->isMappingWithDrops())
+    if (!merged_part_offsets_with_drops)
     {
+        const auto & offsets = assert_cast<const MergedPartOffsets &>(*merged_part_offsets);
         for (UInt32 & row_id : row_ids)
-            row_id = adjustPartOffset(*merged_part_offsets, part_index, row_id);
+            row_id = adjustPartOffset(offsets, part_index, row_id);
         return;
     }
 
@@ -794,7 +797,7 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t num_kept = 0;
     for (size_t i = 0; i < row_ids.size(); ++i)
     {
-        auto new_offset = merged_part_offsets->tryGetNewOffset(part_index, row_ids[i]);
+        auto new_offset = merged_part_offsets_with_drops->tryGetNewOffset(part_index, row_ids[i]);
 
         if (!new_offset)
         {
@@ -1301,7 +1304,7 @@ void MergeTextIndexesTask::flushPostingList()
 
     num_dropped_row_ids = 0;
 
-    if (merged_part_offsets && merged_part_offsets->isMappingWithDrops())
+    if (merged_part_offsets_with_drops)
         token_info = flushPostingsWithDrops(*postings_stream, total_cardinality);
     else if (total_cardinality <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
         token_info = flushRawPostings(*postings_stream, total_cardinality);

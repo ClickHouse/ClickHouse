@@ -31,8 +31,8 @@ using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
 class DeserializationPrefixesCache;
 using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesCache>;
 
-class MergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
+class IMergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;

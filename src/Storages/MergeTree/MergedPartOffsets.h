@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include <base/types.h>
 #include <Common/Allocator.h>
@@ -137,7 +139,7 @@ private:
     bool allow_repeated_values = false;
 
 public:
-    /// Allows a value equal to the previous one, which the mapping with dropped rows inserts (see MergedPartOffsets).
+    /// Allows a value equal to the previous one, which the mapping with dropped rows inserts (see MergedPartOffsetsWithDrops).
     void allowRepeatedValues() { allow_repeated_values = true; }
 
     /// @param val The value to insert (must be greater than all previously inserted values, or equal if repeated values are allowed)
@@ -207,52 +209,80 @@ public:
 /// Manages _part_offset mapping during data part merges.
 /// Tracks how rows from original parts are positioned in the merged result.
 /// Provides efficient lookup from original _part_offset to new _part_offset in merged data.
+/// A merge creates it only if text indexes or projections with `_parent_part_offset` need it.
+/// Without a sorting key projections do not need it: the merge concatenates the source parts.
 ///
-/// In EnabledWithDrops mode the mapping additionally records source rows dropped by the merge
-/// (e.g. by ReplacingMergeTree, lightweight deletes or TTL). Each source row of a part has one
-/// entry indexed by its original _part_offset:
-///   surviving row with new offset n -> (n << 1) | 1
-///   dropped row                     -> (m + 1) << 1, where m is the new offset of the part's
-///                                      previous surviving row (or -1 if there is none yet)
-/// Values stay non-decreasing per part, which keeps the frame-of-reference pages compact.
-class MergedPartOffsets
+/// A merge in which every source row survives records the mapping in `MergedPartOffsets`,
+/// a merge that may drop source rows records it in `MergedPartOffsetsWithDrops`.
+class IMergedPartOffsets
 {
 public:
-    enum class MappingMode
-    {
-        Enabled,          /// Full offset mapping is required, every source row survives the merge
-        EnabledWithDrops, /// Full offset mapping is required, the merge may drop source rows
-        Disabled          /// No mapping needed (e.g., no sorting key)
-    };
+    virtual ~IMergedPartOffsets() = default;
 
-    explicit MergedPartOffsets(size_t num_parts, MappingMode mode_ = MappingMode::Enabled)
-        : mode(mode_)
-        , offset_maps(mode == MappingMode::Enabled ? num_parts : 0)
-        , finalized(mode == MappingMode::Disabled)
+    /// Finalizes all _part_offset maps and releases temporary buffers.
+    /// Must be called after all offsets have been inserted.
+    virtual void flush() = 0;
+
+    /// Releases the memory of the mapping.
+    virtual void clear()
     {
-        chassert(mode != MappingMode::EnabledWithDrops);
+        offset_maps.clear();
+        num_rows = 0;
     }
 
-    /// EnabledWithDrops mode: per-part numbers of source rows are required
-    /// to record the rows dropped after each part's last surviving row.
-    explicit MergedPartOffsets(std::vector<UInt64> part_rows_)
-        : mode(MappingMode::EnabledWithDrops)
-        , offset_maps(part_rows_.size())
-        , part_rows(std::move(part_rows_))
-        , next_part_offsets(part_rows.size())
-        , dropped_values(part_rows.size())
-        , surviving_rows(part_rows.size())
-        , finalized(false)
+    /// Number of rows of the part, which is the number of its mapped offsets.
+    [[nodiscard]] size_t getPartRowsCount(UInt64 part_index) const
     {
-        /// Consecutive dropped rows of a part have equal values.
+        chassert(part_index < offset_maps.size());
+        return offset_maps[part_index].size();
+    }
+
+    [[nodiscard]] bool isFinalized() const { return finalized; }
+
+    /// Number of rows of the merged part.
+    [[nodiscard]] bool empty() const { return num_rows == 0; }
+    [[nodiscard]] size_t size() const { return num_rows; }
+
+protected:
+    explicit IMergedPartOffsets(size_t num_parts)
+        : offset_maps(num_parts)
+    {
+    }
+
+    /// Compresses the last page of every map, releases the temporary buffers and returns the allocated memory.
+    size_t flushOffsetMaps()
+    {
+        size_t total_allocated_memory = 0;
         for (auto & map : offset_maps)
-            map.allowRepeatedValues();
+        {
+            map.flush();
+            map.clearTemporaryStorage();
+            total_allocated_memory += map.totalAllocatedMemory();
+        }
+        return total_allocated_memory;
+    }
+
+    std::vector<PackedPartOffsets> offset_maps;
+    size_t num_rows = 0;
+    bool finalized = false;
+    LoggerPtr logger = getLogger("MergedPartOffsets");
+};
+
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
+
+
+/// Mapping of a merge in which every source row survives: the entry of a source row is its new offset.
+class MergedPartOffsets final : public IMergedPartOffsets
+{
+public:
+    explicit MergedPartOffsets(size_t num_parts)
+        : IMergedPartOffsets(num_parts)
+    {
     }
 
     /// Records _part_offset mappings for a batch of _part_index values.
     void insert(const UInt64 * begin_part_index, const UInt64 * end_part_index)
     {
-        chassert(mode == MappingMode::Enabled);
         for (const UInt64 * it = begin_part_index; it != end_part_index; ++it)
         {
             offset_maps[*it].insert(num_rows);
@@ -260,12 +290,59 @@ public:
         }
     }
 
+    /// Looks up the new _part_offset in the merged data.
+    UInt64 operator[](UInt64 part_index, UInt64 part_offset) const
+    {
+        chassert(part_index < offset_maps.size());
+        return offset_maps[part_index][part_offset];
+    }
+
+    void flush() override
+    {
+        chassert(!finalized);
+        finalized = true;
+
+        if (num_rows == 0)
+            return;
+
+        size_t total_allocated_memory = flushOffsetMaps();
+
+        LOG_DEBUG(
+            logger,
+            "Holding {} merged _part_offset in memory with {} total allocated memory",
+            num_rows,
+            formatReadableSizeWithBinarySuffix(total_allocated_memory));
+    }
+};
+
+
+/// Mapping of a merge that may drop source rows (e.g. by ReplacingMergeTree, lightweight deletes or TTL).
+/// Each source row of a part has one entry indexed by its original _part_offset, so getPartRowsCount
+/// includes the dropped rows once the mapping is flushed:
+///   surviving row with new offset n -> (n << 1) | 1
+///   dropped row                     -> (m + 1) << 1, where m is the new offset of the part's
+///                                      previous surviving row (or -1 if there is none yet)
+/// Values stay non-decreasing per part, which keeps the frame-of-reference pages compact.
+class MergedPartOffsetsWithDrops final : public IMergedPartOffsets
+{
+public:
+    /// Per-part numbers of source rows are required to record the rows dropped after each part's last surviving row.
+    explicit MergedPartOffsetsWithDrops(std::vector<UInt64> part_rows_)
+        : IMergedPartOffsets(part_rows_.size())
+        , part_rows(std::move(part_rows_))
+        , next_part_offsets(part_rows.size())
+        , dropped_values(part_rows.size())
+        , surviving_rows(part_rows.size())
+    {
+        /// Consecutive dropped rows of a part have equal values.
+        for (auto & map : offset_maps)
+            map.allowRepeatedValues();
+    }
+
     /// Records mappings for a batch of (_part_index, _part_offset) pairs of surviving rows.
     /// Source rows missing from the per-part offset sequences are recorded as dropped.
     void insert(const UInt64 * begin_part_index, const UInt64 * end_part_index, const UInt64 * begin_part_offset)
     {
-        chassert(mode == MappingMode::EnabledWithDrops);
-
         const UInt64 * offset_it = begin_part_offset;
         for (const UInt64 * it = begin_part_index; it != end_part_index; ++it, ++offset_it)
         {
@@ -309,22 +386,10 @@ public:
     }
 
     /// Looks up the new _part_offset in the merged data.
-    UInt64 operator[](UInt64 part_index, UInt64 part_offset) const
-    {
-        chassert(mode == MappingMode::Enabled);
-        chassert(part_index < offset_maps.size());
-        return offset_maps[part_index][part_offset];
-    }
-
-    /// Looks up the new _part_offset in the merged data.
     /// Returns std::nullopt if the source row was dropped by the merge.
     [[nodiscard]] std::optional<UInt64> tryGetNewOffset(UInt64 part_index, UInt64 part_offset) const
     {
-        chassert(mode != MappingMode::Disabled);
         chassert(part_index < offset_maps.size());
-
-        if (mode == MappingMode::Enabled)
-            return offset_maps[part_index][part_offset];
 
         UInt64 value = offset_maps[part_index][part_offset];
         if (!(value & 1))
@@ -337,7 +402,6 @@ public:
     /// so the rows are all dropped if and only if both ends hold the same even value.
     [[nodiscard]] bool areRowsDropped(UInt64 part_index, UInt64 first, UInt64 last) const
     {
-        chassert(mode == MappingMode::EnabledWithDrops);
         chassert(part_index < offset_maps.size());
         chassert(first <= last && last < offset_maps[part_index].size());
 
@@ -345,56 +409,38 @@ public:
         return !(value & 1) && offset_maps[part_index][last] == value;
     }
 
-    /// Number of rows of the part, which is the number of its mapped offsets.
-    /// In EnabledWithDrops mode it includes the dropped rows once the mapping is flushed.
-    [[nodiscard]] size_t getPartRowsCount(UInt64 part_index) const
-    {
-        chassert(mode != MappingMode::Disabled);
-        chassert(part_index < offset_maps.size());
-        return offset_maps[part_index].size();
-    }
-
     /// Number of source rows of the part that survive the merge.
     [[nodiscard]] UInt64 getPartSurvivingRowsCount(UInt64 part_index) const
     {
-        chassert(mode == MappingMode::EnabledWithDrops);
         chassert(part_index < surviving_rows.size());
         return surviving_rows[part_index];
     }
 
-    /// Finalizes all _part_offset maps and releases temporary buffers.
-    /// Must be called after all offsets have been inserted.
-    void flush()
+    [[nodiscard]] bool hasDroppedRows() const
     {
-        if (mode == MappingMode::Disabled)
-            return;
+        chassert(finalized);
+        return num_dropped > 0;
+    }
 
+    void flush() override
+    {
         chassert(!finalized);
         finalized = true;
 
-        if (mode == MappingMode::EnabledWithDrops)
+        /// Record the rows dropped after the last surviving row of each part.
+        for (size_t part_index = 0; part_index < offset_maps.size(); ++part_index)
         {
-            /// Record the rows dropped after the last surviving row of each part.
-            for (size_t part_index = 0; part_index < offset_maps.size(); ++part_index)
+            for (UInt64 & next_offset = next_part_offsets[part_index]; next_offset < part_rows[part_index]; ++next_offset)
             {
-                for (UInt64 & next_offset = next_part_offsets[part_index]; next_offset < part_rows[part_index]; ++next_offset)
-                {
-                    offset_maps[part_index].insert(dropped_values[part_index]);
-                    ++num_dropped;
-                }
+                offset_maps[part_index].insert(dropped_values[part_index]);
+                ++num_dropped;
             }
         }
 
         if (num_rows == 0 && num_dropped == 0)
             return;
 
-        size_t total_allocated_memory = 0;
-        for (auto & map : offset_maps)
-        {
-            map.flush();
-            map.clearTemporaryStorage();
-            total_allocated_memory += map.totalAllocatedMemory();
-        }
+        size_t total_allocated_memory = flushOffsetMaps();
 
         LOG_DEBUG(
             logger,
@@ -404,44 +450,23 @@ public:
             formatReadableSizeWithBinarySuffix(total_allocated_memory));
     }
 
-    [[nodiscard]] bool isFinalized() const { return finalized; }
-    [[nodiscard]] bool isMappingEnabled() const { return mode != MappingMode::Disabled; }
-    [[nodiscard]] bool isMappingWithDrops() const { return mode == MappingMode::EnabledWithDrops; }
-
-    [[nodiscard]] bool hasDroppedRows() const
+    void clear() override
     {
-        chassert(finalized);
-        return num_dropped > 0;
-    }
-
-    [[nodiscard]] bool empty() const { return num_rows == 0; }
-    [[nodiscard]] size_t size() const { return num_rows; }
-
-    void clear()
-    {
-        offset_maps.clear();
+        IMergedPartOffsets::clear();
         part_rows.clear();
         next_part_offsets.clear();
         dropped_values.clear();
         surviving_rows.clear();
-        num_rows = 0;
+        num_dropped = 0;
     }
 
 private:
-    MappingMode mode;
-    std::vector<PackedPartOffsets> offset_maps;
-
-    /// Used only in EnabledWithDrops mode.
     std::vector<UInt64> part_rows;          /// Number of source rows per part
     std::vector<UInt64> next_part_offsets;  /// Next expected source offset per part
     std::vector<UInt64> dropped_values;     /// Encoded value for dropped rows per part
     std::vector<UInt64> surviving_rows;     /// Number of surviving source rows per part
 
-    bool finalized;
-
-    size_t num_rows = 0;
     size_t num_dropped = 0;
-    LoggerPtr logger = getLogger("MergedPartOffsets");
 };
 
 }

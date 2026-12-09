@@ -317,11 +317,14 @@ try
         auto pos = reader_header.getPositionByName(name);
         auto & result_column = result_columns.emplace_back(std::move(read_result.columns[pos]));
 
-        /// When read_task_info->merged_part_offsets we need to adjust parent part offset in projection because it will
-        /// be different when parent has order by column and merge will change order of rows.
-        if (read_task_info->merged_part_offsets && read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset")
+        /// `_parent_part_offset` of a projection part read in a merge has to point to the merged parent part.
+        /// If the merge may reorder or drop rows, the offset is translated by `merged_part_offsets`.
+        /// Otherwise the merge concatenates the parent parts and the offset is shifted by the part's starting offset,
+        /// which is zero when a single part is read.
+        if (read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset"
+            && (read_task_info->merged_part_offsets || read_task_info->part_starting_offset_in_query != 0))
         {
-            chassert(read_task_info->merged_part_offsets->isFinalized());
+            chassert(!read_task_info->merged_part_offsets || read_task_info->merged_part_offsets->isFinalized());
 
             /// `convertToFullColumnIfSparse` on a non-sparse column returns `getPtr()`, which shares
             /// the same column. We then need unique ownership to mutate the offset data below, so
@@ -329,14 +332,19 @@ try
             /// Hold the mutable pointer locally so the `assert_cast` below can produce a non-const reference.
             auto mutable_column = IColumn::mutate(result_column->convertToFullColumnIfSparse());
             auto & offset_data = assert_cast<ColumnUInt64 &>(*mutable_column).getData();
-            if (read_task_info->merged_part_offsets->isMappingWithDrops())
+            if (!read_task_info->merged_part_offsets)
+            {
+                for (auto & offset : offset_data)
+                    offset += read_task_info->part_starting_offset_in_query;
+            }
+            else if (const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(read_task_info->merged_part_offsets.get()))
             {
                 size_t num_filtered = 0;
                 parent_rows_filter.assign(offset_data.size(), static_cast<UInt8>(1));
 
                 for (size_t row = 0; row < offset_data.size(); ++row)
                 {
-                    auto new_offset = read_task_info->merged_part_offsets->tryGetNewOffset(read_task_info->part_index_in_query, offset_data[row]);
+                    auto new_offset = offsets_with_drops->tryGetNewOffset(read_task_info->part_index_in_query, offset_data[row]);
                     if (new_offset)
                     {
                         offset_data[row] = *new_offset;
@@ -353,15 +361,11 @@ try
                 else
                     num_result_rows -= num_filtered;
             }
-            else if (read_task_info->merged_part_offsets->isMappingEnabled())
-            {
-                for (auto & offset : offset_data)
-                    offset = (*read_task_info->merged_part_offsets)[read_task_info->part_index_in_query, offset];
-            }
             else
             {
+                const auto & offsets = assert_cast<const MergedPartOffsets &>(*read_task_info->merged_part_offsets);
                 for (auto & offset : offset_data)
-                    offset += read_task_info->part_starting_offset_in_query;
+                    offset = offsets[read_task_info->part_index_in_query, offset];
             }
             result_column = std::move(mutable_column);
         }

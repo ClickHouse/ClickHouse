@@ -606,30 +606,16 @@ TEST(MergedPartOffsetsTest, ManyValues)
     }
 }
 
-TEST(MergedPartOffsetsTest, TryGetNewOffsetExactMode)
-{
-    std::vector<UInt64> part_indices = {0, 1, 0, 1};
-    MergedPartOffsets merged_offsets(2);
-    merged_offsets.insert(part_indices.data(), part_indices.data() + part_indices.size());
-    merged_offsets.flush();
+///////////////////////////////////
+// MergedPartOffsetsWithDrops Tests
+///////////////////////////////////
 
-    EXPECT_FALSE(merged_offsets.hasDroppedRows());
-    EXPECT_EQ(merged_offsets.tryGetNewOffset(0, 0), 0);
-    EXPECT_EQ(merged_offsets.tryGetNewOffset(1, 0), 1);
-    EXPECT_EQ(merged_offsets.tryGetNewOffset(0, 1), 2);
-    EXPECT_EQ(merged_offsets.tryGetNewOffset(1, 1), 3);
-}
-
-//////////////////////////////////////
-// MergedPartOffsets with drops tests
-//////////////////////////////////////
-
-TEST(MergedPartOffsetsTest, DropsBasic)
+TEST(MergedPartOffsetsWithDropsTest, Basic)
 {
     // Part 0 has 5 rows, part 1 has 4 rows.
     // Merge output: (0,1) (1,0) (0,3) (1,3); the rest is dropped,
     // including the leading, middle and trailing rows of part 0.
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{5, 4});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{5, 4});
 
     std::vector<UInt64> part_indices = {0, 1, 0, 1};
     std::vector<UInt64> part_offsets = {1, 0, 3, 3};
@@ -662,10 +648,10 @@ TEST(MergedPartOffsetsTest, DropsBasic)
     EXPECT_FALSE(merged_offsets.areRowsDropped(1, 0, 3));
 }
 
-TEST(MergedPartOffsetsTest, DropsNothingDropped)
+TEST(MergedPartOffsetsWithDropsTest, NothingDropped)
 {
-    // All rows survive: drops mode must produce the same mapping as the exact mode.
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{3, 3});
+    // All rows survive: the mapping must be the same as the one of MergedPartOffsets.
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{3, 3});
 
     std::vector<UInt64> part_indices = {0, 1, 0, 1, 0, 1};
     std::vector<UInt64> part_offsets = {0, 0, 1, 1, 2, 2};
@@ -682,10 +668,10 @@ TEST(MergedPartOffsetsTest, DropsNothingDropped)
     }
 }
 
-TEST(MergedPartOffsetsTest, DropsWholePartAndEmptyPart)
+TEST(MergedPartOffsetsWithDropsTest, WholePartAndEmptyPart)
 {
     // All rows of part 1 are dropped, part 2 has no rows at all.
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{2, 4, 0, 2});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{2, 4, 0, 2});
 
     std::vector<UInt64> part_indices = {0, 3, 0, 3};
     std::vector<UInt64> part_offsets = {0, 0, 1, 1};
@@ -713,10 +699,10 @@ TEST(MergedPartOffsetsTest, DropsWholePartAndEmptyPart)
     EXPECT_FALSE(merged_offsets.areRowsDropped(3, 1, 1));
 }
 
-TEST(MergedPartOffsetsTest, DropsAllRowsDropped)
+TEST(MergedPartOffsetsWithDropsTest, AllRowsDropped)
 {
     // The merge produced an empty part.
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{3, 3});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{3, 3});
     merged_offsets.flush();
 
     EXPECT_TRUE(merged_offsets.hasDroppedRows());
@@ -729,7 +715,7 @@ TEST(MergedPartOffsetsTest, DropsAllRowsDropped)
     }
 }
 
-TEST(MergedPartOffsetsTest, DropsManyValues)
+TEST(MergedPartOffsetsWithDropsTest, ManyValues)
 {
     // 3 parts x 5000 rows, spanning multiple pages; drop every third row of each part
     // (with a per-part phase shift), interleave the survivors round-robin.
@@ -737,7 +723,7 @@ TEST(MergedPartOffsetsTest, DropsManyValues)
     constexpr size_t rows_per_part = 5000;
     const auto is_dropped = [](UInt64 part, UInt64 offset) { return (part + offset) % 3 == 0; };
 
-    MergedPartOffsets merged_offsets(std::vector<UInt64>(num_parts, rows_per_part));
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>(num_parts, rows_per_part));
 
     std::vector<UInt64> part_indices;
     std::vector<UInt64> part_offsets;
@@ -768,10 +754,10 @@ TEST(MergedPartOffsetsTest, DropsManyValues)
                 EXPECT_EQ(merged_offsets.tryGetNewOffset(part, offset), std::nullopt);
 }
 
-TEST(MergedPartOffsetsTest, DropsBatchBoundaries)
+TEST(MergedPartOffsetsWithDropsTest, BatchBoundaries)
 {
     // The same part offsets arriving across multiple insert calls must gap-fill correctly.
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{6, 6});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{6, 6});
 
     std::vector<UInt64> batch1_parts = {0, 1};
     std::vector<UInt64> batch1_offsets = {1, 2};
@@ -793,9 +779,9 @@ TEST(MergedPartOffsetsTest, DropsBatchBoundaries)
         EXPECT_EQ(merged_offsets.tryGetNewOffset(1, offset), std::nullopt);
 }
 
-TEST(MergedPartOffsetsTest, DropsOutOfOrderThrows)
+TEST(MergedPartOffsetsWithDropsTest, OutOfOrderThrows)
 {
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{4});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{4});
 
     std::vector<UInt64> part_indices = {0, 0};
     std::vector<UInt64> part_offsets = {2, 1};
@@ -806,9 +792,9 @@ TEST(MergedPartOffsetsTest, DropsOutOfOrderThrows)
 /// LOGICAL_ERROR aborts in debug and sanitizer builds, so it can only be caught in other builds.
 #ifndef DEBUG_OR_SANITIZER_BUILD
 
-TEST(MergedPartOffsetsTest, DropsOffsetBeyondPartRowsThrows)
+TEST(MergedPartOffsetsWithDropsTest, OffsetBeyondPartRowsThrows)
 {
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{2});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{2});
 
     std::vector<UInt64> part_indices = {0};
     std::vector<UInt64> part_offsets = {5};
@@ -818,11 +804,11 @@ TEST(MergedPartOffsetsTest, DropsOffsetBeyondPartRowsThrows)
 
 #else
 
-TEST(MergedPartOffsetsDeathTest, DropsOffsetBeyondPartRowsAborts)
+TEST(MergedPartOffsetsWithDropsDeathTest, OffsetBeyondPartRowsAborts)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
 
-    MergedPartOffsets merged_offsets(std::vector<UInt64>{2});
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{2});
 
     std::vector<UInt64> part_indices = {0};
     std::vector<UInt64> part_offsets = {5};
