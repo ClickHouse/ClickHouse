@@ -70,7 +70,7 @@
 #include <Common/FailPoint.h>
 #include <Poco/String.h>
 #include <Common/assert_cast.h>
-#include <Common/demangle.h>
+#include <base/demangle.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/parseGlobs.h>
