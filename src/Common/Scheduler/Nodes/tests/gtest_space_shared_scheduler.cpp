@@ -530,6 +530,35 @@ TEST(SchedulerSpaceShared, GrowthFitsInTheReservedSize)
 }
 
 
+/// One join holds the growth of its round, and another join of the query stores a block before it reserves its own round.
+TEST(SchedulerSpaceShared, GrowthCountsMemoryAllocatedAfterIt)
+{
+    SpaceSharedTest t;
+
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ResourceLink link;
+    link.allocation_queue = queue;
+
+    MemoryTracker tracker;
+    {
+        MemoryReservation reservation(link, "growth", 1000, 1);
+        tracker.adjustWithUntrackedMemory(1000);
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        tracker.adjustWithUntrackedMemory(3000);
+        /// The query holds 4000 and 4000 of growth that it may not have allocated yet: 4000 more is over the limit, 2000 is not.
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 2000));
+        reservation.releaseGrowth(&tracker, 2000);
+        reservation.releaseGrowth(&tracker, 4000);
+        tracker.adjustWithUntrackedMemory(-4000);
+    }
+}
+
+
 /// Regression test: an increase issued while a decrease is still in flight must be sized against
 /// the post-decrease allocation. It used to be sized against the current allocation, so the
 /// approved total ended short by exactly the in-flight decrease and the sync waited forever.

@@ -1208,6 +1208,18 @@ void HashJoin::releaseGrowthAndRecordRoundEnd(Round & round)
     ProfileEvents::increment(ProfileEvents::HashJoinRoundMicroseconds, round.watch.elapsedMicroseconds());
 }
 
+void HashJoin::giveBackBlocks(Round & round, size_t from)
+{
+    auto & blocks = round.blocks;
+    while (blocks.size() > from)
+    {
+        auto & list = build_state->streams[blocks.back().stream].blocks;
+        chassert(list.size() < list.capacity());
+        list.push_back(std::move(blocks.back()));
+        blocks.pop_back();
+    }
+}
+
 std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill_check, RoundResult & result)
 {
     auto & state = *build_state;
@@ -1244,7 +1256,15 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     }
     /// With one slot the blocks are inserted in the order they came, so that the same row of a key wins.
     std::ranges::sort(blocks, {}, [](const auto & waiting) { return waiting.block->block_no; });
-    SCOPE_EXIT({ state.startWaiting(); });
+    /// A throw gives the blocks back to their streams, whose lists still have the capacity for them, and keeps the waiting
+    /// counters.
+    bool taken = false;
+    SCOPE_EXIT({
+        if (taken)
+            state.startWaiting();
+        else
+            giveBackBlocks(*round, 0);
+    });
 
     const HashJoinTable & table = *data->tables.front();
     /// The refresh that fired the keys-stopped test has just estimated the keys, and few came since.
@@ -1335,6 +1355,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
                 spill_budget->getUsed(),
                 spill_budget->getLimit());
             result = RoundResult::Refused;
+            taken = true;
             return nullptr;
         }
     }
@@ -1402,6 +1423,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     if (round->shrinks && round->checks_limits)
         shrinkEarlierRoundBlocks(*round);
     round->block_states.assign(blocks.size(), Round::BlockState::Waiting);
+    taken = true;
     return round;
 }
 
@@ -1427,6 +1449,7 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
             auto & stream_state = state.streams[waiting.stream];
             if (waiting.block->block_no > stream_state.joins_up_to)
                 continue;
+            round.inserts_begun.store(i + 1, std::memory_order_relaxed);
             ClauseInsertResult inserted;
             for (size_t clause = 0; clause < std::max<size_t>(waiting.clause_masks.size(), 1); ++clause)
             {
@@ -1506,6 +1529,9 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
     {
         round.stop.store(true, std::memory_order_relaxed);
         state.setFailure();
+        /// The blocks that a failed round with one worker did not begin to insert still wait, see `insertStorageBlock`.
+        if (round.max_workers == 1)
+            giveBackBlocks(round, round.inserts_begun.load(std::memory_order_relaxed));
         throw;
     }
 }

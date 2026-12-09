@@ -4,3 +4,5 @@ empty probe side	0
 limit	10
 three joins	1000	499500
 FAULT_INJECTED
+failed insert	1000	1
+next insert	1001	2499500

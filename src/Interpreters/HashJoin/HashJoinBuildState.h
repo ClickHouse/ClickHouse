@@ -58,7 +58,8 @@ struct HashJoinBuildState
 {
     struct alignas(CH_CACHE_LINE_SIZE) Stream
     {
-        /// Only the stream appends, under shared `round_mutex`. A round takes the blocks under it exclusively, or after the streams end.
+        /// The stream appends under shared `round_mutex`. A round takes the blocks, or gives them back after a throw, under it
+        /// exclusively, or after the streams end.
         VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
         /// Written only by the stream. Created at its first block, and then published for the refresh.
         std::unique_ptr<JoinKeySketch> sketch;
@@ -264,6 +265,8 @@ struct HashJoinRound
     /// `HashJoin::shrinkEarlierRoundBlocks` has shrunk them.
     VectorWithMemoryTracking<size_t> kept_before;
     std::atomic<size_t> next_block{0};
+    /// With one worker, the blocks from this index on have no rows in the tables.
+    std::atomic<size_t> inserts_begun{0};
     std::atomic<size_t> workers{0};
     /// Active helper threads in `helpEarlyRound`, guarded by `HashJoinBuildState::early_mutex`.
     size_t helpers = 0;
