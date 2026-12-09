@@ -1,5 +1,6 @@
 [libfuzzer]
-timeout = 20
+# An input runs up to 32 queries of `max_execution_time` each, after it attaches the part.
+timeout = 90
 use_value_profile = 1
 rss_limit_mb = 4096
 # `clickhouse local` keeps caches and other global state between inputs, see `clickhouse_fuzzer.options`.
@@ -12,4 +13,7 @@ allocator_may_return_null = 0
 [fuzzer_arguments]
 # An input runs several queries, and one that fails must not skip the next ones.
 --ignore-error=
---max_execution_time=10
+--max_execution_time=2
+# A corrupt size in a part must give a memory limit exception, as in the server, not an allocation
+# over `max_allocation_size_mb`, which is a fatal report.
+--max_memory_usage=1073741824
