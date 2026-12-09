@@ -4022,9 +4022,23 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// Second, check if we can perform a conversion on column with default value.
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        test_col->insertDefault();
+        /// An Enum is converted to a string by the name of each value, and 0 is not a value of an Enum
+        /// without a 0 element, so such a conversion is checked on every value of the Enum.
+        auto insert_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
+        {
+            if (enum_type && !enum_type->hasValue(0))
+                for (const auto & [_, value] : enum_type->getValues())
+                    assert_cast<ColumnVector<T> &>(*test_col).getData().push_back(value);
+        };
+        if (isStringOrFixedString(removeLowCardinalityAndNullable(to)))
+        {
+            insert_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            insert_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
+        }
+        if (test_col->empty())
+            test_col->insertDefault();
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        wrapper(column_from, to, nullptr, 1);
+        wrapper(column_from, to, nullptr, test_col->size());
         return wrapper;
     }
     catch (const Exception &)
@@ -5193,8 +5207,8 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         using ToDataType = typename Types::LeftType;
 
         if constexpr (is_any_of<ToDataType,
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
             DataTypeBFloat16, DataTypeFloat32, DataTypeFloat64,
             DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeTime,
             DataTypeUUID, DataTypeIPv4, DataTypeIPv6>)
@@ -5211,7 +5225,7 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         }
         if constexpr (is_any_of<ToDataType,
             DataTypeDecimal<Decimal32>, DataTypeDecimal<Decimal64>,
-            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>,
+            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal512>,
             DataTypeDateTime64, DataTypeTime64>)
         {
             ret = createDecimalWrapper(from_type, checkAndGetDataType<ToDataType>(to_type.get()), requested_result_is_nullable);
@@ -5423,8 +5437,8 @@ FunctionBasePtr createFunctionBaseCast(
         };
     }
     else if (castTypeToEither<
-        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
         DataTypeFloat32, DataTypeFloat64,
         DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64, DataTypeTime, DataTypeTime64,
         DataTypeString>(monotonicity_result_type.get(), [&](auto & type)
