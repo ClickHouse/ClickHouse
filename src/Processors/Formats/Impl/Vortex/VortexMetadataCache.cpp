@@ -16,28 +16,19 @@ extern const Metric VortexMetadataCacheFiles;
 
 namespace ProfileEvents
 {
+extern const Event VortexMetadataCacheHits;
+extern const Event VortexMetadataCacheMisses;
 extern const Event VortexMetadataCacheWeightLost;
 }
 
 namespace DB::Vortex
 {
 
-void VortexFooterDeleter::operator()(FFI_VortexFooter * footer) const
+size_t VortexMetadataCacheWeightFunction::operator()(const FFI_VortexFooter & footer) const
 {
-    vortex_ffi_footer_free(footer);
-}
-
-VortexCachedFooter::VortexCachedFooter(VortexFooterPtr footer_)
-    : footer(std::move(footer_))
-    , memory_bytes(vortex_ffi_footer_memory_bound(footer.get()))
-{
-}
-
-size_t VortexCachedFooterWeight::operator()(const VortexCachedFooter & cached) const
-{
-    /// The cell, its key and its place in the cache come on top of the footer.
-    static constexpr size_t overhead = 512;
-    return cached.memory_bytes + overhead;
+    /// The cell, its key and its place in the cache.
+    static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 512;
+    return vortex_ffi_footer_memory_estimate(&footer) + SIZE_IN_MEMORY_OVERHEAD;
 }
 
 VortexMetadataCache::VortexMetadataCache(size_t max_size_in_bytes, size_t max_count)
@@ -54,6 +45,13 @@ std::optional<String> VortexMetadataCache::makeKey(const RelativePathWithMetadat
         return std::nullopt;
     /// A path cannot have a zero byte, so the key splits into the path and the token in one way only.
     return *object.path_for_content_cache + '\0' + *token;
+}
+
+VortexMetadataCache::MappedPtr VortexMetadataCache::getFooter(const String & key)
+{
+    auto footer = get(key);
+    ProfileEvents::increment(footer ? ProfileEvents::VortexMetadataCacheHits : ProfileEvents::VortexMetadataCacheMisses);
+    return footer;
 }
 
 void VortexMetadataCache::onEntryRemoval(size_t weight_loss, const MappedPtr &)

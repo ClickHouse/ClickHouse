@@ -24,14 +24,9 @@ use vortex::dtype::{FieldName, FieldPath, Nullability};
 use vortex::error::{vortex_err, VortexResult};
 use vortex::expr::stats::{Precision, Stat};
 use vortex::expr::{merge, pack, root, select, Expression};
-use vortex::file::{
-    FileStatistics, Footer, OpenOptionsSessionExt, SegmentSpec, VortexFile, EOF_SIZE,
-    MAX_POSTSCRIPT_SIZE,
-};
-use vortex::flatbuffers::WriteFlatBufferExt;
+use vortex::file::{Footer, OpenOptionsSessionExt, VortexFile, EOF_SIZE, MAX_POSTSCRIPT_SIZE};
 use vortex::io::runtime::{Handle, Task};
 use vortex::io::{CoalesceConfig, VortexReadAt};
-use vortex::layout::layouts::file_stats::AggregateStat;
 use vortex::layout::layouts::row_idx::row_idx;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
@@ -191,13 +186,12 @@ pub struct FFI_VortexReaderOptions {
     pub footer: *const FFI_VortexFooter,
 }
 
-/// The parsed footer of a file: its schema, statistics, layout and segment map. Opening the same
-/// file with it needs no read, see `FFI_VortexReaderOptions::footer`. Every reader opened with it
-/// shares it, and several threads may use it at once.
+/// The parsed footer of a file: its schema, statistics, layout and segment map. Every reader opened
+/// with it (`FFI_VortexReaderOptions::footer`) shares it, and several threads may use it at once.
 pub struct FFI_VortexFooter {
     footer: Footer,
-    /// See `vortex_ffi_footer_memory_bound`.
-    memory_bound: u64,
+    /// See `vortex_ffi_footer_memory_estimate`.
+    memory_estimate: u64,
 }
 
 /// Opens a file for reading. It is accessed through `read` with the given `context`; `file_size`
@@ -272,108 +266,65 @@ pub unsafe extern "C" fn vortex_ffi_reader_row_count(reader: *const FFI_VortexRe
     unsafe { (*reader).file.row_count() }
 }
 
-/// Returns the footer of the file, to open it again without a read. It stays valid after the reader
-/// is freed and has to be freed with `vortex_ffi_footer_free`. Returns null without an error if the
-/// file is so small that the read of its footer brings all of it: opening such a file with the
-/// footer would read its data on its own.
+/// Returns the footer of the file, for `FFI_VortexReaderOptions::footer`. It stays valid after the
+/// reader is freed and has to be freed with `vortex_ffi_footer_free`. Returns null if the file is so
+/// small that the read of its footer brings all of it: opening such a file with the footer would
+/// read its data on its own.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_reader_footer(
     reader: *const FFI_VortexReader,
-    error: *mut *mut c_char,
 ) -> *mut FFI_VortexFooter {
-    unsafe {
-        ffi_wrap(error, std::ptr::null_mut(), || {
-            let reader = &*reader;
-            // What Vortex reads from the end of a file to find its footer.
-            let footer_read_size = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
-            if reader.file_size <= footer_read_size {
-                return Ok(std::ptr::null_mut());
-            }
-            let footer = reader.file.footer().clone();
-            let memory_bound = footer_memory_bound(&footer).map_err(|e| e.to_string())? as u64;
-            Ok(Box::into_raw(Box::new(FFI_VortexFooter {
-                footer,
-                memory_bound,
-            })))
-        })
+    let reader = unsafe { &*reader };
+    // Vortex reads at least this much from the end of a file to find its footer.
+    let footer_read_size = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
+    if reader.file_size <= footer_read_size {
+        return std::ptr::null_mut();
     }
+    let footer = reader.file.footer().clone();
+    let memory_estimate = footer_memory_estimate(&footer, reader.file_size);
+    Box::into_raw(Box::new(FFI_VortexFooter {
+        footer,
+        memory_estimate,
+    }))
 }
 
-/// An upper bound of the memory that the footer keeps, in bytes. Vortex builds the layouts below
-/// the root as readers reach them and keeps them in the footer, so this counts the layouts of every
-/// column, also those no reader has reached yet.
+/// An estimate of the memory that the footer keeps, in bytes. Vortex builds the layouts below the
+/// root as readers reach them and keeps them in the footer, so the estimate counts the layouts of
+/// every column, also those no reader has reached yet.
 #[no_mangle]
-pub unsafe extern "C" fn vortex_ffi_footer_memory_bound(footer: *const FFI_VortexFooter) -> u64 {
-    unsafe { (*footer).memory_bound }
+pub unsafe extern "C" fn vortex_ffi_footer_memory_estimate(footer: *const FFI_VortexFooter) -> u64 {
+    unsafe { (*footer).memory_estimate }
 }
 
-/// What `footer_memory_bound` counts for each segment of the file, besides its entries in the
-/// segment maps: a layout keeps a few hundred bytes once it is built, and a layout over the
+/// How many times `footer_memory_estimate` counts the serialized footer. The footer keeps the type
+/// and the layout as they are in the file, and what it parses from them and from the statistics
+/// takes about as much again.
+const SERIALIZED_FOOTER_COPIES: u64 = 3;
+
+/// What `footer_memory_estimate` counts for each segment of the file: its entry in the segment map
+/// and the layout over it, which keeps a few hundred bytes once it is built. A layout over the
 /// segments of others (statistics of zones, dictionaries) adds about one more layout per segment.
-const LAYOUT_BYTES_PER_SEGMENT: usize = 1536;
+const BYTES_PER_SEGMENT: u64 = 1536;
 
-/// What `footer_memory_bound` counts for each column, for its type and statistics.
-const BYTES_PER_FIELD: usize = 2048;
+/// What `footer_memory_estimate` counts for each field that the file has statistics of: the footer
+/// keeps the state and the value of each aggregate of the field.
+const BYTES_PER_FIELD: u64 = 2048;
 
-/// How many times `footer_memory_bound` counts the serialized type of the file. The footer keeps
-/// the type as it is in the file and the names parsed from it, and the allocator rounds both up.
-const TYPE_COPIES: usize = 3;
+/// What `footer_memory_estimate` counts for the footer itself and the root of its layout.
+const FOOTER_BYTES: u64 = 16384;
 
-/// What `statistics_memory_bound` counts for each entry of the statistics, for its type, its path
-/// and its place in the index of paths.
-const BYTES_PER_STATISTICS_ENTRY: usize = 256;
-
-/// What `footer_memory_bound` counts for the footer itself and the root of its layout.
-const FOOTER_BYTES: usize = 16384;
-
-fn footer_memory_bound(footer: &Footer) -> VortexResult<usize> {
-    // The footer keeps its serialized layout, and the layouts built from it copy their metadata out.
-    let serialized = footer.approx_byte_size().unwrap_or(0);
-    let segments = footer.segment_map().len();
+fn footer_memory_estimate(footer: &Footer, file_size: u64) -> u64 {
+    // The Vortex writer puts the serialized footer (the type, the statistics, the layout and the
+    // segment map) after the last segment. The open checked that the segments end within the file.
+    let serialized = file_size - footer.segments_end().unwrap_or(0);
+    let segments = footer.segment_map().len() as u64;
     let fields = footer
-        .dtype()
-        .as_struct_fields_opt()
-        .map_or(1, |fields| fields.nfields());
-    // The type and the statistics are not in `approx_byte_size`, and names and values of any
-    // length can be in them.
-    let dtype = footer.dtype().write_flatbuffer_bytes()?.len();
-    let statistics = footer.statistics().map_or(0, statistics_memory_bound);
-    Ok(serialized
-        .saturating_mul(2)
-        .saturating_add(
-            segments.saturating_mul(2 * size_of::<SegmentSpec>() + LAYOUT_BYTES_PER_SEGMENT),
-        )
-        .saturating_add(fields.saturating_mul(BYTES_PER_FIELD))
-        .saturating_add(dtype.saturating_mul(TYPE_COPIES))
-        .saturating_add(statistics)
-        .saturating_add(FOOTER_BYTES))
-}
-
-/// An upper bound of the memory of the statistics of a file. They have an entry for each field, at
-/// every depth, and an entry keeps the partial state and the value of each aggregate.
-fn statistics_memory_bound(statistics: &FileStatistics) -> usize {
-    let mut bytes = 0usize;
-    for (entry, path) in statistics
-        .aggregates()
-        .iter()
-        .zip(statistics.paths().iter())
-    {
-        // The index of paths has a copy of the path.
-        let path_bytes = 2 * path.parts().len() * size_of::<vortex::dtype::Field>();
-        bytes = bytes.saturating_add(BYTES_PER_STATISTICS_ENTRY + path_bytes);
-        for aggregate in entry.iter() {
-            let partial = aggregate.partial().map_or(0, Scalar::approx_nbytes);
-            let value = match aggregate.value() {
-                Precision::Exact(value) | Precision::Inexact(value) => value.approx_nbytes(),
-                Precision::Absent => 0,
-            };
-            // `approx_nbytes` is an estimate, so the values are counted two times.
-            bytes = bytes
-                .saturating_add(size_of::<AggregateStat>())
-                .saturating_add(partial.saturating_add(value).saturating_mul(2));
-        }
-    }
-    bytes
+        .statistics()
+        .map_or(0, |statistics| statistics.aggregates().len()) as u64;
+    SERIALIZED_FOOTER_COPIES * serialized
+        + BYTES_PER_SEGMENT * segments
+        + BYTES_PER_FIELD * fields
+        + FOOTER_BYTES
 }
 
 /// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.

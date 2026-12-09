@@ -500,10 +500,19 @@ void VortexBlockInputFormat::prepareReader()
     const size_t io_threads = std::max<size_t>(maxDrivers(FFI_VortexTaskQueue::IO), 1);
 
     read_context = std::make_unique<VortexReadContext>();
+    VortexMetadataCache::MappedPtr cached_footer;
+    if (metadata_cache)
+        cached_footer = metadata_cache->getFooter(metadata_cache_key);
     reader = openVortexReader(
-        runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs, metadata_cache, metadata_cache_key);
+        runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs, cached_footer.get());
     if (!reader)
         return;
+    if (metadata_cache && !cached_footer)
+    {
+        /// Null for a file that is not worth opening with its footer.
+        if (VortexFooterPtr footer{vortex_ffi_reader_footer(reader)})
+            metadata_cache->set(metadata_cache_key, std::move(footer));
+    }
 
     if (format_settings.parquet.allow_geoparquet_parser)
     {
@@ -921,7 +930,6 @@ void VortexBlockInputFormat::resetParser()
 
     /// The next buffer may have another file.
     metadata_cache.reset();
-    metadata_cache_key.reset();
 
     pending_rows_without_columns = 0;
     rows_without_columns_delivered = 0;
@@ -978,8 +986,7 @@ void VortexSchemaReader::initializeIfNeeded()
         file_schema,
         /* io_threads */ 1,
         /* is_remote_fs */ false,
-        /* metadata_cache */ nullptr,
-        /* metadata_cache_key */ std::nullopt);
+        /* footer */ nullptr);
 }
 
 NamesAndTypesList VortexSchemaReader::readSchema()

@@ -241,7 +241,7 @@ private:
 
     /// See `setMetadataCache`.
     std::shared_ptr<Vortex::VortexMetadataCache> metadata_cache;
-    std::optional<String> metadata_cache_key;
+    String metadata_cache_key;
 
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;

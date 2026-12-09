@@ -1382,11 +1382,9 @@ fn ffi_open_with_footer() {
     unsafe {
         let mut file = TestFile::new(data.clone());
         let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
-        let mut error: *mut c_char = ptr::null_mut();
-        let footer = vortex_ffi_reader_footer(reader, &mut error);
-        assert!(error.is_null());
+        let footer = vortex_ffi_reader_footer(reader);
         assert!(!footer.is_null());
-        assert!(vortex_ffi_footer_memory_bound(footer) > 0);
+        assert!(vortex_ffi_footer_memory_estimate(footer) > 0);
         vortex_ffi_reader_free(reader);
 
         let mut file = TestFile::new(data.clone());
@@ -1427,9 +1425,7 @@ fn ffi_open_with_footer() {
             vec![None, Some("a"), Some("b")],
         )]));
         let small_reader = open_reader(host.runtime(), &mut small_file, &reader_options(1, None));
-        let mut error: *mut c_char = ptr::null_mut();
-        assert!(vortex_ffi_reader_footer(small_reader, &mut error).is_null());
-        assert!(error.is_null());
+        assert!(vortex_ffi_reader_footer(small_reader).is_null());
         vortex_ffi_reader_free(small_reader);
     }
 }

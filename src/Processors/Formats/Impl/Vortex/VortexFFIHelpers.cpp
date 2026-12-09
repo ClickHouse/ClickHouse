@@ -10,7 +10,6 @@
 #include <IO/copyData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
-#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
@@ -23,8 +22,6 @@ namespace ProfileEvents
 {
 extern const Event VortexReadRequests;
 extern const Event VortexReadBytes;
-extern const Event VortexMetadataCacheHits;
-extern const Event VortexMetadataCacheMisses;
 }
 
 namespace DB
@@ -46,6 +43,11 @@ static constexpr auto VORTEX_MAGIC_BYTES = "VTXF";
 void VortexExpressionDeleter::operator()(FFI_VortexExpression * expression) const
 {
     vortex_ffi_expr_free(expression);
+}
+
+void VortexFooterDeleter::operator()(FFI_VortexFooter * footer) const
+{
+    vortex_ffi_footer_free(footer);
 }
 
 /// An exception escaping into Rust would unwind across the FFI boundary, so the callback catches
@@ -201,11 +203,8 @@ FFI_VortexReader * openVortexReader(
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
     bool is_remote_fs,
-    const std::shared_ptr<VortexMetadataCache> & metadata_cache,
-    const std::optional<String> & metadata_cache_key)
+    const FFI_VortexFooter * footer)
 {
-    chassert(!metadata_cache || metadata_cache_key);
-
     file = VortexFile::open(in, format_settings, is_stopped);
     if (is_stopped)
         return nullptr;
@@ -213,14 +212,7 @@ FFI_VortexReader * openVortexReader(
     read_context.file = file.get();
 
     FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
-    VortexMetadataCache::MappedPtr cached_footer;
-    if (metadata_cache)
-    {
-        cached_footer = metadata_cache->get(*metadata_cache_key);
-        ProfileEvents::increment(cached_footer ? ProfileEvents::VortexMetadataCacheHits : ProfileEvents::VortexMetadataCacheMisses);
-        if (cached_footer)
-            options.footer = cached_footer->footer.get();
-    }
+    options.footer = footer;
 
     char * error = nullptr;
     auto * reader
@@ -230,15 +222,6 @@ FFI_VortexReader * openVortexReader(
 
     try
     {
-        if (metadata_cache && !cached_footer)
-        {
-            VortexFooterPtr footer{vortex_ffi_reader_footer(reader, &error)};
-            if (error)
-                throwVortexError(error, read_context.getException());
-            if (footer)
-                metadata_cache->set(*metadata_cache_key, std::make_shared<VortexCachedFooter>(std::move(footer)));
-        }
-
         ::ArrowSchema c_schema{};
         if (vortex_ffi_reader_schema(reader, &c_schema, &error) != 0)
             throwVortexError(error, read_context.getException());
