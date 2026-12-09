@@ -75,11 +75,20 @@ SELECT count() FROM (EXPLAIN actions = 1
 WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
     AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %empty(%s)%';
 
--- The same with `has`, which is not rewritten to `IN` for a `LowCardinality` column.
+-- The same with `has`, which is rewritten to `IN` of `CAST(s, 'String')` for a `LowCardinality` column ...
+SET optimize_rewrite_has_to_in = 1;
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_range WHERE ts = '2026-11-12 01:00:00' AND has(['s1', 's2'], s) AND h = 'h1' AND c1 LIKE 'k_a%')
+WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
+    AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %in(%CAST(%s, %';
+
+-- ... and without the rewrite.
+SET optimize_rewrite_has_to_in = 0;
 SELECT count() FROM (EXPLAIN actions = 1
     SELECT count() FROM t_range WHERE ts = '2026-11-12 01:00:00' AND has(['s1', 's2'], s) AND h = 'h1' AND c1 LIKE 'k_a%')
 WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
     AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %has(%s)%';
+SET optimize_rewrite_has_to_in = 1;
 
 -- The same with `transform_null_in = 1`, where `IN` is `nullIn`.
 SET transform_null_in = 1;

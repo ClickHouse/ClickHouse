@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -449,6 +450,31 @@ static bool isJoinRuntimeFilter(const RPNBuilderTreeNode & node)
     return false;
 }
 
+static bool isPlainColumn(const RPNBuilderTreeNode & node)
+{
+    return !node.isConstant() && !node.isSubqueryOrSet() && !node.isFunction();
+}
+
+/// A column, or `CAST(column, T)` where `T` is its type without `LowCardinality` (not `Bool`): the key analysis matches it as the column.
+static bool isColumn(const RPNBuilderTreeNode & node)
+{
+    if (isPlainColumn(node))
+        return true;
+
+    auto cast = node.toFunctionNodeOrNull();
+    if (!cast || (cast->getFunctionName() != "CAST" && cast->getFunctionName() != "_CAST") || cast->getArgumentsSize() != 2)
+        return false;
+
+    auto argument = cast->getArgumentAt(0);
+    if (!isPlainColumn(argument))
+        return false;
+
+    const auto & argument_type = argument.getDAGNode()->result_type;
+    const auto values_type = removeLowCardinalityAndNullable(argument_type);
+    return argument_type->lowCardinality() && !isBool(values_type) && !isSimpleAggregateFunctionOfBool(*values_type)
+        && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
 /// Whether the condition keeps only a finite set of values of its column: `column = constant` or `column IN set`.
 static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
 {
@@ -456,24 +482,21 @@ static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
     if (!function_node)
         return false;
 
-    auto is_column = [](const RPNBuilderTreeNode & argument)
-    { return !argument.isConstant() && !argument.isSubqueryOrSet() && !argument.isFunction(); };
-
     const auto function_name = function_node->getFunctionName();
     /// `column = ''` is rewritten to `empty(column)`.
     if (function_name == "empty")
-        return function_node->getArgumentsSize() == 1 && is_column(function_node->getArgumentAt(0));
+        return function_node->getArgumentsSize() == 1 && isColumn(function_node->getArgumentAt(0));
     if (function_node->getArgumentsSize() != 2)
         return false;
 
     auto lhs = function_node->getArgumentAt(0);
     auto rhs = function_node->getArgumentAt(1);
     if (function_name == "equals" || function_name == "isNotDistinctFrom")
-        return (is_column(lhs) && rhs.isConstant()) || (lhs.isConstant() && is_column(rhs));
+        return (isColumn(lhs) && rhs.isConstant()) || (lhs.isConstant() && isColumn(rhs));
     if (function_name == "in" || function_name == "globalIn" || function_name == "nullIn" || function_name == "globalNullIn")
-        return is_column(lhs) && (rhs.isConstant() || rhs.isSubqueryOrSet());
+        return isColumn(lhs) && (rhs.isConstant() || rhs.isSubqueryOrSet());
     if (function_name == "has")
-        return lhs.isConstant() && is_column(rhs);
+        return lhs.isConstant() && isColumn(rhs);
     return false;
 }
 
