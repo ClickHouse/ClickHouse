@@ -32,6 +32,7 @@ PersistentRemovalQueue::PersistentRemovalQueue(DiskPtr disk_, const std::string 
 
 void PersistentRemovalQueue::load()
 {
+    std::lock_guard guard(mutex);
     if (!disk->existsDirectory(directory))
         disk->createDirectory(directory);
 
@@ -112,6 +113,7 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
     if (blobs.empty())
         return;
 
+    std::lock_guard guard(mutex);
     try
     {
         appendToLog(EntryType::ADD, blobs);
@@ -131,6 +133,7 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
     if (blobs.empty())
         return 0;
 
+    std::lock_guard guard(mutex);
     /// Persist REMOVED entries to WAL before erasing from in-memory queue,
     /// so that on WAL failure the blobs remain tracked and will be retried.
     appendToLog(EntryType::REMOVED, blobs);

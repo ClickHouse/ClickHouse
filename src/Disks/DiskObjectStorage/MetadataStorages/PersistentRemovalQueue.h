@@ -5,6 +5,9 @@
 #include <Disks/IDisk.h>
 
 #include <Common/Logger.h>
+#include <base/defines.h>
+
+#include <mutex>
 
 namespace DB
 {
@@ -39,10 +42,10 @@ private:
     };
 
     /// Returns true if compaction is needed (version mismatch or truncated entries).
-    bool readLog();
-    void appendToLog(EntryType entry_type, const StoredObjects & blobs);
-    void appendToLogImpl(EntryType entry_type, const StoredObjects & blobs);
-    void compactLog();
+    bool readLog() TSA_REQUIRES(mutex);
+    void appendToLog(EntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(mutex);
+    void appendToLogImpl(EntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(mutex);
+    void compactLog() TSA_REQUIRES(mutex);
 
     const DiskPtr disk;
     const std::string directory;
@@ -52,10 +55,12 @@ private:
 
     InMemoryRemovalQueue queue;
 
-    /// Number of REMOVED entries in the log that haven't been compacted yet.
-    size_t stale_entries = 0;
+    std::mutex mutex;
 
-    bool log_needs_repair = false;
+    /// Number of REMOVED entries in the log that haven't been compacted yet.
+    size_t stale_entries TSA_GUARDED_BY(mutex) = 0;
+
+    bool log_needs_repair TSA_GUARDED_BY(mutex) = false;
 };
 
 }

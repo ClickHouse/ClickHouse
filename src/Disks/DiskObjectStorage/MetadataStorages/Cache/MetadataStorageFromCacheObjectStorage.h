@@ -96,8 +96,7 @@ private:
     const MetadataStoragePtr underlying;
     const ObjectStoragePtr object_storage;
 
-    mutable std::mutex removed_objects_mutex;
-    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+    InMemoryRemovalQueue objects_to_remove;
 
     /// Queues the blobs removed by a committed transaction and wakes up the blob killer.
     void submitForRemoval(const StoredObjects & blobs);

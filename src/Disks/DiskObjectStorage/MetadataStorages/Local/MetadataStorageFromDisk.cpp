@@ -1,6 +1,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
 #include <IO/ReadHelpers.h>
@@ -22,8 +23,7 @@ namespace
 
 bool isRoot(const std::string & path)
 {
-    const auto normalized = std::filesystem::path(path).lexically_normal().string();
-    return normalized.empty() || normalized == "." || normalized == "./";
+    return normalizePath(path).empty();
 }
 
 class DirectoryIteratorSkippingSystemMetadata final : public IDirectoryIterator
@@ -191,14 +191,11 @@ uint32_t MetadataStorageFromDisk::getHardlinkCount(const std::string & path) con
 
 void MetadataStorageFromDisk::startup()
 {
-    std::lock_guard guard(removed_objects_mutex);
     objects_to_remove->load();
 }
 
 IMetadataStorage::BlobsToRemove MetadataStorageFromDisk::getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count)
 {
-    std::lock_guard guard(removed_objects_mutex);
-
     BlobsToRemove blobs_to_remove;
     for (const auto & blob : objects_to_remove->takeFirst(max_count))
         blobs_to_remove[blob] = {cluster->getLocalLocation()};
@@ -208,13 +205,11 @@ IMetadataStorage::BlobsToRemove MetadataStorageFromDisk::getBlobsToRemove(const 
 
 int64_t MetadataStorageFromDisk::recordAsRemoved(const StoredObjects & blobs)
 {
-    std::lock_guard guard(removed_objects_mutex);
     return objects_to_remove->markAsRemoved(blobs);
 }
 
 int64_t MetadataStorageFromDisk::getDeadBlobsQueueEstimate()
 {
-    std::lock_guard guard(removed_objects_mutex);
     return static_cast<int64_t>(objects_to_remove->size());
 }
 
@@ -236,10 +231,7 @@ void MetadataStorageFromDiskTransaction::commit(const TransactionCommitOptionsVa
     operations.finalize();
 
     if (!objects_to_remove.empty())
-    {
-        std::lock_guard guard(metadata_storage.removed_objects_mutex);
         metadata_storage.objects_to_remove->submitForRemoval(objects_to_remove);
-    }
 }
 
 TransactionCommitOutcomeVariant MetadataStorageFromDiskTransaction::tryCommit(const TransactionCommitOptionsVariant & options)

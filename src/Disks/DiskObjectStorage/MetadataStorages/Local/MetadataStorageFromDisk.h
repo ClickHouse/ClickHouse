@@ -30,11 +30,9 @@ private:
     const std::string compatible_key_prefix;
     const ObjectStorageKeyGeneratorPtr key_generator;
 
-    mutable std::mutex removed_objects_mutex;
-    const RemovalQueuePtr objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+    const RemovalQueuePtr objects_to_remove;
 
 public:
-    /// Internal files of the storage, such as the removal log. Not shown in listings of the root.
     static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
 
     MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, RemovalQueuePtr objects_to_remove_);
