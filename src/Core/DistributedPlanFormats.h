@@ -17,6 +17,8 @@ struct DistributedPlanFormats
     UInt64 read_bucket_marks_version = 0;
     /// The version of the part info in those marks.
     UInt64 merge_tree_part_info_version = 0;
+    /// The version of the streaming exchange protocol (`StreamingExchangeProtocol::PROTOCOL_VERSION`).
+    UInt64 exchange_protocol_version = 0;
 };
 
 /// The formats of each value of `distributed_plan_formats_version`, which the initiator sends with every task. A new version is
@@ -26,9 +28,9 @@ static constexpr DistributedPlanFormats DISTRIBUTED_PLAN_FORMATS_BY_VERSION[] = 
     /// 0 is not a version: the value of the setting for the newest one.
     {},
     /// 1: release 26.11, which sends no version and wrote at its `DBMS_TCP_PROTOCOL_VERSION` and `DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION`.
-    {.native_revision = 54497, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1},
+    {.native_revision = 54497, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1, .exchange_protocol_version = 3},
     /// 2: release 26.12.
-    {.native_revision = 54498, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1},
+    {.native_revision = 54498, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1, .exchange_protocol_version = 3},
 };
 
 /// The newest version, which this server writes unless `distributed_plan_formats_version` says otherwise.

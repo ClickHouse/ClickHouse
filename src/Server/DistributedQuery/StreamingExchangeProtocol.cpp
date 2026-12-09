@@ -7,6 +7,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatSettings.h>
@@ -44,6 +45,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
+
+static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version >= StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION
+    && DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version <= StreamingExchangeProtocol::PROTOCOL_VERSION);
 
 namespace StreamingExchangeProtocol
 {

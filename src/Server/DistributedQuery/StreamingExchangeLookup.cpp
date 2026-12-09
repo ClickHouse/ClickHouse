@@ -63,14 +63,14 @@ public:
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
         CompressionCodecPtr codec_,
-        UInt64 native_revision_)
+        const DistributedPlanFormats & formats_)
         : query_id(query_id_)
         , connections(connections_)
         , exchange_stream_sources(exchange_stream_sources_)
         , cancellation(std::move(cancellation_))
         , auth_token(auth_token_)
         , codec(std::move(codec_))
-        , native_revision(native_revision_)
+        , formats(formats_)
     {
     }
 
@@ -83,12 +83,12 @@ public:
 
     std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String &) override
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec, native_revision);
+        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec, formats.native_revision);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
     {
-        return std::make_shared<StreamingExchangeDeserializingTransform>(std::move(output_header), exchange_id, native_revision);
+        return std::make_shared<StreamingExchangeDeserializingTransform>(std::move(output_header), exchange_id, formats.native_revision);
     }
 
     std::shared_ptr<ISource>
@@ -108,7 +108,7 @@ public:
             it->second.host,
             it->second.port,
             cancellation,
-            native_revision,
+            formats,
             auth_token,
             output_is_serialized,
             advisory);
@@ -121,7 +121,7 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
-    const UInt64 native_revision;
+    const DistributedPlanFormats formats;
 };
 
 ExchangeLookupPtr createStreamingExchangeLookup(
@@ -131,10 +131,10 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
     CompressionCodecPtr codec,
-    UInt64 native_revision)
+    const DistributedPlanFormats & formats)
 {
     return std::make_shared<StreamingExchangeLookup>(
-        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), native_revision);
+        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), formats);
 }
 
 }

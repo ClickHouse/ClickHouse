@@ -216,8 +216,12 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
     StreamingExchangeProtocol::SourceHelloBody source_hello;
     source_hello.source_version = StreamingExchangeProtocol::SourceHelloBody::readVersion(body_in);
 
+    /// Answered in the source's version; a version this node cannot serve gets its own one for the diagnostic.
+    const bool version_supported = source_hello.source_version >= StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION
+        && source_hello.source_version <= StreamingExchangeProtocol::PROTOCOL_VERSION;
     WriteBufferFromOwnString reply_body;
-    StreamingExchangeProtocol::SinkHelloBody sink_hello{.sink_version = StreamingExchangeProtocol::PROTOCOL_VERSION};
+    StreamingExchangeProtocol::SinkHelloBody sink_hello{
+        .sink_version = version_supported ? source_hello.source_version : StreamingExchangeProtocol::PROTOCOL_VERSION};
     sink_hello.write(reply_body);
     reply_body.finalize();
     const std::string & reply_body_str = reply_body.str();
@@ -240,9 +244,9 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
         out.finalize();
     };
 
-    /// The protocol version must match exactly. A mismatched peer is rejected after a
-    /// best-effort SinkHello so it gets a precise diagnostic naming both versions.
-    if (source_hello.source_version != StreamingExchangeProtocol::PROTOCOL_VERSION)
+    /// A peer at a version this node cannot serve is rejected after a best-effort SinkHello, so it gets a
+    /// precise diagnostic naming both versions.
+    if (!version_supported)
     {
         try
         {
@@ -253,9 +257,9 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
             tryLogCurrentException(log, fmt::format("Failed to send SinkHello to {}", socket.peerAddress().toString()));
         }
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
-            "Streaming exchange protocol version mismatch from {}: peer speaks version {}, this node speaks version {}",
+            "Streaming exchange protocol version mismatch from {}: peer speaks version {}, this node speaks versions {} to {}",
             socket.peerAddress().toString(), source_hello.source_version,
-            StreamingExchangeProtocol::PROTOCOL_VERSION);
+            StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION, StreamingExchangeProtocol::PROTOCOL_VERSION);
     }
 
     /// Version matches, so the body layout is known - parse the rest.

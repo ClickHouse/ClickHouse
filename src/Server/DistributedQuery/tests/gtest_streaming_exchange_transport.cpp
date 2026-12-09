@@ -237,7 +237,7 @@ QueryPipeline makeReceivingPipeline(
         "127.0.0.1",
         port,
         /*cancellation_=*/ nullptr,
-        DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision,
+        DBMS_DISTRIBUTED_PLAN_FORMATS,
         /*auth_token_=*/ String{},
         source_hands_packets,
         advisory);
@@ -810,7 +810,7 @@ ExchangeLookupPtr makeLookup(ExchangeConnectionsPtr connections, const ExchangeS
         /*cancellation=*/ nullptr,
         /*auth_token=*/ String{},
         CompressionCodecFactory::instance().getDefaultCodec(),
-        DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
+        DBMS_DISTRIBUTED_PLAN_FORMATS);
 }
 
 /// Like `receiveFrom`, with the source built as a receive step builds it: by `receiveExchangeStreams`

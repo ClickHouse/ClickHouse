@@ -85,7 +85,7 @@ bool StreamingExchangeSource::sendHello(const Stopwatch & handshake_watch)
 {
     WriteBufferFromOwnString body;
     StreamingExchangeProtocol::SourceHelloBody source_hello{
-        .source_version = StreamingExchangeProtocol::PROTOCOL_VERSION,
+        .source_version = exchange_protocol_version,
         .query_id = query_id,
         .stream_name = stream_name,
         .auth_token = auth_token,
@@ -165,11 +165,11 @@ bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
     StreamingExchangeProtocol::SinkHelloBody sink_hello;
     sink_hello.read(body_in);
 
-    /// The protocol version must match exactly.
-    if (sink_hello.sink_version != StreamingExchangeProtocol::PROTOCOL_VERSION)
+    /// The sink answers in the version this source sent, or rejects it.
+    if (sink_hello.sink_version != exchange_protocol_version)
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
             "Streaming exchange protocol version mismatch for stream {}: this node speaks version {}, sink at {}:{} speaks version {}",
-            stream_name, StreamingExchangeProtocol::PROTOCOL_VERSION,
+            stream_name, exchange_protocol_version,
             host, port, sink_hello.sink_version);
     return true;
 }

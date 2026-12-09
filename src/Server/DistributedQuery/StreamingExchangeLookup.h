@@ -28,8 +28,8 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     /// connection unauthenticated.
     const String & auth_token,
     CompressionCodecPtr codec,
-    /// The revision of the blocks of all its streams (see `DistributedPlanFormats`).
-    UInt64 native_revision);
+    /// The formats of all its streams.
+    const DistributedPlanFormats & formats);
 
 }
 

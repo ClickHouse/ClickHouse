@@ -21,11 +21,12 @@ using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
 namespace StreamingExchangeProtocol
 {
-    /// Wire-format version, exchanged in SourceHello/SinkHello and required to match
-    /// exactly on both ends. Bumped on any change to packet layouts. Version 3 carries a
-    /// `auth_token` in `SourceHelloBody` for authenticating the connecting source (empty
-    /// when authentication is not used).
+    /// Wire-format version, bumped on any change to packet layouts. The source sends the version of the
+    /// formats of its query in SourceHello, and the sink answers in it if it is between
+    /// `MIN_SUPPORTED_PROTOCOL_VERSION` and its own. Version 3 carries a `auth_token` in `SourceHelloBody`
+    /// for authenticating the connecting source (empty when authentication is not used).
     static constexpr UInt64 PROTOCOL_VERSION = 3;
+    static constexpr UInt64 MIN_SUPPORTED_PROTOCOL_VERSION = 3;
 
     /// Sanity cap for the body of a Hello packet.
     static constexpr UInt64 MAX_HELLO_BODY_BYTES = 64 * 1024;
@@ -60,9 +61,9 @@ namespace StreamingExchangeProtocol
         UInt64 bytes_size;  /// Size of the packet body (does not include this header)
     };
 
-    /// Wire format of the SourceHello body. The version is read first and must match this
-    /// node's `PROTOCOL_VERSION`; the rest of the body is parsed only after that check, so a
-    /// mismatched peer never has its (possibly differently-laid-out) body parsed further.
+    /// Wire format of the SourceHello body. The version is read first and must be one this node
+    /// supports; the rest of the body is parsed only after that check, so a peer at another
+    /// version never has its (possibly differently-laid-out) body parsed further.
     struct SourceHelloBody
     {
         UInt64 source_version = 0;
