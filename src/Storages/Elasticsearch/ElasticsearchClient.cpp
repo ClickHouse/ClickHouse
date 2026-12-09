@@ -9,12 +9,14 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <Poco/URI.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/Context.h>
 
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
+#include <Storages/Elasticsearch/ElasticsearchJSON.h>
 #include <base/types.h>
 #include <fmt/format.h>
 
@@ -56,34 +58,73 @@ String responseExcerpt(const Poco::JSON::Object::Ptr & response)
     return excerpt;
 }
 
-Poco::JSON::Object::Ptr readJSONObject(ReadBuffer & in)
-{
-    String data;
-    readStringUntilEOF(data, in);
-    return parseElasticsearchJSONObject(data);
 }
 
-}
-
-ElasticsearchClient::ElasticsearchClient(ElasticsearchSourceFilter source_filter_, ElasticsearchConfiguration config_, ContextPtr context_, const ElasticsearchSettings & es_settings)
-    : source_filter(std::move(source_filter_))
-    , page_size(es_settings[ElasticsearchSetting::page_size])
-    , pit_keep_alive(fmt::format("{}s", es_settings[ElasticsearchSetting::keep_alive].totalSeconds()))
-    , config(config_)
-    , log(getLogger("ElasticsearchClient"))
+ElasticsearchTransport::ElasticsearchTransport(const ElasticsearchConfiguration & config_, ContextPtr context_)
+    : url(config_.url)
+    , auth_headers(config_.authorizationHeaders())
     , context(context_)
     , read_settings(context_->getReadSettings())
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
-    , format_settings(getFormatSettings(context_))
 {
-    if (config.auth_kind == ElasticsearchConfiguration::AuthKind::Basic)
+    if (config_.auth_kind == ElasticsearchConfiguration::AuthKind::Basic)
     {
-        credentials.setUsername(config.user);
-        credentials.setPassword(String(config.password));
+        credentials.setUsername(config_.user);
+        credentials.setPassword(String(config_.password));
         context_->getHTTPHeaderFilter().checkBasicCredentials(credentials);
     }
-    auth_headers = config.authorizationHeaders();
+}
 
+std::unique_ptr<ReadBuffer> ElasticsearchTransport::sendRequest(
+    const String & method,
+    std::string_view path,
+    String request_body,
+    const ReadSettings & request_read_settings,
+    const ConnectionTimeouts & request_timeouts) const
+{
+    const auto uri = Poco::URI(fmt::format("{}{}", url, path), /*enable_url_encoding=*/ false);
+    HTTPHeaderEntries headers = auth_headers;
+    ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback;
+    if (!request_body.empty())
+    {
+        headers.emplace_back("Content-Type", "application/json");
+        out_stream_callback = [body = std::move(request_body)](WriteBuffer & os) { writeString(body, os); };
+    }
+    return BuilderRWBufferFromHTTP(uri)
+        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withMethod(method)
+        .withSettings(request_read_settings)
+        .withTimeouts(request_timeouts)
+        .withHostFilter(&context->getRemoteHostFilter())
+        .withHeaders(headers)
+        .withOutCallback(std::move(out_stream_callback))
+        .create(credentials);
+}
+
+std::unique_ptr<ReadBuffer> ElasticsearchTransport::sendRequest(
+    const String & method,
+    std::string_view path,
+    String request_body) const
+{
+    return sendRequest(method, path, std::move(request_body), read_settings, timeouts);
+}
+
+ElasticsearchClient::ElasticsearchClient(
+    std::shared_ptr<const ElasticsearchTransport> transport_,
+    String index_,
+    String query_,
+    ElasticsearchSourceFilter source_filter_,
+    const ElasticsearchSettings & es_settings,
+    FormatSettings format_settings_)
+    : transport(std::move(transport_))
+    , index(std::move(index_))
+    , query(std::move(query_))
+    , source_filter(std::move(source_filter_))
+    , page_size(es_settings[ElasticsearchSetting::page_size])
+    , pit_keep_alive(fmt::format("{}s", es_settings[ElasticsearchSetting::keep_alive].totalSeconds()))
+    , format_settings(std::move(format_settings_))
+    , log(getLogger("ElasticsearchClient"))
+{
     if (source_filter.kind == ElasticsearchSourceFilter::Kind::Includes)
     {
         Poco::JSON::Array includes;
@@ -113,13 +154,10 @@ ElasticsearchClient::~ElasticsearchClient()
 
 std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(const ElasticsearchHitColumns & hit_columns)
 {
-    static constexpr std::string_view search = "_search";
-    static constexpr std::string_view parameters = "?allow_partial_search_results=false";
+    static constexpr std::string_view search_path = "/_search?allow_partial_search_results=false";
 
     if (pit_id.empty())
         setPointInTime();
-
-    const auto uri = Poco::URI(fmt::format("{}/{}{}", config.url, search, parameters));
 
     Poco::JSON::Object request_body;
 
@@ -158,8 +196,8 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
     request_body.stringify(body);
     String body_str = std::move(body).str();
     body_str.pop_back();
-    body_str += fmt::format(R"(,"query":{}}})", config.query);
-    auto buf = sendRequest(Poco::Net::HTTPRequest::HTTP_POST, uri, body_str, read_settings, timeouts);
+    body_str += fmt::format(R"(,"query":{}}})", query);
+    auto buf = transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str));
     return std::make_unique<ElasticsearchSearchResponse>(std::move(buf), hit_columns, format_settings);
 }
 
@@ -189,13 +227,11 @@ void ElasticsearchClient::finishPage(const ElasticsearchSearchResponse & respons
 
 void ElasticsearchClient::setPointInTime()
 {
-    static constexpr std::string_view point_in_time = "_pit";
-
     String encoded_index;
-    Poco::URI::encode(config.index, "/", encoded_index);
-    const String parameters = fmt::format("?keep_alive={}&allow_no_indices=false", pit_keep_alive);
-    const auto uri = Poco::URI(fmt::format("{}/{}/{}{}", config.url, encoded_index, point_in_time, parameters), /*enable_url_encoding=*/ false);
-    auto response_json = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_POST, uri, "", read_settings, timeouts));
+    Poco::URI::encode(index, "/", encoded_index);
+    const String request_path = fmt::format("/{}/_pit?keep_alive={}&allow_no_indices=false", encoded_index, pit_keep_alive);
+
+    auto response_json = readJSONObject(*transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, request_path, ""));
 
     validateElasticsearchShards(response_json->getObject("_shards"));
 
@@ -203,13 +239,10 @@ void ElasticsearchClient::setPointInTime()
 
     if (pit_id.empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no PIT ID: {}", responseExcerpt(response_json));
-
 }
 
 void ElasticsearchClient::deletePointInTime()
 {
-    const auto uri = Poco::URI(fmt::format("{}/_pit", config.url));
-
     Poco::JSON::Object request_body;
     request_body.set("id", pit_id);
 
@@ -217,40 +250,15 @@ void ElasticsearchClient::deletePointInTime()
     request_body.stringify(body);
     static constexpr size_t close_timeout_sec = 1;
 
-    auto close_read_settings = read_settings;
+    auto close_read_settings = transport->getReadSettings();
     close_read_settings.http_settings.max_tries = 1;
-    auto close_timeouts = timeouts;
+    auto close_timeouts = transport->getConnectionTimeouts();
     close_timeouts.withConnectionTimeout(close_timeout_sec).withSendTimeout(close_timeout_sec).withReceiveTimeout(close_timeout_sec);
 
-    auto response = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_DELETE, uri, body.str(), close_read_settings, close_timeouts));
+    auto response = readJSONObject(*transport->sendRequest(
+        Poco::Net::HTTPRequest::HTTP_DELETE, "/_pit", std::move(body).str(), close_read_settings, close_timeouts));
 
     if (!response->optValue<bool>("succeeded", false))
-      throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
+        throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
 }
-
-std::unique_ptr<ReadBuffer> ElasticsearchClient::sendRequest(
-    const String & method,
-    const Poco::URI & uri,
-    const String & request_body,
-    const ReadSettings & request_read_settings,
-    const ConnectionTimeouts & request_timeouts) const
-{
-    HTTPHeaderEntries headers = auth_headers;
-    ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback;
-    if (!request_body.empty())
-    {
-        headers.emplace_back("Content-Type", "application/json");
-        out_stream_callback = [request_body](WriteBuffer & os) { writeString(request_body, os); };
-    }
-    return BuilderRWBufferFromHTTP(uri)
-        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
-        .withMethod(method)
-        .withSettings(request_read_settings)
-        .withTimeouts(request_timeouts)
-        .withHostFilter(&context->getRemoteHostFilter())
-        .withHeaders(headers)
-        .withOutCallback(std::move(out_stream_callback))
-        .create(credentials);
-}
-
 }

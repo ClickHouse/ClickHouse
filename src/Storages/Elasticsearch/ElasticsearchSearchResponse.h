@@ -20,8 +20,6 @@ struct ElasticsearchHitColumns
     SerializationPtr source_serialization;
 };
 
-Poco::JSON::Object::Ptr parseElasticsearchJSONObject(const String & data);
-
 void validateElasticsearchShards(const Poco::JSON::Object::Ptr & shards);
 
 class ElasticsearchSearchResponse

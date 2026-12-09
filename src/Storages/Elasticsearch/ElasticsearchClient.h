@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchSearchResponse.h>
 #include <Interpreters/Context_fwd.h>
@@ -11,9 +12,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
-#include <Poco/URI.h>
-#include <Poco/Net/HTTPRequest.h>
-#include <Common/IntervalKind.h>
 #include <Common/logger_useful.h>
 
 namespace DB
@@ -32,10 +30,49 @@ struct ElasticsearchSourceFilter
     Strings includes;
 };
 
+class ElasticsearchTransport
+{
+public:
+    ElasticsearchTransport(const ElasticsearchConfiguration &, ContextPtr);
+
+    [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
+        const String & method,
+        std::string_view path,
+        String request_body,
+        const ReadSettings & request_read_settings,
+        const ConnectionTimeouts & request_timeouts) const;
+
+    [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
+        const String & method,
+        std::string_view path,
+        String request_body) const;
+
+    [[nodiscard]] const ReadSettings & getReadSettings() const { return read_settings; }
+
+    [[nodiscard]] const ConnectionTimeouts & getConnectionTimeouts() const { return timeouts; }
+
+private:
+    String url;
+    Poco::Net::HTTPBasicCredentials credentials;
+    HTTPHeaderEntries auth_headers;
+    ContextPtr context;
+    ReadSettings read_settings;
+    ConnectionTimeouts timeouts;
+};
+
 class ElasticsearchClient
 {
 public:
-    ElasticsearchClient(ElasticsearchSourceFilter, ElasticsearchConfiguration, ContextPtr, const ElasticsearchSettings &);
+    ElasticsearchClient(
+        std::shared_ptr<const ElasticsearchTransport> transport_,
+        String index_,
+        String query_,
+        ElasticsearchSourceFilter source_filter_,
+        const ElasticsearchSettings & es_settings,
+        FormatSettings format_settings_);
+
+    ElasticsearchClient(const ElasticsearchClient &) = delete;
+    ElasticsearchClient & operator=(const ElasticsearchClient &) = delete;
 
     ~ElasticsearchClient();
 
@@ -46,31 +83,20 @@ public:
     [[nodiscard]] size_t pageSize() const { return page_size; }
 
 private:
-
     void setPointInTime();
 
     void deletePointInTime();
 
-    [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
-        const String & method,
-        const Poco::URI & uri,
-        const String & request_body,
-        const ReadSettings & request_read_settings,
-        const ConnectionTimeouts & request_timeouts) const;
-
+    std::shared_ptr<const ElasticsearchTransport> transport;
+    String index;
+    String query;
     ElasticsearchSourceFilter source_filter;
     Poco::JSON::Object prepared_source;
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
     Poco::JSON::Array::Ptr last_document_order_no;
-    ElasticsearchConfiguration config;
-    Poco::Net::HTTPBasicCredentials credentials;
-    HTTPHeaderEntries auth_headers;
-    LoggerPtr log;
-    ContextPtr context;
-    ReadSettings read_settings;
-    ConnectionTimeouts timeouts;
     FormatSettings format_settings;
+    LoggerPtr log;
 };
 }
