@@ -380,6 +380,7 @@ class FunctionSimpleJSONExtractFromValue : public IFunction
 public:
     using ResultType = typename ValueImpl::ResultType;
     static constexpr auto name = Name::name;
+    static constexpr bool can_throw = std::is_same_v<ResultType, String>;
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSimpleJSONExtractFromValue>(); }
 
@@ -395,8 +396,9 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo &) const override { return false; }
+    /// The text of an `Enum` throws on a value the type does not declare.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return can_throw; }
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo &) const override { return can_throw; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return getResultType(); }
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return getResultType(); }

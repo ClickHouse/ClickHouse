@@ -188,3 +188,7 @@ Float64	0	0	-inf
 2	0	0	0	0
 1	0	0	0	1
 2	0	0	0	0
+-- an Enum value the type does not declare: the rewrite keeps short-circuit evaluation
+1
+1
+enum rewrite	1	0

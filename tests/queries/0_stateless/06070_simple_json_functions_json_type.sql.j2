@@ -18,6 +18,7 @@ DROP TABLE IF EXISTS t_sj_nullable;
 DROP TABLE IF EXISTS t_sj_text;
 DROP TABLE IF EXISTS t_sj_skip;
 DROP TABLE IF EXISTS t_sj_saf;
+DROP TABLE IF EXISTS t_sj_enum;
 
 CREATE TABLE t_sj (id UInt64, j JSON({{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sj VALUES (1, '{{ row1 }}'), (2, '{"ti":-1,"tn":5,"a":1,"a.b":2,"int":"  12","flt":"-4e3","str":"abc","o":"text","bt":1}'), (3, '{}');
@@ -154,6 +155,17 @@ SELECT id, simpleJSONExtractUInt(j, 'b'), simpleJSONExtractInt(j, 'b'), simpleJS
 FROM t_sj_saf ORDER BY id SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
 {% endfor %}
 
+SELECT '-- an Enum value the type does not declare: the rewrite keeps short-circuit evaluation';
+CREATE TABLE t_sj_enum (id UInt64, j JSON(e Enum8('a' = 1, 'b' = 2))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_enum VALUES (1, '{"e":"a"}');
+INSERT INTO t_sj_enum SELECT 2, j FROM format(RowBinary, 'j JSON(e Enum8(\'a\' = 1, \'b\' = 2))', unhex('01016503'));
+{% for optimize in [1, 0] %}
+SELECT countIf(if(id = 1, simpleJSONExtractString(j, 'e') = 'a', 0)) FROM t_sj_enum
+SETTINGS optimize_functions_to_subcolumns = {{ optimize }}, short_circuit_function_evaluation = 'enable';
+{% endfor %}
+SELECT 'enum rewrite', countIf(explain ILIKE '%column_name: j.@`e`%') > 0, countIf(explain ILIKE '%column_name: j,%')
+FROM (EXPLAIN QUERY TREE SELECT countIf(if(id = 1, simpleJSONExtractString(j, 'e') = 'a', 0)) FROM t_sj_enum SETTINGS optimize_functions_to_subcolumns = 1);
+
 DROP TABLE t_sj;
 DROP TABLE t_sj_memory;
 DROP TABLE t_sj_shared;
@@ -162,3 +174,4 @@ DROP TABLE t_sj_nullable;
 DROP TABLE t_sj_text;
 DROP TABLE t_sj_skip;
 DROP TABLE t_sj_saf;
+DROP TABLE t_sj_enum;
