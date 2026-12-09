@@ -93,3 +93,17 @@ SELECT c, s FROM t_lam2;
 ALTER TABLE t_lam2 UPDATE c = arrayMap(x -> `equals(x, a)`, arr), s = arrayMap(x -> x = a, arr) WHERE 1 SETTINGS mutations_sync = 2;
 SELECT c, s FROM t_lam2;
 [7,7]	[1,0]
+CREATE TABLE t_lam3 (a UInt8, b UInt8, arr Array(UInt8), `equals(a, b)` UInt8,
+    d ALIAS arrayMap(`__FUNCTION.equals(a, b)` -> (a = b, `__FUNCTION.equals(a, b)`), arr),
+    c Array(Tuple(UInt8, UInt8)) DEFAULT arrayMap(`__FUNCTION.equals(a, b)` -> (a = b, `__FUNCTION.equals(a, b)`), arr),
+    s Array(Tuple(UInt8, UInt8)) DEFAULT arrayMap(`__FUNCTION.equals(a, b)` -> (`__FUNCTION.equals(a, b)`, `__FUNCTION.equals(a, b)`), arr))
+    ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_lam3 (a, b, arr, `equals(a, b)`) VALUES (1, 1, [7, 8], 0);
+SELECT d, c, s FROM t_lam3;
+[(1,7),(1,8)]	[(1,7),(1,8)]	[(7,7),(8,8)]
+SELECT a FROM t_lam3 PREWHERE has(arrayMap(`__FUNCTION.equals(a, b)` -> (a = b, `__FUNCTION.equals(a, b)`), arr), (1, 7));
+1
+ALTER TABLE t_lam3 UPDATE c = arrayMap(`__FUNCTION.equals(a, b)` -> (`__FUNCTION.equals(a, b)`, `__FUNCTION.equals(a, b)`), arr),
+    s = arrayMap(`__FUNCTION.equals(a, b)` -> (a = b, `__FUNCTION.equals(a, b)`), arr) WHERE 1 SETTINGS mutations_sync = 2;
+SELECT c, s FROM t_lam3;
+[(7,7),(8,8)]	[(1,7),(1,8)]
