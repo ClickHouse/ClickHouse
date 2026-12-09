@@ -111,15 +111,21 @@ void partitionSortingForLimitBy(QueryPlan::Node & node, QueryPlan::Nodes & nodes
         || limit_by->getLimitHint())
         return;
 
-    /// Constant keys form a single group, which a partitioning cannot spread.
-    if (calculateLimitByKeyColumnsPositions(*limit_by->getInputHeaders().front(), limit_by->getColumns()).empty())
+    /// A constant column tells no groups apart, so the sorting partitions by the other `LIMIT BY` columns only,
+    /// and the computation of a constant does not move below the sorting (see `computeKeysBelowSorting`). There
+    /// it would reach the merge of the partitions, which copies the value of a constant into every row.
+    /// Constant columns alone form a single group, which a partitioning cannot spread.
+    const auto & limit_by_header = *limit_by->getInputHeaders().front();
+    Names limit_by_columns;
+    for (const auto position : calculateLimitByKeyColumnsPositions(limit_by_header, limit_by->getColumns()))
+        limit_by_columns.push_back(limit_by_header.getByPosition(position).name);
+    if (limit_by_columns.empty())
         return;
 
     /// An expression between the sorting and the `LIMIT BY` computes the input of the `LIMIT BY`, and drops
     /// the columns that only the sorting needs.
     QueryPlan::Node * expression_node = nullptr;
     QueryPlan::Node * sorting_node = node.children.front();
-    Names limit_by_columns = limit_by->getColumns();
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> computed_keys;
     if (const auto * expression = typeid_cast<const ExpressionStep *>(sorting_node->step.get()))
     {
