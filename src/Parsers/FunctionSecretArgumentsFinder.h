@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 #include <sys/types.h>
@@ -108,6 +109,18 @@ protected:
     static constexpr std::string_view s3_secret_keys[]
         = {"secret_access_key", "session_token", "google_adc_client_secret", "google_adc_refresh_token", "external_id"};
 
+    /// Named arguments carrying NATS credentials. They are the setting names, because the `NATS` engine
+    /// takes its arguments as overrides of a named collection (`NATS(collection, nats_token = '...')`).
+    /// `nats_server_list` is a destination and can carry URI userinfo credentials, so hide it whole.
+    /// `nats_url` is not here: it is hidden only when its value carries an '@'.
+    /// Keep in sync with `NATS::SETTINGS_TO_HIDE`, which masks the same secrets in the `SETTINGS` clause.
+    static constexpr std::string_view nats_secret_keys[]
+        = {"nats_password", "nats_token", "nats_credential_file", "nats_credentials", "nats_server_list"};
+
+    /// As `nats_secret_keys`, for RabbitMQ; `rabbitmq_address` is hidden only when it carries an '@'.
+    /// Keep in sync with `RabbitMQ::SETTINGS_TO_HIDE`.
+    static constexpr std::string_view rabbitmq_secret_keys[] = {"rabbitmq_password"};
+
     void markSecretArgument(size_t index, bool argument_is_named = false);
 
     /// The raw indexes of the arguments that are not `key = value` pairs, in order. A positional
@@ -160,6 +173,13 @@ protected:
     void findRedisTableEngineSecretArguments();
     void findArrowFlightSecretArguments();
     void findXDBCSecretArguments();
+    void findBrokerTableEngineSecretArguments(
+        std::span<const std::string_view> secret_keys, std::string_view address_key);
+    void findNATSTableEngineSecretArguments();
+    void findRabbitMQTableEngineSecretArguments();
+
+    /// Hides the value of every `key = value` argument from `start` on whose key is not a plain literal.
+    void markNamedArgumentsWithUnreadableKeys(size_t start);
 
     /// Similar to `findSecretNamedArgument`, but if the value is a URI with credentials,
     /// masks only the password part instead of hiding the entire value.
