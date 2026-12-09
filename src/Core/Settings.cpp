@@ -9205,7 +9205,9 @@ How long the initiator of a `*Cluster` table function or of parallel replicas ov
 Use cache for remote filesystem. This setting does not turn on/off cache for disks (must be done via disk config), but allows to bypass cache for some queries if intended
 )", 0) \
     DECLARE(String, filesystem_cache_name, "", R"(
-Filesystem cache name to use for stateless table engines or data lakes
+Filesystem cache name to use for stateless table engines or data lakes, including `hdfs`, `hdfsCluster`, and the `HDFS` engine.
+For HDFS, enabling this cache requires fully written, immutable files: do not modify or append to cached files,
+and do not reuse their paths for different contents. The HDFS modification time and size do not reliably identify overwrites.
 )", 0, \
         {"24.10", "", "", "Filesystem cache name to use for stateless table engines or data lakes"}) \
     DECLARE(Bool, enable_filesystem_cache_on_write_operations, false, R"(

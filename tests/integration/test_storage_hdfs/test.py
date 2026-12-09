@@ -19,6 +19,7 @@ node1 = cluster.add_instance(
         "configs/macro.xml",
         "configs/schema_cache.xml",
         "configs/cluster.xml",
+        "configs/filesystem_caches.xml",
     ],
     with_hdfs=True,
 )
@@ -31,6 +32,86 @@ def started_cluster():
         yield cluster
     finally:
         cluster.shutdown()
+
+
+@pytest.mark.parametrize(
+    "source, file_format", [("hdfs", "Parquet"), ("HDFS", "TSV"), ("hdfsCluster", "Parquet")]
+)
+def test_filesystem_cache(started_cluster, source, file_format):
+    test_id = uuid.uuid4().hex
+    table_name = f"filesystem_cache_{test_id}"
+    paths = [f"/filesystem_cache_{test_id}_{i}" for i in range(2)]
+    for i, path in enumerate(paths):
+        node1.query(
+            f"INSERT INTO FUNCTION hdfs('hdfs://hdfs1:9000{path}', '{file_format}', 'x UInt64') "
+            f"SELECT number + {i * 1000} AS x FROM numbers(1000)"
+        )
+        if source == "HDFS":
+            node1.query(
+                f"CREATE TABLE {table_name}_{i} (x UInt64) "
+                f"ENGINE = HDFS('hdfs://hdfs1:9000{path}', '{file_format}')"
+            )
+
+    def read(path, expected, enabled=1, cache_name="hdfs_cache"):
+        arguments = f"'hdfs://hdfs1:9000{path}', '{file_format}', 'x UInt64'"
+        if source == "HDFS":
+            from_expression = f"{table_name}_{paths.index(path)}"
+        elif source == "hdfsCluster":
+            from_expression = f"hdfsCluster('test_cluster_two_shards', {arguments})"
+        else:
+            from_expression = f"hdfs({arguments})"
+
+        query_id = uuid.uuid4().hex
+        assert node1.query(
+            f"SELECT sum(x) FROM {from_expression} SETTINGS "
+            f"filesystem_cache_name = '{cache_name}', enable_filesystem_cache = {enabled}, "
+            "use_query_cache = 0, use_page_cache_for_object_storage = 0",
+            query_id=query_id,
+        ) == f"{expected}\n"
+        node1.query("SYSTEM FLUSH LOGS")
+        events = node1.query(
+            "SELECT ProfileEvents['CachedReadBufferCacheWriteBytes'], "
+            "ProfileEvents['CachedReadBufferReadFromCacheBytes'], "
+            "ProfileEvents['CachedReadBufferReadFromSourceBytes'] "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        )
+        return tuple(map(int, events.strip().split("\t")))
+
+    try:
+        for i, path in enumerate(paths):
+            expected = 499500 + i * 1000000
+            written, _, remote = read(path, expected)
+            assert written > 0
+            assert remote > 0
+            written, cached, remote = read(path, expected)
+            assert written == 0
+            assert cached > 0
+            assert remote == 0
+
+        assert read(paths[0], 499500, enabled=0)[:2] == (0, 0)
+        assert read(paths[0], 499500, cache_name="")[:2] == (0, 0)
+    finally:
+        if source == "HDFS":
+            for i in range(len(paths)):
+                node1.query(f"DROP TABLE IF EXISTS {table_name}_{i} SYNC")
+
+
+def test_filesystem_cache_read_permission(started_cluster):
+    path = f"/filesystem_cache_permission_{uuid.uuid4().hex}"
+    started_cluster.hdfs_api.write_data(path, "42\n")
+    fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
+    fs.set_permission(path, permission="444")
+    query = (
+        f"SELECT * FROM hdfs('hdfs://cache_reader@hdfs1:9000{path}', 'TSV', 'x UInt64') "
+        "SETTINGS filesystem_cache_name = 'hdfs_cache', enable_filesystem_cache = 1"
+    )
+    try:
+        assert node1.query(query) == "42\n"
+        assert node1.query(query) == "42\n"
+        fs.set_permission(path, permission="000")
+        assert "Permission denied" in node1.query_and_get_error(query)
+    finally:
+        fs.delete(path)
 
 
 def test_read_write_storage(started_cluster):
