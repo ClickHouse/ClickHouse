@@ -1,0 +1,111 @@
+---
+title: '如何通过系统表获取 ClickHouse Cloud 服务规模的历史记录'
+sidebarTitle: 'Cloud 服务规模的历史记录'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables
+description: '查询 system.asynchronous_metric_log，查看 ClickHouse Cloud 服务的副本数量、CPU 总量和内存总量随时间的变化情况，以及发生变化的时间点。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Deployments and Scaling']
+keywords: ['service size', 'scaling history', 'replicas', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+ClickHouse Cloud 服务的每个副本都会将分配给自身的 CPU 和内存分别以 `CGroupMaxCPU` 和 `CGroupMemoryTotal` 指标的形式记录到 [`system.asynchronous_metric_log`](/zh/reference/system-tables/asynchronous_metric_log) 中。按分钟聚合这些行，即可得到该服务的副本数量、CPU 总量和内存总量随时间的变化情况。再将每一分钟的数据与前一分钟进行比较，即可列出服务规模发生变化的时间点。
+
+## 每分钟的副本数、CPU 和内存 {#replicas-cpu-and-memory-per-minute}
+
+将 `start_time` 和 `end_time` 设置为您要查看的时间段：
+
+```sql
+WITH
+    toDateTime('2026-11-30 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+内层查询返回每个副本在每一分钟的资源分配情况。`hostname` 列是写入该行的服务器名称，因此外层查询会统计该分钟内正在运行的副本数，并汇总这些副本的 CPU 核心数和内存总量。
+
+## 仅保留规模发生变化的时刻 {#only-the-moments-when-the-size-changed}
+
+在较长的时间跨度内，只保留副本数、CPU 或内存与前一分钟相比发生变化的那些分钟：
+
+```sql
+WITH
+    toDateTime('2026-11-01 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    replicas,
+    total_cpu_cores,
+    formatReadableSize(total_memory_bytes) AS total_memory
+FROM
+(
+    SELECT
+        *,
+        lagInFrame((replicas, total_cpu_cores, total_memory_bytes)) OVER (ORDER BY t ASC) AS previous
+    FROM
+    (
+        SELECT
+            t,
+            count() AS replicas,
+            sum(cpu_cores) AS total_cpu_cores,
+            sum(memory_bytes) AS total_memory_bytes
+        FROM
+        (
+            SELECT
+                toStartOfMinute(event_time) AS t,
+                hostname,
+                maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+                maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+            FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+            WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+                AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+                AND event_time >= start_time AND event_time < end_time
+            GROUP BY t, hostname
+        )
+        GROUP BY t
+        ORDER BY t ASC WITH FILL FROM toStartOfMinute(start_time) TO end_time STEP INTERVAL 1 MINUTE
+    )
+)
+WHERE (replicas, total_cpu_cores, total_memory_bytes) != previous
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+`WITH FILL` 会为周期内每个没有数据的分钟添加一行零值，包括日志第一行之前和最后一行之后的分钟；[`lagInFrame`](/zh/reference/functions/window-functions/lagInFrame) 则返回上一分钟的值。结果的第一行是周期开始时的大小；如果服务当时未在运行，则为其首次启动时的大小。此后每一行都代表一次变化；如果某次停止一直持续到周期结束，它就是最后一行。
+
+在这两个查询中，都应将 `end_time` 设置为比当前时间至少早一分钟。服务器向日志表写入行时会有几秒钟的延迟，因此最近几分钟可能还没有任何行，或者行还不完整，导致结果将其显示为停止或较小的大小。
+
+## 如何解读结果 {#how-to-read-the-result}
+
+* 这些数值是所有副本的汇总。如需分别查看每个副本，请将第一个示例中的内层 `SELECT` 连同其 `WITH` 子句一起运行。
+* ClickHouse Cloud 在对服务进行扩缩容和升级时，会先添加新副本，再移除旧副本，详见[先建后拆](/zh/products/cloud/features/autoscaling/make-before-break)。在新旧副本并存期间，结果中显示的副本数、CPU 和内存会超出该服务的配置值。
+* 副本数为零的行并非实际测得的规模，而是表示日志表中该分钟没有任何行。这通常意味着服务处于空闲或已停止状态，但查询无法将这种情况与运行中的副本未写入任何指标的分钟区分开来，因此会将其后第一个有行的分钟报告为启动。
+* 这些查询读取的是执行查询时现存副本的日志表。先建后拆页面指出，替换副本时会保留 30 天的系统表数据，因此不应指望查到更早的历史记录。
+* 对系统表的查询会[阻止服务进入空闲状态](/zh/products/cloud/features/monitoring/system-tables#system-considerations)，因此请勿按过于频繁的调度计划运行这些查询。
+
+## 相关页面 {#related-pages}
+
+* [如何使用 SQL 查看 ClickHouse Cloud 服务分配和使用的 CPU 与内存](/zh/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql)
+* [定时伸缩](/zh/products/cloud/features/autoscaling/scheduled-scaling#handling-bursty-workloads)：其中提供了查看每个副本当前大小的查询
+* [自动扩缩容](/zh/products/cloud/features/autoscaling/overview)
+* [查询 ClickHouse 的系统数据库](/zh/products/cloud/features/monitoring/system-tables)

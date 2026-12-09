@@ -1,6 +1,6 @@
 ---
 description: 'Instala ClickHouse rápidamente con un script de instalación mediante curl'
-keywords: ['ClickHouse', 'instalar', 'rápido', 'curl']
+keywords: ['ClickHouse', 'instalar', 'rápido', 'curl', 'windows']
 sidebarTitle: 'Instalación rápida'
 slug: /install/quick-install
 title: 'Instalación rápida'
@@ -40,8 +40,28 @@ Si no necesitas instalar ClickHouse en producción, puedes ejecutar un script de
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
+    En Windows, ejecuta el script con `cmd` en lugar de `sh`, desde el Símbolo del sistema o PowerShell:
+
+    ```powershell
+    curl.exe https://clickhouse.com/ | cmd
+    ```
+
+    Debe ser `curl.exe`, no `curl`: en Windows PowerShell, `curl` es un alias de otro comando.
+    En Git Bash, MSYS2 o Cygwin, usa `curl https://clickhouse.com/ | sh`, igual que en Linux.
+    Ambos comandos descargan `clickhouse.exe` en el directorio actual.
+
     <Note>
       Para usuarios de Mac: si recibes errores indicando que no se puede verificar el desarrollador del binario, consulta [aquí](/es/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos).
+    </Note>
+
+    <Note>
+      Para usuarios de Windows: `clickhouse.exe` es un build nativo experimental de ClickHouse para Windows, y la adaptación aún no está terminada.
+      Es un build de la rama `master`, sin `clickhousectl`, para procesadores x86-64 con AVX2. Windows 11 en ARM64 lo ejecuta mediante emulación.
+      Incluye `clickhouse-local` y `clickhouse-client`, pero no el servidor, y carece de la mayoría de las integraciones.
+      Consulta [Compilar en Linux para Windows](/es/resources/develop-contribute/build/build-cross-windows#current-state) para conocer el estado de la adaptación.
+      Para ejecutar el servidor de ClickHouse en Windows, usa el build para Linux en el
+      [Subsistema de Windows para Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
+      ejecuta `wsl --install` y, a continuación, `curl https://clickhouse.com/ | sh` en la terminal de WSL.
     </Note>
   </Step>
 
@@ -56,6 +76,8 @@ Si no necesitas instalar ClickHouse en producción, puedes ejecutar un script de
     ```bash
     ./clickhouse
     ```
+
+    En Windows, el comando es `.\clickhouse.exe`.
   </Step>
 
   <Step title="Inicia clickhouse-server" id="start-clickhouse-server">
@@ -65,6 +87,9 @@ Si no necesitas instalar ClickHouse en producción, puedes ejecutar un script de
     ```bash
     ./clickhouse server
     ```
+
+    La build nativa para Windows no incluye el servidor. Puede conectarse a un servidor en otra máquina
+    con `.\clickhouse.exe client --host <host>`.
   </Step>
 
   <Step title="Inicia clickhouse-client" id="start-clickhouse-client">

@@ -426,8 +426,12 @@ def expand_sample_token(token: str) -> list[Sample]:
         step = _parse_number(m.group(3)) * sign
         extra = int(m.group(4))
         out = []
+        # The step is added repeatedly, as Prometheus does, not multiplied: `0+99.01x100` then ends at
+        # 9901.000000000016, so a following 9901 is a counter reset.
+        value = start
         for i in range(extra + 1):
-            out.append(Sample(offset_index=i, value=start + step * i, raw=token))
+            out.append(Sample(offset_index=i, value=value, raw=token))
+            value += step
         return out
     m = _REPEAT_RE.match(token)
     if m:
@@ -760,12 +764,16 @@ def sql_literal(expr: str) -> str:
 
 def eval_sql(table: str, case: EvalCase) -> str:
     expr = sql_literal(case.expr)
+    # The cases with native histograms are excluded (see `EvalCase.exclusion_reason`), so the `histogram` column of a vector is always
+    # NULL and the `histograms` column of a matrix always empty; `parse_sql_result` expects the columns without them. An instant query
+    # can return either kind of vector, a range query only a matrix. `EXCEPT` without `STRICT` also accepts the results without such a
+    # column (a vector has no `histograms`, a matrix no `histogram`, scalars have neither).
     if case.kind == "range":
         return (
-            f"SELECT * FROM prometheusQueryRange({table}, {expr}, "
+            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
             f"{case.start_s}, {case.end_s}, {case.step_s})"
         )
-    return f"SELECT * FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:

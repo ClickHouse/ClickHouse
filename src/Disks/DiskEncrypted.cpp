@@ -117,7 +117,7 @@ namespace
 
     bool inline isSameDiskType(const IDisk & one, const IDisk & another)
     {
-        return typeid(one) == typeid(another);
+        return typeidEquals(typeid(one), typeid(another));
     }
 
     class DiskEncryptedDirectoryIterator final : public IDirectoryIterator
