@@ -321,7 +321,14 @@ void checkLargeCardinality(double n, double tolerance)
 {
     using Stable = Counter<K, TrivialHash, UInt32>;
     using Compact = HyperLogLogCounter<
-        K, UInt64, TrivialHash, UInt32, double, TrivialBiasEstimator, HyperLogLogMode::FullFeatured, DenominatorMode::Compact>;
+        K,
+        UInt64,
+        TrivialHash,
+        UInt32,
+        double,
+        TrivialBiasEstimator,
+        HyperLogLogMode::FullFeatured,
+        DenominatorMode::Compact>;
     static constexpr int max_rank = 32 - K + 1;
     const auto registers = drawRegisters<K>(n, K);
 

@@ -214,10 +214,7 @@ public:
         memcpy(rank_count, counts, size * sizeof(UInt32));
     }
 
-    void getRankCounts(UInt32 * counts) const
-    {
-        memcpy(counts, rank_count, size * sizeof(UInt32));
-    }
+    void getRankCounts(UInt32 * counts) const { memcpy(counts, rank_count, size * sizeof(UInt32)); }
 
     [[nodiscard]] DenominatorType get() const
     {
@@ -748,7 +745,9 @@ private:
         if (unlikely(total != bucket_count))
             throw DB::Exception(
                 DB::ErrorCodes::INCORRECT_DATA,
-                "Corrupted HyperLogLog state: the rank counts add up to {}, not to the number of buckets {}", total, bucket_count);
+                "Corrupted HyperLogLog state: the rank counts add up to {}, not to the number of buckets {}",
+                total,
+                bucket_count);
 
         /// When every register is at `max_rank`, the state only bounds the count from below (for a 32-bit hash and K = 17, at
         /// about 2^32 * ln(2^17) = 5 * 10^10) and the formula gives infinity. Take one register as one rank lower instead.
