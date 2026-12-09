@@ -28,21 +28,10 @@ namespace ProfileEvents
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::Iceberg
 {
-
-void ParsedManifestFileEntry::checkNotEncrypted() const
-{
-    if (encrypted)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot read the Iceberg file {}: it is encrypted (it has `key_metadata`), and reading encrypted data and delete "
-            "files is not supported. Only the manifest lists and the manifests of encrypted tables can be read",
-            file_path_key.serialize());
-}
 
 struct ManifestFileCacheableInfo::State
 {
