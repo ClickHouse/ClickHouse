@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 #include <Core/callOnTypeIndex.h>
 
+#include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
@@ -69,7 +70,13 @@ const ActionsDAG::Node * addRangeBound(
     const DataTypePtr number_type = tryGetNumberTypeOfColumn(*key_type);
     const ActionsDAG::Node * bound = nullptr;
 
-    if (isInterval(offset_type))
+    if (isInterval(offset_type) && isDate(key_type))
+    {
+        const ActionsDAG::Node * date32_key = castToType(actions, key, std::make_shared<DataTypeDate32>(), context);
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {date32_key, offset_node}, {});
+        bound = castToType(actions, shifted, number_type, context);
+    }
+    else if (isInterval(offset_type))
     {
         bound = &actions.addFunction(shift, {key, offset_node}, {});
     }

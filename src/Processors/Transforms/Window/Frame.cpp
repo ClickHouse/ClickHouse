@@ -85,19 +85,20 @@ bool advanceToPeerGroup(const SlidingBlocks & blocks, const PartitionBounds & pa
 /// The first row whose ORDER BY key is at the bound of the current row, or past it when `past`.
 bool advanceToRangeBound(const WindowTransformParams & params, const SlidingBlocks & blocks, const PartitionBounds & partition, const RowPoint & current, size_t bound_position, bool frame_preceding, bool past, RowPoint & bound)
 {
-    const int direction = params.window_description.order_by[0].direction;
-    const int nulls_direction = params.window_description.order_by[0].nulls_direction;
+    int direction = params.window_description.order_by[0].direction;
+    int nulls_direction = params.window_description.order_by[0].nulls_direction;
     const size_t key_position = params.order_by_indices[0];
     const SlidingBlock & current_block = blocks.blockAt(current.location.block);
     const IColumn * current_key_column = current_block.materialized_columns[key_position].get();
     const IColumn * current_bound_column = current_block.materialized_columns[bound_position].get();
 
-    /// A bound on the wrong side of its own key has wrapped around the key type, so it lies beyond every row.
+    /// A bound past the type range is on the wrong side of its key; searched in reversed order, it stops where NULL rows meet value rows.
     const int key_against_bound = current_key_column->compareAt(current.location.row, current.location.row, *current_bound_column, nulls_direction) * direction;
-    if (frame_preceding && key_against_bound < 0)
-        return bound.location != partition.end || partition.end_visible;
-    if (!frame_preceding && key_against_bound > 0)
-        return advanceToPartitionEnd(partition, bound);
+    if ((frame_preceding && key_against_bound < 0) || (!frame_preceding && key_against_bound > 0))
+    {
+        direction = -direction;
+        nulls_direction = -nulls_direction;
+    }
 
     const RowNumber partition_end = partition.end;
     while (bound.location != partition_end)
