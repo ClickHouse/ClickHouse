@@ -1,0 +1,8 @@
+user exists	1
+grants: extra, default, total	1	1	2
+default_roles_all, default_roles, grantees_any, grantees	0	1	0	0
+settings	max_threads	1
+old name gone	0
+renamed user exists	1
+settings	max_threads	2
+grants kept: extra, default, total	1	1	2
