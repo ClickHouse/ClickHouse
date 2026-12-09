@@ -1,9 +1,6 @@
     `SHUFFLE` is not shipped with the plan fragment, so replicas return every row they read and lazy materialization does not apply
 05480_shuffle_clause
 
-    The initiator merges the aggregation results of the replicas without keeping the memory-bound merging
-02404_memory_bound_merging
-
     `force_primary_key` throws `INDEX_NOT_USED` on a replica when the filter is a constant above `ARRAY JOIN`
     https://github.com/ClickHouse/ClickHouse/issues/128542
 05350_comparison_tuple_elimination_shared_alias

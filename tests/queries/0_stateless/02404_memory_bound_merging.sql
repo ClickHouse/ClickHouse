@@ -74,8 +74,10 @@ set distributed_aggregation_memory_efficient=1;
 select count() from pr_t;
 
 -- { echoOn } --
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 settings parallel_replicas_local_plan=0;
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 SETTINGS parallel_replicas_local_plan=1;
+-- The step that reads from the other replicas is named `ReadFromRemoteParallelReplicas` with query-based parallel replicas and
+-- `ReadFromParallelReplicas` with plan-based ones; the pipelines are otherwise the same.
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) settings parallel_replicas_local_plan=0;
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) SETTINGS parallel_replicas_local_plan=1;
 
 select a, count() from pr_t group by a order by a limit 5 offset 500;
 select a, count() from pr_t group by a, b order by a limit 5 offset 500;
