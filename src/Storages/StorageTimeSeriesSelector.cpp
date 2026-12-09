@@ -956,7 +956,7 @@ namespace
     ///
     /// The requested columns (see `Configuration::ReturnColumns`) are made from this query by convertToReturnColumns().
     ///
-    /// Columns of the expected type are not casted: a cast of a `Tuple` like `id` hides the order of the samples table.
+    /// `id` of the expected type is not casted: a cast of a `Tuple` hides the order of the samples table.
     ASTPtr makeSelectQuery(ASTPtr select_query_from_samples_table,
                            const ColumnsDescription & samples_table_columns,
                            const TableTimeRange & time_range_to_filter_samples,
@@ -974,20 +974,20 @@ namespace
         /// Casting in an outer SELECT keeps the WHERE conditions of the inner query on the bare primary key columns,
         /// and the casts run only for the rows which passed the filter. The internal `_CAST` returns exactly the specified type
         /// (`CAST` and conversion functions like `toDateTime64` keep the timezone of the casted expression).
-        auto add_column = [&](const String & column_name, const DataTypePtr & expected_type)
-        {
-            if (samples_table_columns.getPhysical(column_name).type->equals(*expected_type))
-            {
-                select_list.push_back(make_intrusive<ASTIdentifier>(column_name));
-                return;
-            }
-            select_list.push_back(makeASTFunction(
-                "_CAST", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(expected_type->getName())));
-            select_list.back()->setAlias(column_name);
-        };
 
-        /// _CAST(id, 'UInt64') AS id
-        add_column(TimeSeriesColumnNames::ID, table_id_type);
+        /// _CAST(id, 'UInt64') AS id, or just id if it already has this type.
+        /// The names of the types are compared because `equals` ignores some details of a type, like a timezone.
+        const auto physical_id = samples_table_columns.tryGetPhysical(TimeSeriesColumnNames::ID);
+        if (physical_id && (physical_id->type->getName() == table_id_type->getName()))
+        {
+            select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        }
+        else
+        {
+            select_list.push_back(makeASTFunction(
+                "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
+            select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+        }
 
         /// WHERE notEmpty(samples) OR notEmpty(histograms): the conditions of the inner query select the rows of a table with buckets of
         /// samples by `min_time` and `max_time`, so a row can match them without having samples in the requested range; a row with
@@ -1005,7 +1005,9 @@ namespace
         {
             /// _CAST(<column>, '<type>') AS <column>
             /// The cast of `histograms` keeps the names of the tuple elements, which the consumers use (e.g. `h.count_int`).
-            add_column(column.name, column.type);
+            select_list.push_back(makeASTFunction(
+                "_CAST", make_intrusive<ASTIdentifier>(column.name), make_intrusive<ASTLiteral>(column.type->getName())));
+            select_list.back()->setAlias(column.name);
 
             if (filter_empty_slices)
             {
