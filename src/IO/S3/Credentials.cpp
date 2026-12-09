@@ -472,6 +472,10 @@ String getAvailabilityZoneOrException(bool is_zone_id)
         std::lock_guard<std::mutex> lock(t_mutex);
 
         Poco::URI token_uri(getAWSMetadataEndpoint() + AWSEC2MetadataClient::EC2_IMDS_TOKEN_RESOURCE);
+        /// The session connects by itself, and the default endpoint is a literal IP address, which does not reach
+        /// `getaddrinfo`: check it here. The lookup for the placement of the server is inside
+        /// `NameResolutionFilter::InternalScope`; the lookup for a user setting (`kafka_autodetect_client_rack`) is not.
+        DB::NameResolutionFilter::check(token_uri.getHost(), token_uri.getPort());
         Poco::Net::HTTPClientSession token_session(token_uri.getHost(), token_uri.getPort());
         token_session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
@@ -493,6 +497,7 @@ String getAvailabilityZoneOrException(bool is_zone_id)
     }
 
     Poco::URI uri(getAWSMetadataEndpoint() + (is_zone_id ? AWSEC2MetadataClient::EC2_AVAILABILITY_ZONE_ID_RESOURCE : AWSEC2MetadataClient::EC2_AVAILABILITY_ZONE_RESOURCE));
+    DB::NameResolutionFilter::check(uri.getHost(), uri.getPort());
     Poco::Net::HTTPClientSession session(uri.getHost(), uri.getPort());
     session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
@@ -527,6 +532,8 @@ String AWSEC2MetadataClient::getAWSZoneName()
 static String getGCPAvailabilityZoneOrException()
 {
     Poco::URI uri(String(GCP_METADATA_SERVICE_ENDPOINT) + "/computeMetadata/v1/instance/zone");
+    /// See `getAvailabilityZoneOrException`.
+    DB::NameResolutionFilter::check(uri.getHost(), uri.getPort());
     Poco::Net::HTTPClientSession session(uri.getHost(), uri.getPort());
     session.setTimeout(Poco::Timespan(AVAILABILITY_ZONE_REQUEST_TIMEOUT_SECONDS, 0));
 
