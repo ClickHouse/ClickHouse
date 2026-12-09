@@ -36,3 +36,27 @@ $CLICKHOUSE_CLIENT -n -q "
     ALTER TABLE t_order MODIFY COLUMN b UInt64 FIRST;
     SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT b, count() FROM t_order WHERE b = 1 GROUP BY a, b) WHERE explain LIKE '  status:%' OR explain LIKE '  reason:%';
 "
+
+echo "a subcolumn that a matcher excludes needs SELECT on its column, as a bound subcolumn"
+$CLICKHOUSE_CLIENT -n -q "
+    CREATE TABLE t_sub_except (a UInt64, b Tuple(x UInt64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 100;
+    CREATE TABLE t_sub_list AS t_sub_except;
+    INSERT INTO t_sub_except SELECT number, tuple(number) FROM numbers(1000);
+    INSERT INTO t_sub_list SELECT number, tuple(number) FROM numbers(1000);
+    CREATE USER ${user} NOT IDENTIFIED;
+    GRANT SELECT(a, b), ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t_sub_except TO ${user};
+    GRANT SELECT(a, b), ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t_sub_list TO ${user};
+"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_sub&session_timeout=60" \
+    --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t_sub_except (SELECT * EXCEPT \`b.x\` ORDER BY a)"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_sub&session_timeout=60" \
+    --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t_sub_list (SELECT COLUMNS(a, b.x) EXCEPT \`b.x\` ORDER BY a)"
+$CLICKHOUSE_CLIENT -n -q "
+    ALTER TABLE t_sub_except MODIFY COLUMN a UInt32 SETTINGS mutations_sync = 2;
+    ALTER TABLE t_sub_list MODIFY COLUMN a UInt32 SETTINGS mutations_sync = 2;
+"
+for table in t_sub_except t_sub_list; do
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_sub&session_timeout=60&optimize_use_projections=1" \
+        --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.${table} ORDER BY a" 2>&1 | grep -E -e '^ +(status|reason):' -e 'Exception' | sed 's/^ *//'
+done
+$CLICKHOUSE_CLIENT -q "DROP USER ${user}"

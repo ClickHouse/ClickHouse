@@ -4,3 +4,8 @@ a new order of the columns under * makes a projection with positional GROUP BY n
 status:       applicable
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `*` were (a, b), now (b, a). Run CREATE HYPOTHETICAL PROJECTION again
+a subcolumn that a matcher excludes needs SELECT on its column, as a bound subcolumn
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again

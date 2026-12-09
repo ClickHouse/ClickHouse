@@ -353,7 +353,8 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
         if (change.empty() && now != before)
             change = fmt::format(
                 "the columns under `{}` were ({}), now ({})", matcher->formatForErrorMessage(), fmt::join(before, ", "), fmt::join(now, ", "));
-        names.insert(now.begin(), now.end());
+        for (const auto & name : now)
+            names.insert(current.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
     }
     if (change.empty() && settings != (metadata.hasSettingsChanges() ? metadata.getSettingsChanges()->formatWithSecretsOneLine() : ""))
         change = "the table settings changed";
