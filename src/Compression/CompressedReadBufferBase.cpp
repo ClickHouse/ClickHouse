@@ -366,12 +366,7 @@ std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBas
     if (readCompressedData(decompressed_bytes, compressed_with_header, /*always_copy=*/false) == 0)
         return {};
 
-    constexpr UInt8 header_size = ICompressionCodec::getHeaderSize();
-    return CompressedBlock{
-        .method = static_cast<UInt8>(compressed_buffer[0]),
-        .payload = std::string_view(compressed_buffer + header_size, compressed_with_header - header_size),
-        .decompressed_bytes = decompressed_bytes,
-    };
+    return CompressedBlock{.data = std::string_view(compressed_buffer, compressed_with_header), .decompressed_bytes = decompressed_bytes};
 }
 
 void CompressedReadBufferBase::decompressTo(char * to, size_t size_decompressed, size_t size_compressed_without_checksum)

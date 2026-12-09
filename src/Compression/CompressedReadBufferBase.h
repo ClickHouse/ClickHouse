@@ -85,16 +85,18 @@ public:
     explicit CompressedReadBufferBase(ReadBuffer * in = nullptr, bool allow_different_codecs_ = false, bool external_data_ = false);
     virtual ~CompressedReadBufferBase();
 
-    /// A compressed block as it is stored: `payload` is what follows its header, which `method` begins.
+    /// A compressed block as it is stored after its checksum: its header, which its method begins, then its payload.
     struct CompressedBlock
     {
-        UInt8 method = 0;
-        std::string_view payload;
+        std::string_view data;
         size_t decompressed_bytes = 0;
+
+        UInt8 method() const { return static_cast<UInt8>(data.front()); }
+        std::string_view payload() const { return data.substr(ICompressionCodec::getHeaderSize()); }
     };
 
     /// The next block of `compressed_in`, its checksum checked unless checksums are disabled, without decompressing it,
-    /// for a reader that decompresses it elsewhere; nothing at the end of `compressed_in`. The payload is valid until the
+    /// for a reader that decompresses it elsewhere; nothing at the end of `compressed_in`. The data is valid until the
     /// next read. Not to be mixed with reads of decompressed data, whose position this does not know of.
     std::optional<CompressedBlock> readCompressedBlock();
 
