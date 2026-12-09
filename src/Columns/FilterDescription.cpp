@@ -21,7 +21,7 @@ extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T>
-void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((const typename ColumnVector<T>::Container & data, IColumnFilter & res)
+void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((typename ColumnVector<T>::ContainerView data, IColumnFilter & res)
 {
     for (size_t i = 0; i < res.size(); ++i)
         res[i] = static_cast<bool>(data[i]);
@@ -62,13 +62,10 @@ bool tryConvertAnyColumnToBool(const IColumn & column, IColumnFilter & res)
         tryConvertColumnToBool<Float64>(column, res);
 }
 
-bool canInplaceFilter(const ColumnPtr & column, const ColumnPtr & filter_column)
+bool canInplaceFilter(const ColumnPtr & column)
 {
     if (!column)
         return true;
-
-    if (filter_column == column)
-        return false;
 
     if (column->use_count() > 1)
         return false;
@@ -79,7 +76,7 @@ bool canInplaceFilter(const ColumnPtr & column, const ColumnPtr & filter_column)
         if (!can_inplace)
             return;
 
-        if (!canInplaceFilter(subcolumn, filter_column))
+        if (!canInplaceFilter(subcolumn))
             can_inplace = false;
     });
 
