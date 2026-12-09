@@ -4,6 +4,7 @@
 #include <boost/dynamic_bitset.hpp>
 #include <Processors/Chunk.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -27,7 +28,7 @@ public:
     void setBit(size_t column_idx, size_t row_idx);
     /// Set bits for all rows in a single column.
     void setBits(size_t column_idx, size_t rows);
-    void setBitsFromNullMap(size_t column_idx, const PaddedPODArray<UInt8> & null_map);
+    void setBitsFromNullMap(size_t column_idx, PaddedSpan<const UInt8> null_map);
 
     void clear();
     [[nodiscard]] bool empty() const;
