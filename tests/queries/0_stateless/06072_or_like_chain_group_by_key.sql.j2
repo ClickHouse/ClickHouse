@@ -1,4 +1,4 @@
--- An `OR` of `LIKE` conditions that are `GROUP BY` keys reads the keys after aggregation, not the string that they search.
+-- an or of like conditions that are group by keys reads the keys after aggregation, not the string
 
 {% for rewrite in [0, 1] -%}
 SET optimize_or_like_chain = {{ rewrite }};
@@ -18,7 +18,7 @@ FROM (SELECT arrayJoin(['abc', 'xyz']) AS s) GROUP BY k1, k2, k3, k4, s WITH ROL
 
 {% endfor -%}
 
--- Before aggregation the chain is still rewritten to one search.
+-- before aggregation the rewrite still applies
 SET optimize_or_like_chain = 1;
 SELECT 'WHERE';
 SELECT count() FROM

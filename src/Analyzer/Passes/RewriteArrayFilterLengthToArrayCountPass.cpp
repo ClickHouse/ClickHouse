@@ -46,7 +46,6 @@ public:
         if (array_filter_arguments_nodes.size() < 2)
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

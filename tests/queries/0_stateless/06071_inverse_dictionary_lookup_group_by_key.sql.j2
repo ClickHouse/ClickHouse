@@ -1,7 +1,7 @@
 -- Tags: no-replicated-database, no-parallel-replicas
--- no-replicated-database, no-parallel-replicas: the dictionary is not created there.
+-- no-replicated-database, no-parallel-replicas: the dictionary is not created there
 
--- A comparison of a `dictGet` that is a `GROUP BY` key reads the key after aggregation, not the argument of `dictGet`.
+-- a comparison of a dictGet group by key reads the key after aggregation, not the dictionary key
 
 DROP DICTIONARY IF EXISTS dict;
 CREATE DICTIONARY dict (id UInt64, name String) PRIMARY KEY id
@@ -29,7 +29,7 @@ SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) GROUP BY v WI
 
 {% endfor -%}
 
--- Before aggregation the comparison is still rewritten to a lookup of the dictionary keys.
+-- before aggregation the rewrite still applies
 SET optimize_inverse_dictionary_lookup = 1;
 SELECT 'WHERE';
 SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) WHERE v = 'b' GROUP BY v HAVING v = 'b';

@@ -135,11 +135,10 @@ public:
         return subquery_depth;
     }
 
-    /// A visitor that calls `readsGroupByKey` sets it to true.
+    /// set to true in a visitor that calls readsGroupByKey
     static constexpr bool collects_group_by_key_readers = false;
 
-    /// Returns true if `node` is a reader of a `GROUP BY` key of its query, see `collectGroupByKeyReaders`.
-    /// A rewrite that replaces a function with an expression of the arguments of its argument must skip a reader.
+    /// true if node reads a group by key after aggregation, where the arguments of the key are gone
     [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
     {
         static_assert(Derived::collects_group_by_key_readers);
@@ -151,7 +150,7 @@ public:
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {
-            /// Collected before the visit of the query, because the collection can copy the filters of the query.
+            /// before the visit: collecting can replace where and prewhere
             group_by_key_readers.emplace_back(
                 Derived::collects_group_by_key_readers ? collectGroupByKeyReaders(*query_node) : std::unordered_set<QueryTreeNodePtr>{});
             SCOPE_EXIT(group_by_key_readers.pop_back());
@@ -243,7 +242,7 @@ private:
 
     ContextPtr current_context;
     size_t subquery_depth = 0;
-    /// `collectGroupByKeyReaders` of the enclosing queries, innermost last.
+    /// readers of the enclosing queries, innermost last
     std::vector<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
 };
 

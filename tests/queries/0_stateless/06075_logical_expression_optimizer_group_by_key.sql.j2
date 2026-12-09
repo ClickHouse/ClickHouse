@@ -1,4 +1,4 @@
--- `AND` and `OR` of comparisons that are `GROUP BY` keys read the keys after aggregation, not the compared columns.
+-- and/or of comparisons that are group by keys read the keys after aggregation, not the compared columns
 
 {% for rewrite in [0, 1] -%}
 SET optimize_redundant_comparisons = {{ rewrite }}, optimize_and_compare_chain = {{ rewrite }};
@@ -41,7 +41,7 @@ SELECT t1.number < t2.number AS k, t2.number AS b, count() FROM numbers(3) AS t1
 
 {% endfor -%}
 
--- Before aggregation the chain is still rewritten to `IN`.
+-- before aggregation the rewrite still applies
 SET optimize_min_equality_disjunction_chain_length = 3;
 SELECT 'WHERE';
 EXPLAIN SYNTAX run_query_tree_passes = 1

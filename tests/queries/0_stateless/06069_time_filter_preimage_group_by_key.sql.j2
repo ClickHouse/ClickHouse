@@ -1,5 +1,4 @@
--- A comparison of a `GROUP BY` key after aggregation reads the key, not the column the key is computed from.
--- https://github.com/ClickHouse/ClickHouse/issues/126724
+-- https://github.com/ClickHouse/ClickHouse/issues/126724: a comparison of a group by key after aggregation reads the key
 
 DROP TABLE IF EXISTS dates;
 CREATE TABLE dates (d Date) ENGINE = MergeTree ORDER BY d;
@@ -47,7 +46,7 @@ SELECT toYear(d) AS y, count() FROM remote('127.0.0.{1,2}', currentDatabase(), d
 
 {% endfor -%}
 
--- Before aggregation the comparison is still rewritten to a range of the column.
+-- before aggregation the rewrite still applies
 SET optimize_time_filter_with_preimage = 1;
 SELECT 'PREWHERE, WHERE and aggregate function arguments';
 EXPLAIN SYNTAX run_query_tree_passes = 1

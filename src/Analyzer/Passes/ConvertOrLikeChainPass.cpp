@@ -286,7 +286,6 @@ public:
         if (!function_node || function_node->getFunctionName() != "or")
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

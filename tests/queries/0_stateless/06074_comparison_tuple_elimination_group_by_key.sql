@@ -1,4 +1,4 @@
--- A comparison of a tuple that is a `GROUP BY` key reads the key after aggregation, not the elements of the tuple.
+-- a comparison of a tuple group by key reads the key after aggregation, not the tuple elements
 
 SELECT 'HAVING';
 SELECT (number % 2, number % 3) AS t, count() FROM numbers(6) GROUP BY tuple(t) WITH ROLLUP HAVING t = (1, 2);
@@ -12,7 +12,7 @@ SELECT number % 2 AS a, number % 3 AS b, (a, b) AS t, count() FROM numbers(6) GR
 SELECT 'the key is inside another tuple';
 SELECT number % 2 AS a, number % 3 AS b, (a, b) AS t, count() FROM numbers(6) GROUP BY a, b, tuple(t) WITH ROLLUP HAVING (t, count()) = ((0, 0), 1) ORDER BY ALL;
 
--- Before aggregation the comparison is still split into comparisons of the elements.
+-- before aggregation the rewrite still applies
 SELECT 'WHERE';
 EXPLAIN SYNTAX run_query_tree_passes = 1
 SELECT (number % 2, number % 3) AS t, count() FROM numbers(6) WHERE t = (1, 2) GROUP BY tuple(t) WITH ROLLUP HAVING t = (1, 2)

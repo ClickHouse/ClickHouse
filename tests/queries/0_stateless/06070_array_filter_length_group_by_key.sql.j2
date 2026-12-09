@@ -1,4 +1,4 @@
--- `length` of an `arrayFilter` that is a `GROUP BY` key reads the key after aggregation, not the array that the key filters.
+-- length of an arrayFilter group by key reads the key after aggregation, not the array
 
 {% for rewrite in [0, 1] -%}
 SET optimize_rewrite_array_filter_length_to_array_count = {{ rewrite }};
@@ -18,7 +18,7 @@ SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, length(k), count() FROM number
 
 {% endfor -%}
 
--- Before aggregation `length(arrayFilter(...))` is still rewritten to `arrayCount`.
+-- before aggregation the rewrite still applies
 SET optimize_rewrite_array_filter_length_to_array_count = 1;
 SELECT 'WHERE and aggregate function arguments';
 EXPLAIN SYNTAX run_query_tree_passes = 1

@@ -132,7 +132,6 @@ public:
         if (!preimage_range)
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

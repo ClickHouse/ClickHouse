@@ -2110,6 +2110,7 @@ public:
         if (!function_node)
             return;
 
+        /// also skips the redundant equals rewrite: (k = 1) and x must not become k and x
         if (chainReadsGroupByKey(*function_node, node))
             return;
 
@@ -2175,9 +2176,7 @@ public:
     }
 
 private:
-    /// A `GROUP BY` key is read from the aggregation result, its arguments are not. A reader is not rewritten at all:
-    /// `(k = 1) AND x` must not become `k AND x`, where the key is a new argument of `and`.
-    /// The rewrites of `and` and `or` flatten a nested function of the same name, so its arguments count too.
+    /// and/or rewrites flatten nested and/or, so look into those too
     [[nodiscard]] bool chainReadsGroupByKey(const FunctionNode & function, const QueryTreeNodePtr & node) const
     {
         return readsGroupByKey(node) || std::ranges::any_of(function.getArguments().getNodes(), [&](const auto & argument)

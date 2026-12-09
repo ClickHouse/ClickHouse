@@ -116,8 +116,7 @@ public:
         if (!isTuple(rhs_argument_result_type))
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
-        /// A tuple that reads a key is kept too: its elements would become comparisons of the key.
+        /// a tuple that reads a key stays too: splitting it would leave a comparison of the key itself
         if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 

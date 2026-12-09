@@ -215,10 +215,10 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
     if (function_keys.empty())
         return {};
 
-    /// A reader in a filter would lose the rewrites of the filter.
+    /// otherwise a reader shared with where would stop the rewrite there too
     copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
-    /// Two clauses can share one node, so the clauses computed before aggregation are found by their slots in the query.
+    /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
     const auto is_key = [&](const auto & argument) { return isGroupByKeyAfterAggregation(argument, function_keys); };
 

@@ -1,7 +1,7 @@
 -- Tags: no-replicated-database, no-parallel-replicas
--- no-replicated-database, no-parallel-replicas: the dictionary is not created there.
+-- no-replicated-database, no-parallel-replicas: the dictionary is not created there
 
--- An element of a `dictGet` tuple that is a `GROUP BY` key reads the key after aggregation, not the argument of `dictGet`.
+-- an element of a dictGet tuple group by key reads the key after aggregation, not the dictionary key
 
 DROP DICTIONARY IF EXISTS dict;
 CREATE DICTIONARY dict (id UInt64, a String, b UInt64) PRIMARY KEY id
@@ -23,7 +23,7 @@ SELECT number, dictGet(dict, ('a', 'b'), number) AS k, k.2, count() FROM numbers
 
 {% endfor -%}
 
--- Before aggregation the element is still read with a `dictGet` of one attribute.
+-- before aggregation the rewrite still applies
 SET optimize_dictget_tuple_element = 1;
 SELECT 'WHERE';
 SELECT count() FROM
