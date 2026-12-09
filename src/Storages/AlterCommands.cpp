@@ -2026,7 +2026,7 @@ void AlterCommands::apply(
     const bool alias_changed = std::ranges::any_of(metadata_copy.columns, [&](const auto & column)
     {
         const auto * old_column = metadata.columns.tryGet(column.name);
-        return old_column && (old_column->default_desc != column.default_desc || !old_column->type->equals(*column.type))
+        return old_column && (old_column->default_desc != column.default_desc || old_column->type->getName() != column.type->getName())
             && (old_column->default_desc.kind == ColumnDefaultKind::Alias || column.default_desc.kind == ColumnDefaultKind::Alias);
     });
 
@@ -2041,14 +2041,8 @@ void AlterCommands::apply(
             /// Check if new metadata has the same keys as the old one.
             if (!blocksHaveEqualStructure(projection.sample_block_for_keys, new_projection.sample_block_for_keys))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");
-            /// The parts keep the projection that they got before the ALTER, unless a command drops it.
-            const bool parts_keep_projection = metadata.projections.has(projection.name)
-                && std::ranges::none_of(*this, [&](const auto & command)
-                {
-                    return !command.ignore && command.type == AlterCommand::DROP_PROJECTION && !command.clear && !command.partition
-                        && command.projection_name == projection.name;
-                });
-            if (alias_changed && !is_secondary_ddl_replay && parts_keep_projection)
+            /// The parts have the projection from before the ALTER, also while a `DROP PROJECTION` of this ALTER is not done.
+            if (alias_changed && !is_secondary_ddl_replay && metadata.projections.has(projection.name))
             {
                 /// These parts are sorted by its sorting key and filtered by its WHERE.
                 const auto & old_projection = metadata.projections.get(projection.name);

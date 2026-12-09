@@ -2,6 +2,16 @@
 
 DROP TABLE IF EXISTS t_projection_filter_alias;
 DROP TABLE IF EXISTS t_projection_key_alias;
+DROP TABLE IF EXISTS t_projection_time_zone;
+
+CREATE TABLE t_projection_time_zone
+(
+    a UInt64,
+    b UInt64,
+    c DateTime('UTC') ALIAS b,
+    PROJECTION p (SELECT a, count() WHERE toHour(c) = 0 GROUP BY a)
+)
+ENGINE = MergeTree ORDER BY tuple();
 
 CREATE TABLE t_projection_filter_alias
 (
@@ -21,6 +31,7 @@ ALTER TABLE t_projection_filter_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serve
 
 -- a new type of the `ALIAS` column changes its cast
 ALTER TABLE t_projection_filter_alias MODIFY COLUMN c UInt8; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_time_zone MODIFY COLUMN c DateTime('Etc/GMT-1'); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 -- a column that the parts do not have
 ALTER TABLE t_projection_filter_alias ADD COLUMN f UInt64 DEFAULT 1;
@@ -59,10 +70,13 @@ ALTER TABLE t_projection_key_alias MODIFY COLUMN c UInt64 ALIAS d, MODIFY PROJEC
 
 SELECT a, c FROM t_projection_key_alias WHERE c = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
--- `DROP PROJECTION` removes the projection from the parts, so the same `ALTER` can add it again
-ALTER TABLE t_projection_key_alias DROP PROJECTION p, MODIFY COLUMN c UInt64 ALIAS d, ADD PROJECTION p (SELECT a, c ORDER BY c) SETTINGS mutations_sync = 2;
+-- the parts have the old projection until `DROP PROJECTION` is done, so the same `ALTER` cannot add it again
+ALTER TABLE t_projection_key_alias DROP PROJECTION p, MODIFY COLUMN c UInt64 ALIAS d, ADD PROJECTION p (SELECT a, c ORDER BY c); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_key_alias DROP PROJECTION p SETTINGS alter_sync = 2, mutations_sync = 2;
+ALTER TABLE t_projection_key_alias MODIFY COLUMN c UInt64 ALIAS d, ADD PROJECTION p (SELECT a, c ORDER BY c);
 ALTER TABLE t_projection_key_alias MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 SELECT a, c FROM t_projection_key_alias WHERE c = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_projection_filter_alias;
 DROP TABLE t_projection_key_alias;
+DROP TABLE t_projection_time_zone;
