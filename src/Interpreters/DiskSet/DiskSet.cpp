@@ -224,6 +224,12 @@ size_t estimateDiskSetMemory(size_t keys, size_t max_bytes_for_bloom_filter)
     return DiskSetImpl<Key>::estimateMemory(keys, max_bytes_for_bloom_filter);
 }
 
+size_t estimateDiskSetMemory(size_t key_bytes, size_t keys, size_t max_bytes_for_bloom_filter)
+{
+    return callWithDiskSetKeyType(
+        key_bytes, [&]<typename Key>() { return estimateDiskSetMemory<Key>(keys, max_bytes_for_bloom_filter); });
+}
+
 template class DiskSetImpl<UInt8>;
 template class DiskSetImpl<UInt16>;
 template class DiskSetImpl<UInt32>;

@@ -6,6 +6,7 @@
 #include <Interpreters/DiskSet/BlockFormat.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
+#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
@@ -13,6 +14,30 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+/// Calls `f.template operator()<Key>()` with the key type of a `DiskSet` that has `key_bytes` bytes, an
+/// unsigned integer of 8 to 256 bits, and returns its result. The factories that know only the width of the
+/// keys use it.
+template <typename F>
+decltype(auto) callWithDiskSetKeyType(size_t key_bytes, F && f)
+{
+    switch (key_bytes)
+    {
+        case 1: return f.template operator()<UInt8>();
+        case 2: return f.template operator()<UInt16>();
+        case 4: return f.template operator()<UInt32>();
+        case 8: return f.template operator()<UInt64>();
+        case 16: return f.template operator()<UInt128>();
+        case 32: return f.template operator()<UInt256>();
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected width {} of a key of a set on disk", key_bytes);
+    }
+}
 
 /// Implements `DiskSet` for keys of type `Key`, an unsigned integer of 8 to 256 bits. It stores the distinct
 /// keys in ascending order, in the blocks of one temporary file that `DiskSetBlockFormat` defines. Each block

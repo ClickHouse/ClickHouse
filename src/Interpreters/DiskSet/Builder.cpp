@@ -220,28 +220,20 @@ std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
     size_t max_bytes_for_cache,
     QueryStatusPtr process_list_element)
 {
-    return std::make_unique<DiskSetBuilderImpl<Key>>(
-        std::move(tmp_data),
-        limits,
-        max_bytes_before_external_set,
-        max_block_size,
-        min_free_disk_space,
-        max_bytes_for_bloom_filter,
-        max_bytes_for_cache,
-        std::move(process_list_element));
+    return callWithDiskSetKeyType(
+        key_bytes,
+        [&]<typename Key>() -> std::unique_ptr<DiskSetBuilder>
+        {
+            return std::make_unique<DiskSetBuilderImpl<Key>>(
+                std::move(tmp_data),
+                limits,
+                max_bytes_before_external_set,
+                max_block_size,
+                min_free_disk_space,
+                max_bytes_for_bloom_filter,
+                max_bytes_for_cache,
+                std::move(process_list_element));
+        });
 }
-
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt8>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt16>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt32>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt64>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt128>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
-template std::unique_ptr<DiskSetBuilder>
-createDiskSetBuilder<UInt256>(TemporaryDataOnDiskScopePtr, const SizeLimits &, size_t, size_t, size_t, size_t, size_t, QueryStatusPtr);
 
 }
