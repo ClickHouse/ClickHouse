@@ -88,6 +88,49 @@ void AdaptiveRowArguments::addPart(const Part & part, const UInt32 * value_rows)
         parts.push_back(part);
 }
 
+namespace
+{
+    /// Ands into `marks[i - first]` whether the fixed-size values of `T` at rows `i` and `i - 1` are equal,
+    /// for the rows from `first` to `end`, in a loop that the compiler vectorizes.
+    template <typename T>
+    void markRepeatsOfFixed(const char * data, size_t first, size_t end, UInt8 * marks)
+    {
+        for (size_t i = first; i < end; ++i)
+            marks[i - first] &= unalignedLoad<T>(data + i * sizeof(T)) == unalignedLoad<T>(data + (i - 1) * sizeof(T));
+    }
+}
+
+void AdaptiveRowArguments::markRepeatedRows(size_t begin, size_t end, UInt8 * marks) const
+{
+    chassert(row_begin <= begin && begin < end && end <= prepared_end);
+    std::fill(marks, marks + (end - begin), UInt8{1});
+    if (begin == row_begin)
+        marks[0] = 0;
+    const size_t first = std::max(begin, row_begin + 1);
+    UInt8 * const first_marks = marks + (first - begin);
+    for (const Part & part : parts)
+    {
+        if (!part.offsets && part.width == 8)
+            markRepeatsOfFixed<UInt64>(part.data, first, end, first_marks);
+        else if (!part.offsets && part.width == 4)
+            markRepeatsOfFixed<UInt32>(part.data, first, end, first_marks);
+        else if (!part.offsets && part.width == 2)
+            markRepeatsOfFixed<UInt16>(part.data, first, end, first_marks);
+        else if (!part.offsets && part.width == 1)
+            markRepeatsOfFixed<UInt8>(part.data, first, end, first_marks);
+        else
+        {
+            for (size_t i = first; i < end; ++i)
+                first_marks[i - first] &= part.equal(i, i - 1);
+        }
+    }
+    for (const SparsePart & part : sparse_parts)
+    {
+        for (size_t i = first; i < end; ++i)
+            first_marks[i - first] &= part.values.equal(part.value_rows[i], part.value_rows[i - 1]);
+    }
+}
+
 void AdaptiveRowArguments::prepareSparseRows(size_t end)
 {
     for (size_t i = 0; i < used_sparse_rows; ++i)

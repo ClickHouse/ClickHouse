@@ -367,6 +367,16 @@ public:
             remember(partition, pending, hash, key);
     }
 
+    /// Whether a miss that repeats the previous miss in the key and the compared arguments may be left out
+    /// (see `addCollapsedRepeats`): the records compare arguments, keep no ordering and count no rows, so
+    /// such a miss adds nothing to the record that the previous miss went to.
+    [[nodiscard]] bool ALWAYS_INLINE collapsesRepeats() const { return kind.compares && !kind.orders() && !countsRows(); }
+
+    /// Takes `rows` misses that the probe left out because each repeats the previous miss in the key and the
+    /// compared arguments (see `collapsesRepeats`). Each would have combined into that miss's record, which
+    /// open tails count as a hit (see `takeChunkLookups`).
+    void ALWAYS_INLINE addCollapsedRepeats(size_t rows) { tail_hits += rows; }
+
     /// What the lookups since the last call did, for the tails (see `AdaptivePartitionTails::addLookups`). A
     /// miss of one row that does not repeat the previous miss looks its partition's tail up once: it combines
     /// into a record of its key, a hit, or starts a record of one row. So the hits and the started rows add

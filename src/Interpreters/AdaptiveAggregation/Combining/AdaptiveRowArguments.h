@@ -63,6 +63,12 @@ public:
 
     void ALWAYS_INLINE prepareAll() { prepareUpTo(row_end); }
 
+    /// Sets `marks[i - begin]` to whether row `i` has the same bytes as row `i - 1` in every compared
+    /// argument, for the rows from `begin` to `end`. It compares column by column, so the loops over
+    /// fixed-size values vectorize. The first row of the block has no previous row, so its mark is 0. The
+    /// caller guarantees that the rows before `end` are prepared (see `prepareUpTo`).
+    void markRepeatedRows(size_t begin, size_t end, UInt8 * marks) const;
+
     /// Whether rows `a` and `b` of the block have the same bytes in every compared argument. The caller
     /// guarantees that both are prepared (see `prepareUpTo`).
     [[nodiscard]] bool ALWAYS_INLINE equal(size_t a, size_t b) const

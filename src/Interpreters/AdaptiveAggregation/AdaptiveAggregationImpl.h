@@ -381,6 +381,9 @@ struct AdaptiveLocalProbes
 {
     size_t hits = 0;
     size_t null_rows = 0;
+    /// The missed rows that repeat the previous row in the key and the compared arguments, which the probe
+    /// left out of the stager (see `FrozenTableProbe::probeRows`).
+    size_t collapsed = 0;
 };
 
 /// Per-transform context of the adaptive aggregation: the thread's lifecycle phase and its

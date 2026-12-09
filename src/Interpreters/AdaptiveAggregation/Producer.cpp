@@ -113,6 +113,8 @@ namespace
     struct KeyRecordRows
     {
         static constexpr bool checks_null_rows = true;
+        /// See `ArgumentRecordRows::only_bare_misses`: a row may hit or be of the NULL key.
+        static constexpr bool only_bare_misses = false;
         /// A lone `count` asks the probe loop to compare each row with the last probed row (see
         /// `FrozenTableProbe::compares_previous_row`, which also needs a fixed-width key), so that a row of
         /// sorted or clustered keys costs a comparison instead of a hash and a lookup. The kernel without
@@ -142,6 +144,11 @@ namespace
     struct ArgumentRecordRows
     {
         static constexpr bool checks_null_rows = record_places;
+        /// Whether every row is a miss for which the kernel records nothing, so that the probe may leave out
+        /// a miss that adds nothing to a record (see `FrozenTableProbe::marks_repeated_rows`). It holds
+        /// without places: the kernel goes without them only for a bypassed probe of a block without rows of
+        /// the NULL key.
+        static constexpr bool only_bare_misses = !record_places;
         /// See `KeyRecordRows::compares_previous_row`.
         static constexpr bool compares_previous_row = false;
 
@@ -183,6 +190,11 @@ namespace
     public:
         static constexpr size_t chunk_rows = AdaptiveTailsGate::chunk_rows;
         static constexpr bool reports_lookups = true;
+        /// Whether the driver may mark the rows that repeat their previous row for `probeRows` to leave out
+        /// (see `markRepeatedRows`): when every row is a miss for which the kernel records nothing
+        /// (`Rows::only_bare_misses`) and the key is fixed-width, so that the marking can keep the previous
+        /// row's key as a value.
+        static constexpr bool marks_repeated_rows = Rows::only_bare_misses && !adaptive_key_stages_bytes<RecordKey>;
 
         FrozenTableProbe(
             LocalMethod & local_method_,
@@ -202,6 +214,7 @@ namespace
             , stage_misses(stage_misses_)
             , rows(rows_)
         {
+            chassert(!Rows::only_bare_misses || bypass_local_probe);
         }
 
         /// Probes the rows from `begin` to `end`, stages their misses through `stager`, and returns the hits
@@ -215,8 +228,15 @@ namespace
         /// probed. For example, when the frozen table holds A but not B, the rows A, A, B, B, B probe A and B
         /// once each: the second A adds one to the count of A's cell, and the B rows go to the stager as
         /// three misses of B.
+        ///
+        /// With `repeated_rows`, which the driver passes only when the probe marks repeated rows
+        /// (`marks_repeated_rows`) and the stager collapses them (see
+        /// `AdaptiveMissCombiner::collapsesRepeats`), a run of rows marked as repeating their previous row in
+        /// the key and the compared arguments is left out at once: it adds nothing to the record that the row
+        /// before the run went to. Its rows are counted in `collapsed`, without a load of their keys, a hash
+        /// or a call of the stager.
         template <typename Stager>
-        AdaptiveLocalProbes ALWAYS_INLINE probeRows(Stager & stager, size_t begin, size_t end) const
+        AdaptiveLocalProbes ALWAYS_INLINE probeRows(Stager & stager, size_t begin, size_t end, const UInt8 * repeated_rows = nullptr) const
         {
             AdaptiveLocalProbes probes;
             /// The last missed key of fixed-width values and a string, and its hash, for the rows that repeat
@@ -229,6 +249,19 @@ namespace
             [[maybe_unused]] LastProbedRow last_probed;
             for (size_t i = begin; i < end; ++i)
             {
+                if constexpr (marks_repeated_rows)
+                {
+                    if (repeated_rows && repeated_rows[i - begin])
+                    {
+                        size_t run_end = i + 1;
+                        while (run_end < end && repeated_rows[run_end - begin])
+                            ++run_end;
+                        probes.collapsed += run_end - i;
+                        i = run_end - 1;
+                        continue;
+                    }
+                }
+
                 if constexpr (keeps_null_key_slot<LocalMethod> && Rows::checks_null_rows)
                 {
                     if (find_state.isNullAt(i))
@@ -300,6 +333,28 @@ namespace
                 }
             }
             return probes;
+        }
+
+        /// Sets `marks[i - begin]` to whether row `i` repeats row `i - 1` in the key and in the compared
+        /// arguments of `arguments`, for the rows from `begin` to `end`. The kernel's first row,
+        /// `rows_begin`, has no previous row. The caller guarantees that the rows before `end` are prepared
+        /// in `arguments`.
+        void markRepeatedRows(const AdaptiveRowArguments & arguments, size_t rows_begin, size_t begin, size_t end, UInt8 * marks) const
+        {
+            static_assert(marks_repeated_rows);
+            arguments.markRepeatedRows(begin, end, marks);
+            const size_t first = std::max(begin, rows_begin + 1);
+            auto && previous_holder = find_state.getKeyHolder(first - 1, scratch_pool);
+            RecordKey previous(keyHolderGetKey(previous_holder));
+            keyHolderDiscardKey(previous_holder);
+            for (size_t i = first; i < end; ++i)
+            {
+                auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
+                const RecordKey key(keyHolderGetKey(key_holder));
+                keyHolderDiscardKey(key_holder);
+                marks[i - begin] &= key == previous;
+                previous = key;
+            }
         }
 
     private:
@@ -405,6 +460,9 @@ namespace
         /// Counted by its rows (see `AdaptiveMissCombiner::takeChunkLookups`), a record that it starts would
         /// weigh as many lookups without a hit.
         static constexpr bool reports_lookups = false;
+        /// The block is one chunk, which a chunk of marks does not cover (see
+        /// `FrozenTableProbe::marks_repeated_rows`).
+        static constexpr bool marks_repeated_rows = false;
 
         /// `ranks` are the producer's ranks of the block, which a selection with one ordering group requires
         /// and the other kinds ignore.
@@ -485,11 +543,38 @@ namespace
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
             bool open = true;
+            /// A probe of bare misses leaves out the misses that repeat the previous row in the key and the
+            /// compared arguments, when they add nothing to the record of that row (see
+            /// `FrozenTableProbe::probeRows`). The block marks such rows until a chunk collapses none, so a
+            /// block whose rows do not repeat marks one chunk.
+            constexpr bool may_collapse = kind.compares && !kind.orders() && Probe::marks_repeated_rows;
+            [[maybe_unused]] std::array<UInt8, AdaptiveTailsGate::chunk_rows> repeat_marks;
+            [[maybe_unused]] bool mark_repeats = false;
+            if constexpr (may_collapse)
+            {
+                static_assert(Probe::chunk_rows == AdaptiveTailsGate::chunk_rows);
+                mark_repeats = combiner.collapsesRepeats();
+            }
             while (open && row != row_end)
             {
                 const size_t chunk_end = row + std::min(row_end - row, Probe::chunk_rows);
                 combiner.prepareRowsUpTo(chunk_end);
-                const AdaptiveLocalProbes chunk = probe.probeRows(combiner, row, chunk_end);
+                AdaptiveLocalProbes chunk;
+                if constexpr (may_collapse)
+                {
+                    const UInt8 * repeated_rows = nullptr;
+                    if (mark_repeats)
+                    {
+                        probe.markRepeatedRows(adaptive.row_arguments, row_begin, row, chunk_end, repeat_marks.data());
+                        repeated_rows = repeat_marks.data();
+                    }
+                    chunk = probe.probeRows(combiner, row, chunk_end, repeated_rows);
+                    combiner.addCollapsedRepeats(chunk.collapsed);
+                    if (repeated_rows && !chunk.collapsed)
+                        mark_repeats = false;
+                }
+                else
+                    chunk = probe.probeRows(combiner, row, chunk_end);
                 probes.hits += chunk.hits;
                 probes.null_rows += chunk.null_rows;
                 row = chunk_end;
