@@ -233,7 +233,16 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         {
             const auto & src_col = block.getByName(name);
             ColumnWithTypeAndName array_col;
+            bool wrap_as_nullable = false;
             if (array_join->array_join_use_nulls)
+            {
+                /// Element types that cannot be inside `Nullable` (`Array`, `Map`, ...) keep their type,
+                /// so do not materialize a lazily replicated column for them.
+                const auto nested_type = getArrayJoinDataType(src_col.type)->getNestedType();
+                wrap_as_nullable = !makeNullableOrLowCardinalityNullableSafe(nested_type)->equals(*nested_type);
+            }
+
+            if (wrap_as_nullable)
             {
                 /// Wrapping elements as Nullable needs a plain array column.
                 array_col = wrap_array_elements_as_nullable(convertArrayJoinColumn(src_col));
