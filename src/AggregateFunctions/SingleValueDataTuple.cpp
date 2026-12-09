@@ -5,6 +5,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Common/Arena.h>
 #include <Common/ArenaAllocator.h>
+#include <Common/BitHelpers.h>
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
 #include <Common/StringWithMemoryTracking.h>
@@ -133,8 +134,10 @@ void SingleValueDataTuple::reserveStrings(size_t size, Arena * arena)
     auto & buffer = strings();
     if (size <= buffer.capacity)
         return;
-    buffer.data = arena->alloc(size);
-    buffer.capacity = size;
+    /// See `Strings` for the sizes.
+    const size_t capacity = buffer.capacity ? roundUpToPowerOfTwoOrZero(size) : size;
+    buffer.data = arena->alloc(capacity);
+    buffer.capacity = capacity;
 }
 
 char * SingleValueDataTuple::extendStrings(size_t size, Arena * arena)

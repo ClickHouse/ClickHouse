@@ -35,9 +35,12 @@ public:
 
     /// The bytes of all `String` values of the selected row, one after another, in one buffer in the arena,
     /// so a new row takes at most one allocation however many strings it has. A state writes a new row into
-    /// the buffer when the row fits, and otherwise into a new buffer of exactly the row's size. A replaced
-    /// buffer stays in the arena until the arena is destroyed, and measurements showed that spare capacity
-    /// costs more memory than the replacements that it saves.
+    /// the buffer when the row fits, and otherwise into a new buffer, while the replaced one stays in the
+    /// arena until the arena is destroyed:
+    /// - The first buffer of a state has exactly the size of its row: most states take few rows, and
+    ///   measurements showed that spare capacity there costs more memory than the replacements that it saves.
+    /// - A later buffer is rounded up to a power of two, so a state whose rows keep getting longer replaces
+    ///   its buffer only when their size doubles, and the replaced buffers take at most as much as the last.
     struct Strings
     {
         char * data;
