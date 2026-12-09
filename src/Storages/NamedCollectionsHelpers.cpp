@@ -11,6 +11,8 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Core/Settings.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -18,6 +20,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool throw_on_unknown_storage_setting;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -105,7 +112,7 @@ namespace
         return normalized;
     }
 
-    /// The librdkafka property that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
+    /// The property of the Kafka client that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
     /// `KafkaConfigLoader` sets the properties from nested collection keys (`kafka.<property>`, `kafka.consumer.<property>`
     /// and `kafka.producer.<property>`, with `_` converted to `.`), and the non-empty flat settings overwrite them afterwards.
     struct KafkaProperty
@@ -138,7 +145,7 @@ namespace
                 continue;
 
             KafkaProperty property{String(key.substr(prefix.size())), false};
-            /// `log_level` is the only librdkafka property with an underscore.
+            /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
             return property;
@@ -177,7 +184,7 @@ namespace
                 return true;
         }
 
-        /// A flat `Kafka` setting and a nested collection key that set the same librdkafka property replace each other.
+        /// A flat `Kafka` setting and a nested collection key that set the same property of the Kafka client replace each other.
         const auto kafka_property = getKafkaProperty(key);
         const auto other_kafka_property = getKafkaProperty(other);
         if (kafka_property && other_kafka_property && kafka_property->name == other_kafka_property->name
@@ -257,6 +264,29 @@ void checkNamedCollectionOverridesInDictionarySource(
             continue;
 
         checkNamedCollectionOverride(*collection, key, context);
+    }
+}
+
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context)
+{
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & key : collection.getKeys())
+    {
+        if (!collection.isQueryOverridden(key) || std::ranges::find(allowed_keys, key) != allowed_keys.end())
+            continue;
+
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Unexpected key `{}` in named collection: only {} can be passed as key-value arguments. "
+                "Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                key, fmt::join(allowed_keys, ", "));
+
+        LOG_WARNING(
+            getLogger("NamedCollectionsHelpers"),
+            "Ignoring unknown key `{}` passed over named collection {}, because `throw_on_unknown_storage_setting` is disabled",
+            key, collection.getName());
     }
 }
 
