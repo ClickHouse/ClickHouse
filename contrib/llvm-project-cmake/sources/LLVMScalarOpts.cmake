@@ -68,7 +68,6 @@ set(LLVMSCALAROPTS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Reassociate.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Reg2Mem.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/RewriteStatepointsForGC.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Scalar.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/ScalarizeMaskedMemIntrin.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Scalarizer.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/SCCP.cpp
@@ -83,3 +82,10 @@ set(LLVMSCALAROPTS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/TailRecursionElimination.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/WarnMissedTransforms.cpp
 )
+
+# Not linked into ClickHouse with the X86 and AArch64 backends, but the other backends can use them.
+if (NOT (ARCH_AMD64 OR ARCH_AARCH64))
+    list(APPEND LLVMSCALAROPTS_SOURCES
+        ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Scalar.cpp
+    )
+endif()

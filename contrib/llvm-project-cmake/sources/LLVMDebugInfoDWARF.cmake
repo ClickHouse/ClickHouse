@@ -23,7 +23,6 @@ set(LLVMDEBUGINFODWARF_SOURCES
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFFormValue.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFGdbIndex.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFListTable.cpp
-    ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFLocationExpression.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFTypeUnit.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFUnit.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFUnitIndex.cpp
@@ -34,3 +33,10 @@ set(LLVMDEBUGINFODWARF_SOURCES
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/LowLevel/DWARFExpression.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/LowLevel/DWARFUnwindTable.cpp
 )
+
+# Not linked into ClickHouse with the X86 and AArch64 backends, but the other backends can use them.
+if (NOT (ARCH_AMD64 OR ARCH_AARCH64))
+    list(APPEND LLVMDEBUGINFODWARF_SOURCES
+        ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFLocationExpression.cpp
+    )
+endif()

@@ -1,12 +1,10 @@
 # Source files for LLVMSandboxIR
 set(LLVMSANDBOXIR_SOURCES
-    ${LLVM_SOURCE_DIR}/lib/SandboxIR/Argument.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/BasicBlock.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Constant.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Context.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Function.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Instruction.cpp
-    ${LLVM_SOURCE_DIR}/lib/SandboxIR/Module.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Pass.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/PassManager.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Region.cpp
@@ -16,3 +14,11 @@ set(LLVMSANDBOXIR_SOURCES
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/User.cpp
     ${LLVM_SOURCE_DIR}/lib/SandboxIR/Value.cpp
 )
+
+# Not linked into ClickHouse with the X86 and AArch64 backends, but the other backends can use them.
+if (NOT (ARCH_AMD64 OR ARCH_AARCH64))
+    list(APPEND LLVMSANDBOXIR_SOURCES
+        ${LLVM_SOURCE_DIR}/lib/SandboxIR/Argument.cpp
+        ${LLVM_SOURCE_DIR}/lib/SandboxIR/Module.cpp
+    )
+endif()

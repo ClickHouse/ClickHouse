@@ -919,6 +919,15 @@ add_dependencies(llvm_tablegen_outputs llvm_gen_vt)
 function(add_llvm_library name)
     cmake_parse_arguments(ARG "NO_TABLEGEN" "" "SOURCES;DEPENDS" ${ARGN})
 
+    if (NOT ARG_SOURCES)
+        # Nothing of this library is linked into ClickHouse with this backend, but other libraries still depend on it.
+        add_library(${name} INTERFACE)
+        if(ARG_DEPENDS)
+            target_link_libraries(${name} INTERFACE ${ARG_DEPENDS})
+        endif()
+        return()
+    endif()
+
     add_library(${name} STATIC ${ARG_SOURCES})
 
     target_include_directories(${name} PUBLIC ${LLVM_INCLUDE_DIRS})
