@@ -114,10 +114,37 @@ public:
         const IdentifierLookup & identifier_lookup,
         const IdentifierResolveScope & scope);
 
+    /** If the resolved expression is a column (possibly wrapped into a subcolumn or `Nested` accessor function) of a subquery,
+      * union or table function that has neither an alias nor a name of its own (a CTE name, the name of a parameterized
+      * view or of an inlined view), return that table expression.
+      * Columns of such a table expression cannot be qualified with a name. Otherwise return nullptr.
+      * A key of a `JOIN ... USING` is owned by the join result and stays unqualifiable with any alias, so nullptr is
+      * returned for it too.
+      */
+    static QueryTreeNodePtr getUnaliasedSubqueryOrTableFunctionSource(const QueryTreeNodePtr & resolved_expression, const IdentifierResolveScope & scope);
+
+    /** For two equally named columns of different table expressions combined by a join, return the unaliased subquery, union
+      * or table function (see getUnaliasedSubqueryOrTableFunctionSource) that makes them unqualifiable, or nullptr.
+      *
+      * `PASTE JOIN` concatenates the operands positionally and allows equally named columns: the duplicate column names of
+      * its unaliased subqueries are validated separately (see QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin),
+      * so when `combining_join_node` is a `PASTE JOIN`, an unaliased subquery that is its operand (directly or through nested
+      * `PASTE JOIN`s) does not require an alias. That validation does not cover unions, table functions and subqueries
+      * behind `ARRAY JOIN`, so they still require it.
+      */
+    static QueryTreeNodePtr getUnaliasedTableExpressionRequiringAlias(
+        const QueryTreeNodePtr & first_resolved_expression,
+        const QueryTreeNodePtr & second_resolved_expression,
+        const JoinNode * combining_join_node,
+        const IdentifierResolveScope & scope);
+
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
+    /// Checks access to the table metadata.
+    /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
+        bool allow_compound_table_identifier_qualification,
         const StoragePtr & replaced_storage = nullptr);
 
     /// Build a `nested(...)` FunctionNode for the given identifier prefix by combining
@@ -131,7 +158,15 @@ public:
     static IdentifierResolveResult tryResolveTableIdentifierFromDatabaseCatalog(
         const Identifier & table_identifier,
         const ContextPtr & context,
+        bool allow_compound_table_identifier_qualification,
         const StoragePtr & replaced_storage = nullptr);
+
+    /// True if the user may see at least one column of the table.
+    static bool hasAccessToTableMetadata(
+        const StoragePtr & storage,
+        const StorageID & storage_id,
+        const StorageSnapshotPtr & storage_snapshot,
+        const ContextPtr & context);
 
     /// Throw `ACCESS_DENIED` unless the user may see at least one column of the table.
     static void checkAccessToTableMetadata(
@@ -146,6 +181,25 @@ public:
     static std::pair<String, String> tryGetTableNameHint(
         const Identifier & table_identifier,
         const ContextPtr & context);
+
+    /// E.g. "table with name item (an alias of store_sales)".
+    static String describeTableExpressionForErrorMessage(
+        const TableExpressionNodePtr & table_expression_node,
+        const AnalysisTableExpressionData & table_expression_data);
+
+    struct QualifyingTableExpression
+    {
+        TableExpressionNodePtr node;
+        const AnalysisTableExpressionData * data = nullptr;
+    };
+
+    /// The table expression of `scope` or its parent scopes whose alias, table path, materialized CTE name,
+    /// or database and table path is a proper prefix of `identifier`.
+    /// A database and table match is preferred over an alias, table path or materialized CTE name match.
+    /// Returns an empty `node` when there is none.
+    static QualifyingTableExpression tryFindTableExpressionByQualifier(
+        const Identifier & identifier,
+        const IdentifierResolveScope & scope);
 
     QueryTreeNodePtr tryResolveIdentifierFromCompoundExpression(
         const Identifier & expression_identifier,
@@ -176,13 +230,19 @@ public:
 private:
     QueryTreeNodePtr tryResolveIdentifierFromTableColumns(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope);
 
+    static std::shared_ptr<TableNode> tryResolveTableIdentifier(
+        const std::string & database_name,
+        const std::string & table_name,
+        const ContextPtr & context,
+        const StoragePtr & replaced_storage);
+
+    /// Returns an empty result when the table expression has no such column, subcolumn or Nested prefix.
     IdentifierResolveResult tryResolveIdentifierFromStorage(
         const IdentifierLookup & identifier_lookup,
         const TableExpressionNodePtr & table_expression_node,
         const AnalysisTableExpressionData & table_expression_data,
         IdentifierResolveScope & scope,
-        size_t identifier_column_qualifier_parts,
-        bool can_be_not_found = false);
+        size_t identifier_column_qualifier_parts);
 
     IdentifierResolveResult tryResolveIdentifierFromTableExpression(
         const IdentifierLookup & identifier_lookup,

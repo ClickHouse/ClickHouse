@@ -8,6 +8,7 @@
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/Set.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
@@ -261,9 +262,17 @@ class ApproximateSetRuntimeFilter
 public:
     static constexpr bool is_prebuilt = false;
 
+    /// `Classic` is the layout of `BloomFilter`, the only one in the serialized state.
+    enum class Layout : UInt8
+    {
+        SplitBlock,
+        Classic,
+    };
+
     static bool isDataTypeSupported(const DataTypePtr & data_type);
 
-    ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_);
+    /// `SplitBlock` ignores `bloom_filter_hash_functions_`: it sets `SplitBlockBloomFilter::BITS_PER_KEY` bits per key.
+    ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout = Layout::SplitBlock);
 
     void insert(ColumnPtr values, size_t first_row = 0);
     /// Sets `rows_passed` to the number of rows that passed the filter: the bloom probe counts the
@@ -283,7 +292,7 @@ public:
 private:
     void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row);
 
-    BloomFilter bloom_filter;
+    std::variant<SplitBlockBloomFilter, BloomFilter> bloom_filter;
 };
 
 /// Exact runtime filter for (U)Int8 and (U)Int16 keys: one bit per value of the key type.
@@ -338,7 +347,8 @@ public:
     void enableKeyRangeTracking() { key_range.enable(); }
 
     /// Makes a transported partial bound its exact set by the bytes of the stored keys, and switch to an
-    /// approximate set instead of a dense bitset, which the serialized state cannot carry. Transport raises
+    /// approximate set of the `Classic` layout instead of a dense bitset or a split block bloom filter, which the
+    /// serialized state cannot carry. Transport raises
     /// `exact_bytes_limit` to the estimated keys times the key width, and the hash table buffer would
     /// reach that bound long before the keys do. A local filter keeps the buffer bound. Call before inserts.
     void boundExactSetByKeyBytes();
@@ -381,6 +391,9 @@ private:
     void checkApproximateFilterWorthiness(
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
 
+    [[nodiscard]] UInt64 bitsSetPerKey() const;
+    [[nodiscard]] Float64 maxRatioOfSetBits() const;
+
     const DataTypePtr filter_column_target_type;
     /// Bloom size used after the exact set overflows. Every task that merges one filter must use the same
     /// size, so it does not follow `exact_bytes_limit`.
@@ -398,6 +411,7 @@ private:
     /// missing from the transported partial.
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
+    bool split_block_bloom_allowed = true;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.
@@ -559,15 +573,27 @@ using RuntimeFilterLookupPtr = std::shared_ptr<IRuntimeFilterLookup>;
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup();
 
-/// A runtime filter (by rendezvous key) bound to a left-side column to prune.
+/// A runtime filter (by rendezvous key) bound to the left-side key to prune by.
 struct RuntimeFilterIndexAnalysisDescriptor
 {
+    /// `key_` computes the probe key from the columns of the read. It has one output, the key as the filter gets it,
+    /// and no aliases.
+    RuntimeFilterIndexAnalysisDescriptor(String filter_id_, ActionsDAG key_);
+
     String filter_id;
-    String key_column_name;
-    DataTypePtr key_column_type;
-    /// The probe key is `_part_starting_offset + _part_offset` (the global row index of the read), not a column.
-    /// `key_column_name` is then only a display name.
-    bool is_global_row_index = false;
+
+    [[nodiscard]] const ActionsDAG::Node & getKeyNode() const { return *key->getOutputs().front(); }
+    /// The columns of the read that the key is computed from.
+    [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getKeyInputs() const { return key->getInputs(); }
+    /// The key is computed from at least one of the columns.
+    [[nodiscard]] bool readsAnyOf(const Names & columns) const;
+    /// The column, if the key is one column of the read with at most a cast above it; otherwise nullptr.
+    [[nodiscard]] const ActionsDAG::Node * tryGetKeyColumn() const;
+    /// The key is the global row index of the read with at most a cast above it.
+    [[nodiscard]] bool isGlobalRowIndex() const;
+
+private:
+    std::shared_ptr<const ActionsDAG> key;
 };
 using RuntimeFilterIndexAnalysisDescriptors = VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor>;
 
@@ -593,12 +619,13 @@ private:
     mutable std::shared_ptr<const ActionsDAG> predicate_dag TSA_GUARDED_BY(mutex);
 };
 
-/// Display name of the `_part_starting_offset + _part_offset` key of a global row index descriptor.
-inline constexpr std::string_view runtime_filter_global_row_index_key_name = "_part_starting_offset + _part_offset";
-
-/// Name of the `_part_offset + _part_starting_offset` node of the pruning predicate of a global row index descriptor.
+/// Name of the `_part_offset + _part_starting_offset` key node of a global row index descriptor.
 /// The reader recognizes the key by this name, in a predicate on the global row index only.
 inline constexpr std::string_view runtime_filter_global_row_index_node_name = "plus(_part_offset, _part_starting_offset)";
+
+/// The node is `_part_offset + _part_starting_offset` in either order, the global row index of a `MergeTree` read.
+/// Aliases of the two columns are looked through.
+[[nodiscard]] bool isRuntimeFilterGlobalRowIndex(const ActionsDAG::Node & node);
 
 /// Whether a runtime filter over a key of this type tracks the [min, max] envelope, i.e.
 /// can produce a range predicate even after the exact value set overflows into a bloom filter.
