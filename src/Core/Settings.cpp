@@ -13248,14 +13248,9 @@ bool Settings::hasSameValues(const Settings & other) const
 
     for (; lhs != lhs_end && rhs != rhs_end; ++lhs, ++rhs)
     {
-        const auto & lhs_setting = *lhs;
-        const auto & rhs_setting = *rhs;
-
-        /// Both have the default value.
-        if (!lhs_setting.isValueChanged() && !rhs_setting.isValueChanged())
-            continue;
-
-        if (lhs_setting.getValue() != rhs_setting.getValue())
+        /// The values are compared even if neither is changed: a setting that is not marked as changed can still have
+        /// a value other than the default, for example the one that `compatibility` assigned to it.
+        if ((*lhs).getValue() != (*rhs).getValue())
             return false;
     }
 
