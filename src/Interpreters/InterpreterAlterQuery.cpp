@@ -38,7 +38,6 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -49,7 +48,6 @@
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -107,28 +105,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// A `Replicated`-database host, or an `ON CLUSTER` host that does not run as the initiating user, applies
-/// the statement without the submitting user, so the checks that
-/// `AlterCommands::validate` makes of a `CHECK` constraint there do not see the user's access rights:
-/// `x IN table` would be accepted or rejected depending on whether `table` exists and is a `Set` table,
-/// even when the user may not see it. Run them here as the submitting user, before the statement is enqueued.
-void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-        if ((command.type != ASTAlterCommand::ADD_CONSTRAINT && command.type != ASTAlterCommand::MODIFY_CONSTRAINT)
-            || !command.constraint_decl)
-            continue;
-
-        /// On a copy with the default database added to the table identifiers, as the hosts do it.
-        ASTPtr constraint = command.constraint_decl->clone();
-        AddDefaultDatabaseVisitor visitor(context, database_name);
-        visitor.visit(constraint);
-        ConstraintsDescription::validateNoSubqueries({constraint}, context);
-    }
-}
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
@@ -467,10 +443,6 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     if (auto supports = table->supportsLightweightUpdate(); !supports)
         return throw_if_needed(supports.error().text);
 
-    const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
-    if (auto supports = MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, mutation_commands.getAllUpdatedColumns(), context); !supports)
-        return throw_if_needed(supports.error().text);
-
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     BlockIO res;
@@ -531,7 +503,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
-            context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
             if (auto metadata_cache = context->getQueryMetadataCache())
@@ -556,7 +527,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
                 MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
-                context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);
             }
         }
@@ -565,7 +535,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
             table->checkAlterPartitionIsPossible(*partition_commands, metadata_snapshot, settings, context);
-            context->onQueryExecutionStarted();
             auto partition_commands_pipe = table->alterPartition(metadata_snapshot, *partition_commands, context);
             if (!partition_commands_pipe.empty())
                 res.pipeline = QueryPipeline(std::move(partition_commands_pipe));
@@ -573,7 +542,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
         else if (auto * execute_commands = std::get_if<ExecuteCommands>(&segment))
         {
             auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-            context->onQueryExecutionStarted();
             for (const auto * execute_command : *execute_commands)
             {
                 ASTPtr args_ast = execute_command->execute_args ? execute_command->execute_args->ptr() : nullptr;
@@ -717,7 +685,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
-            {
                 for (const auto & child : captured_alter.command_list->children)
                 {
                     const auto & command = child->as<const ASTAlterCommand &>();
@@ -726,11 +693,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                     if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
-
-                /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
-                /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
-                checkAddedConstraintPermissions(captured_alter, default_database, context);
-            }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
@@ -755,8 +717,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
-            && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
-                || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
+            && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty())
             run_as_submitting_user = true;
     }
 
@@ -764,7 +725,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
-        checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(
@@ -1021,9 +981,6 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
-
-    if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
-        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
 }

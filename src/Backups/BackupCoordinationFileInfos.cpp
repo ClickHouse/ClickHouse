@@ -1,6 +1,5 @@
 #include <Backups/BackupCoordinationFileInfos.h>
 #include <Backups/getBackupDataFileName.h>
-#include <IO/PackedFilesWriter.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
 
@@ -85,8 +84,8 @@ void BackupCoordinationFileInfos::prepare() const
             ErrorCodes::BACKUP_ENTRY_ALREADY_EXISTS, "Entry {} added multiple times to backup", quoteString((*adjacent_it)->file_name));
     }
 
-    num_entries = 0;
-    size_of_entries = 0;
+    num_files = 0;
+    total_size_of_files = 0;
 
     std::vector<BackupFileInfo *> unresolved_references;
 
@@ -127,7 +126,7 @@ void BackupCoordinationFileInfos::prepare() const
             auto & target_info = it->second;
             target_info->data_file_copies.push_back(reference.file_name);
             copyFileInfoToReference(*target_info, reference);
-            size_of_entries += reference.size;
+            total_size_of_files += reference.size;
             return true;
         };
 
@@ -144,7 +143,7 @@ void BackupCoordinationFileInfos::prepare() const
             {
                 if (reference_targets.contains(info.file_name))
                     file_name_to_info.emplace(info.file_name, &info);
-                size_of_entries += info.size;
+                total_size_of_files += info.size;
             }
             else if (!try_resolve_reference(info))
             {
@@ -154,7 +153,7 @@ void BackupCoordinationFileInfos::prepare() const
 
         handle_unresolved_references(try_resolve_reference);
 
-        num_entries = file_infos_for_all_hosts.size();
+        num_files = file_infos_for_all_hosts.size();
     }
     else
     {
@@ -203,18 +202,14 @@ void BackupCoordinationFileInfos::prepare() const
                     /// Found a new file.
                     info.data_file_name = getBackupDataFileName(info, config.data_file_name_generator, config.data_file_name_prefix_length);
                     info.data_file_index = i;
-                    ++num_entries;
-                    size_of_entries += info.size - info.base_size;
+                    ++num_files;
+                    total_size_of_files += info.size - info.base_size;
                 }
                 else
                 {
                     /// Found a file with the same size and checksum as some file before, reuse old `data_file_index` and `data_file_name`.
-                    const auto & first_info = *file_infos_for_all_hosts[it->second];
                     info.data_file_index = it->second;
-                    info.data_file_name = first_info.data_file_name;
-                    /// Restore reads all files with this size and checksum through the first one, and any of them can write the data file.
-                    info.base_size = first_info.base_size;
-                    info.base_checksum = first_info.base_checksum;
+                    info.data_file_name = file_infos_for_all_hosts[it->second]->data_file_name;
                 }
             }
 
@@ -224,67 +219,22 @@ void BackupCoordinationFileInfos::prepare() const
 
         handle_unresolved_references(try_resolve_reference);
 
-        if (config.use_packed_format)
-            assignPacks();
+        num_files = file_infos_for_all_hosts.size();
     }
 
     prepared = true;
 }
 
-void BackupCoordinationFileInfos::assignPacks() const
-{
-    /// A pack object is its front index (a header, then one entry per member) followed by the member bodies;
-    /// a pack is filled up to pack_size, so it stays a single-part upload unless a lone file exceeds it by one
-    /// index header and entry. The entry size depends on the index version, which must be the one writeFilePack writes.
-    constexpr UInt8 version = PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE;
-    const UInt64 index_header_size = PackedFilesWriter::getSerializedIndexSize({}, version);
-    Int64 current_pack_id = -1;
-    UInt64 current_pack_bytes = 0;
-    for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
-    {
-        auto & info = *(file_infos_for_all_hosts[i]);
-        /// References keep pack_id -1: they carry no bytes, and restore reads them through the target's data_file_name.
-        if (!info.reference_target.empty() || info.data_file_index == static_cast<size_t>(-1))
-            continue;
-
-        /// A duplicate is written with its representative, which comes first.
-        if (info.data_file_index != i)
-        {
-            info.pack_id = file_infos_for_all_hosts[info.data_file_index]->pack_id;
-            continue;
-        }
-
-        const UInt64 physical_size = info.size - info.base_size;
-        if (physical_size >= config.pack_min_size)
-            continue;
-
-        const UInt64 member_size
-            = PackedFilesWriter::getSerializedIndexSize({info.data_file_name}, version) - index_header_size + physical_size;
-        if (current_pack_id < 0 || current_pack_bytes + member_size > config.pack_size)
-        {
-            ++current_pack_id;
-            current_pack_bytes = index_header_size;
-            ++num_entries;
-            size_of_entries += index_header_size;
-        }
-        info.pack_id = current_pack_id;
-        current_pack_bytes += member_size;
-        /// The member stops being an entry of its own; its bytes and index entry count toward its pack.
-        --num_entries;
-        size_of_entries += member_size - physical_size;
-    }
-}
-
-size_t BackupCoordinationFileInfos::getNumEntries() const
+size_t BackupCoordinationFileInfos::getNumFiles() const
 {
     prepare();
-    return num_entries;
+    return num_files;
 }
 
-UInt64 BackupCoordinationFileInfos::getSizeOfEntries() const
+size_t BackupCoordinationFileInfos::getTotalSizeOfFiles() const
 {
     prepare();
-    return size_of_entries;
+    return total_size_of_files;
 }
 
 }

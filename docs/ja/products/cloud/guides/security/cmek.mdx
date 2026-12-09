@@ -7,10 +7,11 @@ doc_type: 'guide'
 keywords: ['ClickHouse Cloud', '暗号化', 'CMEK', 'KMS キーポーラー']
 ---
 
+import { Image } from "/snippets/ja/components/Image.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
 <div id="storage-encryption">
-  ## ストレージレベルの暗号化 {#storage-encryption}
+  ## ストレージレベルの暗号化
 </div>
 
 ClickHouse Cloud では、クラウドプロバイダー管理の AES-256 鍵を使用する保存データの暗号化がデフォルトで有効になっています。詳しくは、以下を参照してください。
@@ -20,21 +21,17 @@ ClickHouse Cloud では、クラウドプロバイダー管理の AES-256 鍵を
 * [保存データ向け Azure Storage 暗号化](https://learn.microsoft.com/en-us/azure/storage/common/storage-service-encryption)
 
 <div id="database-encryption">
-  ## データベースレベルの暗号化 {#database-encryption}
+  ## データベースレベルの暗号化
 </div>
 
 <EnterprisePlanFeatureBadge feature="Enhanced Encryption" />
 
-保存データは、クラウドプロバイダーが管理する AES 256 キーによってデフォルトで暗号化されています。お客様は、サービスデータをさらに保護するために 透過的データ暗号化 (TDE) を有効にするか、独自のキーを提供して、サービスに 顧客管理暗号化キー (CMEK) を実装できます。
+保存データは、クラウドプロバイダーが管理する AES 256 鍵によってデフォルトで暗号化されています。お客様は、サービスデータをさらに保護するために 透過的データ暗号化 (TDE) を有効にするか、独自の秘密鍵を提供して、サービスに 顧客管理暗号化キー (CMEK) を実装できます。
 
 強化された暗号化は現在、AWS と GCP のサービスで利用できます。Azure にも近日対応予定です。
 
-<Note>
-  BYOC の場合、キーと TDE のアイデンティティはお客様自身のクラウドアカウント内に保持され、TDE は AWS、GCP、Azure で利用できます。詳細は [BYOC のデータ暗号化](/ja/products/bring-your-own-cloud/reference/encryption) を参照してください。
-</Note>
-
 <div id="transparent-data-encryption-tde">
-  ### 透過的データ暗号化 (TDE) {#transparent-data-encryption-tde}
+  ### 透過的データ暗号化 (TDE)
 </div>
 
 TDE はサービス作成時に有効にする必要があります。既存のサービスを作成後に暗号化することはできません。いったん TDE を有効にすると、無効化できません。サービス内のすべてのデータは暗号化された状態のまま保持されます。TDE を有効にした後で無効にしたい場合は、新しいサービスを作成し、そちらにデータを移行する必要があります。
@@ -46,11 +43,11 @@ TDE はサービス作成時に有効にする必要があります。既存の�
 5. [Create service] をクリックします
 
 <div id="customer-managed-encryption-keys-cmek">
-  ### 顧客管理暗号化キー (CMEK) {#customer-managed-encryption-keys-cmek}
+  ### 顧客管理暗号化キー (CMEK)
 </div>
 
 <Warning>
-  ClickHouse Cloud サービスの暗号化に使用している KMS キーを完全に削除すると、サービスのデータおよび既存のバックアップは復旧できなくなります。キーを削除すると、まずサービスが停止します。また、ほとんどの KMS プロバイダーでは、削除されたキーは破棄されるまで一定の待機期間中は復元可能な状態で保持されます ([KMS キーポーラー](#kms-key-poller) を参照) 。キーのローテーション時に意図しないデータ損失を防ぐため、古い KMS キーは削除せずに一定期間保持してください。
+  ClickHouse Cloud サービスの暗号化に使用している KMS キーを削除すると、ClickHouse サービスは停止し、既存のバックアップを含むデータを復旧できなくなります。キーのローテーション時に意図しないデータ損失を防ぐため、削除する前に古い KMS キーを一定期間保持しておくことを推奨します。
 </Warning>
 
 サービスが TDE で暗号化されると、キーを更新して CMEK を有効化できます。TDE 設定を更新すると、サービスは自動的に再起動します。この処理では、古い KMS キーで data encrypting key (DEK) を復号し、新しい KMS キーで DEK を再暗号化します。これにより、再起動後のサービスでは以降の暗号化処理に新しい KMS キーが使用されます。この処理には数分かかる場合があります。
@@ -91,7 +88,7 @@ TDE はサービス作成時に有効にする必要があります。既存の�
 
   9. Key ARN をコピーします
 
-  10. ClickHouse Cloud に戻り、サービス設定 の 透過的データ暗号化 セクションに Key ARN を貼り付けます
+  10. ClickHouse Cloud に戻り、Service Settings の 透過的データ暗号化 セクションに Key ARN を貼り付けます
 
   11. 変更を保存します
 </Accordion>
@@ -108,7 +105,7 @@ TDE はサービス作成時に有効にする必要があります。既存の�
      * Cloud KMS Viewer
   8. キー権限を保存します
   9. Key Resource Path をコピーします
-  10. ClickHouse Cloud に戻り、サービス設定 の 透過的データ暗号化 セクションに Key Resource Path を貼り付けます
+  10. ClickHouse Cloud に戻り、Service Settings の 透過的データ暗号化 セクションに Key Resource Path を貼り付けます
   11. 変更を保存します
 </Accordion>
 
@@ -141,37 +138,27 @@ TDE はサービス作成時に有効にする必要があります。既存の�
 </Accordion>
 
 <div id="key-rotation">
-  #### キーのローテーション {#key-rotation}
+  #### キーのローテーション
 </div>
 
 CMEK を設定したら、上記の手順に従って新しい KMS キーを作成し、必要な権限を付与してキーをローテーションします。続いてサービスの設定に戻り、新しい ARN (AWS) 、Key Resource Path (GCP) 、または Key Name (Azure) を貼り付けて保存します。新しいキーを適用するため、サービスは再起動します。
 
-#### KMS キーポーラー {#kms-key-poller}
+<div id="kms-key-poller">
+  #### KMS キーポーラー
+</div>
 
-CMEK を使用している場合、指定された KMS キーの有効性が 10 分ごとにチェックされます。KMS キーにアクセスできない場合、ClickHouse サービスは停止します。サービスを再開するには、このガイドの手順に従って KMS キーへのアクセスを復元したうえで、サービスを再起動してください。
-
-キーポーラーによって停止されたサービスは削除されず、復旧の期限もありません。キーが取り消された場合や無効化された場合は、キーへのアクセスを復元してサービスを再起動すれば、データを保持したままサービスが復帰します。
-
-一方、キーを削除した場合は事情が異なります。キーが完全に削除されると、サービスのデータおよびそのバックアップは復号できなくなります ([顧客管理暗号化キー](#customer-managed-encryption-keys-cmek) の警告を参照してください) 。各 KMS プロバイダーでは、削除されたキーは破棄されるまでの一定の待機期間中、復旧可能な状態で保持されます。
-
-* AWS KMS: 7〜30 日 (デフォルトは 30 日) 。[キーの削除をキャンセル](https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys-cancelling-key-deletion.html)したうえで、キーを有効化します。
-* GCP Cloud KMS: 24 時間〜120 日 (デフォルトは 30 日) 。この期間はキーの作成時に設定され、後から変更できません。そのため、短い期間で作成されたキーは、破棄がスケジュールされてから最短 24 時間で破棄される可能性があります。デフォルト値を前提とせず、キーバージョンの破棄予定時刻を確認してください。[キーバージョンを復元](https://docs.cloud.google.com/kms/docs/destroy-restore)したうえで、有効化します。
-* Azure Key Vault: コンテナーで論理的な削除 (soft-delete) が有効になっており、かつキーがパージされていない場合は 7〜90 日。パージ保護が有効でない場合、削除されたキーはこの期間が終了する前に完全にパージされる可能性があります。早期の完全削除を防ぐには、パージ保護を有効化してください。[削除されたキーを復旧](https://learn.microsoft.com/en-us/azure/key-vault/general/key-vault-recovery)します。
-
-キーが再び使用可能になったら、サービスを再起動してください。
+CMEK を使用している場合、指定された KMS キーが有効かどうかは 10 分ごとに確認されます。KMS キーにアクセスできなくなると、ClickHouse サービスは停止します。サービスを再開するには、このガイドの手順に従って KMS キーへのアクセスを復旧し、その後サービスを再起動してください。
 
 <div id="backup-and-restore">
-  ### バックアップと復元 {#backup-and-restore}
+  ### バックアップと復元
 </div>
 
 バックアップは、対応するサービスと同じキーで暗号化されます。暗号化されたバックアップを復元すると、元のインスタンスと同じ KMS キーを使用する暗号化済みのインスタンスが作成されます。必要に応じて、復元後に KMS キーをローテーションできます。詳しくは、[キーのローテーション](#key-rotation) を参照してください。
 
-## パフォーマンス {#performance}
-
-データベース暗号化では、ClickHouse に組み込まれている[データ暗号化向け仮想ファイルシステム機能](/ja/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system)を利用して、データを暗号化し保護します。この機能で使用されるアルゴリズムは `AES_256_CTR` で、ワークロードに応じて 5～15% のパフォーマンス低下が見込まれます。
-
-<div className="ch-image-lg">
-  <Frame>
-    ![CMEK のパフォーマンス低下](/images/_snippets/cmek-performance.webp)
-  </Frame>
+<div id="performance">
+  ## パフォーマンス
 </div>
+
+データベース暗号化では、ClickHouse に組み込まれている[データ暗号化向け仮想ファイルシステム機能](/ja/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system)を利用して、データを暗号化し保護します。この機能で使用されるアルゴリズムは `AES_256_CTR` で、ワークロードに応じて 5～15% の性能低下が見込まれます。
+
+<Image img="/images/_snippets/cmek-performance.webp" size="lg" alt="CMEK の性能低下" />

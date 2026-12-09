@@ -7,13 +7,9 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
 
-#include <QueryPipeline/StreamLocalLimits.h>
-
 
 #include <algorithm>
-#include <memory>
 #include <optional>
-#include <utility>
 
 namespace DB
 {
@@ -25,12 +21,7 @@ ContextPtr makeStreamingContext(ContextPtr context_, const ProjectionDescription
 {
     auto copy = Context::createCopy(context_);
     copy->makeQueryContext();
-    copy->shareQueryMaxThreadsSnapshot(*context_);
     copy->setQueryMetadataCache(nullptr);
-    copy->setSetting("max_rows_to_read", Field(UInt64(0)));
-    copy->setSetting("max_bytes_to_read", Field(UInt64(0)));
-    copy->setSetting("max_rows_to_read_leaf", Field(UInt64(0)));
-    copy->setSetting("max_bytes_to_read_leaf", Field(UInt64(0)));
 
     if (projection)
     {
@@ -39,23 +30,6 @@ ContextPtr makeStreamingContext(ContextPtr context_, const ProjectionDescription
     }
 
     return copy;
-}
-
-std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits)
-{
-    if (!storage_limits)
-        return nullptr;
-
-    auto result = std::make_shared<StorageLimitsList>(*storage_limits);
-    for (auto & limits : *result)
-    {
-        limits.local_limits.size_limits.max_rows = 0;
-        limits.local_limits.size_limits.max_bytes = 0;
-        limits.leaf_limits.max_rows = 0;
-        limits.leaf_limits.max_bytes = 0;
-    }
-
-    return result;
 }
 
 SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
@@ -71,8 +45,6 @@ SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
     info.row_level_filter.reset();
 
     info.input_order_info.reset();
-
-    info.storage_limits = makeReadRoundSizeLimits(info.storage_limits);
 
     info.trivial_limit = 0;
     info.optimize_trivial_count = false;
@@ -182,7 +154,8 @@ ReadRoundContext makeReadRoundContext(
     auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), row_level_filter, prewhere_filter);
 
     const auto storage_metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
-    const auto * projection = chooseCommitOrderProjection(*storage_metadata, columns_to_read);
+    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, stream_settings);
+    const auto * projection = chooseCommitOrderProjection(*streaming_metadata, columns_to_read);
 
     return ReadRoundContext{
         .storage = storage,
@@ -194,8 +167,7 @@ ReadRoundContext makeReadRoundContext(
         .columns_to_read = std::move(columns_to_read),
         .requested_num_streams = requested_num_streams,
         .max_block_size = max_block_size,
-        .output_header = std::move(output_header),
-    };
+        .output_header = std::move(output_header)};
 }
 
 }
