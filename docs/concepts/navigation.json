@@ -163,6 +163,7 @@
             "concepts/features/security/index",
             "concepts/features/security/access-rights",
             "concepts/features/security/network-ports",
+            "concepts/features/security/secret-masking",
             {
               "group": "TLS",
               "pages": [
