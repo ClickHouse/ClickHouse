@@ -815,12 +815,11 @@ static bool markFixedArraySizeMismatches(
         if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
         {
             const auto & column_array = assert_cast<const ColumnArray &>(column);
-            const auto & offsets = column_array.getOffsets();
             for (size_t row = 0; row < rows; ++row)
-                if (offsets[row] - offsets[row - 1] != n)
+                if (column_array.getSize(row) != n)
                     mismatch[row] = 1;
             markFixedArrayElementSizeMismatches(column_array.getData(), from_array->getNestedType(), to_fixed_array->getNestedType(),
-                rows, [&offsets](size_t row) { return std::pair{static_cast<size_t>(offsets[row - 1]), static_cast<size_t>(offsets[row])}; }, mismatch);
+                rows, [&column_array](size_t row) { return std::pair{column_array.getOffset(row), column_array.getOffset(row + 1)}; }, mismatch);
             return true;
         }
         /// Any other conversion, e.g. the parsing of a `String`, reports its own errors.
@@ -832,9 +831,8 @@ static bool markFixedArraySizeMismatches(
         if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
         {
             const auto & column_array = assert_cast<const ColumnArray &>(column);
-            const auto & offsets = column_array.getOffsets();
             return markFixedArrayElementSizeMismatches(column_array.getData(), from_array->getNestedType(), to_array->getNestedType(),
-                rows, [&offsets](size_t row) { return std::pair{static_cast<size_t>(offsets[row - 1]), static_cast<size_t>(offsets[row])}; }, mismatch);
+                rows, [&column_array](size_t row) { return std::pair{column_array.getOffset(row), column_array.getOffset(row + 1)}; }, mismatch);
         }
         if (const auto * from_fixed_array = typeid_cast<const DataTypeFixedArray *>(from_type.get()))
         {
