@@ -9,8 +9,7 @@
 
 #include <Common/quoteString.h>
 
-#include <base/StringViewHash.h>
-#include <sparsehash/dense_hash_set>
+#include <absl/container/flat_hash_set.h>
 
 namespace DB
 {
@@ -206,11 +205,6 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
     return res;
 }
 
-namespace
-{
-    using DenseHashSet = google::dense_hash_set<std::string_view, StringViewHash>;
-}
-
 void StorageSnapshot::check(const Names & column_names, bool list_columns_in_error) const
 {
     const auto & columns = metadata->getColumns();
@@ -223,8 +217,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
     if (column_names.empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
-    DenseHashSet unique_names;
-    unique_names.set_empty_key(std::string_view());
+    absl::flat_hash_set<std::string_view> unique_names;
+    unique_names.reserve(column_names.size());
 
     for (const auto & name : column_names)
     {
@@ -235,10 +229,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
                 "There is no column with name {} in table {}{}",
                 backQuote(name), storage.getStorageID().getNameForLogs(), list_of_columns());
 
-        if (unique_names.count(name))
+        if (!unique_names.insert(name).second)
             throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Column {} queried more than once", name);
-
-        unique_names.insert(name);
     }
 }
 
