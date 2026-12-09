@@ -117,9 +117,9 @@ Field decimalToNumber(const Field & value, bool to_float, bool no_truncation)
 }
 
 /// The stored value of a `ColumnJSONParser` element converted to `to_type`, Null if the conversion does not apply or the value
-/// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`.
-/// A float value converts to a type other than a float or a decimal by its whole part, as a `Decimal` does. With
-/// `no_truncation`, a value with a fractional part does not convert to an integer type.
+/// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`
+/// (the IPv4-mapped address). A float value converts to a type other than a float or a decimal by its whole part, as a
+/// `Decimal` does. With `no_truncation`, a value with a fractional part does not convert to an integer type.
 Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type, bool no_truncation = false)
 {
     WhichDataType which(type);
@@ -130,6 +130,18 @@ Field convertStoredValue(const IColumn & column, size_t row, const IDataType & t
         return {};
 
     Field value = column[row];
+    if (ipv4_to_ipv6)
+    {
+        UInt32 ipv4 = value.safeGet<IPv4>().toUnderType();
+        IPv6 ipv6{UInt128(0)};
+        auto * bytes = reinterpret_cast<UInt8 *>(&ipv6.toUnderType());
+        bytes[10] = 0xff;
+        bytes[11] = 0xff;
+        for (size_t i = 0; i < 4; ++i)
+            bytes[12 + i] = static_cast<UInt8>(ipv4 >> (24 - 8 * i));
+        return Field(ipv6);
+    }
+
     const IDataType * value_type = &type;
     if (isDecimalLikeType(type) && !isDecimalLikeType(to_type))
     {
@@ -165,7 +177,10 @@ Field convertStoredValue(const IColumn & column, size_t row, const IDataType & t
             return {};
         value = Field(whole);
     }
-    return convertFieldToType(value, to_type, value_type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
+    Field result = tryConvertFieldToType(value, to_type, value_type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
+    if (!result.isNull() && to_type.getName() == "Bool")
+        result = Field(result.safeGet<UInt64>() != 0);
+    return result;
 }
 
 template <typename NumberType>
