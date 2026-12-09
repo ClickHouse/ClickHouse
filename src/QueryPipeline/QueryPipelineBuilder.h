@@ -267,6 +267,12 @@ public:
         return std::max<size_t>(1, num_threads);
     }
 
+    /// Raises the recommended number of threads to `num_streams`, within the upper limit. It is for a step
+    /// whose processors add others to the pipeline while it runs (`IProcessor::updatePipeline`): the
+    /// recommendation is the widest point of the pipeline, and the ports do not show the processors that are
+    /// added later.
+    void reserveParallelStreams(size_t num_streams) { pipe.max_parallel_streams = std::max(pipe.max_parallel_streams, num_streams); }
+
     /// Set upper limit for the recommend number of threads
     void setMaxThreads(size_t max_threads_) { max_threads = max_threads_; }
 

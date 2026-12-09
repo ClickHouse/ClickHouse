@@ -639,6 +639,7 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         tmp_set_and_key = std::make_shared<SetAndKey>();
         tmp_set_and_key->key = set_and_key->key;
         tmp_set_and_key->set = speculative_set;
+        tmp_set_and_key->external_table_expected = set_and_key->external_table_expected;
 
         auto creating_set = std::make_unique<CreatingSetStep>(
             plan_to_complete.getCurrentHeader(),

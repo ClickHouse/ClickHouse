@@ -5,11 +5,13 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Processors/Transforms/AdaptiveCreatingSetsTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DistinctTransform.h>
 #include <IO/Operators.h>
 #include <Common/JSONBuilder.h>
 #include <Core/Settings.h>
+#include <Interpreters/AdaptiveSet/AdaptiveSetBuilder.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
@@ -117,6 +119,13 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         };
     }
 
+    /// Each stream of a parallel build removes its own repeats, so it needs no preliminary distinct.
+    if (canBuildAdaptiveSet())
+    {
+        buildAdaptiveSet(pipeline, build_settings, std::move(spill_settings));
+        return;
+    }
+
     /// With a single input stream the set fill deduplicates just as well on its own; the pre-distinct
     /// only pays off by deduplicating disjoint streams in parallel. The partition count can drop to one
     /// after the flag was set (e.g. a later filter pushdown re-runs part selection), so check the final
@@ -124,7 +133,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// it only at pipeline build time (see `ReadFromRemote`), after the optimization passes checked it,
     /// and pre-deduplication would change the table contents and what the
     /// `max_{rows,bytes}_to_transfer` limits count.
-    if (preliminary_distinct && !usesExternalTable() && pipeline.getNumStreams() > 1)
+    if (hasPreliminaryDistinct() && pipeline.getNumStreams() > 1)
     {
         /// With `transform_null_in = 0` the set fill skips rows with a NULL in any key component, so
         /// the preliminary deduplication drops them too instead of hashing and counting them.
@@ -158,6 +167,71 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         recoverable_build);
 }
 
+void CreatingSetStep::buildAdaptiveSet(
+    QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings, SetSpillSettings spill_settings)
+{
+    pipeline.dropTotalsAndExtremes();
+
+    /// Only the tasks of a mutation share sets through the cache, and such a set has one transform: a
+    /// transform that finds the set being built by another task waits for it in `work`, and only one thread
+    /// of a task may wait (see `AdaptiveCreatingSetsTransform::createState`). The form of the keys is still
+    /// built on several threads.
+    ///
+    /// A subquery of a query that gives one stream, such as the output of a `GROUP BY` or of a sort, gets a
+    /// resize in front of the build, so that its chunks are routed on several threads. Its one source gives
+    /// chunks no faster than a few threads route them, so it gets at most `max_resized_streams`: each stream
+    /// costs a processor, which a small set also pays for. Measurements showed that this cap keeps the gain
+    /// of the resize for large sets, while a resize to every thread slowed down small ones. A set of a merge
+    /// or a mutation is built outside a query, on the thread of its caller, and keeps its one stream.
+    constexpr size_t max_resized_streams = 16;
+
+    /// When the read step chose fewer streams on purpose, because the data is small, the build adds neither
+    /// streams nor workers beyond them. The flag is cleared so that it does not leak into later steps.
+    const bool read_width_was_reduced = pipeline.getReadStreamCountWasReduced();
+    pipeline.setReadStreamCountWasReduced(false);
+    if (prepared_sets_cache)
+        pipeline.resize(1);
+    else if (!read_width_was_reduced && pipeline.getNumStreams() == 1 && build_settings.process_list_element
+        && build_settings.max_threads > 1)
+        pipeline.resize(std::min(build_settings.max_threads, max_resized_streams));
+    const bool reads_in_parallel = pipeline.getNumStreams() > 1;
+    const size_t max_build_workers = read_width_was_reduced || !build_settings.process_list_element
+        ? std::min(build_settings.max_threads, pipeline.getNumStreams())
+        : build_settings.max_threads;
+
+    auto build_state = AdaptiveCreatingSetsTransform::createState(
+        set_and_key, prepared_sets_cache, std::move(spill_settings), recoverable_build, pipeline.getNumStreams(), max_build_workers);
+
+    size_t stream = 0;
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<AdaptiveCreatingSetsTransform>(header, getOutputHeader(), build_state, stream++);
+    });
+
+    /// The transform that completes the build adds the processors that build the form of the keys only when
+    /// it knows how many have work, so the pipeline has no ports for them. The executor takes its number of
+    /// threads from the widest point of the pipeline, so a subquery that reads on fewer streams than the
+    /// query has threads would build its form on only that many threads. A set of one stream keeps its
+    /// width, because its pipeline may run on the thread of its caller, as the set of a TTL expression does
+    /// in a merge.
+    if (reads_in_parallel)
+        pipeline.reserveParallelStreams(max_build_workers);
+}
+
+bool CreatingSetStep::canUsePreliminaryDistinct() const
+{
+    return !usesExternalTable() && !canBuildAdaptiveSet();
+}
+
+bool CreatingSetStep::canBuildAdaptiveSet() const
+{
+    /// The parallel build fills a set and nothing else. The fill of a `GLOBAL IN` also writes an external
+    /// table and counts the transfer limits.
+    return set_settings.enable_adaptive_set
+        && !usesExternalTable()
+        && canCreateAdaptiveSetBuilder(*set_and_key->set);
+}
+
 void CreatingSetStep::updateOutputHeader()
 {
     output_header = std::make_shared<const Block>(Block{});
@@ -181,7 +255,7 @@ void CreatingSetStep::describeActions(FormatSettings & settings) const
     settings.out << "Set: ";
     settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(set_and_key->key, settings.pretty_names) : set_and_key->key) << '\n';
 
-    if (preliminary_distinct)
+    if (hasPreliminaryDistinct())
         settings.out << prefix << "Pre-distinct: 1\n";
 }
 
@@ -189,7 +263,7 @@ void CreatingSetStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     if (set_and_key->set)
         map.add("Set", set_and_key->key);
-    if (preliminary_distinct)
+    if (hasPreliminaryDistinct())
         map.add("Pre-distinct", true);
 }
 

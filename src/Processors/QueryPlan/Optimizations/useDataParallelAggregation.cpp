@@ -326,10 +326,8 @@ void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     if (!creating_set_step)
         return;
 
-    /// GLOBAL IN: the set-filling transform also copies every consumed row into an external temporary
-    /// table under the `max_{rows,bytes}_to_transfer` limits. Pre-deduplication would change the table
-    /// contents and what those limits count.
-    if (creating_set_step->usesExternalTable())
+    /// This read layout makes per-stream deduplication complete before the ordinary set fill.
+    if (!creating_set_step->canUsePreliminaryDistinct())
         return;
 
     auto & child = *node.children.front();

@@ -9,6 +9,7 @@ namespace DB
 
 class PreparedSetsCache;
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
+struct SetSpillSettings;
 
 struct QueryPlanOptimizationSettings;
 
@@ -33,9 +34,8 @@ public:
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
-    /// Whether the set fill also feeds an external temporary table (`GLOBAL IN`), attached either at
-    /// creation or at pipeline build time (recorded as `external_table_expected` in the latter case).
-    [[nodiscard]] bool usesExternalTable() const { return set_and_key->external_table != nullptr || set_and_key->external_table_expected; }
+    /// Preliminary deduplication helps the ordinary set fill when it reads disjoint streams.
+    [[nodiscard]] bool canUsePreliminaryDistinct() const;
 
     /// Deduplicate each input stream independently before the single set-filling transform. Correct for
     /// any input (the set deduplicates anyway); enabled when the input streams carry disjoint sets of the
@@ -44,6 +44,19 @@ public:
 
 private:
     void updateOutputHeader() override;
+
+    /// Whether the set fill also feeds an external temporary table (`GLOBAL IN`), attached either at
+    /// creation or at pipeline build time (recorded as `external_table_expected` in the latter case).
+    [[nodiscard]] bool usesExternalTable() const { return set_and_key->external_table != nullptr || set_and_key->external_table_expected; }
+    [[nodiscard]] bool hasPreliminaryDistinct() const { return preliminary_distinct && canUsePreliminaryDistinct(); }
+
+    /// Whether the set is built in parallel, by an `AdaptiveCreatingSetsTransform` for each stream of the
+    /// pipeline (see `IAdaptiveSetBuilder`), instead of by one `CreatingSetsTransform`. The conditions are in
+    /// the definition, each with its reason.
+    [[nodiscard]] bool canBuildAdaptiveSet() const;
+
+    /// Adds the processors of a parallel build to `pipeline`. The caller guarantees `canBuildAdaptiveSet`.
+    void buildAdaptiveSet(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings, SetSpillSettings spill_settings);
 
     SetAndKeyPtr set_and_key;
     SizeLimits network_transfer_limits;

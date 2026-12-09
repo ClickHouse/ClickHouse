@@ -28,6 +28,7 @@
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/ArrayJoinTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
+#include <Processors/Transforms/AdaptiveCreatingSetsTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DroppingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -313,8 +314,8 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
             continue;
         }
 
-        /// Skip CreatingSetsTransform
-        if (typeid_cast<CreatingSetsTransform *>(processor))
+        /// Skip the processors that build sets.
+        if (typeid_cast<CreatingSetsTransform *>(processor) || typeid_cast<AdaptiveCreatingSetsTransform *>(processor))
             continue;
 
         if (limit_being_counted == processor)
