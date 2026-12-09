@@ -1101,6 +1101,15 @@ std::string DeduplicationInfo::TokenDefinition::Extra::toStringImpl(bool debug) 
        return id.hasUUID() ? DB::toString(id.uuid) : id.getFullNameNotQuoted();
     };
 
+    /// A view is always identified by its name: the view dependency graph of `DatabaseCatalog` holds the id of a view
+    /// with its UUID only after an `ALTER` of the view, and the token of a retried insert must not change with that.
+    auto view_to_str = [] (const StorageIDMaybeEmpty & id) -> std::string
+    {
+        if (id.empty())
+            return "empty";
+        return id.getFullNameNotQuoted();
+    };
+
     switch (type)
     {
         case SOURCE_ID:
@@ -1116,7 +1125,7 @@ std::string DeduplicationInfo::TokenDefinition::Extra::toStringImpl(bool debug) 
                     return "source-number-" + DB::toString(range.second - 1);
             }
         case VIEW_ID:
-            return "view-id-" + to_str(std::get<StorageIDMaybeEmpty>(value_variant));
+            return "view-id-" + view_to_str(std::get<StorageIDMaybeEmpty>(value_variant));
         case VIEW_NUMBER:
             {
                 const auto & range = std::get<Range>(value_variant);
