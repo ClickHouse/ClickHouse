@@ -100,7 +100,14 @@ ActionsDAG addMissingDefaults(
 
         if (!added_columns.empty())
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(added_columns, dag->getRequiredColumnsNames(), context, &columns);
+            /// A column that the `INSERT` supplies keeps its value: a column `a.size0` next to an omitted `Array`
+            /// column `a` is not replaced by the sizes of the empty arrays filled into `a`.
+            Names required_from_added;
+            for (const auto & name : dag->getRequiredColumnsNames())
+                if (!header.has(name))
+                    required_from_added.push_back(name);
+
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(added_columns, required_from_added, context, &columns);
             if (!extracting_subcolumns_dag.getNodes().empty())
                 *dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
         }
