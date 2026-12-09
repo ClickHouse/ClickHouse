@@ -21,9 +21,7 @@ DelayedPorts 2 → 1
 DelayedPorts 2 → 1
   (Expression)
   ExpressionTransform
-    (Expression)
-    ExpressionTransform
-      (ReadFromMemoryStorage)
+    (ReadFromMemoryStorage)
   (CreatingSet)
   CreatingSetsTransform
     (Expression)
