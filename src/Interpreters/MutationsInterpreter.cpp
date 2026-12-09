@@ -803,6 +803,11 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
     return part && part->hasBrokenProjection(name);
 }
 
+bool MutationsInterpreter::Source::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    return part && part->hasStaleProjection(projection, table_columns);
+}
+
 bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) const
 {
     return part && part->hasUnloadedProjection(name);
@@ -1705,7 +1710,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 continue;
             }
             const auto & projection = projections_desc.get(command.projection_name);
-            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
+            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name)
+                || source.hasStaleProjection(projection, columns_desc))
             {
                 for (const auto & column : projection.required_columns)
                     dependencies.emplace(column, ColumnDependency::PROJECTION);

@@ -1694,7 +1694,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
         /// not count.
-        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
 
@@ -1705,17 +1704,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
-                for (const auto & column : projection_columns)
-                {
-                    if (!it->second->tryGetColumn(column.name)
-                        && (part->tryGetColumn(column.name)
-                            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)))
-                    {
-                        projection_part_misses_column = true;
-                        break;
-                    }
-                }
-
+                projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))

@@ -670,6 +670,9 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
+    /// The projection part lacks a column that the projection has now: its description changed after the part was written.
+    bool hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+
     /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
     String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
 
