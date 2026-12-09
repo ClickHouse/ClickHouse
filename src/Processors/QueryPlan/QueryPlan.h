@@ -59,6 +59,7 @@ namespace JSONBuilder
     using ItemPtr = std::unique_ptr<IItem>;
 }
 
+class ActionsDAG;
 struct QueryPlanAndSets;
 struct SerializedSetsRegistry;
 struct DeserializedSetsRegistry;
@@ -406,6 +407,13 @@ std::string debugExplainPlan(const QueryPlan & plan);
 /// before the plan is shipped.
 const QueryPlan::Node * findNonSerializableStep(
     const QueryPlan::Node * root, const std::function<bool(const IQueryPlanStep &)> & ignore = {});
+
+/// True if `predicate` holds for any `ActionsDAG` a step in this subtree hands to its `serialize` - a
+/// filter, an expression, a join's `ON` conditions, a `HAVING` over totals, a filter fused into `ARRAY JOIN`, or a
+/// source step's row-level filter and PREWHERE. Only those DAGs are visited, because only they reach a replica; a step which
+/// serializes a DAG not listed here would escape every check built on this walk. Child plans are walked
+/// too, so a subplan held by a step (`ReadFromMerge`) is not invisible.
+bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate);
 
 
 struct ExchangeDescription

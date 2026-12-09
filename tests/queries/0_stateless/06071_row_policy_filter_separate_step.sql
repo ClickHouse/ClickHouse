@@ -24,6 +24,11 @@ SELECT count(), sum(x) FROM cluster('test_shard_localhost', currentDatabase(), t
     SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
 SELECT count() FROM cluster('test_shard_localhost', currentDatabase(), t_log) WHERE throwIf(a = 9, 'hidden row') = 0 AND throwIf(a = 8, 'hidden row') = 0
     SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+-- Also when only the plan of a set from a subquery has it.
+SELECT count() FROM cluster('test_shard_localhost', system, one) WHERE toUInt64(1) IN (SELECT a FROM t_log)
+    SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+SELECT count() FROM cluster('test_shard_localhost', system, one) WHERE toUInt64(9) IN (SELECT a FROM t_log WHERE throwIf(a = 9, 'hidden row') = 0)
+    SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
 
 DROP ROW POLICY p ON t_log;
 

@@ -1,5 +1,8 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Interpreters/PreparedSets.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
@@ -717,11 +720,9 @@ void RowPolicyFilterStep::serialize(Serialization &) const
         "the server that executes the plan could evaluate the conditions of the query on the rows the policy excludes");
 }
 
-bool RowPolicyFilterStep::isInPlan(const QueryPlan & plan)
+static bool hasRowPolicyFilterStep(const QueryPlan::Node * root, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
-    VectorWithMemoryTracking<const QueryPlan::Node *> stack;
-    if (plan.isInitialized())
-        stack.push_back(plan.getRootNode());
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -731,7 +732,35 @@ bool RowPolicyFilterStep::isInPlan(const QueryPlan & plan)
         for (const auto * child : node->children)
             stack.push_back(child);
     }
-    return false;
+
+    /// The plans for sets from subqueries are written with the plan (`QueryPlan::serializeSets`).
+    return checkQueryPlanActionDAGs(root, [&](const ActionsDAG & dag)
+    {
+        for (const auto & node : dag.getNodes())
+        {
+            if (!node.column || !WhichDataType(node.result_type).isSet())
+                continue;
+            const auto * column_set = typeid_cast<const ColumnSet *>(node.column->getDataColumnPtr().get());
+            if (!column_set)
+                continue;
+            const auto future_set = column_set->getData();
+            const auto * from_subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+            if (!from_subquery || !visited.insert(from_subquery).second)
+                continue;
+            const auto * subquery_plan = from_subquery->getQueryPlan();
+            if (subquery_plan && subquery_plan->isInitialized() && hasRowPolicyFilterStep(subquery_plan->getRootNode(), visited))
+                return true;
+        }
+        return false;
+    });
+}
+
+bool RowPolicyFilterStep::isInPlan(const QueryPlan & plan)
+{
+    if (!plan.isInitialized())
+        return false;
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
+    return hasRowPolicyFilterStep(plan.getRootNode(), visited);
 }
 
 bool FilterStep::canRemoveUnusedColumns() const
