@@ -80,6 +80,9 @@ ON CLUSTER MODIFY QUERY of a refreshable view
 ACCESS_DENIED
 Local MODIFY QUERY of a refreshable view
 ACCESS_DENIED
+ON CLUSTER sharding key with an unqualified dictionary
+OK
+dictGet(\'db.dict\'
 Stored definition replay
 OK
 With the privilege

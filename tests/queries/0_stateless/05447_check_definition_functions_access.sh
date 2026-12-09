@@ -122,6 +122,15 @@ run "ON CLUSTER MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv ON
 run "Local MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv MODIFY QUERY SELECT s FROM rsrc"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_rv SYNC"
 
+# The dictionary names of the storage clauses of `CREATE` are qualified with the current database of the session too.
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${db}_sk;
+    GRANT CREATE TABLE ON ${db}_sk.* TO $user;
+"
+run "ON CLUSTER sharding key with an unqualified dictionary" "CREATE TABLE ${db}_sk.d ON CLUSTER test_shard_localhost (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('dict', 'value', toUInt64(1)))"
+$CLICKHOUSE_CLIENT -q "SELECT extract(engine_full, 'dictGet[(][^,]*') FROM system.tables WHERE database = '${db}_sk' AND name = 'd'" | sed "s/$CLICKHOUSE_DATABASE/db/g"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_sk SYNC"
+
 # A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
 # the tables stored in Keeper. The replica `s1|r9` is a stub without a database.
 path="/test/${CLICKHOUSE_DATABASE}/rdb"
