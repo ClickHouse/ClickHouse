@@ -58,3 +58,16 @@ SELECT tags, samples[1], samples[-1] FROM prometheusQueryRange(ts, 'sum by (job)
 SELECT tags, samples[1], samples[-1] FROM prometheusQueryRange(ts, 'sum by (job) (m)', 600, 3600, 4) ORDER BY tags SETTINGS optimize_aggregation_in_order = 0;
 
 DROP TABLE ts;
+
+SELECT '-- a table of version 9 can change id_generator, so the same tags can have two identifiers: it does not aggregate by id';
+DROP TABLE IF EXISTS ts9;
+CREATE TABLE ts9 ENGINE = TimeSeries
+SETTINGS version = 9, recent_samples_ttl_seconds = 0, id_type = 'UInt64', id_generator = 'sipHash64(tags)';
+INSERT INTO ts9 (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDateTime64(0, 3), 0.), (toDateTime64(15, 3), 1.)]);
+ALTER TABLE ts9 MODIFY SETTING id_generator = 'cityHash64(tags)';
+INSERT INTO ts9 (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDateTime64(30, 3), 2.), (toDateTime64(45, 3), 3.)]);
+SELECT countSubstrings(arrayStringConcat(groupArray(explain), '\n'), 'AggregatingInOrderTransform') = 0
+FROM (EXPLAIN PIPELINE SELECT * FROM prometheusQueryRange(ts9, 'count_over_time(m[1h])', 60, 1500, 2));
+SELECT tags, arrayDistinct(arrayMap(x -> x.2, samples)), length(samples) FROM prometheusQueryRange(ts9, 'count_over_time(m[1h])', 60, 1500, 2);
+SELECT tags, length(samples) FROM prometheusQueryRange(ts9, 'm', 60, 1500, 2);
+DROP TABLE ts9;

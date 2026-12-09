@@ -250,15 +250,17 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         evaluation_settings.max_points_per_series = getContext()->getSettingsRef()[Setting::promql_max_points_per_series];
     }
 
+    /// Isolate the settings required by generated PromQL from the request context.
+    auto query_context = Context::createCopy(getContext());
+    StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
+
+    evaluation_settings.aggregate_range_functions_by_id
+        = StoragePrometheusQuery::canAggregateRangeFunctionsByID(evaluation_settings.time_series_version, *query_context);
     PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
     auto sql_query = converter.getSQL();
 
     chassert(sql_query);
     LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
-
-    /// Isolate the settings required by generated PromQL from the request context.
-    auto query_context = Context::createCopy(getContext());
-    StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
 
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 

@@ -211,6 +211,13 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
     context.setSetting("enable_nullable_tuple_type", true);
 }
 
+bool StoragePrometheusQuery::canAggregateRangeFunctionsByID(UInt64 time_series_version, const Context & context)
+{
+    /// A table of an earlier version can change `id_generator`, which gives other identifiers to the same tags.
+    return context.getSettingsRef()[Setting::optimize_aggregation_in_order]
+        && (time_series_version >= TimeSeriesVersion::MIN_WITHOUT_ID_SETTINGS);
+}
+
 
 void StoragePrometheusQuery::readImpl(
     QueryPlan & query_plan,
@@ -225,18 +232,20 @@ void StoragePrometheusQuery::readImpl(
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.evaluation_settings.time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
 
+    /// Isolate the settings required by generated PromQL from the outer query.
+    auto query_context = Context::createCopy(context);
+    applySettingsForPrometheusQuery(*query_context);
+
     LOG_DEBUG(log, "Building SQL to evaluate promql: {}", *config.promql_query);
     auto evaluation_settings = config.evaluation_settings;
     evaluation_settings.push_down_label_matchers = context->getSettingsRef()[Setting::promql_push_down_label_matchers];
+    evaluation_settings.aggregate_range_functions_by_id
+        = canAggregateRangeFunctionsByID(evaluation_settings.time_series_version, *query_context);
     PrometheusQueryToSQL::Converter converter{config.promql_query, evaluation_settings};
     ASTPtr select_query = converter.getSQL();
 
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
-
-    /// Isolate the settings required by generated PromQL from the outer query.
-    auto query_context = Context::createCopy(context);
-    applySettingsForPrometheusQuery(*query_context);
 
     InterpreterSelectQueryAnalyzer interpreter(select_query, query_context, options, column_names);
     interpreter.addStorageLimits(*query_info.storage_limits);

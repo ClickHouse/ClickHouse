@@ -248,7 +248,8 @@ SQLQueryPiece applyFunctionOverRange(
         || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
 
     /// Aggregating by `id` runs in the order of the samples table, so only a few series are in memory at once.
-    const bool aggregate_by_id = ((argument.store_method == StoreMethod::SAMPLES) || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
+    const bool aggregate_by_id = context.aggregate_range_functions_by_id
+        && ((argument.store_method == StoreMethod::SAMPLES) || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
         && argument.raw_data_has_id
         && (stepsInTimeSeriesRange(aggregation_range.start_time, aggregation_range.end_time, aggregation_range.step)
             >= MIN_GRID_SIZE_TO_AGGREGATE_BY_ID);

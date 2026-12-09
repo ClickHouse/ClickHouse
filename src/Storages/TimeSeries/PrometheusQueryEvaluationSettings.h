@@ -71,6 +71,9 @@ struct PrometheusQueryEvaluationSettings
     UInt64 max_points_per_series = 0;
     /// Copy label matchers across binary operators, see the setting `promql_push_down_label_matchers`.
     bool push_down_label_matchers = true;
+    /// Range functions with a long grid aggregate the samples by `id` in order, see `applyFunctionOverRange`.
+    /// Set only if `optimize_aggregation_in_order` is enabled and the table has one `id` for each set of tags.
+    bool aggregate_range_functions_by_id = false;
 };
 
 }
