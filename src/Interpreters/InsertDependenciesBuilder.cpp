@@ -1009,8 +1009,8 @@ void registerHiddenDependentViewsPreWriteChecks(
     /// INSERT creates for the view observes its outcome, see `InsertStartGate::Check::enforced_by`. The same
     /// nested INSERT also runs the views depending on that target - the cascade of views - with the same error
     /// policy, and their sinks may be created after the decision as well, so their checks are registered the
-    /// same way. The writes further behind such a view (through another forwarding hop) are left to their own
-    /// sinks.
+    /// same way, and so are the views depending on the table behind an `Alias` the view writes into. The other
+    /// writes further behind such a view (through another forwarding hop) are left to their own sinks.
 
     if (depth > max_insert_forwarding_depth)
         return;
@@ -1056,6 +1056,28 @@ void registerHiddenDependentViewsPreWriteChecks(
             /// has been authorized with the context of the view above.
             if (!dynamic_cast<const StorageMaterializedView *>(target.get()) && !target->noPushingToViewsOnInserts())
                 registerHiddenDependentViewsPreWriteChecks(target, view_context, gates, origin, depth + 1, result, ignore_errors);
+
+            /// Behind an `Alias`, the `AliasSink` of the view runs one more nested INSERT into the table behind the
+            /// alias, with the context of the view, and that INSERT expands the views depending on that table. Their
+            /// sinks are created after the decision as well, so the isolated checks of these views are registered in
+            /// advance too: a late isolated check observes only the outcome of a check of the same view registered
+            /// before the decision. When that INSERT does not ignore the errors of its views, their failure fails it,
+            /// and with it only the branch of the ignored view, so nothing is registered for them.
+            if (view_context->getSettingsRef()[Setting::materialized_views_ignore_errors])
+            {
+                StoragePtr hop = target;
+                for (size_t alias_depth = depth + 1;
+                     dynamic_cast<const StorageAlias *>(hop.get()) && alias_depth <= max_insert_forwarding_depth;
+                     ++alias_depth)
+                {
+                    hop = dynamic_cast<const StorageAlias &>(*hop).tryGetTargetTable();
+                    if (!hop || !canInsertIntoColumns(*hop, view_context, /* insert_columns= */ nullptr))
+                        break;
+                    if (!dynamic_cast<const StorageMaterializedView *>(hop.get()) && !hop->noPushingToViewsOnInserts())
+                        registerHiddenDependentViewsPreWriteChecks(
+                            hop, view_context, gates, origin, alias_depth + 1, result, /* ignore_errors= */ true);
+                }
+            }
         }
         catch (...) // Ok: the error is deferred to the write, or ignored like the nested INSERT ignores it.
         {
