@@ -8,9 +8,10 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+set -e
 
-NC_NAME="test_datalake_s3_nc_${CLICKHOUSE_DATABASE}"
-DB_NAME="${CLICKHOUSE_DATABASE}_datalake"
+NC_NAME="test_datalake_s3_access_nc_${CLICKHOUSE_DATABASE}"
+DB_NAME="${CLICKHOUSE_DATABASE}_datalake_access"
 USER_NAME="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 NO_GRANT_USER_NAME="user_no_grant_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
@@ -27,15 +28,17 @@ function cleanup()
 }
 
 cleanup
+trap cleanup EXIT
 
 $CLIENT -q "CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'key', secret_access_key = 'secret'"
 $CLIENT -q "CREATE USER ${USER_NAME}"
 $CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${USER_NAME}"
-$CLIENT -q "GRANT TABLE ENGINE ON DataLakeCatalog TO ${USER_NAME}"
+# Database engines are covered by `TABLE ENGINE ON *`.
+$CLIENT -q "GRANT TABLE ENGINE ON * TO ${USER_NAME}"
 $CLIENT -q "GRANT NAMED COLLECTION ON ${NC_NAME} TO ${USER_NAME}"
 $CLIENT -q "CREATE USER ${NO_GRANT_USER_NAME}"
 $CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${NO_GRANT_USER_NAME}"
-$CLIENT -q "GRANT TABLE ENGINE ON DataLakeCatalog TO ${NO_GRANT_USER_NAME}"
+$CLIENT -q "GRANT TABLE ENGINE ON * TO ${NO_GRANT_USER_NAME}"
 
 DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) SETTINGS catalog_type = 'rest', warehouse = 'demo'"
 
@@ -44,8 +47,15 @@ DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) S
 function check_denied()
 {
     local error
-    error=$($CLIENT --user "$1" -q "$2 ${DB_NAME} ${DEFINITION}" 2>&1)
-    if [[ "$error" == *"ACCESS_DENIED"* && "$error" == *"$3"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
+    if error=$($CLIENT --user "$1" -q "$2 ${DB_NAME} ${DEFINITION}" 2>&1); then
+        echo "Unexpected success: $2"
+        return 1
+    fi
+    if [[ "$error" != *"ACCESS_DENIED"* || "$error" != *"$3"* ]]; then
+        echo "$error"
+        return 1
+    fi
+    echo "OK"
 }
 
 echo "No access to the collection: CREATE DATABASE"
@@ -60,12 +70,9 @@ check_denied "${USER_NAME}" "CREATE DATABASE" "grant SHOW NAMED COLLECTIONS SECR
 echo "Only the access to the collection: ATTACH DATABASE"
 check_denied "${USER_NAME}" "ATTACH DATABASE" "grant SHOW NAMED COLLECTIONS SECRETS ON"
 
-# With the access to the secrets the query passes the check. The catalog is not reachable, so the database
-# is either created or the query fails for that reason, but not with `ACCESS_DENIED`.
+# A full-definition `ATTACH` checks both grants and defers the connection to the catalog.
 $CLIENT -q "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${NC_NAME} TO ${USER_NAME}"
 
 echo "The access to the collection and to its secrets"
-error=$($CLIENT --user "${USER_NAME}" -q "CREATE DATABASE ${DB_NAME} ${DEFINITION}" 2>&1)
-if [[ "$error" == *"ACCESS_DENIED"* ]]; then echo "FAIL: $error"; else echo "OK"; fi
-
-cleanup
+$CLIENT --user "${USER_NAME}" -q "ATTACH DATABASE ${DB_NAME} ${DEFINITION}"
+echo "OK"

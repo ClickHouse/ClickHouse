@@ -15,6 +15,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
 #include <Common/Exception.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -194,8 +195,12 @@ namespace
 {
 
 /// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
-void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
+void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings, bool has_storage_credentials_collection)
 {
+    if (has_storage_credentials_collection && settings[DatabaseDataLakeSetting::disk].changed)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `disk` setting cannot be combined with an S3 named collection: "
+            "a table on a disk uses the disk's own credentials");
+
     switch (settings[DatabaseDataLakeSetting::catalog_type].value)
     {
         case DatabaseDataLakeCatalogType::NONE:
@@ -336,7 +341,7 @@ DatabaseDataLake::DatabaseDataLake(
     const DatabaseDataLakeSettings & settings_,
     ASTPtr database_engine_definition_,
     ASTPtr table_engine_definition_,
-    const String & storage_credentials_collection_,
+    std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection_,
     UUID uuid,
     bool allow_server_credentials_in_user_queries_,
     bool is_loading_from_existing_metadata_,
@@ -347,7 +352,7 @@ DatabaseDataLake::DatabaseDataLake(
     , database_settings(std::make_unique<const DatabaseDataLakeSettings>(settings_))
     , database_engine_definition(database_engine_definition_->formatWithSecretsOneLine<SecretString>())
     , table_engine_definition(table_engine_definition_->formatWithSecretsOneLine<SecretString>())
-    , storage_credentials_collection(storage_credentials_collection_)
+    , storage_credentials_collection(std::move(storage_credentials_collection_))
     , log(getLogger("DatabaseDataLake(" + database_name_ + ")"))
     , allow_server_credentials_in_user_queries(allow_server_credentials_in_user_queries_)
     , is_loading_from_existing_metadata(is_loading_from_existing_metadata_)
@@ -428,14 +433,14 @@ void DatabaseDataLake::validateSettings(bool is_fresh_definition)
 
     /// A stored definition reports these when the catalog is first used.
     if (is_fresh_definition)
-        throwIfCatalogDefinitionInvalid(settings);
+        throwIfCatalogDefinitionInvalid(settings, storage_credentials_collection != nullptr);
 }
 
 std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const DatabaseDataLakeSettings & settings) const
 {
     /// This runs either from the constructor (CREATE, eager) or from `getCatalog` on first access (ATTACH, lazy),
     /// possibly from several threads at once.
-    throwIfCatalogDefinitionInvalid(settings);
+    throwIfCatalogDefinitionInvalid(settings, storage_credentials_collection != nullptr);
 
     auto catalog_parameters = DataLake::CatalogSettings{
         .storage_endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value,
@@ -588,7 +593,7 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
                 Context::getGlobalContextInstance(),
                 catalog_parameters,
                 table_engine_definition,
-                storage_credentials_collection,
+                storage_credentials_collection ? storage_credentials_collection->collection_name : String{},
                 allow_server_credentials_in_user_queries);
             break;
 #else
@@ -985,8 +990,11 @@ bool isSameEndpoint(std::string_view lhs, std::string_view rhs)
 UInt64 getCredentialsFingerprint(const DataLake::S3Credentials & credentials)
 {
     SipHash hash;
+    hash.update(credentials.getAccessKeyId().size());
     hash.update(credentials.getAccessKeyId());
+    hash.update(credentials.getSecretAccessKey().size());
     hash.update(credentials.getSecretAccessKey());
+    hash.update(credentials.getSessionToken().size());
     hash.update(credentials.getSessionToken());
     return hash.get64();
 }
@@ -1036,11 +1044,11 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     /// when the database is created, and the users of the database do not need a privilege on it.
     /// They are the credentials of the tables on S3, so a table on another storage cannot be read with them.
     /// The storage type is not known yet when the tables are only listed (`lightweight`), and nothing is read then.
-    if (!storage_credentials_collection.empty())
+    if (storage_credentials_collection)
     {
         if (result.storage_type == DatabaseDataLakeStorageType::S3)
         {
-            const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(storage_credentials_collection);
+            const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(storage_credentials_collection->collection_name);
             collection_credentials->addCredentialsToEngineArgs(result.args);
             result.credentials_fingerprint = getCredentialsFingerprint(*collection_credentials);
             /// As with the static credentials of the database settings, they are authoritative:
@@ -1053,7 +1061,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The named collection `{}` with S3 credentials is an argument of the database engine, "
                 "but the table is not stored on S3",
-                storage_credentials_collection);
+                storage_credentials_collection->collection_name);
         }
     }
 
@@ -2454,7 +2462,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
 
         /// `DataLakeCatalog('url', s3_collection)`: the second argument is the name of an S3 named collection
         /// with the storage credentials, see `buildTableEngineArgs`. The tables do not keep the name in their definition.
-        String storage_credentials_collection;
+        std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection;
         if (engine_args.size() == 2 && isNamedCollectionArgument(engine_args[1]))
         {
             /// The database sends the credentials of the collection to the endpoint of its settings or of its catalog,
@@ -2464,9 +2472,19 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             /// where it was created, and the collection may be unavailable while the server starts. The tables report
             /// it when they are loaded. `ATTACH DATABASE` with the definition and `RESTORE DATABASE` are checked,
             /// because their definition is written by the user.
-            if (!is_loading_from_existing_metadata && !args.create_query.attach_short_syntax)
+            const auto & collection_name = engine_args[1]->as<ASTIdentifier &>().name();
+            const bool validate_collection = !is_loading_from_existing_metadata && !args.create_query.attach_short_syntax;
+            if (validate_collection)
+                args.context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+
+            /// Register before looking up the collection so a concurrent `DROP NAMED COLLECTION` cannot slip between
+            /// validation and attachment. Replaying metadata only needs the name and can precede collection loading.
+            auto & collections = NamedCollectionFactory::instance();
+            storage_credentials_collection = collections.addDatabaseDependency(collection_name, args.database_name);
+            if (validate_collection)
             {
-                const auto collection = tryGetNamedCollectionWithOverrides(ASTs{engine_args[1]}, args.context);
+                collections.loadIfNot();
+                const auto collection = collections.get(collection_name);
                 args.context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection->getName());
                 std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection);
 
@@ -2477,7 +2495,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !isSameEndpoint(collection->getOrDefault<String>("url", ""), storage_endpoint))
                     checkNamedCollectionOverride(*collection, "url", args.context);
             }
-            storage_credentials_collection = engine_args[1]->as<ASTIdentifier &>().name();
             engine_args.pop_back();
         }
 
@@ -2500,7 +2517,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// The collection is not a part of the table definition: the table engines read the storage credentials from
         /// the database, as they do for the credentials that the catalog vends, and the definition must stay valid
         /// for `SHOW CREATE TABLE`, `CREATE TABLE ... AS` and the catalogs that parse it.
-        if (!storage_credentials_collection.empty())
+        if (storage_credentials_collection)
             engine_func->arguments->children.pop_back();
 
         switch (catalog_type)
@@ -2680,7 +2697,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             database_settings,
             database_engine_define->clone(),
             std::move(engine_for_tables),
-            storage_credentials_collection,
+            std::move(storage_credentials_collection),
             args.uuid,
             allow_server_credentials_in_user_queries,
             is_loading_from_existing_metadata,
@@ -2881,12 +2898,14 @@ ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', my_s3_collection)
 SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio:9002/warehouse-rest';
 ```
 
-Only the keys `access_key_id`, `secret_access_key` and `session_token` of the collection are used. The other keys, including `url`, are ignored, because the location of the data comes from the catalog; use `storage_endpoint` to change its endpoint.
+The collection supplies `access_key_id`, `secret_access_key` and the optional `session_token`. The catalog supplies the data location. If you set `storage_endpoint` to a value different from the collection's `url`, the collection must allow `url` overrides.
+The `disk` setting is incompatible with an S3 named collection because a disk supplies its own credentials.
 The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
 The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.
 
 The database sends the keys of the collection to the storage endpoint of its settings or of its catalog, so creating it with the collection, including a user `ATTACH DATABASE`, requires the privileges `NAMED COLLECTION` and `SHOW NAMED COLLECTIONS SECRETS` on the collection. The users of the database do not need them.
 The collection is read each time a table is loaded, so a changed key, for example a rotated secret, applies to the next query without attaching the database again.
+With `check_named_collection_dependencies` enabled, drop the database before dropping the collection it uses.
 The name of the collection is a part of the definition of the database. It is not a part of the definition of its tables, so `SHOW CREATE TABLE` shows no credentials, the same as for the credentials vended by the catalog.
 
 ## Examples {#examples}

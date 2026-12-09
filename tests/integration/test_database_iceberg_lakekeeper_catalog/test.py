@@ -568,18 +568,24 @@ def test_s3_named_collection_credentials_rotation_with_compaction(started_cluste
             settings={"allow_database_iceberg": 1},
         )
 
-        # The first read succeeds, and the table is cached.
-        assert node.query(f"SELECT count() FROM {full_table_name}") == "3\n"
+        read_data = f"SELECT sum(id) FROM {full_table_name}"
+        assert node.query(read_data) == "6\n"
 
-        # The key is changed to a wrong one: the cached table must not keep the old key.
-        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = 'wrong_secret_key'")
-        with pytest.raises(Exception):
-            node.query(f"SELECT count() FROM {full_table_name}")
-
-        # The key is changed back, new data is added, and the table reads it.
-        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = '{minio_secret_key}'")
+        # Move one character between the keys. Their concatenation stays the same, but the cached
+        # storage must be replaced. The appended file requires a new authenticated read.
+        node.query(
+            f"ALTER NAMED COLLECTION {collection} SET access_key_id = '{minio_access_key}{minio_secret_key[0]}', "
+            f"secret_access_key = '{minio_secret_key[1:]}'"
+        )
         table.append(pa.Table.from_pandas(pd.DataFrame({"id": [4.0], "data": ["d"]})))
-        assert node.query(f"SELECT count() FROM {full_table_name}") == "4\n"
+        with pytest.raises(QueryRuntimeException, match="S3_ERROR"):
+            node.query(read_data)
+
+        node.query(
+            f"ALTER NAMED COLLECTION {collection} SET access_key_id = '{minio_access_key}', "
+            f"secret_access_key = '{minio_secret_key}'"
+        )
+        assert node.query(read_data) == "10\n"
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name}")
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")

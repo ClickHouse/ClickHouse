@@ -9,6 +9,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
+#include <algorithm>
 
 namespace CurrentMetrics
 {
@@ -23,6 +24,7 @@ namespace ErrorCodes
     extern const int NAMED_COLLECTION_DOESNT_EXIST;
     extern const int NAMED_COLLECTION_ALREADY_EXISTS;
     extern const int NAMED_COLLECTION_IS_IMMUTABLE;
+    extern const int NAMED_COLLECTION_IS_USED;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
@@ -61,6 +63,7 @@ void NamedCollectionFactory::shutdown()
     loaded_named_collections.clear();
     CurrentMetrics::set(CurrentMetrics::NamedCollection, 0);
     dependencies.clear();
+    database_dependencies.clear();
     loaded = false;
     shutdown_called = false;
 }
@@ -396,7 +399,7 @@ void NamedCollectionFactory::createFromSQL(const ASTCreateNamedCollectionQuery &
         add(query.collection_name, metadata_storage->create(query), lock);
 }
 
-void NamedCollectionFactory::removeFromSQL(const ASTDropNamedCollectionQuery & query)
+void NamedCollectionFactory::removeFromSQL(const ASTDropNamedCollectionQuery & query, bool check_dependencies)
 {
     std::lock_guard lock(mutex);
     loadIfNot(lock);
@@ -411,6 +414,14 @@ void NamedCollectionFactory::removeFromSQL(const ASTDropNamedCollectionQuery & q
             ErrorCodes::NAMED_COLLECTION_DOESNT_EXIST,
             "Cannot remove collection `{}`, because it doesn't exist",
             query.collection_name);
+    }
+
+    if (check_dependencies)
+    {
+        for (const auto & weak_dependency : database_dependencies)
+            if (auto dependency = weak_dependency.lock(); dependency && dependency->collection_name == query.collection_name)
+                throw Exception(ErrorCodes::NAMED_COLLECTION_IS_USED, "Named collection `{}` is used by database `{}`",
+                    query.collection_name, dependency->database_name);
     }
 
     metadata_storage->remove(query.collection_name);
@@ -573,6 +584,16 @@ void NamedCollectionFactory::addDependency(const String & collection_name, const
     std::lock_guard lock(mutex);
     LOG_TRACE(log, "Adding dependency: collection={}, table={}", collection_name, table_id.getNameForLogs());
     dependencies.emplace(collection_name, table_id);
+}
+
+std::shared_ptr<const NamedCollectionDatabaseDependency> NamedCollectionFactory::addDatabaseDependency(
+    const String & collection_name, const String & database_name)
+{
+    auto dependency = std::make_shared<const NamedCollectionDatabaseDependency>(collection_name, database_name);
+    std::lock_guard lock(mutex);
+    std::erase_if(database_dependencies, [](const auto & entry) { return entry.expired(); });
+    database_dependencies.emplace_back(dependency);
+    return dependency;
 }
 
 void NamedCollectionFactory::removeDependencies(const StorageID & table_id)

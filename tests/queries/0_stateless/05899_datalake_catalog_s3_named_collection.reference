@@ -8,3 +8,6 @@ A collection without signing
 OK
 A collection with the environment credentials
 OK
+An S3 named collection with a disk
+OK
+The database protects its collection before and after reattachment

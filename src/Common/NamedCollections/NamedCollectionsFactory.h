@@ -2,6 +2,7 @@
 
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/StorageID.h>
@@ -16,6 +17,12 @@ namespace DB
 class ASTCreateNamedCollectionQuery;
 class ASTDropNamedCollectionQuery;
 class ASTAlterNamedCollectionQuery;
+
+struct NamedCollectionDatabaseDependency
+{
+    String collection_name;
+    String database_name;
+};
 
 struct NamedCollectionDependency
 {
@@ -80,7 +87,7 @@ public:
 
     void createFromSQL(const ASTCreateNamedCollectionQuery & query);
 
-    void removeFromSQL(const ASTDropNamedCollectionQuery & query);
+    void removeFromSQL(const ASTDropNamedCollectionQuery & query, bool check_dependencies);
 
     void updateFromSQL(const ASTAlterNamedCollectionQuery & query);
 
@@ -129,10 +136,14 @@ public:
     void renameDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     std::vector<StorageID> getDependents(const String & collection_name) const;
 
+    /// The caller holds the dependency for the lifetime of the database, including while its definition is validated.
+    std::shared_ptr<const NamedCollectionDatabaseDependency> addDatabaseDependency(const String & collection_name, const String & database_name);
+
 protected:
     mutable NamedCollectionsMap loaded_named_collections;
     mutable std::mutex mutex;
     NamedCollectionDependencies dependencies;
+    VectorWithMemoryTracking<std::weak_ptr<const NamedCollectionDatabaseDependency>> database_dependencies;
 
     const LoggerPtr log = getLogger("NamedCollectionFactory");
 

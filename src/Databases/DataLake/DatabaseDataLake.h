@@ -20,6 +20,8 @@
 namespace DB
 {
 
+struct NamedCollectionDatabaseDependency;
+
 class DatabaseDataLake final : public IDatabase, WithContext
 {
 public:
@@ -29,8 +31,7 @@ public:
         const DatabaseDataLakeSettings & settings_,
         ASTPtr database_engine_definition_,
         ASTPtr table_engine_definition_,
-        /// The S3 named collection with the storage credentials, or an empty string.
-        const String & storage_credentials_collection_,
+        std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection_,
         UUID uuid,
         bool allow_server_credentials_in_user_queries_,
         bool is_loading_from_existing_metadata_,
@@ -128,9 +129,8 @@ private:
     /// Database engine definition taken from initial CREATE DATABASE query.
     SecretString database_engine_definition TSA_GUARDED_BY(mutex);
     const SecretString table_engine_definition;
-    /// The S3 named collection that gives the storage credentials of the tables, or an empty string.
-    /// The collection is read when a table is loaded, so that its changed keys apply to the next query.
-    const String storage_credentials_collection;
+    /// Holds the database's dependency on the collection while the keys themselves can rotate.
+    const std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection;
     const LoggerPtr log;
     /// Crendetials to authenticate Iceberg Catalog.
     Poco::Net::HTTPBasicCredentials credentials;

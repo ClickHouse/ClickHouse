@@ -25,7 +25,7 @@ function check_create_database_error()
     local error
     error=$($CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 -q "
         CREATE DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME})
-        SETTINGS catalog_type = 'rest', warehouse = 'demo'" 2>&1)
+        SETTINGS catalog_type = 'rest', warehouse = 'demo'${3:+, $3}" 2>&1)
     if [[ "$error" == *"$1"* && "$error" == *"$2"* ]]; then echo "OK"; else echo "FAIL: $error"; fi
 }
 
@@ -51,4 +51,23 @@ echo "A collection with the environment credentials"
 create_collection "access_key_id = 'key', secret_access_key = 'secret', use_environment_credentials = 1"
 check_create_database_error "BAD_ARGUMENTS" "use_environment_credentials"
 
-$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 -q "DROP NAMED COLLECTION IF EXISTS ${NC_NAME}"
+echo "An S3 named collection with a disk"
+create_collection "access_key_id = 'key', secret_access_key = 'secret'"
+check_create_database_error "BAD_ARGUMENTS" 'disk` setting cannot be combined' "disk = 'default'"
+
+echo "The database protects its collection before and after reattachment"
+$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 --check_named_collection_dependencies 1 -m -q "
+    ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME})
+        SETTINGS catalog_type = 'rest', warehouse = 'demo';
+    DROP NAMED COLLECTION ${NC_NAME}; -- { serverError NAMED_COLLECTION_IS_USED }
+    DETACH DATABASE ${DB_NAME};
+    ATTACH DATABASE ${DB_NAME};
+    DROP NAMED COLLECTION ${NC_NAME}; -- { serverError NAMED_COLLECTION_IS_USED }
+    SET check_named_collection_dependencies = 0;
+    DROP NAMED COLLECTION ${NC_NAME};
+    CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'new_key', secret_access_key = 'new_secret';
+    SET check_named_collection_dependencies = 1;
+    DROP NAMED COLLECTION ${NC_NAME}; -- { serverError NAMED_COLLECTION_IS_USED }
+    DROP DATABASE ${DB_NAME};
+    DROP NAMED COLLECTION ${NC_NAME};
+"
