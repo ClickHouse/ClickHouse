@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Tags: no-fasttest
-# no-fasttest: the `sha256_password` user needs OpenSSL, which the fast test build does not have.
 """Test that a failed login over the MySQL protocol does not reveal whether the user exists.
 
 A user with a password the `mysql_native_password` plugin can check, a user with a `sha256_password`
