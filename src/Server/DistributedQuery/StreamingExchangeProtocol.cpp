@@ -120,8 +120,13 @@ size_t writeDataPacket(
 
     if (chunk.getNumColumns() > 0)
     {
+        /// A chunk can be much smaller than the default buffer of 1 MiB, and a task can send thousands of such chunks.
+        /// The buffer starts at the size of the chunk plus room for the block header (the names and types of the columns),
+        /// so a chunk that fits is one compressed frame. The buffer grows if the serialized chunk is larger.
+        const size_t initial_buffer_size = chunk.bytes() + DBMS_DEFAULT_INITIAL_ADAPTIVE_BUFFER_SIZE;
         /// Every compressed frame names its codec, so the receiver decodes whatever codec the sender chose.
-        CompressedWriteBuffer compressed_buf(out, codec);
+        CompressedWriteBuffer compressed_buf(
+            out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
         try
         {
             NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header, /*format_settings_=*/ std::nullopt,

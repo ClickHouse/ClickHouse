@@ -16,7 +16,7 @@ The Native format is the columnar wire format ClickHouse uses to move tabular da
 
 This page describes the bytes inside a Block — the columnar payload — and the per-column type encodings that build it. Packet framing, connection state, and version negotiation belong to the [native protocol specification](/resources/develop-contribute/native-protocol/protocol).
 
-The `ProfileTraces` packet, available at revision `54499`+, carries a block with `host_name String`, `query_id String`, `trace_type String`, `thread_id UInt64`, `event_time_microseconds UInt64`, `trace Array(UInt64)`, `symbols Array(String)`, and `size Int64`, in that order. The supported `trace_type` values are `CPU`, `Real`, `Memory`, `MemorySample`, and `MemoryPeak`; other trace types are excluded. These columns use the ordinary negotiated `Native` encodings, including the revision-dependent `String` layout for `symbols` elements. The block body uses the query's compression flag; the packet-type code and empty `table_name` string remain outside the compression frame. Delivery is best effort: a collector timeout discards remaining samples with a server warning while preserving the query result. Native client uploads defer trace blocks until their input terminator; an earlier exception or query completion discards queued samples without trace or loss-status packets. See [trace packet delivery and schema](/resources/develop-contribute/native-protocol/protocol#profiletraces).
+The `ProfileTraces` packet, available at revision `54500`+, carries a block with `host_name String`, `query_id String`, `trace_type String`, `thread_id UInt64`, `event_time_microseconds UInt64`, `trace Array(UInt64)`, `symbols Array(String)`, and `size Int64`, in that order. The supported `trace_type` values are `CPU`, `Real`, `Memory`, `MemorySample`, and `MemoryPeak`; other trace types are excluded. These columns use the ordinary negotiated `Native` encodings, including the revision-dependent `String` layout for `symbols` elements. The block body uses the query's compression flag; the packet-type code and empty `table_name` string remain outside the compression frame. Delivery is best effort: a collector timeout discards remaining samples with a server warning while preserving the query result. Native client uploads defer trace blocks until their input terminator; an earlier exception or query completion discards queued samples without trace or loss-status packets. See [trace packet delivery and schema](/resources/develop-contribute/native-protocol/protocol#profiletraces).
 
 These auxiliary blocks may be interleaved with query results and trailing `INSERT` metadata. Trace delivery waits until the client finishes uploading external tables, scalars, or insertion rows. After external input ends, a pre-schema exception may be preceded by a trace drain without any schema block. A trace block must not be interpreted as a schema, result block, or completion marker; see the native protocol's [query phase](/resources/develop-contribute/native-protocol/protocol#query-phase) and [INSERT phase](/resources/develop-contribute/native-protocol/protocol#insert-phase).
 
@@ -92,12 +92,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64 | 8     | Little-endian                                 |
 | UInt128| 16    | Little-endian                                 |
 | UInt256| 32    | Little-endian                                 |
+| UInt512| 64    | Little-endian                                 |
 | Int8   | 1     | Raw byte, two's complement                    |
 | Int16  | 2     | Little-endian, two's complement               |
 | Int32  | 4     | Little-endian, two's complement               |
 | Int64  | 8     | Little-endian, two's complement               |
 | Int128 | 16    | Little-endian, two's complement               |
 | Int256 | 32    | Little-endian, two's complement               |
+| Int512 | 64    | Little-endian, two's complement               |
 | Float32| 4     | IEEE 754 single-precision, little-endian      |
 | Float64| 8     | IEEE 754 double-precision, little-endian      |
 
@@ -450,12 +452,14 @@ Each value occupies a constant number of bytes. A column of `M` rows occupies ex
 | `UInt64`            | 8               | Unsigned 64-bit integer                           | Little-endian |
 | `UInt128`           | 16              | Unsigned 128-bit integer                          | Little-endian |
 | `UInt256`           | 32              | Unsigned 256-bit integer                          | Little-endian |
+| `UInt512`           | 64              | Unsigned 512-bit integer                          | Little-endian |
 | `Int8`              | 1               | Signed 8-bit, two's complement                    | Raw byte      |
 | `Int16`             | 2               | Signed 16-bit, two's complement                   | Little-endian |
 | `Int32`             | 4               | Signed 32-bit, two's complement                   | Little-endian |
 | `Int64`             | 8               | Signed 64-bit, two's complement                   | Little-endian |
 | `Int128`            | 16              | Signed 128-bit, two's complement                  | Little-endian |
 | `Int256`            | 32              | Signed 256-bit, two's complement                  | Little-endian |
+| `Int512`            | 64              | Signed 512-bit, two's complement                  | Little-endian |
 | `Float32`           | 4               | IEEE 754 single-precision                         | Little-endian |
 | `Float64`           | 8               | IEEE 754 double-precision                         | Little-endian |
 | `BFloat16`          | 2               | High 16 bits of an IEEE 754 `Float32`             | Little-endian |
@@ -474,11 +478,11 @@ Each value occupies a constant number of bytes. A column of `M` rows occupies ex
 | `IPv6`              | 16              | IPv6 address                                      | Network byte order, no swap |
 | `Enum8`             | 1               | Signed 8-bit (variant index)                      | Raw byte      |
 | `Enum16`            | 2               | Signed 16-bit (variant index)                     | Little-endian |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S` as a signed integer; width depends on P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | Little-endian signed integer |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S` as a signed integer; width depends on P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | Little-endian signed integer |
 
 #### Integer types {#integer-types}
 
-`UInt8`–`UInt256` and `Int8`–`Int256` are direct binary encodings of integer values. A decoder reads `bytes_per_row × num_rows` bytes and interprets them according to the type.
+`UInt8`–`UInt512` and `Int8`–`Int512` are direct binary encodings of integer values. A decoder reads `bytes_per_row × num_rows` bytes and interprets them according to the type.
 
 A `UInt32` column holding `[1, 256, 65536]`:
 
@@ -696,10 +700,11 @@ A signed integer scaled by a power of 10. The integer's byte width is implied by
 | 10 ≤ P ≤ 18     | Int64           | 8     |
 | 19 ≤ P ≤ 38     | Int128          | 16    |
 | 39 ≤ P ≤ 76     | Int256          | 32    |
+| 77 ≤ P ≤ 153    | Int512          | 64    |
 
 The wire encoding is the backing integer in little-endian two's complement, and the logical decimal value is `wire_integer × 10^(-S)`.
 
-ClickHouse always emits `Decimal(P, S)` regardless of how the type was declared. `Decimal32(S)`, `Decimal64(S)`, and so on all normalize to `Decimal(P, S)` on the wire (with `P` set to the natural maximum for the width: 9, 18, 38, 76). A decoder that recognizes only `Decimal(P, S)` covers every spelling the server emits.
+ClickHouse always emits `Decimal(P, S)` regardless of how the type was declared. `Decimal32(S)`, `Decimal64(S)`, and so on all normalize to `Decimal(P, S)` on the wire (with `P` set to the natural maximum for the width: 9, 18, 38, 76, 153). A decoder that recognizes only `Decimal(P, S)` covers every spelling the server emits.
 
 `Decimal(9, 4)` value `123.4567` → backing integer `1234567`:
 
@@ -1439,7 +1444,7 @@ The non-flattened `Object` encodings are what the server emits over the wire whe
 
 ClickHouse can compress the column data of a `Native` stream with an internal frame format. The [frame layout](#frame-format) below is **transport-independent** — the same frames appear on both the native TCP protocol and over HTTP — but how compression is requested, and what surrounds the frames, differs by transport.
 
-- **Native TCP protocol.** Compression is opt-in per query via the `compression` flag in the [Query packet](/resources/develop-contribute/native-protocol/protocol#query). When active, the body of each `Data`, `Totals`, `Extremes`, `Log`, `ProfileEvents`, and `ProfileTraces` packet — the bytes after the `table_name` string — is wrapped in the frame format, subject to the negotiated revision: `Log` and `ProfileEvents` remain uncompressed below `54481`, and `ProfileTraces` is available from `54499`. The packet envelope itself, the packet-type code and the `table_name` string, is **not** compressed; the server writes those to the raw stream. Everything the `NativeWriter` emits goes into the compressed stream, so the `BlockInfo` prefix is the first thing inside the frame, along with the dimensions and columns. A client must therefore decompress the frame before it can read `BlockInfo`.
+- **Native TCP protocol.** Compression is opt-in per query via the `compression` flag in the [Query packet](/resources/develop-contribute/native-protocol/protocol#query). When active, the body of each `Data`, `Totals`, `Extremes`, `Log`, `ProfileEvents`, and `ProfileTraces` packet — the bytes after the `table_name` string — is wrapped in the frame format, subject to the negotiated revision: `Log` and `ProfileEvents` remain uncompressed below `54481`, and `ProfileTraces` is available from `54500`. The packet envelope itself, the packet-type code and the `table_name` string, is **not** compressed; the server writes those to the raw stream. Everything the `NativeWriter` emits goes into the compressed stream, so the `BlockInfo` prefix is the first thing inside the frame, along with the dimensions and columns. A client must therefore decompress the frame before it can read `BlockInfo`.
 - **HTTP.** `SELECT ... FORMAT Native&compress=1` wraps the whole `FORMAT Native` byte stream in the same frames (the server uses the same internal `CompressedWriteBuffer`), and `?decompress=1` expects the same frames on a `Native` *input* body, decoding them through the matching `CompressedReadBuffer`. There is no TCP packet type, `table_name`, or packet envelope on this path: the entire compressed payload is just framed `Native` blocks (a `BlockInfo` prefix is present only if the negotiated revision is greater than `0`, exactly as in the uncompressed layout above). This internal `compress`/`decompress` framing is distinct from HTTP transport compression (`Content-Encoding: gzip`/`zstd`, enabled by `enable_http_compression`), which wraps the response at the HTTP layer and is not the frame format below.
 
 So a client that implemented only the uncompressed `FORMAT Native` layout must still add this frame layer to read a compressed HTTP `Native` response or to send a `decompress=1` request body.
@@ -1514,6 +1519,7 @@ The method byte also encodes the [column-level codecs](/reference/statements/cre
 | `0xa0` | `PCO` (see [Per-column codec frames](#per-column-codec-frames)) |
 | `0xa1` | `GDeflate` (see [Per-column codec frames](#per-column-codec-frames)) |
 | `0xa2` | `Wallaby`         |
+| `0xa3` | `MinLZ`           |
 
 `DoubleDelta` (`0x94`) stores second differences as MSB-first prefix/sign/magnitude bits. Word-based decoding preserves this encoding, element count, and final-byte padding.
 
@@ -1533,6 +1539,8 @@ The bytes `0x99` (`DeflateQpl`) and `0x9b` (`ZSTD_QPL`) were assigned to codecs 
 
 `0xa2` (`Wallaby`) is an **experimental** lossless codec for `Float32` and `Float64` columns that turns the values of every chunk of up to 16384 values into integers (numerators of a common denominator, multiples of a constant, or bit patterns), predicts them from the previous ones, and codes the residuals with an entropy coder (tANS) whose alphabet is fitted to the chunk; the block starts with a byte that holds the format version and the float width. A table can be created with `CODEC(Wallaby)` only when the `enable_wallaby_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 
+`0xa3` (`MinLZ`) is an **experimental** LZ codec: of the same class as `LZ4` at the levels -1, 1 and 2, and with entropy coding at the levels 4 to 7. The body is one or several blocks of the [MinLZ format](https://github.com/minio/minlz/blob/main/SPEC.md): the uncompressed data is split into chunks of 8 MiB (8388608 bytes), the last one holding the rest, and every chunk is one MinLZ block. The first byte of a block is `0x00`, and the header that follows tells the kind of the block: the data stored as is, a block of the first version of the format, or a block with entropy coding (a [SIMD block](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md), block type 1). The levels 4 to 7 write blocks of all three kinds, the other levels write the first two, and a reader accepts all three whatever the level is. Every block except the last one is preceded by its size in bytes as a little-endian `UInt32`; the last block takes the rest of the body. So a body that holds at most 8 MiB of data is exactly one MinLZ block, and data of zero bytes is the single byte `0x00`. A table can be created with `CODEC(MinLZ)` only when the `enable_minlz_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
+
 ### Checksum {#checksum}
 
 ClickHouse uses CityHash v1.0.2 (the historical variant), **not** modern Google CityHash; the two produce different outputs.
@@ -1551,7 +1559,7 @@ For packets carrying a `Native` block over TCP, the packet envelope — the pack
 
 ### Negotiation {#compression-negotiation}
 
-On the native TCP protocol, compression is per-query, not per-connection. The Query packet's `compression: bool` field requests it for that single query. The server honours the request and emits compressed `Data`/`Totals`/`Extremes`/`Log`/`ProfileEvents`/`ProfileTraces` bodies for the lifetime of the query (`Log`/`ProfileEvents` only at v54481+, `ProfileTraces` available at v54499+). It also expects the client's *outgoing* Data blocks — external tables, the empty end-of-data marker, and INSERT rows — to be framed the same way. Subsequent queries on the same connection may differ.
+On the native TCP protocol, compression is per-query, not per-connection. The Query packet's `compression: bool` field requests it for that single query. The server honours the request and emits compressed `Data`/`Totals`/`Extremes`/`Log`/`ProfileEvents`/`ProfileTraces` bodies for the lifetime of the query (`Log`/`ProfileEvents` only at v54481+, `ProfileTraces` available at v54500+). It also expects the client's *outgoing* Data blocks — external tables, the empty end-of-data marker, and INSERT rows — to be framed the same way. Subsequent queries on the same connection may differ.
 
 [`TableColumns`](/resources/develop-contribute/native-protocol/protocol#tablecolumns) also follows the query's compression flag from revision `54481`. Its body contains two strings, `external_table` and `columns_description`, rather than a `Native` block; both strings are inside the compressed payload, while the packet-type code remains outside. Below that revision the body is uncompressed.
 

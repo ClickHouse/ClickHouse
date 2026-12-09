@@ -36,7 +36,6 @@ target_link_libraries(clickhouse_dictionaries
     PRIVATE
         clickhouse_common_io
         dbms
-        Poco::Redis
 )
 
 target_link_libraries(clickhouse_dictionaries PUBLIC ch_contrib::abseil_swiss_tables)

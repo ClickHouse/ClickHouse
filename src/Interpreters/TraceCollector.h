@@ -31,7 +31,7 @@ private:
 
     std::atomic<bool> is_trace_log_initialized = false;
     std::shared_ptr<TraceLog> trace_log_ptr;
-    bool symbolize = false;
+    [[maybe_unused]] bool symbolize = false;
 
     /// Keep the subscription registry alive until the collector thread has stopped.
     std::shared_ptr<ProfileTracesRegistry> profile_traces_registry;
