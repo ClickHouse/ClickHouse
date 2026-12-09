@@ -7,9 +7,22 @@
 namespace DB::GPU
 {
 
+/// Groups that a batch finished, see `IGroupByStrategy::takeFinishedGroups`, which own their columns on the device: they go
+/// with the object, in the order of the stream of its lane, of whatever thread destroys it.
+class IFinishedGroups
+{
+public:
+    virtual ~IFinishedGroups() = default;
+
+    virtual size_t rows() const = 0;
+    /// On the stream of the lane.
+    virtual DeviceColumnView key(size_t index) const = 0;
+    virtual DeviceColumnView value(size_t index) const = 0;
+};
+
 /** A device `GROUP BY` of one step, which the batches of several lanes go into at once, and whose groups come out in
   * parts, finalized each on its own, several at once, as many as the strategy makes; of some strategies, also parts of the
-  * groups that batches finish as they come, see `takeFinishedPart`. A lane is one of the `num_lanes` the object is made
+  * groups that batches finish as they come, see `takeFinishedGroups`. A lane is one of the `num_lanes` the object is made
   * for, as the streams of the pipeline of a step are: one thread at a time adds its batches, in order, always on the same
   * CUDA stream. A CUDA stream may be that of several lanes, and of other work, see `GPUDevice::nextStream`. Of plain
   * types, as both ClickHouse and the cuDF island include it.
@@ -25,14 +38,10 @@ public:
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         = 0;
 
-    /// Of a strategy whose batches finish groups as they come, see `CudfSortedGroupBy`: after `addBatch` of `lane`, how many
-    /// groups its batch finished, which no later batch adds to, 0 if none. Of more, they are a part of their own, `part`, apart
-    /// from those of `finalize`, viewed by `key` and `value` on the stream of the lane, until `releasePart`.
-    virtual size_t takeFinishedPart(size_t /*lane*/, size_t & /*part*/) { return 0; }
-
-    /// That nothing views a part of `takeFinishedPart` any more, of any thread: its memory goes, in the order of the stream of
-    /// its lane.
-    virtual void releasePart(size_t /*part*/) { }
+    /// Of a strategy whose batches finish groups as they come, see `CudfSortedGroupBy`: after `addBatch` of `lane`, the groups
+    /// its batch finished, which no later batch adds to, apart from those of `finalize`, or nullptr if none. The caller owns
+    /// them, a raw pointer, as the island and ClickHouse have their standard libraries of their own.
+    virtual IFinishedGroups * takeFinishedGroups(size_t /*lane*/) { return nullptr; }
 
     /// After the last batch of `lane`: its columns may go.
     virtual void finishLane(size_t lane) = 0;

@@ -119,28 +119,6 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
     return columns;
 }
 
-/// Of the groups that a batch finished, see `GPU::IGroupByStrategy::takeFinishedPart`: releases them once the chunk that
-/// views them is gone.
-struct GPUFinishedPart
-{
-    GPUFinishedPart(GPUManyAggregatedDataPtr data_, size_t part_) : data(std::move(data_)), part(part_) { }
-
-    ~GPUFinishedPart()
-    {
-        try
-        {
-            data->group_by->releasePart(part);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-    }
-
-    const GPUManyAggregatedDataPtr data;
-    const size_t part;
-};
-
 /// Adds the rows of the chunks it takes to the groups of the step, on stream `index` of it, as `AggregatingTransform` on the
 /// CPU, and emits at once the groups a batch finishes, of a strategy whose batches do. The last of the transforms of the
 /// step to be done finalizes the groups, and emits a chunk per part of them.
@@ -177,9 +155,8 @@ protected:
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
 
-        size_t part = 0;
-        if (const size_t num_groups = data->group_by->takeFinishedPart(lane, part))
-            setReadyChunk(finishedPartChunk(part, num_groups));
+        if (std::shared_ptr<const GPU::IFinishedGroups> finished{data->group_by->takeFinishedGroups(lane)})
+            setReadyChunk(finishedGroupsChunk(std::move(finished)));
     }
 
     Chunk generate() override
@@ -208,15 +185,14 @@ protected:
 
 private:
     /// On the stream of the lane, which the groups are made on.
-    Chunk finishedPartChunk(size_t part, size_t num_groups)
+    Chunk finishedGroupsChunk(std::shared_ptr<const GPU::IFinishedGroups> finished)
     {
-        const auto finished = std::make_shared<GPUFinishedPart>(data, part);
-        data->num_groups.fetch_add(num_groups);
-        auto groups = std::make_shared<GPUChunk>(stream, num_groups);
+        data->num_groups.fetch_add(finished->rows());
+        auto groups = std::make_shared<GPUChunk>(stream, finished->rows());
         for (size_t i = 0; i < layout.key_positions.size(); ++i)
-            groups->addColumn(data->group_by->key(part, i), finished);
+            groups->addColumn(finished->key(i), finished);
         for (size_t i = 0; i < layout.aggregates.size(); ++i)
-            groups->addColumn(data->group_by->value(part, i), finished);
+            groups->addColumn(finished->value(i), finished);
         return toChunk(std::move(groups));
     }
 

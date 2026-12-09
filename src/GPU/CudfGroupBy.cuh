@@ -47,9 +47,9 @@ private:
 
 /** A device `GROUP BY` of batches sorted by the keys, of which no two have a key in common but where one ends and another
   * starts: of the parts of a table sorted by the keys, of ranges of them that do not overlap. A batch is aggregated by
-  * the runs of its keys, and its groups are finished at once, a part of their own, see `takeFinishedPart`, but its first
+  * the runs of its keys, and its groups are finished at once, see `takeFinishedGroups`, but its first
   * and its last, which another batch may go on with: they are kept as partial results, and merged into the one part of
-  * `finalize`. The device keeps no groups but those, and the parts not released yet.
+  * `finalize`. The device keeps no groups but those, and the finished ones not destroyed yet.
   */
 class CudfSortedGroupBy final : public IGroupByStrategy
 {
@@ -65,8 +65,7 @@ public:
     __host__ void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
         override;
-    __host__ size_t takeFinishedPart(size_t lane, size_t & part) override;
-    __host__ void releasePart(size_t part) override;
+    __host__ IFinishedGroups * takeFinishedGroups(size_t lane) override;
     __host__ void finishLane(size_t lane) override;
     /// One part: the groups at the ends of the batches, merged by `finalizePart`.
     __host__ size_t finalize() override;
