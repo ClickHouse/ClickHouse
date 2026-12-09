@@ -1,3 +1,6 @@
+-- Tags: no-openssl-fips
+-- `MD5` is not available in the OpenSSL FIPS mode.
+
 -- `IN` casts a `String` key into the `FixedString(N)` type of a subquery set, padding a shorter value with zero bytes
 -- and refusing a longer one. An element that does not end in a zero byte is matched by exactly its own bytes, so such
 -- a set keeps the primary key (#138469). An element that ends in a zero byte is matched by several key values, so a
