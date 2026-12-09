@@ -76,6 +76,12 @@ ASTs getGridAggregateFunctionSampleArguments(const SQLQueryPiece & range_vector,
             return {make_intrusive<ASTIdentifier>(ColumnNames::Samples)};
         }
 
+        case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
+        {
+            /// Two arguments: the `samples` column and the `histograms` column, the stored histogram tuples (see StoreMethod).
+            return {make_intrusive<ASTIdentifier>(ColumnNames::Samples), make_intrusive<ASTIdentifier>(ColumnNames::Histograms)};
+        }
+
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
             /// timestamps: the `timestamp` column
@@ -94,8 +100,10 @@ ASTs getGridAggregateFunctionSampleArguments(const SQLQueryPiece & range_vector,
         }
 
         case StoreMethod::CONST_STRING:
+        case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         {
-            /// Can't get in here because the store method CONST_STRING is incompatible with a range vector.
+            /// Can't get in here: the store method CONST_STRING is incompatible with a range vector, and a grid with histograms is
+            /// consumed by the functions over histograms only, never by a subquery (see selectorRequestsHistograms).
             throwUnexpectedStoreMethod(range_vector, context);
         }
     }
@@ -153,7 +161,9 @@ GridAggregateFunctionScalarArgument getGridAggregateFunctionScalarArgument(SQLQu
 
         case StoreMethod::CONST_STRING:
         case StoreMethod::VECTOR_GRID:
+        case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         case StoreMethod::SAMPLES:
+        case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
             /// Can't get in here because these store methods are incompatible with a scalar (the caller checks the argument type).
