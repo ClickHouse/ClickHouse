@@ -136,12 +136,16 @@ SELECT count() FROM $(P $V_P_MAPPED) WHERE d IS NULL SETTINGS use_query_conditio
 SELECT count(), countIf(d IS NULL) FROM $(P $V_P_UNMAPPED_D);
 SELECT count() FROM $(P $V_P_UNMAPPED_D) WHERE d IS NULL SETTINGS use_query_condition_cache = 0;
 SELECT count() FROM $(P $V_P_UNMAPPED_D) WHERE icebergDay(d) IS NULL SETTINGS use_query_condition_cache = 0;
+SELECT min(d), max(d), count(d) FROM $(P $V_P_MAPPED);
+SELECT min(d), max(d), count(d) FROM $(P $V_P_UNMAPPED_D);
 SELECT 'name given to a new column';
 SELECT id, b_old FROM $(P $V_P_REASSIGNED) ORDER BY id;
 SELECT count() FROM $(P $V_P_REASSIGNED) WHERE b_old IS NULL SETTINGS use_query_condition_cache = 0;
+SELECT min(b_old), max(b_old), count(b_old) FROM $(P $V_P_REASSIGNED);
 SELECT 'import-time schema removed';
 SELECT id, b_old FROM $(P $V_P_CLEANED) ORDER BY id;
 SELECT count() FROM $(P $V_P_CLEANED) WHERE b_old IS NULL SETTINGS use_query_condition_cache = 0;
+SELECT min(b_old), max(b_old), count(b_old) FROM $(P $V_P_CLEANED);
 SELECT 'rewritten manifest';
 SELECT id, b_old FROM $(R $V_R_REWRITTEN) ORDER BY id;
 SELECT count() FROM $(R $V_R_REWRITTEN) WHERE b_old IS NULL SETTINGS use_query_condition_cache = 0;
@@ -168,6 +172,10 @@ $CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 \
 $CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 \
     -q "SELECT count() FROM $(P $V_P_MAPPED) WHERE d IS NULL SETTINGS use_query_condition_cache = 0" 2>&1 >/dev/null \
     | grep -oE 'IcebergPartitionPrunedFiles: [1-9][0-9]*' | sed 's/: .*/ > 0/'
+# With all fields mapped, `min`, `max` and `count` of a column are taken from the manifest statistics.
+$CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 \
+    -q "SELECT min(d), max(d), count(d) FROM $(P $V_P_MAPPED) FORMAT Null" 2>&1 >/dev/null \
+    | grep -oE 'IcebergMinMaxOptimizationApplied: [1-9][0-9]*' | sed 's/: .*/ > 0/'
 # The second read of the same mapping is served from the columns cache.
 $CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 -q "
 SELECT id, s FROM $(S $V_S_MAPPED) SETTINGS use_columns_cache = 1 FORMAT Null;

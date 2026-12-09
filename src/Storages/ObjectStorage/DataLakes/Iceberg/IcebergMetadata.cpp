@@ -2235,14 +2235,19 @@ struct RequestedColumn
     bool need_max;
 };
 
+/// `name_mapping` is the table property `schema.name-mapping.default`, nullptr when absent.
 std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
     const Iceberg::ManifestFileIterator::ManifestFileEntriesHandle & manifest_file,
     const IcebergSchemaProcessor & schema_processor,
-    const std::vector<RequestedColumn> & requested_columns)
+    const std::vector<RequestedColumn> & requested_columns,
+    const IcebergNameMapping * name_mapping)
 {
     if (!manifest_file.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
         || !manifest_file.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
         return {};
+
+    /// By the schema of a data file, see `IcebergSchemaProcessor::getFieldIdsUnboundByNameMapping`.
+    std::unordered_map<Int32, UnorderedSetWithMemoryTracking<Int64>> unbound_field_ids_by_schema_id;
 
     MinMaxCountStatistics manifest_result;
     manifest_result.columns.resize(requested_columns.size());
@@ -2250,6 +2255,19 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
     {
         if (entry->matched_by_unconfirmed_names && !requested_columns.empty())
             return {};
+
+        /// The statistics of a data file without field ids may describe a column that the mapping does not bind to the
+        /// field, as in `ManifestFilesPruner`. A manifest does not tell whether a data file has field ids.
+        const UnorderedSetWithMemoryTracking<Int64> * unbound_field_ids = nullptr;
+        if (name_mapping && !requested_columns.empty())
+        {
+            if (!schema_processor.hasClickHouseTableSchemaById(entry->resolved_schema_id))
+                return {};
+            auto [it, inserted] = unbound_field_ids_by_schema_id.try_emplace(entry->resolved_schema_id);
+            if (inserted)
+                it->second = schema_processor.getFieldIdsUnboundByNameMapping(*name_mapping, entry->resolved_schema_id);
+            unbound_field_ids = &it->second;
+        }
 
         const auto & parsed_entry = *entry->parsed_entry;
         if (parsed_entry.record_count < 0)
@@ -2263,6 +2281,8 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
         for (size_t i = 0; i < requested_columns.size(); ++i)
         {
             const auto & requested = requested_columns[i];
+            if (unbound_field_ids && unbound_field_ids->contains(requested.field_id))
+                return {};
             auto file_column = schema_processor.tryGetFieldCharacteristics(entry->resolved_schema_id, requested.field_id);
             if (!file_column)
                 return {};
@@ -2407,7 +2427,8 @@ IcebergMetadata::getMinMaxCountStatistics(
                             actual_data_snapshot->legacy_schema_scope);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
-                            manifest_file, *persistent_components.schema_processor, workers_state->requested_columns);
+                            manifest_file, *persistent_components.schema_processor, workers_state->requested_columns,
+                            actual_data_snapshot->name_mapping.get());
                         if (!manifest_result)
                             workers_state->failed = true;
                     }

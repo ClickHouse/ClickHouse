@@ -74,17 +74,21 @@ partition values
 3	3
 3
 3
+2024-01-15	2024-01-15	3
+\N	\N	0
 name given to a new column
 1	\N
 2	\N
 3	\N
 3
+\N	\N	0
 import-time schema removed
 1	\N
 2	\N
 3	\N
 4	40
 3
+40	40	1
 rewritten manifest
 1	\N
 2	\N
@@ -118,6 +122,7 @@ GeoParquet covering
 4
 IcebergMinMaxIndexPrunedFiles > 0
 IcebergPartitionPrunedFiles > 0
+IcebergMinMaxOptimizationApplied > 0
 ColumnsCacheHits > 0
 ParquetPrunedRowGroups > 0
 query condition cache
