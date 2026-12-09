@@ -125,6 +125,7 @@
 #include <Dictionaries/Embedded/GeoDictionariesLoader.h>
 #include <Interpreters/EmbeddedDictionaries.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 #include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
@@ -804,6 +805,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable TextIndexHeaderCachePtr text_index_header_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index headers.
     mutable TextIndexPostingsCachePtr text_index_postings_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index posting lists.
     mutable QueryConditionCachePtr query_condition_cache TSA_GUARDED_BY(mutex);       /// Cache of matching marks for predicates
+    mutable AICallResultCachePtr ai_call_result_cache TSA_GUARDED_BY(mutex);  /// Cache of AI provider responses
     mutable EncryptionHeaderCachePtr encryption_header_cache TSA_GUARDED_BY(mutex);   /// Cache of raw encryption-header bytes by file path
     mutable QueryResultCachePtr query_result_cache TSA_GUARDED_BY(mutex);             /// Cache of query results.
     mutable MarkCachePtr index_mark_cache TSA_GUARDED_BY(mutex);                      /// Cache of marks in compressed files of MergeTree indices.
@@ -1746,6 +1748,7 @@ ContextData::ContextData(const ContextData &o) :
     skip_forced_projection_check(o.skip_forced_projection_check),
     is_view_inner_query(o.is_view_inner_query),
     allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
+    check_aggregate_functions_against_settings(o.check_aggregate_functions_against_settings),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
@@ -6564,6 +6567,47 @@ void Context::clearQueryConditionCache() const
         shared->query_condition_cache->clear();
 }
 
+void Context::setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->ai_call_result_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AI call result cache has been already created.");
+
+    shared->ai_call_result_cache = std::make_shared<AICallResultCache>(max_size_in_bytes, ttl_seconds);
+}
+
+AICallResultCachePtr Context::getAICallResultCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->ai_call_result_cache;
+}
+
+void Context::updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->ai_call_result_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AI call result cache was not created yet.");
+
+    size_t size = config.getUInt64("ai_call_result_cache_size", DEFAULT_AI_CALL_RESULT_CACHE_MAX_SIZE);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->ai_call_result_cache->setMaxSizeInBytes(size);
+    shared->ai_call_result_cache->setTTL(config.getUInt64("ai_call_result_cache_ttl", DEFAULT_AI_CALL_RESULT_CACHE_TTL));
+}
+
+void Context::clearAICallResultCache() const
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->ai_call_result_cache)
+        shared->ai_call_result_cache->clear();
+}
+
 void Context::setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -6700,6 +6744,9 @@ void Context::clearCaches() const
 
     if (shared->query_condition_cache)
         shared->query_condition_cache->clear();
+
+    if (shared->ai_call_result_cache)
+        shared->ai_call_result_cache->clear();
 
     /// UNIQUE KEY delete-bitmap cache is optional (zero size disables it),
     /// so the null check stays non-fatal. Without clearing, a renamed /

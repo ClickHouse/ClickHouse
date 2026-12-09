@@ -1,0 +1,166 @@
+---
+title: 'Как устранить ошибку TOO_MANY_MUTATIONS'
+sidebarTitle: 'Устранение TOO_MANY_MUTATIONS'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error
+description: 'Таблица отклоняет новые мутации с ошибкой TOO_MANY_MUTATIONS, когда её очередь незавершённых мутаций заполнена. Найдите мутацию, которая блокирует очередь, завершите её и отмените внесённое ею изменение схемы.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['TOO_MANY_MUTATIONS', 'Too many unfinished mutations', 'number_of_mutations_to_throw', 'KILL MUTATION', 'system.mutations', 'MODIFY COLUMN']
+---
+
+Таблица принимает новые мутации, только пока число незавершённых мутаций меньше `number_of_mutations_to_throw` (по умолчанию 1000). Как только этот предел достигнут, любой запрос `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, `DELETE FROM` и любой другой `ALTER`, выполняющий мутацию, завершается ошибкой `TOO_MANY_MUTATIONS` (код 692). Мутации применяются в порядке создания, поэтому обычно в начале очереди стоит одна мутация, которая никогда не сможет завершиться, а все остальные ждут её. Найдите эту мутацию в `system.mutations` и удалите её с помощью `KILL MUTATION` — после этого остальная очередь будет обработана.
+
+## Пример {#example}
+
+Чтобы не загромождать пример, для этой таблицы лимит снижен до 5:
+
+```sql
+CREATE TABLE readings
+(
+    id UInt32,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS number_of_mutations_to_throw = 5;
+
+INSERT INTO readings VALUES (1, '10'), (2, 'n/a'), (100, '7');
+
+ALTER TABLE readings MODIFY COLUMN value UInt32;
+```
+
+При изменении типа с `String` на `UInt32` столбец переписывается с помощью мутации. Мутация завершается ошибкой на значении `'n/a'`, и `ALTER` сообщает об этом (вывод сокращён):
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutation 'mutation_2.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT) ...'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query ... (UNFINISHED)
+```
+
+Оператор завершился с ошибкой, но кое-что уже произошло: тип столбца в определении таблицы теперь `UInt32`, а мутация остаётся в очереди и повторно выполняется снова и снова. При `alter_sync = 0` оператор `ALTER` не дожидается завершения мутации и возвращает управление без какой-либо ошибки, поэтому проблему сложнее заметить.
+
+Теперь чтение столбца завершается ошибкой, поскольку сохранённые строки преобразуются на лету:
+
+```sql
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+```
+
+Каждая следующая мутация ставится в очередь за той, что завершается с ошибкой, пока не будет достигнут лимит:
+
+```sql
+ALTER TABLE readings DELETE WHERE id = 100;
+ALTER TABLE readings DELETE WHERE id = 101;
+ALTER TABLE readings DELETE WHERE id = 102;
+ALTER TABLE readings DELETE WHERE id = 103;
+ALTER TABLE readings DELETE WHERE id = 104;
+```
+
+```text
+Code: 692. DB::Exception: Too many unfinished mutations (5) in table default.readings (e6bb1afb-43c1-4c99-b4f2-fca52d33aade). (TOO_MANY_MUTATIONS)
+```
+
+Последний оператор отклоняется. Так же отклоняются легковесный `DELETE FROM readings WHERE id = 105` и `ALTER TABLE readings MODIFY COLUMN value String`, пытающийся отменить изменение типа.
+
+## Найдите мутацию, блокирующую очередь {#find-the-mutation-that-blocks-the-queue}
+
+Изучите самую старую незавершённую мутацию, для которой указана причина сбоя:
+
+```sql
+SELECT
+    mutation_id,
+    command,
+    latest_failed_part,
+    latest_fail_error_code_name,
+    substring(latest_fail_reason, 1, 200) AS latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'readings' AND NOT is_done AND latest_fail_reason != ''
+ORDER BY create_time, length(mutation_id), mutation_id
+LIMIT 1
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+mutation_id:                 mutation_2.txt
+command:                     (MODIFY COLUMN `value` UInt32)
+latest_failed_part:          all_1_1_0
+latest_fail_error_code_name: CANNOT_PARSE_TEXT
+latest_fail_reason:          Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing e
+```
+
+У мутаций, стоящих в очереди за ней, может быть тот же `latest_fail_reason`, поскольку часть данных должна сначала пройти более раннюю мутацию. Причина проблемы — самая старая из них.
+
+Если ни у одной незавершённой мутации нет причины сбоя, очередь заблокирована не ошибкой: мутации поступают быстрее, чем таблица успевает их применять. См. раздел [Другие причины](#other-causes).
+
+## Как исправить {#fix-it}
+
+Завершите только блокирующую мутацию:
+
+```sql
+KILL MUTATION WHERE database = currentDatabase() AND table = 'readings' AND mutation_id = 'mutation_2.txt';
+```
+
+`KILL MUTATION` удаляет мутацию из очереди, но не отменяет изменение схемы. После неудачного `MODIFY COLUMN` в определении таблицы остаётся новый тип, и `SELECT` по-прежнему завершается ошибкой, поэтому верните столбцу тот тип, который соответствует данным:
+
+```sql
+ALTER TABLE readings MODIFY COLUMN value String;
+```
+
+Теперь оставшиеся мутации выполняются без каких-либо дополнительных действий. В примере мутация `DELETE WHERE id = 100`, стоявшая в очереди, была применена:
+
+```sql
+SELECT count() AS unfinished
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'readings' AND NOT is_done;
+
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+   ┌─unfinished─┐
+1. │          0 │
+   └────────────┘
+   ┌─id─┬─value─┐
+1. │  1 │ 10    │
+2. │  2 │ n/a   │
+   └────┴───────┘
+```
+
+Если блокирующая мутация — это `UPDATE` или `DELETE` с выражением, вычисление которого завершается ошибкой, достаточно её завершить: откатывать изменение схемы не придётся.
+
+`KILL MUTATION WHERE database = ... AND table = ...` без указания `mutation_id` завершает все незавершённые мутации таблицы. Используйте этот вариант, только если готовы заново отправить остальные мутации.
+
+Чтобы корректно изменить тип, сначала приведите данные к виду, допускающему преобразование, а затем измените тип:
+
+```sql
+ALTER TABLE readings UPDATE value = '0' WHERE toUInt32OrNull(value) IS NULL SETTINGS mutations_sync = 1;
+
+ALTER TABLE readings MODIFY COLUMN value UInt32;
+
+SELECT * FROM readings ORDER BY id;
+```
+
+```text
+   ┌─id─┬─value─┐
+1. │  1 │    10 │
+2. │  2 │     0 │
+   └────┴───────┘
+```
+
+## Другие причины {#other-causes}
+
+* **Много мелких мутаций.** Если приложение отправляет отдельный `ALTER TABLE ... UPDATE` или `DELETE` на каждую строку или каждое событие, очередь может переполниться, даже если каждая мутация выполняется успешно. Объединяйте изменения в меньшее число операторов. О том, как отслеживать очередь, см. [Как посмотреть количество активных мутаций и мутаций в очереди?](/ru/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations).
+* **Преобразование из `Nullable` в не-`Nullable`.** До ClickHouse 25.12 `MODIFY COLUMN` из типа `Nullable` в тип, не являющийся `Nullable`, зависал точно так же, если в столбце были значения `NULL`. Начиная с версии 25.12 такой `ALTER` отклоняется, если в нём не задано выражение `DEFAULT`, а значения `NULL` заменяются этим значением по умолчанию, например: `ALTER TABLE t MODIFY COLUMN c String DEFAULT ''`.
+
+## Об ограничениях {#about-the-limits}
+
+* [`number_of_mutations_to_throw`](/ru/reference/settings/merge-tree-settings/number-of#number_of_mutations_to_throw) (по умолчанию 1000) — количество незавершённых мутаций, при достижении которого новые мутации отклоняются.
+* [`number_of_mutations_to_delay`](/ru/reference/settings/merge-tree-settings/number-of#number_of_mutations_to_delay) (по умолчанию 500) — количество, при достижении которого каждая новая мутация перед принятием ненадолго задерживается.
+
+Обе настройки относятся к `MergeTree`, и их можно изменить для таблицы с помощью `ALTER TABLE ... MODIFY SETTING`. Увеличение этих значений не сокращает очередь, а лишь откладывает ошибку, поэтому сначала устраните причину.
+
+Другие способы найти мутации, завершающиеся с ошибкой, описаны в статье [Как найти неудавшиеся слияния и мутации](/ru/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations).
