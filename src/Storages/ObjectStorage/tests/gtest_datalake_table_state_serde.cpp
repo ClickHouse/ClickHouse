@@ -11,6 +11,11 @@
 
 using namespace DB;
 
+namespace DB::ErrorCodes
+{
+extern const int ATTEMPT_TO_READ_AFTER_EOF;
+}
+
 namespace
 {
 std::vector<Iceberg::TableStateSnapshot> example_iceberg_states = {
@@ -261,6 +266,48 @@ TEST(DatalakeStateSerde, IcebergObjectSerializableInfoTruncatedInjectionSites)
         ReadBufferFromMemory read_buffer(malformed.data(), malformed.size());
         Iceberg::IcebergObjectSerializableInfo deserialized;
         ASSERT_THROW(deserialized.deserializeForClusterFunctionProtocol(read_buffer, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION), Exception);
+    }
+}
+
+
+TEST(DatalakeStateSerde, IcebergObjectSerializableInfoTruncatedOuterCounts)
+{
+    Iceberg::IcebergObjectSerializableInfo info;
+    info.data_object_file_path_key = DB::Iceberg::IcebergPathFromMetadata::deserialize("s3://bucket/path/to/file.parquet");
+    info.underlying_format_read_schema_id = 1;
+    info.schema_id_relevant_to_iterator = 1;
+    info.sequence_number = 0;
+    info.file_format = "PARQUET";
+
+    String valid;
+    {
+        WriteBufferFromString write_buffer{valid};
+        info.serializeForClusterFunctionProtocol(write_buffer, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION);
+    }
+    /// The data ends with seven zeros: the count of position deletes, no deletion vector, the count of equality deletes,
+    /// no record count, no file size, no first row id, the count of identity partition columns.
+    ASSERT_TRUE(valid.ends_with(std::string_view("\0\0\0\0\0\0\0", 7)));
+
+    /// Replace each of the three counts with a huge count, and end the data right after it: the read fails at the end of
+    /// the data, before it allocates anything for the count.
+    for (size_t replaced_suffix_size : {7, 5, 1})
+    {
+        String malformed = valid.substr(0, valid.size() - replaced_suffix_size);
+        {
+            WriteBufferFromString write_buffer{malformed, AppendModeTag{}};
+            writeVarUInt(UInt64(1) << 40, write_buffer);
+        }
+        ReadBufferFromMemory read_buffer(malformed.data(), malformed.size());
+        Iceberg::IcebergObjectSerializableInfo deserialized;
+        try
+        {
+            deserialized.deserializeForClusterFunctionProtocol(read_buffer, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION);
+            FAIL() << "No exception for the replaced suffix of size " << replaced_suffix_size;
+        }
+        catch (const Exception & e)
+        {
+            ASSERT_EQ(e.code(), ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF) << e.message();
+        }
     }
 }
 
