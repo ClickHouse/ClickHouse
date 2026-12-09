@@ -97,8 +97,9 @@ public:
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
 
-    /// The aggregate may capture settings that change its result, see `IAggregateFunction::updateHash`.
-    void updateHash(SipHash & hash) const override { aggregate_function->updateHash(hash); }
+    /// The parameters of the aggregate are evaluated from the constant name in the scope that parsed it, and the
+    /// aggregate may capture settings that change its result, see `updateHashOfAggregateFunctionWithParameters`.
+    void updateHash(SipHash & hash) const override { updateHashOfAggregateFunctionWithParameters(hash, *aggregate_function); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 

@@ -1,4 +1,7 @@
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/FieldVisitorHash.h>
+#include <Common/SipHash.h>
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
@@ -114,6 +117,17 @@ void CachedAggregateFunctionNameAndParameters::get(
 
     std::lock_guard lock(mutex);
     parsed = Parsed{aggregate_function_name_with_params, aggregate_function_name, aggregate_function_parameters};
+}
+
+
+void updateHashOfAggregateFunctionWithParameters(SipHash & hash, const IAggregateFunction & aggregate_function)
+{
+    hash.update(aggregate_function.getName());
+    const Array & parameters = aggregate_function.getParameters();
+    hash.update(parameters.size());
+    for (const auto & parameter : parameters)
+        applyVisitor(FieldVisitorHash(hash), parameter);
+    aggregate_function.updateHash(hash);
 }
 
 }

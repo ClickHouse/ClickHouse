@@ -41,8 +41,9 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
-    /// The aggregate may capture settings that change its result, see `IAggregateFunction::updateHash`.
-    void updateHash(SipHash & hash) const override { aggregate_function->updateHash(hash); }
+    /// The parameters of the aggregate are evaluated from the constant name in the scope that parsed it, and the
+    /// aggregate may capture settings that change its result, see `updateHashOfAggregateFunctionWithParameters`.
+    void updateHash(SipHash & hash) const override { updateHashOfAggregateFunctionWithParameters(hash, *aggregate_function); }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
