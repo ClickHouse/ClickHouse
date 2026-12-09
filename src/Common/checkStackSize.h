@@ -28,8 +28,9 @@ void checkStackSizeSlow(const void * frame_address);
 inline void checkStackSize()
 {
     const void * frame_address = __builtin_frame_address(0);
+    const uintptr_t frame = reinterpret_cast<uintptr_t>(frame_address);
     const auto & window = detail::stack_size_check_window;
-    if (likely(reinterpret_cast<uintptr_t>(frame_address) - window.lowest < window.size))
+    if (likely(frame >= window.lowest && frame - window.lowest < window.size))
         return;
 
     detail::checkStackSizeSlow(frame_address);
