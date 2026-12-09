@@ -27,6 +27,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterCreateHandlerQuery.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -40,6 +41,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -88,6 +90,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int CANNOT_RESTORE_DATABASE;
     extern const int INCORRECT_QUERY;
@@ -137,6 +140,12 @@ namespace
     bool isSystemResourcesTableName(const QualifiedTableName & table_name)
     {
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "resources");
+    }
+
+    /// Whether a specified name corresponds to the system table backing SQL-defined handlers (`CREATE HANDLER`).
+    bool isSystemHandlersTableName(const QualifiedTableName & table_name)
+    {
+        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "handlers");
     }
 
     constexpr auto REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING = "restore_replace_external_engines_to_null";
@@ -231,6 +240,9 @@ void RestorerFromBackup::run(Mode mode_)
     /// hosts sharing it (see restoreNamedCollections below), and the stage barrier below makes
     /// every registration visible to it before it reads them.
     registerNamedCollectionsForRestore();
+
+    /// The same for the SQL-defined handlers, which are restored with the data of tables (see `restoreSQLDefinedHandlers`).
+    registerSQLDefinedHandlersForRestore();
 
     /// Check access rights.
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
@@ -387,6 +399,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
+    bool restores_sql_defined_handlers = false;
 
     {
         std::lock_guard lock{mutex};
@@ -492,6 +505,21 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         /// -- mirroring the access required by CREATE OR REPLACE RESOURCE.
                         if (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kReplace)
                             required_access.emplace_back(AccessType::DROP_RESOURCE);
+                    }
+                }
+                else if (isSystemHandlersTableName(table_name))
+                {
+                    /// The `CREATE HANDLER` privilege is required to restore SQL-defined handlers from the `system.handlers`
+                    /// table. Every restored handler is also checked against the user as `CREATE HANDLER` checks it
+                    /// (see `restoreSQLDefinedHandlers`).
+                    if (table_info.has_data && restore_settings.shouldRestoreTableData())
+                    {
+                        required_access.emplace_back(AccessType::CREATE_HANDLER);
+                        /// In the `'replace'` mode an existing handler gets the definition from the backup, as
+                        /// `ALTER HANDLER` setting every clause would give it, so it also requires `ALTER HANDLER`.
+                        if (restore_settings.create_handler == RestoreHandlerCreationMode::kReplace)
+                            required_access.emplace_back(AccessType::ALTER_HANDLER);
+                        restores_sql_defined_handlers = true;
                     }
                 }
                 /// Privileges required to restore ACL system tables are checked separately
@@ -640,6 +668,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (access_restorer)
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
+
+    /// The hosts of `RESTORE ... ON CLUSTER` may run the query with full access, and they cannot check the queries of the
+    /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So, as for
+    /// `CREATE HANDLER ... ON CLUSTER`, the initiating user must have full access.
+    if (restores_sql_defined_handlers && mode == Mode::CHECK_ACCESS_ONLY && !InterpreterCreateHandlerQuery::hasFullAccess(context))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "RESTORE ... ON CLUSTER of SQL-defined handlers requires a user with full access: the queries of the handlers "
+            "cannot be checked against the privileges of the user `{}` on the other hosts. Run the restore on each host "
+            "instead, or exclude the table `system.handlers` from the restore",
+            context->getUserName());
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
@@ -1021,6 +1060,32 @@ void RestorerFromBackup::registerNamedCollectionsForRestore()
         return;
 
     DB::registerNamedCollectionsDirForRestore(*this, data_path_in_backup);
+}
+
+void RestorerFromBackup::registerSQLDefinedHandlersForRestore()
+{
+    /// The initiating host of a RESTORE ON CLUSTER query checks access rights through a restorer
+    /// without a coordination (see BackupsWorker) and restores nothing, so it registers nothing.
+    if (!restore_coordination || !restore_settings.shouldRestoreTableData())
+        return;
+
+    String data_path_in_backup;
+    {
+        std::lock_guard lock{mutex};
+        for (const auto & [table_name, table_info] : table_infos)
+        {
+            if (isSystemHandlersTableName(table_name) && table_info.has_data)
+            {
+                data_path_in_backup = table_info.data_path_in_backup;
+                break;
+            }
+        }
+    }
+
+    if (data_path_in_backup.empty())
+        return;
+
+    DB::registerSQLDefinedHandlersDirForRestore(*this, data_path_in_backup);
 }
 
 void RestorerFromBackup::restoreNamedCollections()

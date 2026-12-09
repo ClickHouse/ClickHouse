@@ -64,7 +64,15 @@ namespace
         /// by an older initiator must neither export nor restore the collections.
         kVersionWithNamedCollectionsAccessDecisions = 3,
 
-        kCurrentVersion = 3,
+        /// Since this version the initiator of a RESTORE ON CLUSTER requires full access of the initiating user
+        /// before dispatching a query which restores SQL-defined handlers (see
+        /// `RestorerFromBackup::checkAccessForObjectsFoundInBackup`), as `CREATE HANDLER ... ON CLUSTER` does: the
+        /// hosts executing the dispatched query - possibly with full access - cannot check the queries of the handlers
+        /// against the initiating user. A host receiving a query dispatched by an older initiator must not restore
+        /// the handlers.
+        kVersionWithSQLDefinedHandlersRestoreRights = 4,
+
+        kCurrentVersion = 4,
     };
 }
 
@@ -1199,6 +1207,12 @@ int BackupCoordinationStageSync::getInitiatorVersion() const
 bool BackupCoordinationStageSync::doesInitiatorTakeNamedCollectionsAccessDecisions() const
 {
     return getInitiatorVersion() >= kVersionWithNamedCollectionsAccessDecisions;
+}
+
+
+bool BackupCoordinationStageSync::doesInitiatorCheckSQLDefinedHandlersRestoreRights() const
+{
+    return getInitiatorVersion() >= kVersionWithSQLDefinedHandlersRestoreRights;
 }
 
 
