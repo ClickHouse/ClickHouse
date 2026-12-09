@@ -409,16 +409,17 @@ bool ObjectStorageQueueIFileMetadata::tryTerminalizeExhaustedRetriableMarker() c
         return false;
     }
 
-    Coordination::Requests requests;
-    requests.push_back(zkutil::makeRemoveRequest(retrieable_failed_node_path, retriable_stat.version));
-    requests.push_back(zkutil::makeCreateRequest(failed_node_path, data, zkutil::CreateMode::Persistent));
-
     Coordination::Responses responses;
     Coordination::Error code = {};
     auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
     zk_retry.retryLoop([&]
     {
         auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
+        Coordination::Requests requests;
+        /// Another processor may still be running an attempt started under the old retry limit.
+        zkutil::addCheckNotExistsRequest(requests, *zk_client, processing_node_path);
+        requests.push_back(zkutil::makeRemoveRequest(retrieable_failed_node_path, retriable_stat.version));
+        requests.push_back(zkutil::makeCreateRequest(failed_node_path, data, zkutil::CreateMode::Persistent));
         code = zk_client->tryMulti(requests, responses);
     });
 
@@ -976,6 +977,8 @@ void ObjectStorageQueueIFileMetadata::prepareFailedRequestsImpl(
 
         /// Remove Processing node.
         requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
+        /// Remove a live `.retriable` marker left by an earlier attempt (e.g. loading_retries lowered to 0).
+        addClearRetriableRequestIfExists(requests);
         /// Create Failed node.
         requests.push_back(zkutil::makeCreateRequest(failed_node_path, node_metadata.toString(), zkutil::CreateMode::Persistent));
         return;

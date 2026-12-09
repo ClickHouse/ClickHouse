@@ -848,10 +848,32 @@ def test_ordered_mode_non_max_processed_file_clears_stale_retriable_marker(start
         f"file, got: {retries_before_fix}"
     )
 
-    # Stop consumption, fix the flaky file and publish the valid file, then start again, so that
-    # the first poll sees both files and commits them in one batch. z_valid.csv is then the
-    # bucket's max file and a_flaky.csv deterministically takes the non-max success branch.
+    # Stop consumption and wait until any in-flight poll has finished and the single streaming task
+    # has entered the stopped state ("Background consumption is stopped"), then fix the flaky file
+    # and publish the valid file before starting again. That guarantees the first poll after START
+    # sees both files and commits them in one batch, making z_valid.csv the bucket's max file and
+    # pushing a_flaky.csv through the non-max success (reset) branch.
     node.query(f"SYSTEM STOP {table_name}")
+
+    stopped_marker = f"StorageS3Queue (default.{table_name}): Background consumption is stopped"
+    stopped = False
+    for _ in range(60):
+        if node.contains_in_log(stopped_marker):
+            stopped = True
+            break
+        time.sleep(0.5)
+    assert stopped, "background consumption did not become idle after SYSTEM STOP"
+
+    reset_marker = (
+        f"StorageObjectStorageQueue({keeper_path}): "
+        f"Resetting processing for {files_path}/{flaky_file}"
+    )
+    reset_count_before_start = sum(
+        1
+        for line in node.grep_in_log("Resetting processing for").splitlines()
+        if reset_marker in line
+    )
+
     put_s3_file_content(started_cluster, f"{files_path}/{flaky_file}", b"1,2,3\n")
     put_s3_file_content(started_cluster, f"{files_path}/{valid_file}", b"4,5,6\n")
     node.query(f"SYSTEM START {table_name}")
@@ -879,6 +901,19 @@ def test_ordered_mode_non_max_processed_file_clears_stale_retriable_marker(start
     assert remaining == "", (
         f"stale .retriable marker(s) survived a successful non-max-file reprocess: {remaining}"
     )
+
+    reset_logged = False
+    for _ in range(30):
+        reset_count_after = sum(
+            1
+            for line in node.grep_in_log("Resetting processing for").splitlines()
+            if reset_marker in line
+        )
+        if reset_count_after > reset_count_before_start:
+            reset_logged = True
+            break
+        time.sleep(0.5)
+    assert reset_logged, f"expected {reset_marker!r} after SYSTEM START"
 
     node.query(f"DROP TABLE {table_name}")
     node.query(f"DROP TABLE {dst_table_name}")
