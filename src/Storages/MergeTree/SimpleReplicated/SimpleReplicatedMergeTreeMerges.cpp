@@ -631,12 +631,23 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
     for (const auto & part_name : part_names)
         infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
 
+    /// The query waits for the replicas that exist when the wait starts, like `ReplicatedMergeTree` does:
+    /// a replica that is created later can take a long time to obtain all parts, and it is not what the query asked for.
+    const String replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
+    const Strings replicas_to_wait = zookeeper->getChildren(replicas_path);
+
     Stopwatch watch;
     while (true)
     {
         checkCanContinueWaiting(query_context);
 
-        const Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+        /// A replica that is removed in the meantime is not waited for.
+        const Strings existing_replicas = zookeeper->getChildren(replicas_path);
+        Strings replicas;
+        for (const auto & replica : replicas_to_wait)
+            if (std::ranges::find(existing_replicas, replica) != existing_replicas.end())
+                replicas.push_back(replica);
+
         NameSet unfinished_replicas;
 
         for (const auto & info : infos)
