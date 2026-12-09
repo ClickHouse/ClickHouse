@@ -1272,9 +1272,29 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
             && !inner_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
             outer_aliases_are_visible = false;
 
+        /// The lookup resolves the expression of an outer alias in the scope where the lookup started, see
+        /// `tryResolveIdentifierFromAliases`, so the alias is pushed to the stack of expressions in resolve process of
+        /// that scope, not of `outer_scope`. An identifier inside its own expression, such as `x.val` in
+        /// `WITH CAST(tuple((SELECT x.val)), ...) AS x`, must see the alias as being resolved in any scope between,
+        /// or each probe of its type would resolve it once more and start another probe, without end.
+        const auto alias_is_in_resolve_process = [&]
+        {
+            const auto & alias_name = identifier.front();
+            for (const auto * resolve_scope = identifier_lookup.initial_scope ? identifier_lookup.initial_scope : &scope;
+                 resolve_scope;
+                 resolve_scope = resolve_scope->parent_scope)
+            {
+                if (resolve_scope->expressions_in_resolve_process_stack.getExpressionWithAlias(alias_name))
+                    return true;
+                if (resolve_scope == outer_scope)
+                    break;
+            }
+            return false;
+        };
+
         auto alias_reading = [&]() -> OuterReading
         {
-            if (!outer_aliases_are_visible || outer_scope->expressions_in_resolve_process_stack.getExpressionWithAlias(identifier.front()))
+            if (!outer_aliases_are_visible || alias_is_in_resolve_process())
                 return OuterReading::ABSENT;
 
             auto alias_it = outer_scope->aliases.alias_name_to_expression_node.find(identifier.front());
@@ -1738,23 +1758,22 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
                 identifier_lookup.identifier.getFullName(),
                 table_expression_node->formatASTForErrorMessage());
 
-        /// Binding has to agree with resolution, which hides the name of an aliased table expression
-        /// from the qualifier of a matcher as well, see `tableNameIsHiddenByAlias`.
-        if (tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, parts_size, scope))
-            return false;
-
+        bool name_matches = false;
         if (parts_size == 1 && path_start == table_name)
-            return true;
-        if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name)
-            return true;
-        if (parts_size > 1)
+            name_matches = true;
+        else if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name)
+            name_matches = true;
+        else if (parts_size > 1)
         {
             IdentifierView identifier_view = identifier;
             identifier_view.popFirst();
-            if (identifier[0] == database_name && identifier_view.getFullName() == table_name)
-                return true;
+            name_matches = identifier[0] == database_name && identifier_view.getFullName() == table_name;
         }
-        return false;
+
+        /// Binding has to agree with resolution, which hides the name of an aliased table expression
+        /// from the qualifier of a matcher as well, see `tableNameIsHiddenByAlias`. It may resolve outer aliases,
+        /// so it is asked only once the name matches.
+        return name_matches && !tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, parts_size, scope);
     }
 
     if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)) || table_expression_data.canBindIdentifier(IdentifierView(identifier)))
@@ -1762,9 +1781,6 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
 
     if (identifier.getPartsSize() == 1)
         return false;
-
-    const bool table_name_is_hidden_by_alias
-        = tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope);
 
     if (size_t consumed = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
         consumed > 0 && consumed < identifier.getPartsSize()
@@ -1774,7 +1790,9 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     if (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias())
         return true;
 
-    if (!materialized_cte_name.empty() && path_start == materialized_cte_name && !table_name_is_hidden_by_alias)
+    /// `tableNameIsHiddenByAlias` may resolve outer aliases, so it is asked only once the name matches.
+    if (!materialized_cte_name.empty() && path_start == materialized_cte_name
+        && !tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope))
         return true;
 
     if (identifier.getPartsSize() == 2)
@@ -1981,14 +1999,17 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
           * name of an aliased table expression has to be hidden on this path as well; otherwise the setting
           * would change `t.col` but keep the old meaning of `t.*` in the very same query.
           */
-        const bool name_is_hidden_by_alias
-            = tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, parts_size, scope);
+        /// It may resolve outer aliases, so it is asked only once the name matches.
+        const auto name_is_hidden_by_alias = [&]
+        {
+            return tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, parts_size, scope);
+        };
 
-        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size && !name_is_hidden_by_alias)
+        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size && !name_is_hidden_by_alias())
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
         if (parts_size > 1 && !database_name.empty() && path_start == database_name
             && numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths) + 1 == parts_size
-            && !name_is_hidden_by_alias)
+            && !name_is_hidden_by_alias())
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
 
         /** A materialized CTE is stored under an internal temporary table name, but it has to be addressable
@@ -2001,7 +2022,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         {
             const auto * table_node = table_expression_node->as<TableNode>();
             if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name
-                && !name_is_hidden_by_alias)
+                && !name_is_hidden_by_alias())
                 return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
         }
 
@@ -2019,8 +2040,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         && identifier.getPartsSize() > 1)
     {
         const auto & table_name_compat = table_expression_data.table_name;
-        const bool name_is_hidden_by_alias
-            = tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope);
         const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name_compat, allow_table_paths);
         const bool prefix_matches_table_name = table_name_parts > 0 && table_name_parts < identifier.getPartsSize()
             && !tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, table_name_parts /*identifier_column_qualifier_parts*/, scope);
@@ -2037,7 +2056,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         {
             const auto * table_node = table_expression_node->as<TableNode>();
             prefix_matches_cte_name = table_node->isMaterializedCTE()
-                && path_start == table_node->getMaterializedCTE()->cte_name && !name_is_hidden_by_alias;
+                && path_start == table_node->getMaterializedCTE()->cte_name
+                && !tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope);
         }
         /// An alias or a CTE name is a single qualifier part and takes priority over a table path (`ns.t`)
         if (prefix_matches_alias || prefix_matches_cte_name)
@@ -2092,9 +2112,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
       * Example: SELECT db1.db1.id FROM db1.db1;
       * Example: SELECT (SELECT db1.tbl.id FROM db2.db1 LIMIT 1) FROM db1.tbl;
       */
-    const bool table_name_is_hidden_by_alias
-        = tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope);
-
     /// An alias is a single qualifier part; a table path ("ns.t") consumes as many parts as it has components.
     const bool prefix_matches_alias = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
     const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
@@ -2125,7 +2142,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     {
         auto * table_node = table_expression_node->as<TableNode>();
         if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name
-            && !table_name_is_hidden_by_alias)
+            && !tableNameIsHiddenByAlias(identifier_lookup, table_expression_node, 1 /*identifier_column_qualifier_parts*/, scope))
         {
             auto lookup_result = tryResolveIdentifierFromStorage(
                 identifier_lookup,
