@@ -23,7 +23,6 @@ namespace Setting
 {
 extern const SettingsBool optimize_flatten_redundant_subqueries;
 extern const SettingsBool parallel_replicas_for_cluster_engines;
-extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 }
 
 namespace
@@ -320,12 +319,6 @@ private:
 
 void flattenJoinTreeIfRedundantSubquery(QueryNode & query_node)
 {
-    /// With parallel replicas, a subquery defines which part of the query runs on the replicas, as for a remote table.
-    /// The setting is checked rather than whether parallel replicas are used, so that the query tree is the same
-    /// for both plans of automatic parallel replicas, which pairs their table reads.
-    if (query_node.getContext()->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas])
-        return;
-
     /// The planner rejects `PREWHERE` over a subquery, and flattening would make the query valid with another meaning:
     /// `PREWHERE` over a table filters the rows as they are read, e.g. before `FINAL` merges them.
     if (query_node.hasPrewhere())
