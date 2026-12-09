@@ -58,6 +58,24 @@ SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL IN
 SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 1;
 DROP TABLE t_right_merge;
 
+SELECT 'A joined table function without its own modifiers, compatibility setting enabled, query plan serialized for a shard';
+SET allow_experimental_time_series_table = 1;
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64);
+-- One part with two versions of one row of the ReplacingMergeTree tags table.
+INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) (id, metric_name, tags)
+SETTINGS optimize_on_insert = 0 VALUES (10, 'm', map()), (10, 'm', map());
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL
+INNER JOIN timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 1;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL
+INNER JOIN timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 0;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL
+INNER JOIN timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) AS r ON r.id = l.right_id
+SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 1;
+DROP TABLE ts;
+
 SELECT 'FINAL on the left table only, compatibility setting enabled, distributed query plan';
 SELECT count() FROM t_left AS l FINAL INNER JOIN t_right AS r ON r.id = l.right_id
 SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
