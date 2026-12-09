@@ -158,6 +158,8 @@ private:
 
 protected:
     void init();
+    /// Initializes the stream and performs the seek deferred until then.
+    void initAndSeek();
     void loadMarks();
 
     const MergeTreeReaderSettings settings;

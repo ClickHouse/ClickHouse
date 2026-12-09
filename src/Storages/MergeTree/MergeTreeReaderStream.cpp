@@ -356,7 +356,7 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
     }
 }
 
-ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+void MergeTreeReaderStream::initAndSeek()
 {
     init();
     if (deferred_seek)
@@ -365,6 +365,11 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
         deferred_seek.reset();
         seekToMarkAndColumn(row_index, column_position);
     }
+}
+
+ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+{
+    initAndSeek();
     return data_buffer;
 }
 
@@ -380,7 +385,8 @@ MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t col
 
 std::optional<CompressedReadBufferBase::CompressedBlock> MergeTreeReaderStream::readCompressedBlock()
 {
-    init();
+    /// A seek to a mark before the first read is deferred, and the first block is the one at the mark.
+    initAndSeek();
 
     /// The cached buffer gives decompressed blocks of the cache, and has no compressed block to give.
     if (!compressed_data_buffer || uncompressed_cache)
