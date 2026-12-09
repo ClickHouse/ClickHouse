@@ -40,6 +40,15 @@ sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
 
+<Tip>
+  Ninja версии 1.12 или новее ускоряет чистую сборку при установленном Rust, поскольку запускает сборку Rust раньше.
+  В Ubuntu 24.04 поставляется Ninja 1.11.1.
+
+  Чтобы установить более новую версию, выполните `sudo apt-get install pipx` и `pipx install ninja`.
+  Эти команды установят `ninja` в `~/.local/bin` — этот каталог Ubuntu поставит в начало `PATH` при следующем входе в систему.
+  Убедитесь, что `ninja --version` выводит 1.12 или новее.
+</Tip>
+
 ## Установите компилятор Clang {#install-the-clang-compiler}
 
 Чтобы установить Clang на Ubuntu/Debian, используйте автоматический скрипт установки LLVM, доступный [здесь](https://apt.llvm.org/).
@@ -50,14 +59,9 @@ chmod +x llvm.sh
 sudo ./llvm.sh 23
 ```
 
-<Note>
-  `apt.llvm.org` предоставляет пакеты Clang 23 для Ubuntu 24.04 (Noble) и новее, а также для Debian 12 (Bookworm) и новее.
-  Для Ubuntu 22.04 (Jammy) репозитория Clang 23 нет; в Jammy вместо него установите Clang 21 командой `sudo ./llvm.sh 21`.
-</Note>
-
 Для других дистрибутивов Linux проверьте, можно ли установить один из [предварительно собранных пакетов LLVM](https://releases.llvm.org/download.html).
 
-По состоянию на февраль 2026 года требуется Clang 21 или выше.
+Требуется Clang 22 или выше.
 GCC и другие компиляторы не поддерживаются.
 
 <Tip>
@@ -83,6 +87,15 @@ rustup toolchain install nightly-2026-11-02
 rustup default nightly-2026-11-02
 rustup component add rust-src
 ```
+
+В Linux на x86&#95;64 и aarch64 ClickHouse по умолчанию статически компонуется с musl, поэтому Rust тоже должен собирать код под musl.
+`rustup` устанавливает только целевую платформу `*-unknown-linux-gnu`, поэтому добавьте целевую платформу для musl, иначе `cmake` завершится с ошибкой `Target x86_64-unknown-linux-musl is not installed for toolchain nightly-2026-11-02`:
+
+```bash
+rustup target add --toolchain nightly-2026-11-02 "$(uname -m)-unknown-linux-musl"
+```
+
+При сборке с `-DUSE_MUSL=OFF` (glibc) используется целевая платформа `*-unknown-linux-gnu`, которую `rustup` устанавливает по умолчанию.
 
 <Tip>
   ccache не кэширует Rust, поэтому в новом каталоге сборки все крейты Rust компилируются заново.
