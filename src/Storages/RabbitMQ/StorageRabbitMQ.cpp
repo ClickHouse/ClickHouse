@@ -717,7 +717,8 @@ void StorageRabbitMQ::readStream(
         .exchange_name = exchange_name,
         .format_name = format_name,
         .handle_error_mode = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
-        .max_block_size = getMaxBlockSize(),
+        /// A block of zero rows would never be filled, and the read would never deliver a message.
+        .max_block_size = std::max<size_t>(1, getMaxBlockSize()),
         .poll_timeout_ms = std::max<size_t>(100, modified_context->getSettingsRef()[Setting::stream_poll_timeout_ms].totalMilliseconds()),
         .flush_interval_ms = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms].changed
             ? (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms]
