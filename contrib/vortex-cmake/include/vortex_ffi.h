@@ -116,6 +116,16 @@ enum class FFI_VortexTaskQueue
     IO = 1,
 };
 
+/// The preset of the BtrBlocks compressor.
+enum class FFI_VortexCompression : int32_t
+{
+    /// The default schemes, which are fast to write and to decode.
+    Default = 0,
+    /// Also Zstd for strings and binary and Pco for numbers. The files are smaller, and slower to
+    /// write and to decode.
+    Compact = 1,
+};
+
 struct FFI_VortexExpression;
 
 struct FFI_VortexReader;
@@ -222,16 +232,22 @@ struct FFI_VortexScanCallbacks
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
 
-/// Zero-initialize for the default compression.
+/// The preset of one column.
+struct FFI_VortexColumnCompression
+{
+    /// The index of the column in the schema.
+    uint64_t column;
+    FFI_VortexCompression compression;
+};
+
+/// Zero-initialize for the defaults.
 struct FFI_VortexWriterOptions
 {
-    /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
-    /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
-    /// and to decode.
-    bool compact;
-    /// Schema indices of fields using the opposite preset, borrowed during writer creation.
-    const size_t *override_columns;
-    size_t override_count;
+    /// The preset of the columns that `column_compressions` does not name.
+    FFI_VortexCompression compression;
+    /// Borrowed during the creation of the writer.
+    const FFI_VortexColumnCompression *column_compressions;
+    uint64_t num_column_compressions;
 };
 
 extern "C" {

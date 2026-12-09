@@ -799,16 +799,19 @@ fn ffi_writer_compact() {
         Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
     )])
     .unwrap();
-    let write = |compact| unsafe {
+    let write = |compression| unsafe {
         write_file_with_options(
             vec![batch.clone()],
             &FFI_VortexWriterOptions {
-                compact,
+                compression,
                 ..Default::default()
             },
         )
     };
-    let (default, compact) = (write(false), write(true));
+    let (default, compact) = (
+        write(FFI_VortexCompression::Default),
+        write(FFI_VortexCompression::Compact),
+    );
     assert!(
         compact.len() < default.len(),
         "compact: {} bytes, default: {} bytes",

@@ -2,7 +2,6 @@
 
 #if USE_VORTEX
 
-#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
 #include <IO/WriteBuffer.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
@@ -110,6 +109,15 @@ static FormatSettings getArrowFormatSettings(const FormatSettings & format_setti
     return result;
 }
 
+static FFI_VortexCompression toVortexCompression(FormatSettings::VortexCompression compression)
+{
+    switch (compression)
+    {
+        case FormatSettings::VortexCompression::DEFAULT: return FFI_VortexCompression::Default;
+        case FormatSettings::VortexCompression::COMPACT: return FFI_VortexCompression::Compact;
+    }
+}
+
 VortexBlockOutputFormat::VortexBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
     : IOutputFormat(header_, out_)
     , format_settings(format_settings_)
@@ -126,17 +134,14 @@ VortexBlockOutputFormat::~VortexBlockOutputFormat()
 void VortexBlockOutputFormat::initWriter()
 {
     const auto & header = getPort(PortKind::Main).getHeader();
-    const auto file_preset = format_settings.vortex.output_compression;
-    const auto & column_presets = format_settings.vortex.output_compression_by_column;
-    VectorWithMemoryTracking<size_t> override_columns;
+    VectorWithMemoryTracking<FFI_VortexColumnCompression> column_compressions;
     UnorderedSetWithMemoryTracking<size_t> seen_columns;
-    for (const auto & [name, preset] : column_presets)
+    for (const auto & [name, compression] : format_settings.vortex.output_compression_by_column)
     {
         const size_t index = header.getPositionByName(name);
         if (!seen_columns.insert(index).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);
-        if (SettingFieldVortexCompressionTraits::fromString(preset) != file_preset)
-            override_columns.push_back(index);
+        column_compressions.push_back({index, toVortexCompression(compression)});
     }
 
     ::ArrowSchema c_schema{};
@@ -152,10 +157,10 @@ void VortexBlockOutputFormat::initWriter()
     write_context = std::make_unique<VortexWriteContext>();
     write_context->out = &out;
 
-    FFI_VortexWriterOptions options{};
-    options.compact = file_preset == FormatSettings::VortexCompression::COMPACT;
-    options.override_columns = override_columns.data();
-    options.override_count = override_columns.size();
+    FFI_VortexWriterOptions options{
+        .compression = toVortexCompression(format_settings.vortex.output_compression),
+        .column_compressions = column_compressions.data(),
+        .num_column_compressions = column_compressions.size()};
 
     char * error = nullptr;
     handed_over = true;
