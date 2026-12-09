@@ -10,7 +10,8 @@
 # its rebuild at zero bytes for that column even though the temporary parts hold one value per merged row,
 # which can also misclassify them as Compact and shrink both the writer and the read-back reservation.
 #
-# Here `enable_block_offset_column` is turned on only AFTER the first parts were written, so the merge has to
+# Here the first parts are written in a table with `enable_block_offset_column` disabled and attached with
+# `ATTACH PARTITION FROM` (the setting cannot be changed by `ALTER` any more), so the merge has to
 # synthesize `_block_offset` for all of their rows while rebuilding the projection that reads it. OPTIMIZE
 # reserves unconditionally, so this must still succeed under a pathologically small soft limit.
 
@@ -19,23 +20,28 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 ${CLICKHOUSE_LOCAL} -q "
+    CREATE TABLE t_merge_mem_synth_offset_src (k UInt64, payload String)
+    ENGINE = MergeTree ORDER BY k
+    SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 0, enable_block_offset_column = 0;
+
     CREATE TABLE t_merge_mem_synth_offset (k UInt64, payload String)
     ENGINE = MergeTree ORDER BY k
     SETTINGS min_bytes_for_wide_part = 0,
              allow_commit_order_projection = 1,
-             enable_block_offset_column = 0,
+             enable_block_offset_column = 1,
              -- No source part gets the projection materialized, so every part has the same (empty) projection
              -- set and they are mergeable, while the merge still rebuilds the commit-order projection.
              materialize_projections_on_insert = 0,
              materialize_projections_on_merge = 0;
 
+    SYSTEM STOP MERGES t_merge_mem_synth_offset_src;
     SYSTEM STOP MERGES t_merge_mem_synth_offset;
-    INSERT INTO t_merge_mem_synth_offset SELECT number, repeat('x', 100) FROM numbers(1000);
-    INSERT INTO t_merge_mem_synth_offset SELECT number, repeat('x', 100) FROM numbers(1000, 1000);
+    INSERT INTO t_merge_mem_synth_offset_src SELECT number, repeat('x', 100) FROM numbers(1000);
+    INSERT INTO t_merge_mem_synth_offset_src SELECT number, repeat('x', 100) FROM numbers(1000, 1000);
 
-    -- Only now does the table get the persisted virtual column and the projection reading it, so the parts
-    -- above predate both and their _block_offset values are synthesized by the merge.
-    ALTER TABLE t_merge_mem_synth_offset MODIFY SETTING enable_block_offset_column = 1;
+    -- The attached parts were written without the persisted virtual column and before the projection reading
+    -- it, so their _block_offset values are synthesized by the merge.
+    ALTER TABLE t_merge_mem_synth_offset ATTACH PARTITION tuple() FROM t_merge_mem_synth_offset_src;
     ALTER TABLE t_merge_mem_synth_offset ADD PROJECTION p_synth_offset (SELECT _block_offset, payload ORDER BY _block_offset);
     INSERT INTO t_merge_mem_synth_offset SELECT number, repeat('x', 100) FROM numbers(2000, 1000);
 
