@@ -60,6 +60,9 @@
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
     M(DistributedQueryTemporaryFilesPendingRemoval, "Number of temporary files of distributed queries that wait for removal in background threads") \
+    M(DistributedQueryTemporaryFilesRemoverThreads, "Number of threads that remove temporary files of distributed queries.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsActive, "Number of threads that remove temporary files of distributed queries and run a task.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsScheduled, "Number of queued or active jobs that remove temporary files of distributed queries.") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
     M(PackedPartsBufferedBytes, "Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.") \

@@ -21,6 +21,9 @@ namespace ProfileEvents
 namespace CurrentMetrics
 {
     extern const Metric DistributedQueryTemporaryFilesPendingRemoval;
+    extern const Metric DistributedQueryTemporaryFilesRemoverThreads;
+    extern const Metric DistributedQueryTemporaryFilesRemoverThreadsActive;
+    extern const Metric DistributedQueryTemporaryFilesRemoverThreadsScheduled;
 }
 
 namespace DB
@@ -54,29 +57,18 @@ DistributedQueryTemporaryFilesRemover::~DistributedQueryTemporaryFilesRemover()
 
 void DistributedQueryTemporaryFilesRemover::start(size_t threads_count, size_t max_pending_files_)
 {
-    std::unique_lock lock(mutex);
-    if (!threads.empty() || stopped || threads_count == 0)
+    std::lock_guard lock(mutex);
+    if (pool || stopped || threads_count == 0)
         return;
 
     max_pending_files = max_pending_files_;
-    try
-    {
-        threads.reserve(threads_count);
-        for (size_t i = 0; i < threads_count; ++i)
-            threads.emplace_back([this] { threadFunction(); });
-    }
-    catch (...)
-    {
-        /// Without this the threads that started would wait for requests forever, and the server would hang at exit
-        /// when it waits for the threads of the global pool.
-        stopped = true;
-        has_requests.notify_all();
-        auto started_threads = std::move(threads);
-        lock.unlock();
-        for (auto & thread : started_threads)
-            thread.join();
-        throw;
-    }
+    max_running_jobs = threads_count;
+    /// No free threads, so an idle remover holds no threads. `max_running_jobs` limits the jobs, not the pool queue.
+    pool = std::make_unique<ThreadPool>(
+        CurrentMetrics::DistributedQueryTemporaryFilesRemoverThreads,
+        CurrentMetrics::DistributedQueryTemporaryFilesRemoverThreadsActive,
+        CurrentMetrics::DistributedQueryTemporaryFilesRemoverThreadsScheduled,
+        threads_count, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
     accepts_requests = true;
 }
 
@@ -89,12 +81,18 @@ void DistributedQueryTemporaryFilesRemover::remove(ObjectStoragePtr object_stora
         std::lock_guard lock(mutex);
         if (accepts_requests && pending_files + objects.size() <= max_pending_files)
         {
-            size_t files_count = objects.size();
-            requests.push_back(Request{std::move(object_storage), path, std::move(objects)});
-            pending_files += files_count;
-            CurrentMetrics::add(CurrentMetrics::DistributedQueryTemporaryFilesPendingRemoval, files_count);
-            has_requests.notify_one();
-            return;
+            if (running_jobs < max_running_jobs && pool->trySchedule([this] { removeRequests(); }))
+                ++running_jobs;
+
+            /// A running job takes the request: a job returns only when it sees no requests under `mutex`.
+            if (running_jobs > 0)
+            {
+                size_t files_count = objects.size();
+                requests.push_back(Request{std::move(object_storage), path, std::move(objects)});
+                pending_files += files_count;
+                CurrentMetrics::add(CurrentMetrics::DistributedQueryTemporaryFilesPendingRemoval, files_count);
+                return;
+            }
         }
     }
 
@@ -106,19 +104,18 @@ void DistributedQueryTemporaryFilesRemover::remove(ObjectStoragePtr object_stora
 
 void DistributedQueryTemporaryFilesRemover::shutdown(std::chrono::milliseconds timeout)
 {
-    VectorWithMemoryTracking<ThreadFromGlobalPool> threads_to_join;
+    std::unique_ptr<ThreadPool> pool_to_wait;
     {
         std::unique_lock lock(mutex);
         accepts_requests = false;
         all_removed.wait_for(lock, timeout, [this] { return pending_files == 0; });
         stopped = true;
-        has_requests.notify_all();
-        threads_to_join = std::move(threads);
+        pool_to_wait = std::move(pool);
     }
 
-    /// A thread finishes the removal that it does now.
-    for (auto & thread : threads_to_join)
-        thread.join();
+    /// A job finishes the removal that it does now.
+    if (pool_to_wait)
+        pool_to_wait->wait();
 
     std::lock_guard lock(mutex);
     if (!requests.empty())
@@ -135,7 +132,7 @@ void DistributedQueryTemporaryFilesRemover::shutdown(std::chrono::milliseconds t
     }
 }
 
-void DistributedQueryTemporaryFilesRemover::threadFunction()
+void DistributedQueryTemporaryFilesRemover::removeRequests()
 {
     DB::setThreadName(ThreadName::DISTRIBUTED_TEMPORARY_FILES_REMOVER);
 
@@ -157,10 +154,12 @@ void DistributedQueryTemporaryFilesRemover::threadFunction()
         try
         {
             {
-                std::unique_lock lock(mutex);
-                has_requests.wait(lock, [this] { return stopped || !requests.empty(); });
-                if (stopped)
+                std::lock_guard lock(mutex);
+                if (stopped || requests.empty())
+                {
+                    --running_jobs;
                     return;
+                }
 
                 /// The files of several queries go to one removal if they are in the same storage.
                 object_storage = requests.front().object_storage;
