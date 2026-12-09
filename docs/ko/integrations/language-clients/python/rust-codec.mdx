@@ -37,6 +37,8 @@ pip install "clickhouse-connect[rust,pandas,arrow]"
 
 중첩 배열과 널 허용 리프를 포함한 Time/Time64 배열, 그리고 널 허용 값을 포함한 LowCardinality(Time)도 직접 버퍼를 사용합니다. 중첩 구조, 기간 단위, 널 표현은 그대로 유지됩니다. LowCardinality(Time64)는 여전히 Rust Core에서 지원되지 않습니다.
 
+`LowCardinality(Nullable(T))` 및 해당 SimpleAggregateFunction 래퍼를 포함한 숫자 및 Bool LowCardinality 컬럼도 직접 버퍼를 사용합니다. 이러한 컬럼에 대해 `query_np`, `query_df` 및 해당 스트림은 Python 코덱과 동일한 dtype과 셀 타입을 반환합니다. 널 허용 정수에 대한 확장 Pandas 출력은 널 허용 정수 dtype을 사용합니다.
+
 직접 버퍼를 사용하는 널 허용 날짜 및 datetime 컬럼과 이를 감싸는 단일 SimpleAggregateFunction 래퍼에서 `query_df`와 `query_df_stream`은 Python 코덱과 동일한 dtype을 반환합니다. 확장 출력은 모든 값이 NULL인 블록에서도 선언된 시간대를 유지합니다. 확장 출력에서 Date와 Date32는 초 단위를 사용하고, DateTime과 DateTime64는 선언된 정밀도를 유지하며, DateTime64(9)는 소수점 이하 9자리를 모두 보존합니다. 비확장 출력은 모든 값이 NULL인 블록에 대한 object dtype을 포함하여 각 Pandas 버전의 dtype 추론을 따릅니다. 명명된 시간대로 인해 나노초 값이 Pandas의 범위를 벗어나게 되면, 해당 컬럼은 이전의 객체 변환 및 범위 동작을 유지합니다. 중첩된 SimpleAggregateFunction 래퍼는 기존 dtype 동작을 유지합니다.
 
 이러한 컬럼에서 `query_np`와 `query_np_stream`의 object 필드에는 Python `date` 또는 `datetime` 셀 대신 `numpy.datetime64` 셀이 담기며, SQL NULL은 `None`으로 표시됩니다. Date와 Date32는 일 단위를 사용합니다. DateTime과 DateTime64는 선언된 정밀도를 유지합니다. 명명된 시간대 값은 Python 코덱과 마찬가지로 시간대 메타데이터 없이 UTC 틱을 사용합니다. 따라서 Pandas 없이도 나노초를 보존할 수 있습니다. 시간대 정보가 포함된 타임스탬프가 필요하면 `query_df`를 사용하세요. 0000년의 Date32 값도 NumPy 및 Pandas 출력에서 정상적으로 처리됩니다. LowCardinality 컬럼과 컨테이너 내부에 중첩된 널 허용 날짜 또는 datetime은 기존 변환 경로를 유지합니다.
@@ -104,6 +106,8 @@ pip install --upgrade clickhouse-connect-core
 컴파일된 코덱의 수정 및 성능 개선 사항은 `clickhouse-connect-core` 릴리스로 제공되며, 호환되는 core 휠(wheel)로 업그레이드하여 적용할 수 있습니다. 드라이버의 Rust 통합과 관련된 변경 사항을 적용하려면 `clickhouse-connect`를 업그레이드해야 합니다.
 
 실행 환경 시간대가 UTC가 아닐 때 Python 행 및 컬럼 쿼리에 Rust 지원을 사용하려면 `clickhouse-connect>=1.11.0` 및 `clickhouse-connect-core>=0.2.3`이 필요합니다. 이 기능을 활성화하려면 두 패키지를 모두 업그레이드하십시오. 이보다 이전 버전의 호환 core에서는 `rust` 모드의 기존 Python 폴백과 `rust_strict` 모드의 거부 동작이 그대로 유지됩니다.
+
+`DateTime` 및 `DateTime64` 행 삽입 시 NumPy `datetime64` 스칼라를 Rust로 처리하려면 `clickhouse-connect>=1.14.0` 및 `clickhouse-connect-core>=0.2.4`가 필요합니다. 이 기능을 활성화하려면 두 패키지를 모두 업그레이드하십시오. 이전 버전의 core에서는 `rust` 및 `rust_strict` 모드에서 이러한 삽입 시 오류가 발생합니다. Python 코덱은 core 버전과 관계없이 이러한 값을 처리할 수 있습니다.
 
 ## 알려진 동작 차이 {#known-behavior-differences}
 

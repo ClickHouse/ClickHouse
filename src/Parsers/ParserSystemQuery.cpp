@@ -313,6 +313,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
             {"DROP COMPILED EXPRESSION CACHE", Type::CLEAR_COMPILED_EXPRESSION_CACHE},
@@ -1552,6 +1553,11 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
@@ -2306,10 +2312,9 @@ The cleared caches include:
 - [page](#drop-page-cache)
 - [columns](#drop-columns-cache)
 - [query condition](#drop-query-condition-cache)
-- [encryption headers](#drop-encryption-headers-cache)
 - `UNIQUE KEY` delete bitmap caches
 
-The [query cache](#drop-query-cache) and the [filesystem cache](#drop-filesystem-cache) are kept.
+The [query cache](#drop-query-cache), the [filesystem cache](#drop-filesystem-cache) and the [encryption headers cache](#drop-encryption-headers-cache) are kept.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
