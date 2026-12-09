@@ -2097,7 +2097,7 @@ public:
         {
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
-                && !readsGroupByKey(node))
+                && !chainReadsGroupByKey(*function_node, node))
                 tryOptimizeAndCompareChain(node);
         }
     }
@@ -2111,8 +2111,7 @@ public:
 
         const auto & function_name = function_node->getFunctionName();
 
-        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
-        if ((function_name == "or" || function_name == "and") && readsGroupByKey(node))
+        if ((function_name == "or" || function_name == "and") && chainReadsGroupByKey(*function_node, node))
             return;
 
         if (function_node->getFunctionName() == "or")
@@ -2177,6 +2176,17 @@ public:
     }
 
 private:
+    /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
+    /// The rewrites of `and` and `or` flatten a nested function of the same name, so its arguments count too.
+    [[nodiscard]] bool chainReadsGroupByKey(const FunctionNode & function, const QueryTreeNodePtr & node) const
+    {
+        return readsGroupByKey(node) || std::ranges::any_of(function.getArguments().getNodes(), [&](const auto & argument)
+        {
+            const auto * nested = argument->template as<FunctionNode>();
+            return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
+        });
+    }
+
     /** Optimize AND chains by analyzing comparison conditions on the same expression.
       * This method performs two things in a single pass:
       *

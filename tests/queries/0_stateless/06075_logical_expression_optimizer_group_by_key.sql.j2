@@ -33,6 +33,9 @@ SELECT number % 4 AS a, a = 1 AS k, count() FROM numbers(8) GROUP BY a, k WITH C
 SELECT 'compare chain';
 SELECT t1.number < t2.number AS k, t2.number AS b, count() FROM numbers(3) AS t1, numbers(3) AS t2 GROUP BY k, b HAVING k AND b < 2;
 
+SELECT 'compare chain, a nested AND';
+SELECT t1.number < t2.number AS k, t2.number AS b, count() FROM numbers(3) AS t1, numbers(3) AS t2 GROUP BY k, b HAVING (k AND count() > 0) AND b < 2;
+
 {% endfor -%}
 
 -- Before aggregation the chain is still rewritten to `IN`.

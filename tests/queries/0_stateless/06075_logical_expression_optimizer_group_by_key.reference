@@ -27,6 +27,8 @@ equals chain, CUBE
 3	0	2
 compare chain
 1	1	1
+compare chain, a nested AND
+1	1	1
 rewrites = 1
 a comparison with a constant
 1	6
@@ -55,6 +57,8 @@ equals chain, CUBE
 3	0	2
 3	0	2
 compare chain
+1	1	1
+compare chain, a nested AND
 1	1	1
 WHERE
 SELECT

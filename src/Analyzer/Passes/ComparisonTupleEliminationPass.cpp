@@ -116,7 +116,8 @@ public:
             return;
 
         /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
-        if (readsGroupByKey(node))
+        /// A tuple that reads a key is kept too: its elements would become comparisons of the key.
+        if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 
         if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
