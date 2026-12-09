@@ -539,8 +539,14 @@ void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
                     "(optionally followed by ssl_ca_pem = '...', ssl_cert_pem = '...', ssl_key_pem = '...', ssl_key_passphrase = '...')",
                     engine_name);
 
-            for (auto & argument : positional_arguments)
-                argument = evaluateConstantExpressionOrIdentifierAsLiteral(argument, args.context);
+            /// The evaluated arguments are stored in the `CREATE DATABASE` query, so that the database is attached with the same
+            /// arguments, e.g. `currentDatabase()` is not evaluated again in another session (the replication state is kept).
+            /// The TLS arguments follow the positional ones and stay as they are.
+            for (size_t i = 0; i < positional_arguments.size(); ++i)
+            {
+                positional_arguments[i] = evaluateConstantExpressionOrIdentifierAsLiteral(positional_arguments[i], args.context);
+                arguments[i] = positional_arguments[i];
+            }
 
             const auto & [host, port] = parseAddress(safeGetLiteralValue<String>(positional_arguments[0], engine_name), 3306);
             configuration.host = host;
