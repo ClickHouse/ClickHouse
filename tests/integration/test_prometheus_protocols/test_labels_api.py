@@ -138,19 +138,19 @@ def test_labels_rejects_invalid_selectors(selector):
 
 
 def test_labels_time_range():
-    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket (0, 86400] of the tags table.
     # The time range selects time series by their buckets (a superset is allowed by Prometheus).
     assert get_json_from_api("/api/v1/labels?start=990&end=1040")["data"] == ALL_LABELS
     assert get_json_from_api("/api/v1/labels?start=2000&end=3000")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=86400&end=90000")["data"] == []
+    assert get_json_from_api("/api/v1/labels?start=86401&end=90000")["data"] == []
 
 
 def test_labels_time_range_is_inclusive_and_supports_one_sided_bounds():
-    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
-    assert get_json_from_api("/api/v1/labels?start=86399")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?end=0")["data"] == ALL_LABELS
-    assert get_json_from_api("/api/v1/labels?start=86400")["data"] == []
-    assert get_json_from_api("/api/v1/labels?end=-1")["data"] == []
+    # The range [end of the bucket, ...) and (..., first second of the bucket] both overlap the bucket of the series.
+    assert get_json_from_api("/api/v1/labels?start=86400")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?end=1")["data"] == ALL_LABELS
+    assert get_json_from_api("/api/v1/labels?start=86401")["data"] == []
+    assert get_json_from_api("/api/v1/labels?end=0")["data"] == []
 
 
 def test_labels_rejects_inverted_time_range():

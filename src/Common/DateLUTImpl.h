@@ -580,6 +580,24 @@ public:
         return rounded_towards_zero - divisor;
     }
 
+    /// Round `value` up to a multiple of `divisor` (towards positive infinity). Near the maximum of Int64 the result saturates
+    /// to the nearest representable multiple, the same as `roundDownToMultiple` does near the minimum.
+    template <typename DateOrTime, typename Divisor>
+    static DateOrTime roundUpToMultiple(DateOrTime value, Divisor divisor)
+    {
+        if (value <= 0)
+            return static_cast<DateOrTime>(value / divisor * divisor);
+
+        const Int64 v = static_cast<Int64>(value);
+        const Int64 d = static_cast<Int64>(divisor);
+        const Int64 rounded_towards_zero = v - v % d; /// A multiple of d in [0, v], never overflows.
+        if (rounded_towards_zero == v)
+            return value;
+        if (unlikely(rounded_towards_zero > std::numeric_limits<Int64>::max() - d))
+            return static_cast<DateOrTime>(rounded_towards_zero);
+        return static_cast<DateOrTime>(rounded_towards_zero + d);
+    }
+
     static bool isTimeInLUTRange(Time t) { return !isOutOfLUTRange(t); }
 
     /// Whether the UTC offset never changes within the range of the LUT (UTC and other fixed-offset

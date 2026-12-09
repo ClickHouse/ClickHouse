@@ -85,7 +85,7 @@ SELECT 'gauge_after_stale', [0, 3], [reinterpretAsFloat64(toUInt64(9218868437227
 -- hint, also when its predecessor in the same insert is in the previous bucket.
 INSERT INTO histogram_reset_cases (name, timestamps, hints, zeros, expected) VALUES
     ('unsorted_decrease', ['2026-01-01 00:01:41', '2026-01-01 00:01:40'], [2, 2], [1, 2], [0, 1]),
-    ('bucket_boundary', ['2026-01-01 00:01:59', '2026-01-01 00:02:00'], [0, 2], [2, 1], [0, 0]);
+    ('bucket_boundary', ['2026-01-01 00:02:00', '2026-01-01 00:02:01'], [0, 2], [2, 1], [0, 0]);
 
 -- The hint is detected against the winner of the deduplication of equal timestamps (the sample with the greatest count), which need
 -- not be the predecessor the sender saw: the counts don't decrease, so a reported reset isn't kept.

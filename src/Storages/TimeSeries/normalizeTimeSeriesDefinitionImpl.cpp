@@ -707,7 +707,7 @@ namespace
     }
 
     /// The generated partition key of an inner recent samples table, as the given version spells it: 5-hour intervals
-    /// of the start of the bucket (with buckets of samples) or of the timestamp (earlier versions).
+    /// of the column `bucket` (with buckets of samples) or of the timestamp (earlier versions).
     /// `toDateTime` makes the key work for any type of the timestamps (e.g. a raw `UInt32`).
     /// `toStartOfInterval` counts hours from local midnight, so from `MIN_WITH_UTC_PARTITION_KEY` the
     /// timezone is named instead of being taken from the server.
@@ -724,15 +724,16 @@ namespace
     }
 
     /// The generated TTL expression of an inner recent samples table: a row expires when all its samples are older than
-    /// `recent_samples_ttl_seconds`. The samples of a row of a table with buckets of samples have timestamps in
-    /// [bucket, bucket + bucket_step), so the TTL counts from the start of the bucket plus the step.
+    /// `recent_samples_ttl_seconds`. For a table with buckets of samples the TTL counts from the end of the bucket:
+    /// the column `bucket` if the buckets are end-inclusive, otherwise `bucket` plus the step.
     ASTPtr getRecentSamplesTTLFromSettings(const TimeSeriesSettings & settings)
     {
         UInt64 ttl_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds];
         ASTPtr time;
         if (settings.hasBucketedSamples())
         {
-            ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            if (!settings.hasEndInclusiveBuckets())
+                ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
         }
         else

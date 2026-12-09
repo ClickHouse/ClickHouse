@@ -223,7 +223,7 @@ namespace
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 262144";
     const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) "
-        "TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
@@ -925,20 +925,27 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
 TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
 {
     /// `recent_samples_partition_by` and the `recent_samples_index_granularity*` settings override the engine declaration,
-    /// and the TTL always comes from `recent_samples_ttl_seconds` plus the step of the buckets.
+    /// and the TTL always comes from `recent_samples_ttl_seconds`: it counts from the end of the bucket.
     auto definition = normalizeNewTable(
         "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 3600, recent_samples_partition_by = 'toStartOfHour(bucket)', "
         "recent_samples_index_granularity = 1024, recent_samples_index_granularity_bytes = 65536 "
         "RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(1) SETTINGS index_granularity = 2048");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toStartOfHour(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(4500) "
+        "AggregatingMergeTree PARTITION BY toStartOfHour(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(3600) "
         "SETTINGS index_granularity = 1024, index_granularity_bytes = 65536, ttl_only_drop_parts = 1");
 
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) "
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
+
+    /// In the earlier versions `bucket` is the start of the bucket, so the TTL adds the step of the buckets.
+    for (UInt64 version = TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES; version < TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS; ++version)
+    {
+        EXPECT_TRUE(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(version)), "RECENT SAMPLES")
+            .contains("TTL toDateTime(bucket) + toIntervalSecond(346500) ")) << version;
+    }
 
     /// The default partition key is spelled by the version: the timezone is named only from the version that introduced it,
     /// so an earlier version keeps generating the expression it always generated.
@@ -1318,7 +1325,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedSamples)
     auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60, recent_samples_bucket_step_seconds = 30");
     EXPECT_TRUE(definition.contains("samples_bucket_step_seconds = 60")) << definition;
     EXPECT_TRUE(definition.contains("recent_samples_bucket_step_seconds = 30")) << definition;
-    EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").contains("TTL toDateTime(bucket) + toIntervalSecond(345630)")) << definition;
+    EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").contains("TTL toDateTime(bucket) + toIntervalSecond(345600)")) << definition;
 
     /// The step of the buckets of the recent samples table isn't pinned without the table.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0");

@@ -43,7 +43,8 @@ namespace DB
 ///       their external target tables and these settings.
 ///  11 - The "samples" and "recent samples" target tables store buckets of samples: a row keeps the samples of one time series
 ///       within one time bucket as a sorted array in the column `samples`, with the columns `bucket`, `min_time` and `max_time`,
-///       and the tables use `AggregatingMergeTree` ordered by `(id, bucket)`. The settings `samples_bucket_step_seconds`,
+///       and the tables use `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket,
+///       i.e. the timestamp rounded down to a multiple of the bucket step. The settings `samples_bucket_step_seconds`,
 ///       `samples_partition_by`, `samples_index_granularity_bytes`, `recent_samples_bucket_step_seconds` and
 ///       `recent_samples_index_granularity_bytes` were introduced, and the defaults of `samples_index_granularity` and
 ///       `recent_samples_index_granularity` changed. Tables of earlier versions stored one sample per row in the columns
@@ -56,9 +57,15 @@ namespace DB
 ///       The outer column `histograms` and the setting `native_histogram_bucket_limit` were introduced. Tables of earlier
 ///       versions store no histograms.
 ///  13 - The "tags" target table stores a row of a time series for each time bucket with samples of the series (the column
-///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
+///       `bucket`, the setting `tags_bucket_step_seconds`). The column `bucket` is the start of the bucket, i.e. the timestamp
+///       rounded down to a multiple of that setting. An inner "tags" table is partitioned by the month of `bucket`
 ///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
 ///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
+///  14 - The time buckets of the "samples", "recent samples" and "tags" target tables are left-open and right-closed:
+///       a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket,
+///       i.e. the timestamp rounded up to a multiple of the step. PromQL reads samples in ranges `(t - window, t]`, so such
+///       a range with `t` and `window` aligned to the step covers whole buckets. The generated TTL of an inner
+///       "recent samples" table counts from the end of the bucket.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -127,11 +134,15 @@ namespace TimeSeriesVersion
     /// The earlier versions store one row per time series, and versions 8 to 12 can have the "time ranges" target table.
     constexpr UInt64 MIN_WITH_BUCKETED_TAGS = 13;
 
+    /// The first version whose time buckets include their end, stored in the column `bucket` (see the version history above).
+    /// The buckets of the earlier versions include their start, stored in the column `bucket`.
+    constexpr UInt64 MIN_WITH_END_INCLUSIVE_BUCKETS = 14;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 13;
+    constexpr UInt64 LATEST = 14;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -145,6 +156,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
+    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_END_INCLUSIVE_BUCKETS) && (MIN_WITH_END_INCLUSIVE_BUCKETS <= LATEST));
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
