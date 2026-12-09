@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/StorageID.h>
+#include <Parsers/IAST.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
@@ -82,13 +83,14 @@ Stage toStage(const PlanIndexStat & stat)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "The initial parts of an index analysis are not a stage of it");
 }
 
-QueryLogIndexAnalysisStage readTimeElement(Stage stage, const PlanReadTimeIndexStat & stat)
+QueryLogIndexAnalysisStage readTimeElement(Stage stage, const PlanReadTimeIndexStat & stat, bool with_conditions)
 {
     QueryLogIndexAnalysisStage element;
     element.type = stage;
     element.index_name = stat.name;
     element.index_kind = stat.index_kind;
-    element.condition = maskCondition(stat.condition);
+    if (with_conditions)
+        element.condition = maskCondition(stat.condition);
     element.parts_before = stat.parts_before.load(std::memory_order_relaxed);
     element.parts_after = stat.parts_after.load(std::memory_order_relaxed);
     element.granules_before = stat.granules_before.load(std::memory_order_relaxed);
@@ -226,8 +228,29 @@ Field QueryLogIndexAnalysisStage::toTupleField() const
     return tuple;
 }
 
-void QueryLogIndexAnalysisCollector::addAnalysis(UInt64 plan_step, const StorageID & storage_id, const PlanIndexStats & index_stats)
+bool QueryLogIndexAnalysisCollector::canLogConditions(const IAST & ast, std::string_view query, const NameToNameMap & query_parameters)
 {
+    /// As `QueryPlanLogCapture::canCapturePlan`: the secret arguments, which the `query` column hides by their position in
+    /// the AST, and the masked texts can reach a condition transformed by constant folding into a value no rule matches.
+    if (ast.hasSecretParts())
+        return false;
+
+    if (const auto masker = SensitiveDataMasker::getInstance())
+    {
+        if (masker->hasSensitiveData(query))
+            return false;
+        for (const auto & [name, value] : query_parameters)
+            if (masker->hasSensitiveData(value))
+                return false;
+    }
+    return true;
+}
+
+void QueryLogIndexAnalysisCollector::addAnalysis(
+    UInt64 plan_step, const StorageID & storage_id, const PlanIndexStats & index_stats, bool hide_conditions)
+{
+    const bool read_with_conditions = with_conditions && !hide_conditions;
+
     QueryLogIndexAnalysis analysis;
 
     /// A stage that does not count what it received gets what the previous stage left.
@@ -262,8 +285,10 @@ void QueryLogIndexAnalysisCollector::addAnalysis(UInt64 plan_step, const Storage
         if (stat.type == PlanIndexType::Skip && stat.skip_stage != PlanSkipIndexStage::Combined)
             element.index_name = stat.name;
         element.index_kind = stat.index_kind;
-        element.condition = maskCondition(stat.condition);
-        element.used_keys.assign(stat.used_keys.begin(), stat.used_keys.end());
+        if (read_with_conditions)
+            element.condition = maskCondition(stat.condition);
+        if (!hide_conditions)
+            element.used_keys.assign(stat.used_keys.begin(), stat.used_keys.end());
         element.search_algorithm = toString(stat.search_algorithm);
         element.parts_before = parts_before;
         element.parts_after = stat.num_parts_after;
@@ -285,10 +310,12 @@ void QueryLogIndexAnalysisCollector::addAnalysis(UInt64 plan_step, const Storage
         .database = storage_id.database_name,
         .table = storage_id.table_name,
         .analysis = std::move(analysis),
-        .read_time_stats = nullptr});
+        .read_time_stats = nullptr,
+        .with_conditions = read_with_conditions});
 }
 
-void QueryLogIndexAnalysisCollector::addReadTimeStats(UInt64 plan_step, const StorageID & storage_id, PlanReadTimeIndexStatsPtr stats)
+void QueryLogIndexAnalysisCollector::addReadTimeStats(
+    UInt64 plan_step, const StorageID & storage_id, PlanReadTimeIndexStatsPtr stats, bool hide_conditions)
 {
     if (!stats)
         return;
@@ -301,7 +328,8 @@ void QueryLogIndexAnalysisCollector::addReadTimeStats(UInt64 plan_step, const St
         .database = storage_id.database_name,
         .table = storage_id.table_name,
         .analysis = {},
-        .read_time_stats = std::move(stats)});
+        .read_time_stats = std::move(stats),
+        .with_conditions = with_conditions && !hide_conditions});
 }
 
 QueryLogIndexAnalysis QueryLogIndexAnalysisCollector::take()
@@ -344,11 +372,11 @@ QueryLogIndexAnalysis QueryLogIndexAnalysisCollector::take()
             /// An index that no part reached, as when the read stopped early, has nothing to say.
             for (const auto & stat : stats->skip_indexes)
                 if (stat.parts_before.load(std::memory_order_relaxed))
-                    add(readTimeElement(Stage::ReadTimeSkip, stat));
+                    add(readTimeElement(Stage::ReadTimeSkip, stat, read.with_conditions));
             if (stats->has_combined && stats->combined.parts_before.load(std::memory_order_relaxed))
-                add(readTimeElement(Stage::ReadTimeCombinedSkip, stats->combined));
+                add(readTimeElement(Stage::ReadTimeCombinedSkip, stats->combined, read.with_conditions));
             if (stats->has_runtime_filter && stats->runtime_filter.parts_before.load(std::memory_order_relaxed))
-                add(readTimeElement(Stage::RuntimeFilter, stats->runtime_filter));
+                add(readTimeElement(Stage::RuntimeFilter, stats->runtime_filter, read.with_conditions));
         }
     }
 

@@ -35,6 +35,16 @@ SELECT sum(length(b)) FROM t_index_analysis_log WHERE k >= 50500 AND s = 70 SETT
 SELECT sum(length(b)) FROM t_index_analysis_log SETTINGS log_comment = 'ial_no_condition' FORMAT Null;
 -- Disabled.
 SELECT sum(length(b)) FROM t_index_analysis_log WHERE k < 20500 SETTINGS log_comment = 'ial_disabled', log_index_analysis = 0 FORMAT Null;
+-- A query with secret arguments logs no conditions, only the numbers.
+SELECT sum(length(b)) FROM t_index_analysis_log WHERE k < 20500 AND m NOT IN (SELECT dummy + 1000000 FROM remote('127.0.0.1', system.one, 'default', '')) SETTINGS log_comment = 'ial_secret', use_skip_indexes_on_data_read = 0 FORMAT Null;
+-- A read under a row policy logs no conditions and no keys: the filter of the policy is not the query's.
+DROP ROW POLICY IF EXISTS ial_policy ON t_index_analysis_log;
+CREATE ROW POLICY ial_policy ON t_index_analysis_log USING k >= 1500 TO CURRENT_USER;
+SELECT sum(length(b)) FROM t_index_analysis_log WHERE k < 20500 SETTINGS log_comment = 'ial_row_policy' FORMAT Null;
+DROP ROW POLICY ial_policy ON t_index_analysis_log;
+-- The reads of the body of a `SQL SECURITY DEFINER` view are not logged in the row of the query that reads the view.
+CREATE VIEW v_index_analysis_log DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM t_index_analysis_log WHERE k < 20500;
+SELECT sum(length(b)) FROM v_index_analysis_log SETTINGS log_comment = 'ial_definer_view' FORMAT Null;
 -- A query that fails while it reads logs the analysis in its `ExceptionWhileProcessing` row.
 SELECT throwIf(k = 15000) FROM t_index_analysis_log WHERE k < 20500 SETTINGS log_comment = 'ial_exception' FORMAT Null; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
@@ -47,6 +57,7 @@ SELECT
     i.index_name,
     i.index_kind,
     i.condition,
+    i.used_keys,
     i.parts_before,
     i.parts_after,
     i.granules_before,
@@ -78,4 +89,5 @@ SELECT countIf(notEmpty(index_analysis))
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryStart' AND startsWith(log_comment, 'ial_');
 
+DROP VIEW v_index_analysis_log;
 DROP TABLE t_index_analysis_log;

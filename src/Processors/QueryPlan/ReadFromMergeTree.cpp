@@ -37,6 +37,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryLogIndexAnalysis.h>
 #include <Interpreters/extractStringValueFilters.h>
@@ -6324,8 +6325,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// The same numbering as `system.processors_profile_log.plan_step`.
     const UInt64 plan_step_for_log = getStepIndex() == PlanStepIndex::NONE ? 0 : getStepIndex() + 1;
     const auto index_analysis_collector = context->getQueryLogIndexAnalysisCollector();
+    /// The filter of a row policy is a part of the conditions of the read, and it is not the query's to show.
+    const bool hide_index_analysis_conditions = index_analysis_collector
+        && (query_info.row_level_filter || getEffectiveRowPolicyFilter(data, context));
     if (index_analysis_collector)
-        index_analysis_collector->addAnalysis(plan_step_for_log, data.getStorageID(), result.index_stats);
+        index_analysis_collector->addAnalysis(plan_step_for_log, data.getStorageID(), result.index_stats, hide_index_analysis_conditions);
 
     /// A distributed worker matches the coordinator's marks (read above, in `readDistributedReadTaskBuckets`)
     /// to local parts by name, and a part this replica no longer has is a retryable error (it diverged by
@@ -6941,7 +6945,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         read_time_stats->has_combined = skip_index_reader->usesSkipIndexesForDisjunctions();
         read_time_stats->has_runtime_filter = skip_index_reader->hasRuntimeFilters();
         skip_index_reader->setLogStats(read_time_stats);
-        index_analysis_collector->addReadTimeStats(plan_step_for_log, data.getStorageID(), std::move(read_time_stats));
+        index_analysis_collector->addReadTimeStats(
+            plan_step_for_log, data.getStorageID(), std::move(read_time_stats), hide_index_analysis_conditions);
     }
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have

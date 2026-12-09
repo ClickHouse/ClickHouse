@@ -1001,7 +1001,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 
     /// As in `executeQuery`: the stages are logged by `logQueryFinish` in the `system.query_log` row of the task.
     if (context->getSettingsRef()[Setting::log_index_analysis] && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog())
-        context->enableQueryLogIndexAnalysis();
+        context->enableQueryLogIndexAnalysis(/* with_conditions = */ false); /// No query text to check for secrets.
 
     QueryPipeline pipeline;
 

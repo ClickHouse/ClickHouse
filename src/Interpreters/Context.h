@@ -1000,7 +1000,8 @@ public:
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     /// Makes the query log the stages of the index analysis of its reads in the `index_analysis` column of `system.query_log`. Call on the query context.
-    void enableQueryLogIndexAnalysis();
+    /// `with_conditions`: see `QueryLogIndexAnalysisCollector::canLogConditions`.
+    void enableQueryLogIndexAnalysis(bool with_conditions);
     /// The collector of the query this context belongs to, or nullptr when the query does not log its index analysis.
     QueryLogIndexAnalysisCollectorPtr getQueryLogIndexAnalysisCollector() const;
 

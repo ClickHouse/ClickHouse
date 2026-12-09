@@ -11013,9 +11013,9 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     return getQueryContext()->query_plan_log_capture;
 }
 
-void Context::enableQueryLogIndexAnalysis()
+void Context::enableQueryLogIndexAnalysis(bool with_conditions)
 {
-    query_log_index_analysis_collector = std::make_shared<QueryLogIndexAnalysisCollector>();
+    query_log_index_analysis_collector = std::make_shared<QueryLogIndexAnalysisCollector>(with_conditions);
 }
 
 QueryLogIndexAnalysisCollectorPtr Context::getQueryLogIndexAnalysisCollector() const

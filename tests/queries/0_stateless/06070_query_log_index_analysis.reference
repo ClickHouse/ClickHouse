@@ -1,11 +1,16 @@
-log_comment	i.position	i.type	i.index_name	i.index_kind	i.condition	i.parts_before	i.parts_after	i.granules_before	granules_after	timed	identity
-ial_bloom	1	Skip	b_bloom	bloom_filter		1	1	100	1	1	1
-ial_minmax	1	Skip	m_minmax	minmax	(m in [90000, +Inf))	1	1	100	10	1	1
-ial_pk	1	PrimaryKey			(k in (-Inf, 20499])	1	1	100	21	1	1
-ial_read_time	1	PrimaryKey			(k in [50500, +Inf))	1	1	100	50	1	1
-ial_read_time	2	ReadTimeSkip	s_set	set	(s in [70, 70])	1	1	50	1	1	1
-ial_set	1	Skip	s_set	set	(s in 2-element set)	1	1	100	2	1	1
+log_comment	i.position	i.type	i.index_name	i.index_kind	i.condition	i.used_keys	i.parts_before	i.parts_after	i.granules_before	granules_after	timed	identity
+ial_bloom	1	Skip	b_bloom	bloom_filter		[]	1	1	100	1	1	1
+ial_minmax	1	Skip	m_minmax	minmax	(m in [90000, +Inf))	[]	1	1	100	10	1	1
+ial_pk	1	PrimaryKey			(k in (-Inf, 20499])	['k']	1	1	100	21	1	1
+ial_read_time	1	PrimaryKey			(k in [50500, +Inf))	['k']	1	1	100	50	1	1
+ial_read_time	2	ReadTimeSkip	s_set	set	(s in [70, 70])	[]	1	1	50	1	1	1
+ial_row_policy	1	PrimaryKey				[]	1	1	100	20	1	1
+ial_secret	1	PrimaryKey				['k']	1	1	100	21	1	1
+ial_secret	2	Skip	m_minmax	minmax		[]	1	1	21	21	1	1
+ial_set	1	Skip	s_set	set	(s in 2-element set)	[]	1	1	100	2	1	1
 queries without stages
+ial_definer_view
+ial_definer_view
 ial_disabled
 ial_no_condition
 exception

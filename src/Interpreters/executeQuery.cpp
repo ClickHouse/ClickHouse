@@ -3739,7 +3739,8 @@ static BlockIO executeQueryImpl(
 
                 /// The stages are logged in the `system.query_log` row, so without that row there is nothing to collect.
                 if (settings[Setting::log_index_analysis] && settings[Setting::log_queries] && !internal && context->getQueryLog())
-                    context->enableQueryLogIndexAnalysis();
+                    context->enableQueryLogIndexAnalysis(
+                        out_ast && QueryLogIndexAnalysisCollector::canLogConditions(*out_ast, query, context->getQueryParameters()));
 
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
