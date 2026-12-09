@@ -1,0 +1,111 @@
+---
+title: 'Cómo almacenar el nombre y la ruta del archivo de origen al ingestar con S3Queue'
+sidebarTitle: 'Almacenar el nombre del archivo de origen con S3Queue'
+slug: /resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path
+description: 'Conserve el nombre y la ruta del archivo de origen de cada fila ingerida mediante una tabla S3Queue seleccionando las columnas virtuales _path y _file en la vista materializada.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Data Sources']
+keywords: ['S3Queue', 'columnas virtuales', '_path', '_file', 'vista materializada', 'S3', 'nombre del archivo de origen']
+---
+
+Una tabla [`S3Queue`](/es/reference/engines/table-engines/integrations/s3queue) dispone de las columnas virtuales `_path` y `_file`. Para almacenarlas junto con cada fila ingerida, inclúyalas explícitamente en el `SELECT` de la vista materializada que lee de la cola e insértelas en columnas ordinarias de la tabla de destino. Estas columnas no forman parte de `SELECT *`, por lo que una vista definida con `SELECT *` las deja vacías.
+
+## Ejemplo {#example}
+
+Este ejemplo utiliza el modo `unordered`, en el que `S3Queue` registra los archivos procesados en ClickHouse Keeper, por lo que el servidor necesita una configuración de Keeper (o ZooKeeper). Reemplace la URL del bucket y las credenciales por las suyas.
+
+```sql
+CREATE TABLE s3_events_queue
+(
+    id UInt64,
+    message String
+)
+ENGINE = S3Queue(
+    'https://<bucket>.s3.<region>.amazonaws.com/events/*.csv',
+    '<access-key-id>',
+    '<secret-access-key>',
+    'CSV')
+SETTINGS mode = 'unordered';
+
+CREATE TABLE events
+(
+    id UInt64,
+    message String,
+    source_path String,
+    source_file String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT
+    id,
+    message,
+    _path AS source_path,
+    _file AS source_file
+FROM s3_events_queue;
+```
+
+`source_path` y `source_file` son columnas ordinarias de `events`: se devuelven con `SELECT *` y pueden usarse como cualquier otra columna. Una vez ingeridos los archivos, puede, por ejemplo, contar las filas procedentes de cada archivo:
+
+```sql
+SELECT
+    source_file,
+    count() AS row_count
+FROM events
+GROUP BY source_file
+ORDER BY source_file;
+```
+
+`_path` es la ruta del archivo y `_file` es su nombre, es decir, la parte de la ruta que sigue a la última `/`. El motor ofrece otras columnas virtuales, como `_size` y `_time`. Consulte la lista de [columnas virtuales](/es/reference/engines/table-engines/integrations/s3queue#virtual-columns).
+
+## Por qué las columnas están vacías con `SELECT *` {#why-the-columns-are-empty-with-select-star}
+
+`SELECT *` nunca devuelve [columnas virtuales](/es/reference/engines/table-engines/index#table_engines-virtual_columns). Una vista definida de la siguiente forma solo selecciona `id` y `message`:
+
+```sql
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT *
+FROM s3_events_queue;
+```
+
+Las filas se siguen insertando, pero `source_path` y `source_file` toman su valor predeterminado, una cadena vacía. Si quiere conservar el asterisco, añada las columnas virtuales junto a él:
+
+```sql
+CREATE MATERIALIZED VIEW s3_events_mv TO events AS
+SELECT
+    *,
+    _path AS source_path,
+    _file AS source_file
+FROM s3_events_queue;
+```
+
+## Añadir las columnas a una canalización existente {#add-the-columns-to-an-existing-pipeline}
+
+Si la cola, la tabla de destino y la vista ya existen, añada las columnas a la tabla de destino y modifique la consulta de la vista con [`ALTER TABLE ... MODIFY QUERY`](/es/reference/statements/alter/view):
+
+```sql
+ALTER TABLE events
+    ADD COLUMN source_path String,
+    ADD COLUMN source_file String;
+
+ALTER TABLE s3_events_mv
+    MODIFY QUERY
+    SELECT
+        id,
+        message,
+        _path AS source_path,
+        _file AS source_file
+    FROM s3_events_queue;
+```
+
+`S3Queue` no vuelve a leer un archivo mientras este figure como procesado, por lo que las filas ingeridas antes del cambio conservan valores vacíos en las nuevas columnas.
+
+En el modo `unordered`, ese registro es limitado. ClickHouse Keeper conserva los registros de un máximo de [`tracked_files_limit`](/es/reference/engines/table-engines/integrations/s3queue#tracked_files_limit) archivos procesados (1000 de forma predeterminada) y, si se establece [`tracked_file_ttl_sec`](/es/reference/engines/table-engines/integrations/s3queue#tracked_file_ttl_sec), solo durante ese número de segundos. Si un archivo sigue en el bucket cuando se elimina su registro, se vuelve a leer y sus filas se insertan por segunda vez. Para evitarlo, use el parámetro de configuración [`after_processing`](/es/reference/engines/table-engines/integrations/s3queue#after_processing) para eliminar o mover los archivos una vez ingeridos, o asigne a `tracked_files_limit` un valor superior al número máximo de archivos que llegará a contener el bucket.
+
+## Páginas relacionadas {#related-pages}
+
+* [Motor de tabla `S3Queue`](/es/reference/engines/table-engines/integrations/s3queue)
+* [Columnas virtuales de los motores de tablas](/es/reference/engines/table-engines/index#table_engines-virtual_columns)
+* [`ALTER TABLE ... MODIFY QUERY`](/es/reference/statements/alter/view)

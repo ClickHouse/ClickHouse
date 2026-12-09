@@ -59,6 +59,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
 #include <Core/UUID.h>
+#include <base/scope_guard.h>
 
 #include <Backups/BackupEntriesCollector.h>
 
@@ -919,6 +920,12 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        /// For the same reason it must be accepted as it is, like any other replay of a stored definition: checks that
+        /// only apply to a fresh definition (e.g. `checkKeyExpressionNamesForCollision`) would otherwise make every
+        /// refresh of a view created by an earlier version fail. Only the `CREATE` is marked, not the `INSERT` below.
+        refresh_context->setRecoveryFromStoredMetadata(true);
+        /// Cleared at the end of this block, also when the `CREATE` throws.
+        SCOPE_EXIT({ refresh_context->setRecoveryFromStoredMetadata(false); });
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -1286,7 +1293,7 @@ void StorageMaterializedView::startup()
     if (const auto configured_delay_ms = getContext()->getServerSettings()[ServerSetting::startup_mv_delay_ms]; configured_delay_ms)
     {
         pcg64_fast gen{randomSeed()};
-        const auto delay_ms = std::uniform_int_distribution<>(0, 1)(gen) ? configured_delay_ms : 0UL;
+        const auto delay_ms = std::uniform_int_distribution<>(0, 1)(gen) ? configured_delay_ms : 0ULL;
         if (delay_ms)
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
     }
