@@ -38,11 +38,11 @@ ColumnPtr createSingleCountStateColumn(const AggregateFunctionPtr & count_functi
 
 /// Simply count number of not-NULL values.
 class AggregateFunctionCountNotNullUnary final
-    : public IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
+    : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
 {
 public:
     AggregateFunctionCountNotNullUnary(const DataTypePtr & argument, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>({argument}, params, createResultType())
     {
         if (!argument->isNullable())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not Nullable data type passed to AggregateFunctionCountNotNullUnary");
@@ -101,6 +101,12 @@ public:
         /// The merged count is the modular `UInt64` sum of the partial counts (see `getMergedValueBound`), e.g. for a
         /// state multiplied by a large number with repeated merges.
         data(place).count = common::addIgnoreOverflow(data(place).count, data(rhs).count);
+    }
+
+    /// `count` is the number of non-NULL rows; the state is that of `count()`.
+    void setSumAndCount(AggregateDataPtr __restrict place, const Field & /*sum*/, UInt64 count) const override
+    {
+        AggregateFunctionCount::set(place, count);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
