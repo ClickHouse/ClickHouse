@@ -3101,9 +3101,9 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// The joins of the plan take what they count from the context they are deserialized with, so the
-    /// log is enabled before, under the same conditions as in `executeQuery`, which runs the plan.
-    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getJoinsLog())
-        context->enableJoinsLog();
+    /// collector is enabled before, under the same conditions as in `executeQuery`, which runs the plan.
+    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog())
+        context->enableJoinsCollector();
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));

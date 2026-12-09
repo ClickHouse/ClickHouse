@@ -34,7 +34,6 @@
 #include <Interpreters/PeriodicLog.h>
 #include <Interpreters/DeadLetterQueue.h>
 #include <Interpreters/PredicateStatisticsLog.h>
-#include <Interpreters/JoinsLog.h>
 #include <Common/BlobStorageLogWriter.h>
 
 #include <Common/DimensionalMetrics.h>

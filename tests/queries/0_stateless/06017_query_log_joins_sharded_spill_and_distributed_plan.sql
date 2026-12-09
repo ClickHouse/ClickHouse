@@ -1,4 +1,4 @@
--- `system.joins_log` logs a join executed by shards with the algorithm its shards switched to,
+-- `system.query_log.joins` logs a join executed by shards with the algorithm its shards switched to,
 -- and logs the joins of the fragments of a distributed plan.
 
 SET enable_analyzer = 1;
@@ -34,23 +34,24 @@ SETTINGS join_algorithm = 'hash', make_distributed_plan = 1, enable_parallel_rep
     distributed_plan_default_reader_bucket_count = 1, distributed_plan_max_rows_to_broadcast = 10,
     max_rows_to_group_by = 0, log_comment = '06017_distributed_plan' FORMAT Null;
 
-SYSTEM FLUSH LOGS query_log, joins_log;
+SYSTEM FLUSH LOGS query_log;
 
 SELECT '-- sharded spill';
-SELECT j.algorithm, j.spilled_build_bytes > 0
-FROM system.joins_log AS j
-INNER JOIN system.query_log AS q ON j.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'
-    AND q.log_comment = '06017_sharded_spill' AND j.event_date >= yesterday();
+SELECT algorithm, spilled_build_bytes > 0
+FROM system.query_log
+ARRAY JOIN joins.algorithm AS algorithm, joins.spilled_build_bytes AS spilled_build_bytes
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment = '06017_sharded_spill';
 
 SELECT '-- distributed plan';
 -- The joins of a deserialized plan collect their statistics as the joins of a planned query do.
-SELECT count() > 0, groupUniqArray(j.algorithm), sum(j.output_rows), sum(j.build_rows), sum(j.probe_rows),
-    sum(j.hash_table_entries), min(j.hash_table_peak_bytes) > 0
-FROM system.joins_log AS j
-INNER JOIN system.query_log AS q ON j.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'
-    AND q.log_comment = '06017_distributed_plan' AND j.event_date >= yesterday();
+SELECT count() > 0, groupUniqArray(algorithm), sum(output_rows), sum(build_rows), sum(probe_rows),
+    sum(hash_table_entries), min(hash_table_peak_bytes) > 0
+FROM system.query_log
+ARRAY JOIN joins.algorithm AS algorithm, joins.output_rows AS output_rows, joins.build_rows AS build_rows, joins.probe_rows AS probe_rows,
+    joins.hash_table_entries AS hash_table_entries, joins.hash_table_peak_bytes AS hash_table_peak_bytes
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment = '06017_distributed_plan';
 
 DROP TABLE joins_log_spill;
 DROP TABLE joins_log_dist_a;

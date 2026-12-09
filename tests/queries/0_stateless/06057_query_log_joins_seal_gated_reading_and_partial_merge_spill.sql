@@ -1,5 +1,5 @@
 -- The seal that releases the gated read of the probe side is not counted as an output row of the join,
--- and `system.joins_log` shows the build side that a `partial_merge` join wrote to disk.
+-- and `system.query_log.joins` shows the build side that a `partial_merge` join wrote to disk.
 
 SET enable_analyzer = 1;
 SET log_queries = 1;
@@ -49,21 +49,21 @@ INNER JOIN (SELECT number AS k, number AS v FROM numbers(200000)) AS b ON p.k = 
 SETTINGS join_algorithm = 'partial_merge', max_bytes_in_join = 1048576, enable_join_runtime_filters = 0,
     log_comment = '06057_partial_merge_spill';
 
-SYSTEM FLUSH LOGS query_log, joins_log;
+SYSTEM FLUSH LOGS query_log;
 
 SELECT '-- seal gated reading';
-SELECT j.output_rows, j.fanout
-FROM system.joins_log AS j
-INNER JOIN system.query_log AS q ON j.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'
-    AND q.log_comment = '06057_seal_gated_reading' AND j.event_date >= yesterday();
+SELECT output_rows, matched_output_rows / nullIf(probe_matched_rows, 0) AS fanout
+FROM system.query_log
+ARRAY JOIN joins.output_rows AS output_rows, joins.matched_output_rows AS matched_output_rows, joins.probe_matched_rows AS probe_matched_rows
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment = '06057_seal_gated_reading';
 
 SELECT '-- partial merge spill';
-SELECT j.algorithm, j.spilled_build_bytes > 0
-FROM system.joins_log AS j
-INNER JOIN system.query_log AS q ON j.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'
-    AND q.log_comment = '06057_partial_merge_spill' AND j.event_date >= yesterday();
+SELECT algorithm, spilled_build_bytes > 0
+FROM system.query_log
+ARRAY JOIN joins.algorithm AS algorithm, joins.spilled_build_bytes AS spilled_build_bytes
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment = '06057_partial_merge_spill';
 
 DROP TABLE joins_log_gate_probe;
 DROP TABLE joins_log_gate_build;

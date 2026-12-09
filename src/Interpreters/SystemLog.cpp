@@ -43,7 +43,6 @@
 #include <Interpreters/PartLog.h>
 #include <Interpreters/BackgroundSchedulePoolLog.h>
 #include <Interpreters/PredicateStatisticsLog.h>
-#include <Interpreters/JoinsLog.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetricLog.h>

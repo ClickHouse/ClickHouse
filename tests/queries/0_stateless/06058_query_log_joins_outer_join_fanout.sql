@@ -1,4 +1,4 @@
--- The `fanout` of `system.joins_log` leaves out the rows an outer join outputs for the rows that matched nothing,
+-- The fanout of `system.query_log.joins`, `matched_output_rows / probe_matched_rows`, leaves out the rows an outer join outputs for the rows that matched nothing,
 -- as `EXPLAIN ANALYZE` does, and no output row of an `ANTI` join pairs a probe row with a build row.
 
 SET enable_analyzer = 1;
@@ -26,14 +26,15 @@ SELECT count(), countIf(b.s != '') FROM joins_log_fanout_probe AS p FULL JOIN jo
 SELECT count() FROM joins_log_fanout_probe AS p LEFT ANTI JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_5_left_anti';
 SELECT count() FROM joins_log_fanout_probe AS p RIGHT ANTI JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_6_right_anti';
 
-SYSTEM FLUSH LOGS query_log, joins_log;
+SYSTEM FLUSH LOGS query_log;
 
-SELECT q.log_comment, j.kind, j.output_rows, j.matched_output_rows, j.fanout
-FROM system.joins_log AS j
-INNER JOIN system.query_log AS q ON j.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'
-    AND q.log_comment LIKE '06058_%' AND j.event_date >= yesterday()
-ORDER BY q.log_comment;
+SELECT log_comment, kind, output_rows, matched_output_rows, matched_output_rows / nullIf(probe_matched_rows, 0) AS fanout
+FROM system.query_log
+ARRAY JOIN joins.kind AS kind, joins.output_rows AS output_rows, joins.matched_output_rows AS matched_output_rows,
+    joins.probe_matched_rows AS probe_matched_rows
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment LIKE '06058_%'
+ORDER BY log_comment;
 
 DROP TABLE joins_log_fanout_probe;
 DROP TABLE joins_log_fanout_build;

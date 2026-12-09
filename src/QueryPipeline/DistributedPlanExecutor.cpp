@@ -997,10 +997,10 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// whole part per bucket. Keep it off so counts read the bucket's mark ranges.
     optimization_settings.optimize_use_implicit_projections = false;
 
-    /// As in `executeQuery`: the joins register themselves while the pipeline is built, and their rows are
-    /// written by `logQueryFinish` where the `system.query_log` row of the task is.
-    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getJoinsLog())
-        context->enableJoinsLog();
+    /// As in `executeQuery`: the joins register themselves while the pipeline is built, and `logQueryFinish`
+    /// writes them to the `system.query_log` row of the task.
+    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog())
+        context->enableJoinsCollector();
 
     QueryPipeline pipeline;
 

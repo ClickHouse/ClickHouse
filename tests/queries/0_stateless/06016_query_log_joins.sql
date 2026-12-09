@@ -1,4 +1,4 @@
--- `system.joins_log` has one row per executed join with its build, probe and runtime filter statistics.
+-- `system.query_log.joins` has an element per executed join with its build, probe and runtime filter statistics.
 
 SET enable_analyzer = 1;
 SET log_queries = 1;
@@ -64,19 +64,46 @@ SETTINGS join_algorithm = 'hash', log_comment = '06016_masked_keys_quoted_name';
 SELECT sum(b.k) FROM joins_log_probe AS p INNER JOIN joins_log_build AS b ON p.k = b.k
 SETTINGS join_algorithm = 'hash', log_joins = 0, log_comment = '06016_disabled';
 
-SYSTEM FLUSH LOGS query_log, joins_log;
+SYSTEM FLUSH LOGS query_log;
 
--- The rows of the query with the given `log_comment`.
+-- The joins of the query with the given `log_comment`, one row per join.
 CREATE TEMPORARY TABLE joins_log_rows AS
-SELECT q.log_comment AS comment, j.*
-FROM system.joins_log AS j
-INNER JOIN
-(
-    SELECT query_id, log_comment
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment LIKE '06016\_%'
-) AS q ON j.query_id = q.query_id
-WHERE j.event_date >= yesterday();
+SELECT log_comment AS comment, exception_code,
+    plan_step, algorithm, kind, strictness, is_filled, probe_keys, build_keys, key_types, disjuncts, has_residual_condition, hash_table_type,
+    build_rows, build_matched_rows, hash_table_entries, hash_table_peak_bytes, grace_buckets, build_time_us, probe_rows, probe_matched_rows, output_rows, probe_time_us,
+    runtime_filter_names, runtime_filter_kinds, runtime_filter_build_time_us, runtime_filter_rows_checked, runtime_filter_rows_passed, runtime_filter_rows_skipped, runtime_filter_rows_before_ready, runtime_filter_check_time_us
+FROM system.query_log
+ARRAY JOIN
+    joins.plan_step AS plan_step,
+    joins.algorithm AS algorithm,
+    joins.kind AS kind,
+    joins.strictness AS strictness,
+    joins.is_filled AS is_filled,
+    joins.probe_keys AS probe_keys,
+    joins.build_keys AS build_keys,
+    joins.key_types AS key_types,
+    joins.disjuncts AS disjuncts,
+    joins.has_residual_condition AS has_residual_condition,
+    joins.hash_table_type AS hash_table_type,
+    joins.build_rows AS build_rows,
+    joins.build_matched_rows AS build_matched_rows,
+    joins.hash_table_entries AS hash_table_entries,
+    joins.hash_table_peak_bytes AS hash_table_peak_bytes,
+    joins.grace_buckets AS grace_buckets,
+    joins.build_time_us AS build_time_us,
+    joins.probe_rows AS probe_rows,
+    joins.probe_matched_rows AS probe_matched_rows,
+    joins.output_rows AS output_rows,
+    joins.probe_time_us AS probe_time_us,
+    joins.runtime_filter_names AS runtime_filter_names,
+    joins.runtime_filter_kinds AS runtime_filter_kinds,
+    joins.runtime_filter_build_time_us AS runtime_filter_build_time_us,
+    joins.runtime_filter_rows_checked AS runtime_filter_rows_checked,
+    joins.runtime_filter_rows_passed AS runtime_filter_rows_passed,
+    joins.runtime_filter_rows_skipped AS runtime_filter_rows_skipped,
+    joins.runtime_filter_rows_before_ready AS runtime_filter_rows_before_ready,
+    joins.runtime_filter_check_time_us AS runtime_filter_check_time_us
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment LIKE '06016\_%';
 
 SELECT '-- hash';
 SELECT

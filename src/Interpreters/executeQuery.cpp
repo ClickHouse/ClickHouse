@@ -87,7 +87,7 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
-#include <Interpreters/JoinsLog.h>
+#include <Interpreters/QueryJoinsCollector.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -802,9 +802,9 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
         plan_log_capture->captureStatistics(query_pipeline);
 
     /// The joins and the processors that ran them are gone once the pipeline is reset.
-    std::shared_ptr<const JoinsLogElements> joins_log_elements;
-    if (auto joins_log_collector = context->getJoinsLogCollector())
-        joins_log_elements = std::make_shared<const JoinsLogElements>(joins_log_collector->collect(query_pipeline.getProcessors(), context));
+    std::shared_ptr<const QueryLogJoins> query_joins;
+    if (auto joins_collector = context->getQueryJoinsCollector())
+        query_joins = std::make_shared<const QueryLogJoins>(joins_collector->collect(query_pipeline.getProcessors(), context));
 
     /// Reset pipeline before fetching profile counters
     query_pipeline.reset();
@@ -815,7 +815,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     return QueryPipelineFinalizedInfo{
         .result_progress = std::move(result_progress),
         .processors_profile_infos = std::move(processors_profile_infos),
-        .joins_log_elements = std::move(joins_log_elements)};
+        .query_joins = std::move(query_joins)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -1162,12 +1162,14 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
-                query_log->add([&](QueryLogElement & e) { e = elem; });
+                query_log->add([&](QueryLogElement & e)
+                {
+                    e = elem;
+                    if (query_pipeline_finalized_info.query_joins)
+                        e.joins = *query_pipeline_finalized_info.query_joins;
+                });
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
-
-            if (query_pipeline_finalized_info.joins_log_elements)
-                JoinsLog::addElements(context, *query_pipeline_finalized_info.joins_log_elements, elem.normalized_query_hash, /* exception_code = */ 0, time);
         }
 
         /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
@@ -3745,10 +3747,10 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                /// Before the plan capture, which may ask the joins for more than `system.joins_log` needs.
-                /// The rows are written where the `system.query_log` row is, so without that row there is nothing to collect.
-                if (settings[Setting::log_joins] && settings[Setting::log_queries] && !internal && context->getJoinsLog())
-                    context->enableJoinsLog();
+                /// Before the plan capture, which may ask the joins for more than `system.query_log.joins` needs.
+                /// The joins are written to the `system.query_log` row, so without that row there is nothing to collect.
+                if (settings[Setting::log_joins] && settings[Setting::log_queries] && !internal && context->getQueryLog())
+                    context->enableJoinsCollector();
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
@@ -4064,6 +4066,24 @@ static BlockIO executeQueryImpl(
                         my_quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
                 }
 
+                /// The joins are collected before the `system.query_log` row is written, which may carry them.
+                std::optional<QueryLogJoins> failed_query_joins;
+                if (auto joins_collector = context->getQueryJoinsCollector(); joins_collector && query_pipeline.initialized())
+                {
+                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+                    try
+                    {
+                        failed_query_joins = joins_collector->collect(query_pipeline.getProcessors(), context);
+                    }
+                    catch (...)
+                    {
+                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
+                        tryLogCurrentException(getLogger("executeQuery"), "while collecting the joins of a failed query");
+                    }
+                }
+                if (failed_query_joins)
+                    elem.joins = std::move(*failed_query_joins);
+
                 /// Also charges the quotas over profile events with what the failed query consumed.
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
@@ -4082,28 +4102,6 @@ static BlockIO executeQueryImpl(
                         /// The message string and the logger are created before tryLogCurrentException takes its own lock
                         LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
                         tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
-
-                    /// Written where the `system.query_log` row of the exception is, see `logQueryException`.
-                    const auto & query_settings = context->getSettingsRef();
-                    if (auto joins_log_collector = context->getJoinsLogCollector(); joins_log_collector
-                        && query_settings[Setting::log_queries] && elem.type >= query_settings[Setting::log_queries_min_type]
-                        && static_cast<Int64>(elem.query_duration_ms) >= query_settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
-                    {
-                        try
-                        {
-                            JoinsLog::addElements(
-                                context,
-                                joins_log_collector->collect(query_pipeline.getProcessors(), context),
-                                normalized_query_hash,
-                                elem.exception_code,
-                                std::chrono::system_clock::now());
-                        }
-                        catch (...)
-                        {
-                            LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                            tryLogCurrentException(getLogger("executeQuery"), "while writing joins_log");
-                        }
                     }
                 }
             };

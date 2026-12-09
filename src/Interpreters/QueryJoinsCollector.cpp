@@ -1,15 +1,15 @@
-#include <Interpreters/JoinsLog.h>
+#include <Interpreters/QueryJoinsCollector.h>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -17,6 +17,7 @@
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
+#include <Storages/ColumnsDescription.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -27,18 +28,15 @@
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Storages/MergeTree/SealGatedReadTransform.h>
-#include <base/getFQDNOrHostName.h>
-#include <Common/ClickHouseRevision.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/CurrentThread.h>
-#include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/config_version.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <fmt/format.h>
 
 
 namespace DB
@@ -129,7 +127,7 @@ const HashJoin * findInMemoryHashJoin(const IJoin & join)
     return nullptr;
 }
 
-void fillFromReport(JoinsLogElement & element, const StepAnalysisReport & report)
+void fillFromReport(QueryLogJoin & element, const StepAnalysisReport & report)
 {
     /// The report of an `IJoin` names the physical sides: `Left` is the probe side and `Right` the build side.
     if (const auto * left = findGroup(report, MetricGroupKey::Left))
@@ -158,9 +156,8 @@ void fillFromReport(JoinsLogElement & element, const StepAnalysisReport & report
     }
 }
 
-}
-
-ColumnsDescription JoinsLogElement::getColumnsDescription()
+/// The elements of the tuple of the `joins` column, in order.
+ColumnsDescription joinElementsDescription()
 {
     auto lc_string = lowCardinalityString();
     auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
@@ -172,19 +169,7 @@ ColumnsDescription JoinsLogElement::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"hostname", lc_string, "Hostname of the server executing the query."},
-        {"clickhouse_version", lc_string, "Version of the ClickHouse server that produced the row."},
-        {"system_processor", lc_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "The date when the query finished."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "The date and time when the query finished."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "The date and time with microseconds precision when the query finished."},
-
-        {"query_id", std::make_shared<DataTypeString>(), "ID of the query, as in `system.query_log`."},
-        {"initial_query_id", std::make_shared<DataTypeString>(), "ID of the initial query of a distributed query. Each server logs the joins it executed itself."},
-        {"normalized_query_hash", std::make_shared<DataTypeUInt64>(), "Hash of the query with literals replaced, as in `system.query_log`. Groups the joins of queries that differ only by their constants."},
         {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the join step in the query plan, unique within the query. The same as `plan_step` in `system.processors_profile_log`."},
-        {"exception_code", std::make_shared<DataTypeInt32>(), "Code of the exception if the query failed, otherwise 0. The statistics of a failed query cover the part of the join that ran."},
-
         {"algorithm", lc_string, "The join algorithm that executed the join, e.g. `HASH`, `PARALLEL_HASH`, `GRACE_HASH`, `PARTIAL_MERGE`, `FULL_SORTING_MERGE`, `DIRECT`, as in `system.query_log.used_join_algorithms`."},
         {"kind", lc_string, "Kind of the join as it executed: `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `COMMA`, `PASTE`. A swapped join executes the mirrored kind, e.g. `RIGHT` for a `LEFT JOIN` of the query."},
         {"strictness", lc_string, "Strictness of the join as it executed: `ALL`, `ANY`, `RIGHT_ANY`, `SEMI`, `ANTI`, `ASOF`. A hash join whose build keys are all unique executes `ALL` as `RIGHT_ANY`."},
@@ -232,38 +217,14 @@ ColumnsDescription JoinsLogElement::getColumnsDescription()
     };
 }
 
-NamesAndAliases JoinsLogElement::getNamesAndAliases()
-{
-    auto nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
-    return
-    {
-        {"probe_hit_rate", nullable_float64, "probe_matched_rows / nullIf(probe_rows, 0)"},
-        {"build_hit_rate", nullable_float64, "build_matched_rows / nullIf(build_rows, 0)"},
-        {"fanout", nullable_float64, "matched_output_rows / nullIf(probe_matched_rows, 0)"},
-    };
-}
-
-void JoinsLogElement::appendToBlock(MutableColumns & columns) const
+void appendJoin(const QueryLogJoin & join, MutableColumns & columns)
 {
     size_t i = 0;
-
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-
-    columns[i++]->insertData(query_id.data(), query_id.size());
-    columns[i++]->insertData(initial_query_id.data(), initial_query_id.size());
-    columns[i++]->insert(normalized_query_hash);
-    columns[i++]->insert(plan_step);
-    columns[i++]->insert(exception_code);
-
-    columns[i++]->insert(algorithm);
-    columns[i++]->insert(toString(kind));
-    columns[i++]->insert(toString(strictness));
-    columns[i++]->insert(static_cast<UInt8>(is_filled));
+    columns[i++]->insert(join.plan_step);
+    columns[i++]->insert(join.algorithm);
+    columns[i++]->insert(toString(join.kind));
+    columns[i++]->insert(toString(join.strictness));
+    columns[i++]->insert(static_cast<UInt8>(join.is_filled));
 
     auto to_array = [](const VectorWithMemoryTracking<String> & values)
     {
@@ -273,100 +234,108 @@ void JoinsLogElement::appendToBlock(MutableColumns & columns) const
             array.emplace_back(value);
         return array;
     };
-    columns[i++]->insert(to_array(probe_keys));
-    columns[i++]->insert(to_array(build_keys));
-    columns[i++]->insert(to_array(key_types));
-    columns[i++]->insert(disjuncts);
-    columns[i++]->insert(static_cast<UInt8>(has_residual_condition));
-    columns[i++]->insert(hash_table_type);
+    columns[i++]->insert(to_array(join.probe_keys));
+    columns[i++]->insert(to_array(join.build_keys));
+    columns[i++]->insert(to_array(join.key_types));
+    columns[i++]->insert(join.disjuncts);
+    columns[i++]->insert(static_cast<UInt8>(join.has_residual_condition));
+    columns[i++]->insert(join.hash_table_type);
 
-    columns[i++]->insert(toField(build_rows));
-    columns[i++]->insert(toField(build_matched_rows));
-    columns[i++]->insert(toField(hash_table_entries));
-    columns[i++]->insert(toField(hash_table_peak_bytes));
-    columns[i++]->insert(toField(grace_buckets));
-    columns[i++]->insert(toField(spilled_probe_bytes));
-    columns[i++]->insert(toField(spilled_build_bytes));
-    columns[i++]->insert(toField(build_time_us));
+    columns[i++]->insert(toField(join.build_rows));
+    columns[i++]->insert(toField(join.build_matched_rows));
+    columns[i++]->insert(toField(join.hash_table_entries));
+    columns[i++]->insert(toField(join.hash_table_peak_bytes));
+    columns[i++]->insert(toField(join.grace_buckets));
+    columns[i++]->insert(toField(join.spilled_probe_bytes));
+    columns[i++]->insert(toField(join.spilled_build_bytes));
+    columns[i++]->insert(toField(join.build_time_us));
 
-    columns[i++]->insert(toField(probe_rows));
-    columns[i++]->insert(toField(probe_matched_rows));
-    columns[i++]->insert(output_rows);
-    columns[i++]->insert(toField(matched_output_rows));
-    columns[i++]->insert(toField(probe_time_us));
+    columns[i++]->insert(toField(join.probe_rows));
+    columns[i++]->insert(toField(join.probe_matched_rows));
+    columns[i++]->insert(join.output_rows);
+    columns[i++]->insert(toField(join.matched_output_rows));
+    columns[i++]->insert(toField(join.probe_time_us));
 
-    columns[i++]->insert(toField(estimated_probe_rows));
-    columns[i++]->insert(toField(estimated_build_rows));
-    columns[i++]->insert(toField(estimated_output_rows));
+    columns[i++]->insert(toField(join.estimated_probe_rows));
+    columns[i++]->insert(toField(join.estimated_build_rows));
+    columns[i++]->insert(toField(join.estimated_output_rows));
 
     auto filters_array = [&](auto && get)
     {
         Array array;
-        array.reserve(runtime_filters.size());
-        for (const auto & filter : runtime_filters)
+        array.reserve(join.runtime_filters.size());
+        for (const auto & filter : join.runtime_filters)
             array.emplace_back(get(filter));
         return array;
     };
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.name); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.build_column); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.probe_column); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.kind); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.disabled_reason); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return toField(f.keys); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return toField(f.bytes); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return toField(f.set_bits_ratio); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return toField(f.build_time_us); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_checked); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_passed); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_skipped); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_before_ready); }));
-    columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.check_time_us); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.name); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.build_column); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.probe_column); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.kind); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.disabled_reason); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return toField(f.keys); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return toField(f.bytes); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return toField(f.set_bits_ratio); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return toField(f.build_time_us); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.rows_checked); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.rows_passed); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.rows_skipped); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.rows_before_ready); }));
+    columns[i++]->insert(filters_array([](const QueryLogJoinRuntimeFilter & f) { return Field(f.check_time_us); }));
 }
 
-void JoinsLog::addElements(
-    const ContextPtr & query_context,
-    const JoinsLogElements & elements,
-    UInt64 normalized_query_hash,
-    Int32 exception_code,
-    std::chrono::system_clock::time_point time)
+}
+
+DataTypePtr QueryLogJoin::getColumnType()
 {
-    if (elements.empty())
-        return;
-
-    auto joins_log = query_context->getJoinsLog();
-    if (!joins_log)
-        return;
-
-    const auto event_time = timeInSeconds(time);
-    const auto event_time_microseconds = timeInMicroseconds(time);
-    const auto query_id = query_context->getCurrentQueryId();
-    const auto initial_query_id = query_context->getInitialQueryId();
-
-    for (const auto & element : elements)
+    DataTypes types;
+    Names names;
+    for (const auto & element : joinElementsDescription())
     {
-        joins_log->add([&](JoinsLogElement & e)
-        {
-            e = element;
-            e.event_time = event_time;
-            e.event_time_microseconds = event_time_microseconds;
-            e.query_id = query_id;
-            e.initial_query_id = initial_query_id;
-            e.normalized_query_hash = normalized_query_hash;
-            e.exception_code = exception_code;
-        });
+        types.push_back(element.type);
+        names.push_back(element.name);
     }
+    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
 }
 
-std::shared_ptr<JoinsLogCollector> JoinsLogCollector::getForCurrentQuery()
+String QueryLogJoin::getColumnDescription()
+{
+    String description = "The joins the query executed, one element per join, when `log_joins` is enabled. The sides are the physical ones: "
+        "the probe side is the one streamed through the join, the build side is the one the join keeps, for a hash join in its hash table. "
+        "The statistics of a failed query cover the part of the join that ran. A join of a subquery that finished before the query, "
+        "as a scalar subquery, is not included. The elements:";
+    for (const auto & element : joinElementsDescription())
+        description += fmt::format(" `{}`: {}", element.name, element.comment);
+    return description;
+}
+
+void QueryLogJoin::appendToColumn(const QueryLogJoins & joins, IColumn & column)
+{
+    auto & array = assert_cast<ColumnArray &>(column);
+    auto & tuple = assert_cast<ColumnTuple &>(array.getData());
+
+    MutableColumns tuple_columns;
+    tuple_columns.reserve(tuple.tupleSize());
+    for (size_t k = 0; k < tuple.tupleSize(); ++k)
+        tuple_columns.push_back(tuple.getColumnPtr(k)->assumeMutable());
+
+    for (const auto & join : joins)
+        appendJoin(join, tuple_columns);
+    tuple.addSize(joins.size());
+
+    array.getOffsets().push_back(array.getOffsets().back() + joins.size());
+}
+
+std::shared_ptr<QueryJoinsCollector> QueryJoinsCollector::getForCurrentQuery()
 {
     auto query_context = CurrentThread::tryGetQueryContext();
     if (!query_context)
         return nullptr;
 
-    return query_context->getJoinsLogCollector();
+    return query_context->getQueryJoinsCollector();
 }
 
-void JoinsLogCollector::add(const std::shared_ptr<IJoin> & join, JoinsLogRegistration registration)
+void QueryJoinsCollector::add(const std::shared_ptr<IJoin> & join, QueryJoinRegistration registration)
 {
     std::lock_guard lock(mutex);
 
@@ -407,7 +376,7 @@ static String shardedJoinAlgorithm(const IJoin & prototype, const String & plann
     return planned_algorithm;
 }
 
-JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const ContextPtr & context) const
+QueryLogJoins QueryJoinsCollector::collect(const Processors & processors, const ContextPtr & context) const
 {
     VectorWithMemoryTracking<Entry> registered;
     {
@@ -415,7 +384,7 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
         registered = entries;
     }
 
-    JoinsLogElements result;
+    QueryLogJoins result;
     if (registered.empty())
         return result;
 
@@ -492,7 +461,7 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
             }
         }
 
-        JoinsLogElement element;
+        QueryLogJoin element;
         element.plan_step = registration.step_index + 1;
         element.algorithm = registration.is_sharded ? shardedJoinAlgorithm(*join, registration.algorithm, step_processors)
                                                     : executed_join->getAlgorithm();
@@ -522,7 +491,7 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
             element.strictness = hash_join->getStrictness();
         }
 
-        /// A join counts nothing unless the query runs with an analyze mode on, see `Context::enableJoinsLog`.
+        /// A join counts nothing unless the query runs with an analyze mode on, see `Context::enableJoinsCollector`.
         std::optional<StepAnalysisReport> report;
         if (table_join.collectAnalyzeStats())
         {
@@ -561,7 +530,7 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
 
         for (const auto & filter_info : table_join.getRuntimeFilters())
         {
-            JoinsLogRuntimeFilter & filter = element.runtime_filters.emplace_back();
+            QueryLogJoinRuntimeFilter & filter = element.runtime_filters.emplace_back();
             filter.name = filter_info.name;
             filter.build_column = mask_key(filter_info.build_column);
             filter.probe_column = mask_key(filter_info.probe_column);

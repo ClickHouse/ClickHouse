@@ -2883,18 +2883,20 @@ See also:
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
     DECLARE(Bool, log_joins, true, R"(
-Write a row to [`system.joins_log`](/reference/system-tables/joins_log) for every join the query executed, with the statistics of its build side, hash table, probe side and runtime filters.
+Write the statistics of every join the query executed to the `joins` column of [`system.query_log`](/reference/system-tables/query_log): an element per join, with the statistics of its build side, hash table, probe side and runtime filters.
 
 The statistics come from counters that joins keep anyway, so enabling the setting costs a pass over each probed block's join result and two atomic additions per block. It makes hash joins count the probe rows that found a match where this count can be derived from what the probe produces anyway; the matches that need extra bookkeeping are not counted (see the `matches` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-matches)). Build and probe times are filled only when [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) is enabled, because they are the times the pipeline executor measures for the processors of the join.
 
-Has no effect unless the server configuration has a `joins_log` section, which the default configuration has.
+The joins are written only where the row itself is, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled.
+
+To read one statistic of every join, name its subcolumn, as in `ARRAY JOIN joins.algorithm AS algorithm, joins.build_rows AS build_rows`: `ARRAY JOIN joins AS j` reads every element of the tuple.
 
 See also:
 
-- [`system.joins_log`](/reference/system-tables/joins_log)
+- [`system.query_log`](/reference/system-tables/query_log)
 - [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze)
 )", 0, \
-        {"26.12", false, true, "New setting to write the statistics of every executed join to `system.joins_log`. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
+        {"26.12", false, true, "New setting to write the statistics of every executed join to the `joins` column of `system.query_log`. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, log_query_plans, false, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
 

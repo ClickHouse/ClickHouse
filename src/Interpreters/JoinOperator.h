@@ -19,7 +19,7 @@ struct SharedRuntimeFilterDescriptor
     DataTypePtr common_type;
 };
 
-/// A runtime filter built from the build side of a join, as `system.joins_log` reports it.
+/// A runtime filter built from the build side of a join, as `system.query_log.joins` reports it.
 struct JoinRuntimeFilterLogInfo
 {
     /// The random key the filter is registered under in the query's `IRuntimeFilterLookup`.

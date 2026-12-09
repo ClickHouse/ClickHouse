@@ -4,7 +4,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinsLog.h>
+#include <Interpreters/QueryJoinsCollector.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
@@ -53,10 +53,10 @@ std::string getExecutedJoinAlgorithm(const IJoin & join, bool use_sharding)
     return join.getAlgorithm();
 }
 
-/// What `system.joins_log` takes from the step that runs `join` on top of the probe side `probe_header`.
-JoinsLogRegistration makeJoinsLogRegistration(const IJoin & join, const Block & probe_header, UInt64 step_index)
+/// What `system.query_log.joins` takes from the step that runs `join` on top of the probe side `probe_header`.
+QueryJoinRegistration makeQueryJoinRegistration(const IJoin & join, const Block & probe_header, UInt64 step_index)
 {
-    JoinsLogRegistration registration;
+    QueryJoinRegistration registration;
     registration.step_index = step_index;
     for (const auto & clause : join.getTableJoin().getClauses())
     {
@@ -199,16 +199,16 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
 
-    if (auto joins_log_collector = JoinsLogCollector::getForCurrentQuery())
+    if (auto joins_collector = QueryJoinsCollector::getForCurrentQuery())
     {
-        auto registration = makeJoinsLogRegistration(*join, *(swap_streams ? input_headers[1] : input_headers[0]), getStepIndex());
+        auto registration = makeQueryJoinRegistration(*join, *(swap_streams ? input_headers[1] : input_headers[0]), getStepIndex());
         registration.algorithm = getExecutedJoinAlgorithm(*join, use_sharding);
         registration.is_sharded = use_sharding;
         /// The estimation is set by the logical optimizer after it ordered the inputs, so it names the physical sides.
         registration.estimated_probe_rows = estimation.left_rows;
         registration.estimated_build_rows = estimation.right_rows;
         registration.estimated_output_rows = estimation.output_rows;
-        joins_log_collector->add(join, std::move(registration));
+        joins_collector->add(join, std::move(registration));
     }
 
     if (!use_sharding)
@@ -764,12 +764,12 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 {
     QueryExecutionCounters::addExecutedJoin(*join);
 
-    if (auto joins_log_collector = JoinsLogCollector::getForCurrentQuery())
+    if (auto joins_collector = QueryJoinsCollector::getForCurrentQuery())
     {
-        auto registration = makeJoinsLogRegistration(*join, *input_headers.front(), getStepIndex());
+        auto registration = makeQueryJoinRegistration(*join, *input_headers.front(), getStepIndex());
         registration.algorithm = join->getAlgorithm();
         registration.is_filled = true;
-        joins_log_collector->add(join, std::move(registration));
+        joins_collector->add(join, std::move(registration));
     }
 
     bool default_totals = false;
