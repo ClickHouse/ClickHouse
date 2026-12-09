@@ -1293,7 +1293,10 @@ void ReadManager::runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) 
     {
         {
             std::lock_guard lock(delivery_mutex);
-            exception = exc;
+            /// After `cancel` a task may fail only because `cancel` stopped its read, and `read` returns end of data.
+            /// An error recorded before `cancel` is still thrown by `read`.
+            if (!cancelled)
+                exception = exc;
         }
         delivery_cv.notify_all();
     }
@@ -1560,12 +1563,11 @@ ReadManager::ReadResult ReadManager::read()
             {
                 bool thread_pool_was_idle = parser_shared_resources->parsing_runner.isIdle();
 
-                /// Before `exception`: the reads stopped by `cancel` fail the tasks that wait for them.
-                if (cancelled)
-                    return {};
-
                 if (exception)
                     std::rethrow_exception(copyMutableException(exception));
+
+                if (cancelled)
+                    return {};
 
                 /// If `preserve_order`, only deliver chunks from `first_incomplete_row_group`.
                 /// This ensures that row groups are delivered in order. Within a row group, row
