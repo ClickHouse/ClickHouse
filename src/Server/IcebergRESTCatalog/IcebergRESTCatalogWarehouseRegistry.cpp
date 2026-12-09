@@ -9,6 +9,8 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 
+#include <Poco/Util/AbstractConfiguration.h>
+
 namespace CurrentMetrics
 {
     extern const Metric IcebergRESTCatalogWarehouseCacheSize;
@@ -21,6 +23,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INVALID_CONFIG_PARAMETER;
     extern const int S3_ERROR;
 }
 
@@ -64,6 +67,8 @@ IcebergRESTCatalogWarehousePtr IcebergRESTCatalogWarehouseRegistry::tryGet(const
         return cached->warehouse;
 
     const auto definition = IcebergRESTCatalogWarehouseDefinition::fromKeeperData(data, path);
+    /// Config can change after warehouse was created. A refused warehouse is not cached, so each request checks again.
+    validateServerCredentialLocation(definition);
     auto entry = std::make_shared<Entry>(Entry{createIcebergRESTCatalogWarehouse(context, name, definition, keeper_config), stat.mzxid});
     warehouses.set(name, entry);
     LOG_INFO(log, "Added warehouse {}", name);
@@ -120,9 +125,57 @@ void IcebergRESTCatalogWarehouseRegistry::checkStorageAccess(const String & name
     {
         if (e.code() != ErrorCodes::S3_ERROR)
             throw;
+        /// S3 message can name role of server. Keep it in server log only.
+        if (definition.credential.usesServerIdentity())
+        {
+            LOG_WARNING(log, "The server role cannot access the location of warehouse {}: {}", name, e.message());
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The server cannot access the location of warehouse {}. See the server log for the reason",
+                name);
+        }
         /// A wrong role or location is a client mistake. `BAD_ARGUMENTS` becomes a 400 response with the S3 message.
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The role cannot access the location of warehouse {}: {}", name, e.message());
     }
+}
+
+void IcebergRESTCatalogWarehouseRegistry::validateServerCredentialLocation(const IcebergRESTCatalogWarehouseDefinition & definition) const
+{
+    if (!definition.credential.usesServerIdentity())
+        return;
+
+    static constexpr auto section = "iceberg_rest_catalog.server_credentials_allowed_locations";
+    const auto & config = context->getConfigRef();
+
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(section, keys);
+
+    /// Every entry is checked, so a config mistake is reported for each request.
+    bool allowed = false;
+    for (const auto & key : keys)
+    {
+        /// Key repeats as `location`, `location[1]` and so on.
+        if (key != "location" && !key.starts_with("location["))
+            throw Exception(
+                ErrorCodes::INVALID_CONFIG_PARAMETER, "Unknown key `{}` in `{}` in server config. Only `location` is allowed", key, section);
+
+        const auto value = config.getString(fmt::format("{}.{}", section, key));
+        /// A value without a bucket, such as `s3://`, would allow every location.
+        if (!value.starts_with("s3://") || IcebergRESTCatalogS3Location::parse(value).bucket.empty())
+            throw Exception(
+                ErrorCodes::INVALID_CONFIG_PARAMETER, "`{}.{}` in server config must be an `s3://` location with a bucket", section, key);
+
+        const auto location = stripTrailingSlashes(value);
+        if (definition.base_location == location || definition.base_location.starts_with(location + "/"))
+            allowed = true;
+    }
+
+    if (!allowed)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Credential type '{}' is allowed only for a base location inside a `location` of `{}` in server config",
+            IcebergRESTCatalogWarehouseCredential::TYPE_SERVER,
+            section);
 }
 
 bool IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCatalogWarehouseDefinition definition)
@@ -138,6 +191,7 @@ bool IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRES
                 other.base_location,
                 other_name);
 
+    validateServerCredentialLocation(definition);
     /// Nothing is stored until the role has been assumed and the location has been read.
     checkStorageAccess(name, definition);
 
@@ -181,6 +235,7 @@ IcebergRESTCatalogWarehouseRegistry::replaceCredential(const String & name, cons
 
     auto definition = IcebergRESTCatalogWarehouseDefinition::fromKeeperData(data, path);
     definition.credential = credential;
+    validateServerCredentialLocation(definition);
     checkStorageAccess(name, definition);
 
     /// The version check keeps a concurrent change from being overwritten.

@@ -12,7 +12,8 @@ This page shows how to set up credential vending.
 With credential vending, a client does not need its own storage credentials.
 The catalog gives the client temporary S3 credentials for one table.
 
-Only S3 is supported for now. Each warehouse has one credential of type `aws_role`.
+Only S3 is supported for now. Each warehouse has one credential of type `aws_role` or `server`.
+The steps below use `aws_role`. See [Credential type `server`](#credential-type-server) for the other type.
 
 ### How it works
 
@@ -115,6 +116,43 @@ The response is the normal load table response with two more fields, `config` an
 ```
 
 The `config` inside `storage-credentials` is a copy of the first `config`.
+
+### Credential type `server`
+
+With the type `server`, the warehouse has no role of its own.
+The server accesses the storage with its own web identity, for example an IAM role for a Kubernetes service account.
+Use it when the server role already has access to the bucket.
+
+1. Set the web identity in the environment of the server:
+   - `AWS_ROLE_ARN`: the role of the server. It needs the same permissions on the bucket as in step 3.
+     Its trust policy must allow `sts:AssumeRoleWithWebIdentity`.
+   - `AWS_WEB_IDENTITY_TOKEN_FILE`: the path of the file with the token.
+   - `AWS_DEFAULT_REGION`: the region of the STS endpoint. The default is the region of the bucket.
+
+2. List the locations where a warehouse can use the identity of the server.
+   Without this section, the server refuses the type `server`.
+
+   ```xml
+   <clickhouse>
+       <iceberg_rest_catalog>
+           <server_credentials_allowed_locations>
+               <location>s3://my-bucket/iceberg/</location>
+           </server_credentials_allowed_locations>
+       </iceberg_rest_catalog>
+   </clickhouse>
+   ```
+
+3. Create the warehouse. Its base location must be inside one of the locations.
+
+   ```bash
+   curl -u default: -X POST http://localhost:8182/management/v1/warehouses -d '{
+       "name": "my_warehouse",
+       "base_location": "s3://my-bucket/iceberg/my_warehouse",
+       "credential": {"type": "server"}
+   }'
+   ```
+
+If the server role cannot access the location, the reason is in the server log, not in the response.
 
 ### Limits
 

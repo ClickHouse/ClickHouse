@@ -65,10 +65,22 @@ String IcebergRESTCatalogWarehouseCredential::getSessionName() const
 IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fromJSON(const Poco::JSON::Object & json)
 {
     const auto type = getRequiredString(json, "type");
-    if (type != TYPE_AWS_ROLE)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}", type, TYPE_AWS_ROLE);
-
     IcebergRESTCatalogWarehouseCredential credential;
+    if (type == TYPE_SERVER)
+    {
+        /// Identity comes from environment of server, so a field here would be silently unused.
+        for (const auto & [key, value] : json)
+        {
+            if (key != "type")
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential type '{}' has no fields, got '{}'", TYPE_SERVER, key);
+        }
+        credential.type = Type::Server;
+        return credential;
+    }
+    if (type != TYPE_AWS_ROLE)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}, {}", type, TYPE_AWS_ROLE, TYPE_SERVER);
+
     credential.role_arn = getRequiredString(json, "role_arn");
     credential.external_id = getOptionalString(json, "external_id");
     credential.role_session_name = getOptionalString(json, "role_session_name");
@@ -78,6 +90,11 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
 Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_secrets) const
 {
     Poco::JSON::Object::Ptr json = new Poco::JSON::Object;
+    if (type == Type::Server)
+    {
+        json->set("type", TYPE_SERVER);
+        return json;
+    }
     json->set("type", TYPE_AWS_ROLE);
     json->set("role_arn", role_arn);
     if (!external_id.empty())

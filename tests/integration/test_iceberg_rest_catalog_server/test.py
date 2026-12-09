@@ -5,6 +5,7 @@ import gzip
 import http.client
 import io
 import json
+import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -14,18 +15,38 @@ import pyarrow as pa
 import pytest
 import requests
 import urllib3
+from minio import Minio
+from minio.error import S3Error
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_access_key, minio_secret_key
+from helpers.mock_servers import start_mock_servers
 from test_storage_s3.test_sts import run_s3_mocks
 
 cluster = ClickHouseCluster(__file__)
 
 # Ambient credentials of the server. Only the STS call is signed with them.
 AWS_ENV = {"AWS_ACCESS_KEY_ID": "aws", "AWS_SECRET_ACCESS_KEY": "aws123"}
+
+# Web identity of the server. A warehouse with the credential type `server` uses it.
+WEB_IDENTITY_TOKEN_FILE = "/etc/clickhouse-server/config.d/web_identity_token"
+# Same as the content of `configs/web_identity_token`.
+WEB_IDENTITY_TOKEN = "web-identity-token-of-the-server"
+WEB_IDENTITY_STS_PORT = "8080"
+SERVER_ROLE_ARN = "arn:aws:iam::123456789012:role/server"
+WEB_IDENTITY_ENV = {
+    "AWS_ROLE_ARN": SERVER_ROLE_ARN,
+    "AWS_WEB_IDENTITY_TOKEN_FILE": WEB_IDENTITY_TOKEN_FILE,
+    "AWS_ROLE_SESSION_NAME": "miniorole",
+    "AWS_ENDPOINT_URL_STS": f"http://sts.amazonaws.com:{WEB_IDENTITY_STS_PORT}",
+}
+# MinIO has no roles, so this MinIO user plays `SERVER_ROLE_ARN`. Its policy is `configs/server_role_policy.json`.
+# The mock STS gives temporary credentials of this user to the server.
+MINIO_USER = "minio_user"
+MINIO_USER_SECRET = "minio_user_secret"
 
 node = cluster.add_instance(
     "node",
@@ -37,9 +58,10 @@ node = cluster.add_instance(
         "configs/server.key",
         "configs/dhparam.pem",
         "configs/startup_scripts.xml",
+        "configs/web_identity_token",
     ],
     user_configs=["configs/users.xml"],
-    env_variables=AWS_ENV,
+    env_variables={**AWS_ENV, **WEB_IDENTITY_ENV},
     with_minio=True,
     with_zookeeper=True,
     stay_alive=True,
@@ -142,12 +164,38 @@ def keeper_store_root(keeper_parent=KEEPER_PARENT):
     return f"{keeper_parent}/my_warehouse/{warehouse_uuid}"
 
 
+# Starts the mock STS for the web identity.
+# The mock gets its credentials from MinIO, so it needs `MINIO_USER`.
+def run_web_identity_sts():
+    test_dir = os.path.dirname(__file__)
+    minio = cluster.minio_docker_id
+    minio_address = f"{cluster.minio_host}:{cluster.minio_port}"
+
+    def mc(*args):
+        cluster.exec_in_container(minio, ["mc", *args])
+
+    policy_file = "/tmp/server_role_policy.json"
+    cluster.copy_file_to_container(minio, os.path.join(test_dir, "configs/server_role_policy.json"), policy_file)
+    mc("alias", "set", "root", f"http://{minio_address}", minio_access_key, minio_secret_key)
+    mc("admin", "user", "add", "root", MINIO_USER, MINIO_USER_SECRET)
+    mc("admin", "policy", "create", "root", "server_role_policy", policy_file)
+    mc("admin", "policy", "attach", "root", "server_role_policy", "--user", MINIO_USER)
+
+    args = [SERVER_ROLE_ARN, WEB_IDENTITY_TOKEN, minio_address, MINIO_USER, MINIO_USER_SECRET]
+    start_mock_servers(
+        cluster,
+        os.path.join(test_dir, "s3_mocks"),
+        [("web_identity_sts.py", "sts.amazonaws.com", WEB_IDENTITY_STS_PORT, args)],
+    )
+
+
 @pytest.fixture(scope="module")
 def started_cluster():
     global keeper
     try:
         cluster.start()
         run_s3_mocks(cluster, [ROLE_SESSION_NAME, EXTERNAL_ID])
+        run_web_identity_sts()
         # One Keeper session for the whole module. It reconnects on its own if Keeper restarts.
         keeper = cluster.get_kazoo_client("zoo1")
         keeper.ensure_path("/aux_root")
@@ -2826,3 +2874,152 @@ def test_vended_credentials_readonly_user(started_cluster):
     response = create_table(ns, "forbidden", auth=readonly_auth, headers=VENDING_HEADERS, expected_code=403)
     assert_error_shape(response, "ForbiddenException")
 
+
+SERVER_CREDENTIAL = {"type": "server"}
+# The only location where the server config allows a `server` warehouse.
+SERVER_ALLOWED_LOCATION = f"s3://{BUCKET}/server_wh"
+
+
+def create_server_warehouse(name, base_location=None, expected_code=200):
+    body = {"name": name, "base_location": base_location or f"{SERVER_ALLOWED_LOCATION}/{name}", "credential": SERVER_CREDENTIAL}
+    return catalog_request("POST", WAREHOUSES_URL, json=body, expected_code=expected_code)
+
+
+def server_tables_url(warehouse, table=None):
+    url = f"/v1/{warehouse}/namespaces/ns/tables"
+    return url if table is None else f"{url}/{table}"
+
+
+# Create and load ask for vended credentials.
+def create_server_table(warehouse, name):
+    body = {"name": name, "schema": DEFAULT_SCHEMA}
+    return catalog_request("POST", server_tables_url(warehouse), json=body, headers=VENDING_HEADERS).json()
+
+
+def load_server_table(warehouse, name, auth=None, expected_code=200):
+    return catalog_request(
+        "GET", server_tables_url(warehouse, name), headers=VENDING_HEADERS, auth=auth, expected_code=expected_code
+    )
+
+
+# A `server` warehouse with one namespace, `ns`.
+@pytest.fixture
+def server_warehouse(started_cluster):
+    name = f"server_{uuid.uuid4().hex[:8]}"
+    # The credential has no secrets to hide.
+    assert create_server_warehouse(name).json()["credential"] == SERVER_CREDENTIAL
+    catalog_request("POST", f"/v1/{name}/namespaces", json={"namespace": ["ns"]})
+    yield name
+    for table in catalog_request("GET", server_tables_url(name)).json()["identifiers"]:
+        catalog_request("DELETE", server_tables_url(name, table["name"]), expected_code=204)
+    catalog_request("DELETE", f"/v1/{name}/namespaces/ns", expected_code=204)
+    delete_warehouse(name)
+
+
+# An S3 client that has only the credentials from the catalog.
+def vended_s3_client(config):
+    return Minio(
+        f"{cluster.minio_ip}:{cluster.minio_port}",
+        access_key=config["s3.access-key-id"],
+        secret_key=config["s3.secret-access-key"],
+        session_token=config["s3.session-token"],
+        secure=False,
+        region="us-east-1",
+    )
+
+
+def put_file(s3, key):
+    s3.put_object(BUCKET, key, io.BytesIO(b"data"), 4)
+
+
+def assert_access_denied(action):
+    with pytest.raises(S3Error) as error:
+        action()
+    assert error.value.code == "AccessDenied", error.value
+
+
+def assert_location_not_allowed(response):
+    assert_error_shape(response, "BadRequestException")
+    assert "server_credentials_allowed_locations" in response.json()["error"]["message"]
+
+
+def test_server_warehouse_outside_allowed_location(started_cluster):
+    name = f"server_{uuid.uuid4().hex[:8]}"
+    base_location = f"s3://{BUCKET}/{name}"
+    assert_location_not_allowed(create_server_warehouse(name, base_location=base_location, expected_code=400))
+
+    # An existing warehouse cannot change its credential to `server` either.
+    create_warehouse(name, base_location)
+    stored = stored_warehouse_definition(name)
+    credential_url = f"{WAREHOUSES_URL}/{name}/credential"
+    assert_location_not_allowed(
+        catalog_request("PUT", credential_url, json={"credential": SERVER_CREDENTIAL}, expected_code=400)
+    )
+    assert stored_warehouse_definition(name) == stored
+    delete_warehouse(name)
+
+
+# The server keeps a loaded warehouse in memory. A config reload restarts the catalog, so the warehouse is checked again.
+def test_server_warehouse_location_removed_from_config(server_warehouse):
+    create_server_table(server_warehouse, "events")
+
+    def rename_allowed_location(old, new):
+        node.replace_in_config("/etc/clickhouse-server/config.d/iceberg_rest_catalog.xml", old, new)
+        node.query("SYSTEM RELOAD CONFIG")
+        wait_catalog_ready()
+
+    rename_allowed_location("server_wh", "removed_wh")
+    try:
+        assert_location_not_allowed(load_server_table(server_warehouse, "events", expected_code=400))
+    finally:
+        rename_allowed_location("removed_wh", "server_wh")
+
+    assert "config" in load_server_table(server_warehouse, "events").json()
+
+
+# The test uses the vended credentials against MinIO directly. MinIO enforces their session policy.
+def test_server_vended_credentials(server_warehouse):
+    events = create_server_table(server_warehouse, "events")
+    other = create_server_table(server_warehouse, "other")
+    events_dir = metadata_key(events["metadata"]["location"])
+    events_metadata_file = metadata_key(events["metadata-location"])
+    events_data_file = f"{events_dir}/data/file.parquet"
+    other_dir = metadata_key(other["metadata"]["location"])
+    other_metadata_file = metadata_key(other["metadata-location"])
+
+    # The credentials are temporary. They are not the keys of `MINIO_USER`.
+    config = events["config"]
+    assert config["s3.access-key-id"] != MINIO_USER
+    assert config["s3.session-token"]
+
+    # They read, write, list and delete inside the table.
+    s3 = vended_s3_client(config)
+    s3.get_object(BUCKET, events_metadata_file).read()
+    put_file(s3, events_data_file)
+    assert [obj.object_name for obj in s3.list_objects(BUCKET, f"{events_dir}/data/")] == [events_data_file]
+    s3.remove_object(BUCKET, events_data_file)
+
+    # They do not work for another table.
+    assert_access_denied(lambda: s3.get_object(BUCKET, other_metadata_file))
+    assert_access_denied(lambda: put_file(s3, f"{other_dir}/data/file.parquet"))
+    assert_access_denied(lambda: list(s3.list_objects(BUCKET, f"{other_dir}/")))
+
+    # A user who cannot write gets credentials that cannot write.
+    readonly = load_server_table(server_warehouse, "events", auth=("readonly_user", "")).json()
+    readonly_s3 = vended_s3_client(readonly["config"])
+    readonly_s3.get_object(BUCKET, events_metadata_file).read()
+    assert_access_denied(lambda: put_file(readonly_s3, events_data_file))
+
+
+# Kubernetes rotates the token, so the vendor reads the token file for each request.
+def test_server_vended_credentials_wrong_token(server_warehouse):
+    create_server_table(server_warehouse, "events")
+
+    node.exec_in_container(["bash", "-c", f"echo wrong-token > {WEB_IDENTITY_TOKEN_FILE}"])
+    try:
+        response = load_server_table(server_warehouse, "events", expected_code=500)
+        assert_error_shape(response, "ServiceFailureException")
+    finally:
+        node.exec_in_container(["bash", "-c", f"echo {WEB_IDENTITY_TOKEN} > {WEB_IDENTITY_TOKEN_FILE}"])
+
+    assert "config" in load_server_table(server_warehouse, "events").json()

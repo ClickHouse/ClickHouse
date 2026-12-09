@@ -47,6 +47,7 @@ namespace S3AuthSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -80,7 +81,8 @@ bool isCatalogTableLocation(const String & location, const String & uuid)
 #if USE_AWS_S3
 /// STS client for credential vending. It signs requests as server, with keys from `<s3>` server config or with environment credentials.
 /// Vendor uses it to assume warehouse role.
-std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(const S3::Client & warehouse_s3_client, const S3::S3AuthSettings & auth_settings)
+std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(
+    const S3::Client & warehouse_s3_client, const S3::S3AuthSettings & auth_settings, const String & sts_endpoint_override)
 {
     Aws::Auth::AWSCredentials server_keys(
         Aws::String(auth_settings[S3AuthSetting::access_key_id].value),
@@ -99,9 +101,36 @@ std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(const S3::Client
     auto client_configuration = warehouse_s3_client.getClientConfiguration();
     /// STS requests are helper traffic. They are not connection of a logged request.
     client_configuration.publish_connection_info = false;
+    /// STS request has signature or web identity token of server. Do not send it again to another host.
+    client_configuration.s3_max_redirects = 0;
+    /// Headers from `<s3>` server config are for S3 only, for example an SSE-C key.
+    client_configuration.extra_headers.clear();
 
     auto server_credentials_provider = S3::getCredentialsProvider(client_configuration, server_keys, server_identity);
-    return S3::AWSAssumeRoleClient::create(server_credentials_provider, client_configuration);
+    return S3::AWSAssumeRoleClient::create(server_credentials_provider, client_configuration, sts_endpoint_override);
+}
+
+/// STS endpoint that gets web identity token of server. It is the endpoint that the S3 client of the warehouse uses.
+String getSTSEndpointForWebIdentity(const S3::Client & warehouse_s3_client)
+{
+    const auto provider = std::dynamic_pointer_cast<S3::AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider>(
+        warehouse_s3_client.getCredentialsProvider());
+    if (!provider)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "S3 client of a warehouse with server credential has no web identity provider");
+    return String(provider->getStsEndpoint());
+}
+
+/// The same values that the S3 client of the warehouse uses.
+S3::ResolvedWebIdentitySettings getWebIdentityOfServer()
+{
+    auto web_identity = S3::resolveWebIdentitySettingsFromEnvironmentAndProfile(/*role_arn_*/ "");
+    if (web_identity.role_arn.empty() || web_identity.token_file.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Credential type '{}' needs `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` in environment of server, "
+            "or a role and a token file in AWS profile",
+            IcebergRESTCatalogWarehouseCredential::TYPE_SERVER);
+    return web_identity;
 }
 
 /// S3 object storage of warehouse and its credential vendor. Object storage accesses bucket with warehouse credential.
@@ -121,14 +150,32 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
         s3_settings->auth_settings.updateIfChanged(endpoint_settings->auth_settings);
         s3_settings->request_settings.updateIfChanged(endpoint_settings->request_settings);
     }
-    /// The server signs the STS `AssumeRole` call with its own identity, then uses the assumed role for S3.
-    s3_settings->auth_settings[S3AuthSetting::role_arn] = credential.role_arn;
-    s3_settings->auth_settings[S3AuthSetting::external_id] = credential.external_id;
-    s3_settings->auth_settings[S3AuthSetting::role_session_name] = credential.role_session_name;
+
+    /// Role that vendor asks STS for. For `server` it is role of server itself.
+    auto vending_role = credential;
+    /// Only for `server`.
+    String web_identity_token_file;
+    if (credential.usesServerIdentity())
+    {
+        const auto web_identity = getWebIdentityOfServer();
+        vending_role.role_arn = web_identity.role_arn;
+        vending_role.role_session_name = web_identity.session_name;
+        web_identity_token_file = web_identity.token_file;
+        s3_settings->auth_settings.use_server_web_identity = true;
+    }
+    else
+    {
+        /// The server signs the STS `AssumeRole` call with its own identity, then uses the assumed role for S3.
+        s3_settings->auth_settings[S3AuthSetting::role_arn] = credential.role_arn;
+        s3_settings->auth_settings[S3AuthSetting::external_id] = credential.external_id;
+        s3_settings->auth_settings[S3AuthSetting::role_session_name] = credential.role_session_name;
+    }
 
     auto client = getClient(url, *s3_settings, context, /*for_disk_s3*/ false);
+    /// Empty for `aws_role`. The STS client then takes the region of the S3 client.
+    const String sts_endpoint_override = credential.usesServerIdentity() ? getSTSEndpointForWebIdentity(*client) : String();
     /// Uses `client` and `s3_settings` before object storage takes them.
-    auto sts_client = createVendingSTSClient(*client, s3_settings->auth_settings);
+    auto sts_client = createVendingSTSClient(*client, s3_settings->auth_settings, sts_endpoint_override);
 
     auto object_storage = std::make_shared<S3ObjectStorage>(
         std::move(client),
@@ -142,7 +189,7 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
         /*client_restricts_server_credentials*/ context->shouldRestrictUserQueryS3Credentials());
 
     auto credential_vendor = std::make_shared<const IcebergRESTCatalog::CredentialVendor>(
-        sts_client, credential, object_storage->getS3StorageClient());
+        sts_client, vending_role, web_identity_token_file, object_storage->getS3StorageClient());
 
     return WarehouseStorage{.object_storage = std::move(object_storage), .credential_vendor = std::move(credential_vendor)};
 }
@@ -348,7 +395,7 @@ void IcebergRESTCatalogWarehouse::checkStorageAccess() const
     /// The credentials stay empty when STS refuses the role. S3 requests are then sent anonymously, and a public bucket accepts them.
     const auto credentials = object_storage->getS3StorageClient()->getCredentials();
     if (credentials.GetAWSAccessKeyId().empty() || credentials.GetAWSSecretKey().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot assume the role of warehouse {}. See the server log for the STS error", name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot get credentials of warehouse {}. See the server log for the STS error", name);
 #endif
 
     /// The trailing slash keeps the listing inside the warehouse. A role can be restricted to this prefix.
