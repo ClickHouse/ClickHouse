@@ -16,6 +16,8 @@
 #include <Poco/String.h>
 
 #include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -66,9 +68,9 @@ ViewTarget & ViewTarget::operator=(const ViewTarget & other) = default;
 
 ViewTarget::ViewTarget(Kind kind_) : kind(kind_) {}
 
-std::vector<ViewTarget::Kind> ASTViewTargets::getKinds() const
+VectorWithMemoryTracking<ViewTarget::Kind> ASTViewTargets::getKinds() const
 {
-    std::vector<ViewTarget::Kind> kinds;
+    VectorWithMemoryTracking<ViewTarget::Kind> kinds;
     kinds.reserve(targets.size());
     for (const auto & target : targets)
         kinds.push_back(target.kind);
@@ -185,9 +187,9 @@ ASTStorage * ASTViewTargets::getInnerEngine(ViewTarget::Kind kind) const
     return nullptr;
 }
 
-std::vector<ASTStorage *> ASTViewTargets::getInnerEngines() const
+VectorWithMemoryTracking<ASTStorage *> ASTViewTargets::getInnerEngines() const
 {
-    std::vector<ASTStorage *> res;
+    VectorWithMemoryTracking<ASTStorage *> res;
     res.reserve(targets.size());
     for (const auto & target : targets)
     {
@@ -396,7 +398,7 @@ void ASTViewTargets::readJSON(const Poco::JSON::Object & json)
     /// merge by `ViewTarget::Kind`, so it can never produce two targets of the same kind. JSON input could append
     /// duplicates, which would make formatting (`tryGetTarget` sees only the first match) disagree with execution and
     /// access checks (which iterate every entry in `targets`). Reject duplicates to match the parser-produced shape.
-    std::unordered_set<ViewTarget::Kind> seen_kinds;
+    UnorderedSetWithMemoryTracking<ViewTarget::Kind> seen_kinds;
     for (unsigned int i = 0; i < arr->size(); ++i)
     {
         /// Each view target is a non-AST struct; count it against `max_ast_elements`.
