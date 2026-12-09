@@ -85,9 +85,11 @@
         SELECT asText(p) AS wkt, asBinary(p) AS wkb, asGeoJSON(p) AS json FROM postgis_gon100
     </create_query>
 
-    <!-- A column of points and a constant geometry. -->
-    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, 'POLYGON((10 10,90 10,90 50,60 50,60 30,40 30,40 50,10 50,10 10))')</query>
-    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, (SELECT p FROM postgis_gon100 LIMIT 1))</query>
+    <!-- A column of points and a constant geometry. The predicates over points take about 2 ns a point, so in many
+         threads these queries run for a few milliseconds, and their times wander from run to run; in one thread
+         they do the same work for about 100 ms. -->
+    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, 'POLYGON((10 10,90 10,90 50,60 50,60 30,40 30,40 50,10 50,10 10))') SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, (SELECT p FROM postgis_gon100 LIMIT 1)) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM postgis_points WHERE dWithinCartesian(p, 'LINESTRING(10 10,90 50,10 50)', 3)</query>
     <query>SELECT sum(distanceCartesian(p, 'LINESTRING(10 10,90 50,10 50)')) FROM postgis_points</query>
     <query>SELECT sum(distanceSpherical(p, 'POINT(10 20)')) FROM postgis_points</query>
