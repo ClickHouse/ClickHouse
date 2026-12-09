@@ -359,10 +359,10 @@ FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
 uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 
 /// Returns the footer of the file, to open it again without a read. It stays valid after the reader
-/// is freed and has to be freed with `vortex_ffi_footer_free`. Null if the file is so small that
-/// the read of its footer brings all of it: opening such a file with the footer would read its
-/// data on its own.
-FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
+/// is freed and has to be freed with `vortex_ffi_footer_free`. Returns null without an error if the
+/// file is so small that the read of its footer brings all of it: opening such a file with the
+/// footer would read its data on its own.
+FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader, char **error);
 
 /// An upper bound of the memory that the footer keeps, in bytes. Vortex builds the layouts below
 /// the root as readers reach them and keeps them in the footer, so this counts the layouts of every

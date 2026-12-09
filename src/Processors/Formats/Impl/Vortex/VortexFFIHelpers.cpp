@@ -232,7 +232,10 @@ FFI_VortexReader * openVortexReader(
     {
         if (metadata_cache && !cached_footer)
         {
-            if (VortexFooterPtr footer{vortex_ffi_reader_footer(reader)})
+            VortexFooterPtr footer{vortex_ffi_reader_footer(reader, &error)};
+            if (error)
+                throwVortexError(error, read_context.getException());
+            if (footer)
                 metadata_cache->set(*metadata_cache_key, std::make_shared<VortexCachedFooter>(std::move(footer)));
         }
 
