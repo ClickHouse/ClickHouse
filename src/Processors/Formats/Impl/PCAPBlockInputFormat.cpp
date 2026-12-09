@@ -144,7 +144,10 @@ static size_t getColumnIdx(const std::string & name)
 }
 PCAPBlockInputFormat::PCAPBlockInputFormat(
     ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, size_t max_block_size_rows_)
-    : IInputFormat(std::move(header_), &in_), format_settings(format_settings_), max_block_size_rows(max_block_size_rows_)
+    : IInputFormat(std::move(header_), &in_)
+    , format_settings(format_settings_)
+    , max_block_size_rows(max_block_size_rows_)
+    , block_missing_values(getPort().getHeader().columns())
 {
     for (const std::string & name : getPort().getHeader().getNames())
         getColumnIdx(name);
@@ -220,6 +223,7 @@ IPv6 makeIPv6(UInt8 ip_version, const char * address)
 
 Chunk PCAPBlockInputFormat::read()
 {
+    block_missing_values.clear();
     if (!reader)
         reader.emplace(*in);
 
@@ -470,11 +474,15 @@ Chunk PCAPBlockInputFormat::read()
     const auto & native_types = getColumnTypes();
     Columns cols;
     cols.reserve(header.columns());
-    for (const auto & requested : header)
+    /// A NULL, such as the port of an ICMP packet, read into a non-Nullable column is the default of the column
+    /// with `input_format_null_as_default`, as in the other input formats.
+    const RequestedTypeCastSettings cast_settings{.null_as_default = format_settings.null_as_default};
+    for (size_t column_i = 0; column_i < header.columns(); ++column_i)
     {
+        const auto & requested = header.getByPosition(column_i);
         size_t idx = getColumnIdx(requested.name);
         ColumnWithTypeAndName column(built[idx], native_types[idx], requested.name);
-        castColumnToRequestedType(column, requested.type);
+        castColumnToRequestedType(column, requested.type, cast_settings, column_i, &block_missing_values);
         cols.push_back(std::move(column.column));
     }
 
@@ -485,6 +493,7 @@ void PCAPBlockInputFormat::resetParser()
 {
     reader.reset();
     packet_number = 0;
+    block_missing_values.clear();
     approx_bytes_read_for_chunk = 0;
 
     IInputFormat::resetParser();
@@ -786,8 +795,9 @@ FROM file('capture.pcap', PCAP);
 ```
 
 You usually do not need to store both `raw` and `payload`. For frames without
-bytes after the IP packet, the payload is a suffix of the raw frame, so it can
-be recovered from `raw` together with `capture_length` and `payload_length`:
+bytes after the TCP or UDP payload, the payload is a suffix of the raw frame, so
+it can be recovered from `raw` together with `capture_length` and
+`payload_length`:
 
 ```sql title="Recover the payload from raw"
 SELECT substring(raw, (capture_length - payload_length) + 1) AS payload
@@ -795,10 +805,11 @@ FROM packets;
 ```
 
 This does not hold for padded short Ethernet frames (for example a UDP packet
-with a few bytes of payload padded to 60 bytes) or frames with a link-layer
-trailer: there `raw` ends with the padding, and the query above returns the
-padding instead of the payload. Store `payload` as well if your capture can
-contain such frames.
+with a few bytes of payload padded to 60 bytes), frames with a link-layer
+trailer, or IP packets with bytes after the UDP datagram (inside the IP length
+but outside the UDP length): there `raw` ends with those bytes, and the query
+above returns them instead of the payload. Store `payload` as well if your
+capture can contain such frames.
 
 Storing only `raw` (plus the two lengths) avoids duplicating the packet bytes,
 while still letting you reconstruct the payload on demand. If you never need

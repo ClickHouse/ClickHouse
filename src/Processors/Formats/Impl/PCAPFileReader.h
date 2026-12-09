@@ -64,8 +64,8 @@ private:
         UInt32 link_type = 0;
         /// The snapshot length; zero means no limit.
         UInt32 snapshot_length = 0;
-        /// The number of timestamp units in a second.
-        UInt64 timestamp_resolution = 1'000'000;
+        /// The number of timestamp units in a second, capped (see `readInterfaceDescription`).
+        unsigned __int128 timestamp_resolution = 1'000'000;
         /// Seconds to add to the timestamps.
         Int64 timestamp_offset = 0;
     };

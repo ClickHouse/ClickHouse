@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/BlockMissingValues.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
@@ -25,6 +26,7 @@ public:
     void resetParser() override;
 
     size_t getApproxBytesReadForChunk() const override { return approx_bytes_read_for_chunk; }
+    const BlockMissingValues * getMissingValues() const override { return &block_missing_values; }
     void onCancel() noexcept override { is_stopped = 1; }
 
 protected:
@@ -41,6 +43,8 @@ private:
     /// 1-based packet counter across the whole capture.
     size_t packet_number = 0;
     size_t approx_bytes_read_for_chunk = 0;
+    /// The rows of the last chunk where a NULL was read into a non-Nullable column with `input_format_null_as_default`.
+    BlockMissingValues block_missing_values;
     std::atomic<int> is_stopped{0};
 };
 

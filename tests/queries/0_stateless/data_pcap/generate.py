@@ -611,8 +611,9 @@ malformed = {
     "packet_past_block.pcapng": pcapng_header + pcapng_block("<", 6, struct.pack("<IIIII", 0, 0, 0, 100, 100) + bytes(8)),
     # An option of an interface that is longer than the rest of its block.
     "cut_option.pcapng": pcapng_section_header("<") + pcapng_interface("<", 1, 0, struct.pack("<HH", 2, 100) + b"eth0"),
-    # A unit of the timestamps of 10^-20 of a second does not fit into 64 bits.
-    "invalid_timestamp_resolution.pcapng": pcapng_section_header("<") + pcapng_interface("<", 1, 0, pcapng_option("<", 9, bytes([20]))),
+    # A Simple Packet Block with bytes after the padding of its packet: it has
+    # no options, so they are not valid.
+    "simple_packet_past_padding.pcapng": pcapng_header + pcapng_block("<", 3, struct.pack("<I", 5) + bytes(5) + bytes(3) + bytes(4)),
 }
 (out_dir / "malformed").mkdir(exist_ok=True)
 for name, contents in malformed.items():

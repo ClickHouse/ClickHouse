@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <utility>
 
 namespace DB
@@ -392,6 +393,19 @@ private:
         static constexpr size_t snap_header_size = 8;
         if (remaining() >= snap_header_size && byte(0) == 0xAA && byte(1) == 0xAA && byte(2) == 0x03)
         {
+            /// The protocol identifier is in the namespace of the organization code. It is an
+            /// EtherType only for the zero code (RFC 1042) and for the code of 802.1H bridge
+            /// tunneling, 00-00-F8; the data of another organization is not dissected.
+            const UInt32 organization_code = (static_cast<UInt32>(byte(3)) << 16) | (static_cast<UInt32>(byte(4)) << 8) | byte(5);
+            static constexpr UInt32 organization_code_rfc1042 = 0x000000;
+            static constexpr UInt32 organization_code_bridge_tunnel = 0x0000F8;
+            if (organization_code != organization_code_rfc1042 && organization_code != organization_code_bridge_tunnel)
+            {
+                push(Layer::Other, "SNAP");
+                pos += snap_header_size;
+                return Next::Raw;
+            }
+
             const UInt16 ether_type = bigEndian16(6);
             push(Layer::SNAP, "SNAP", ether_type);
             pos += snap_header_size;
@@ -548,15 +562,17 @@ private:
         {
             /// The frame check sequence, four bytes at the end of the frame on the wire, is not a
             /// part of any layer. The snapshot length of the capture can cut a part of it or all
-            /// of it, so only the bytes of it that were captured are removed. A frame that failed
-            /// the check is damaged, so it is not dissected.
+            /// of it, so only the bytes of it that were captured are removed.
             static constexpr size_t fcs_size = 4;
             if (remaining() + num_bytes_not_captured < fcs_size)
                 return Next::Raw;
             end -= fcs_size - std::min(fcs_size, num_bytes_not_captured);
-            if (flags & flag_bad_fcs)
-                return Next::Raw;
         }
+
+        /// A frame that failed the check is damaged, so it is not dissected, also when the capture
+        /// does not include the frame check sequence.
+        if (flags & flag_bad_fcs)
+            return Next::Raw;
 
         dot11_header_is_padded = (flags & flag_data_padding) != 0;
         return Next::Dot11;
@@ -612,6 +628,9 @@ private:
         const UInt32 flags = byte(1);
         static constexpr UInt32 flags_to_and_from_distribution_system = 0x03;
         static constexpr UInt32 flag_protected = 0x40;
+        /// In a QoS data frame, the `+HTC` flag: the HT Control field, four bytes, follows the QoS
+        /// Control field.
+        static constexpr UInt32 flag_order = 0x80;
 
         /// The frame control field, the duration and the receiver address.
         static constexpr size_t short_header_size = 10;
@@ -623,6 +642,8 @@ private:
         std::string_view name = "DOT11";
         size_t header_size = short_header_size;
         bool is_data = false;
+        /// The offset of the QoS Control field of a QoS data frame.
+        std::optional<size_t> qos_control_offset;
 
         static constexpr UInt32 type_management = 0;
         static constexpr UInt32 type_control = 1;
@@ -674,7 +695,10 @@ private:
             if (subtype & 0x08)
             {
                 name = "DOT11_QOS_DATA";
+                qos_control_offset = header_size;
                 header_size += 2;
+                if (flags & flag_order)
+                    header_size += 4;
             }
             else
                 name = "DOT11_DATA";
@@ -690,6 +714,11 @@ private:
         static constexpr size_t sequence_control_offset = 22;
         const bool is_first_fragment = !is_data || (littleEndian16(sequence_control_offset) & 0x0F) == 0;
 
+        /// The `A-MSDU Present` bit of the QoS Control field: the body is a sequence of
+        /// subframes, each with its own header before the LLC header. They are not dissected.
+        static constexpr UInt32 qos_control_amsdu_present = 0x80;
+        const bool is_amsdu = qos_control_offset && (byte(*qos_control_offset) & qos_control_amsdu_present);
+
         push(Layer::Other, name);
         pos += header_size;
         if (!is_data)
@@ -700,7 +729,7 @@ private:
         if (is_padded)
             pos += std::min(remaining(), (4 - header_size % 4) % 4);
 
-        if (!is_first_fragment || (flags & flag_protected))
+        if (!is_first_fragment || is_amsdu || (flags & flag_protected))
             return Next::Raw;
         return Next::LLC;
     }
@@ -797,7 +826,7 @@ private:
     {
         static constexpr size_t min_header_size = 20;
         const size_t header_size = (byte(0) & 0x0F) * 4;
-        if (remaining() < min_header_size || header_size < min_header_size || header_size > remaining())
+        if ((byte(0) >> 4) != 4 || remaining() < min_header_size || header_size < min_header_size || header_size > remaining())
             return skipIncompleteIPHeader(4);
 
         const bool is_outermost = !std::exchange(is_inside_ip, true);
@@ -837,7 +866,7 @@ private:
     Next dissectIPv6()
     {
         static constexpr size_t fixed_header_size = 40;
-        if (remaining() < fixed_header_size)
+        if ((byte(0) >> 4) != 6 || remaining() < fixed_header_size)
             return skipIncompleteIPHeader(6);
 
         const bool is_outermost = !std::exchange(is_inside_ip, true);
@@ -912,11 +941,15 @@ private:
             return Next::End;
 
         /// The payload length counts the extension headers. The bytes past it are not a part of
-        /// the packet. A zero length and a length that is less than the extension headers do not
-        /// bound anything.
+        /// the packet. A zero length does not bound anything. When the packet ends inside the
+        /// extension headers, the header after them is not a part of it, so it is not dissected.
         const size_t packet_end = packet_start + fixed_header_size + payload_length;
-        if (payload_length != 0 && packet_end >= pos)
+        if (payload_length != 0)
+        {
+            if (packet_end < pos)
+                return Next::End;
             end = std::min(end, packet_end);
+        }
 
         if (is_non_first_fragment)
             return Next::Raw;

@@ -59,10 +59,11 @@ constexpr Int64 nanoseconds_in_second = 1'000'000'000;
 /// The time of a pcapng packet in nanoseconds since the Unix epoch. `ticks` is the timestamp in
 /// units of `1 / resolution` of a second, `offset` is in seconds. A time that does not fit into
 /// 64 bits of nanoseconds (before the year 1678 or after the year 2262) is saturated.
-Int64 pcapNGTimestampToNanoseconds(UInt64 ticks, UInt64 resolution, Int64 offset)
+Int64 pcapNGTimestampToNanoseconds(UInt64 ticks, unsigned __int128 resolution, Int64 offset)
 {
-    /// The fraction is less than the resolution, so it makes less than a second.
-    const __int128 fraction_ns = static_cast<__int128>(ticks % resolution) * nanoseconds_in_second / resolution;
+    /// The fraction is less than 2^64 and than the resolution, so it makes less than a second and
+    /// takes less than 2^94 nanoseconds of the resolution.
+    const __int128 fraction_ns = static_cast<__int128>(ticks % resolution * nanoseconds_in_second / resolution);
     /// The seconds take at most 65 bits and a second is less than 2^30 nanoseconds, so 128 bits are enough.
     const __int128 seconds = static_cast<__int128>(ticks / resolution) + offset;
     const __int128 result = seconds * nanoseconds_in_second + fraction_ns;
@@ -322,14 +323,15 @@ void PCAPFileReader::readInterfaceDescription(size_t body_size)
             const UInt32 resolution = static_cast<unsigned char>(value[0]);
             const UInt32 exponent = resolution & 0x7F;
             const bool is_power_of_two = (resolution & 0x80) != 0;
-            /// The number of units in a second has to fit into 64 bits.
-            if (exponent > (is_power_of_two ? 63U : 19U))
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "The timestamp resolution {}^-{} of an interface of the pcapng file is too high", is_power_of_two ? 2 : 10, exponent);
 
+            /// A timestamp has 64 bits, so with more than 2^64 * 10^9 units in a second all of its
+            /// units make less than a nanosecond: such a resolution is capped, which does not change
+            /// any timestamp, and the offset still applies.
+            static constexpr unsigned __int128 max_timestamp_resolution = static_cast<unsigned __int128>(1) << 95;
             interface.timestamp_resolution = 1;
-            for (UInt32 i = 0; i < exponent; ++i)
+            for (UInt32 i = 0; i < exponent && interface.timestamp_resolution < max_timestamp_resolution; ++i)
                 interface.timestamp_resolution *= is_power_of_two ? 2 : 10;
+            interface.timestamp_resolution = std::min(interface.timestamp_resolution, max_timestamp_resolution);
         }
         else if (code == pcapng_option_if_tsoffset)
         {
@@ -406,6 +408,10 @@ void PCAPFileReader::readPacketBlock(UInt32 block_type, UInt32 total_length, siz
     if (captured_length > max_data_size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "A packet block of the pcapng file has a captured length of {} bytes, but only {} bytes of data", captured_length, max_data_size);
+    /// A Simple Packet Block has no options: only the padding of the packet to four bytes follows it.
+    if (block_type == pcapng_simple_packet_block && max_data_size != (static_cast<size_t>(captured_length) + 3) / 4 * 4)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "A Simple Packet Block of the pcapng file has {} bytes of data for a captured length of {} bytes", max_data_size, captured_length);
     if (captured_length > max_captured_length)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "A packet block of the pcapng file has a captured length of {} bytes, which is more than the maximum of {} bytes",

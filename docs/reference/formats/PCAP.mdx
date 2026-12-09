@@ -274,8 +274,9 @@ FROM file('capture.pcap', PCAP);
 ```
 
 You usually do not need to store both `raw` and `payload`. For frames without
-bytes after the IP packet, the payload is a suffix of the raw frame, so it can
-be recovered from `raw` together with `capture_length` and `payload_length`:
+bytes after the TCP or UDP payload, the payload is a suffix of the raw frame, so
+it can be recovered from `raw` together with `capture_length` and
+`payload_length`:
 
 ```sql title="Recover the payload from raw"
 SELECT substring(raw, (capture_length - payload_length) + 1) AS payload
@@ -283,10 +284,11 @@ FROM packets;
 ```
 
 This does not hold for padded short Ethernet frames (for example a UDP packet
-with a few bytes of payload padded to 60 bytes) or frames with a link-layer
-trailer: there `raw` ends with the padding, and the query above returns the
-padding instead of the payload. Store `payload` as well if your capture can
-contain such frames.
+with a few bytes of payload padded to 60 bytes), frames with a link-layer
+trailer, or IP packets with bytes after the UDP datagram (inside the IP length
+but outside the UDP length): there `raw` ends with those bytes, and the query
+above returns them instead of the payload. Store `payload` as well if your
+capture can contain such frames.
 
 Storing only `raw` (plus the two lengths) avoids duplicating the packet bytes,
 while still letting you reconstruct the payload on demand. If you never need
