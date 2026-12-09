@@ -143,20 +143,28 @@ RUN ln -s /usr/bin/lld-${LLVM_VERSION} /usr/bin/ld.lld
 # https://salsa.debian.org/pkg-llvm-team/llvm-toolchain/-/commit/992e52c0b156a5ba9c6a8a54f8c4857ddd3d371d
 RUN sed -i '/_IMPORT_CHECK_FILES_FOR_\(mlir-\|llvm-bolt\|merge-fdata\|MLIR\)/ {s|^|#|}' /usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm/LLVMExports-*.cmake
 
-ARG TARGETARCH
 ARG SCCACHE_VERSION=v0.21.0
+ARG MIMALLOC_CRATE_VERSION=0.1.52
 ENV SCCACHE_IGNORE_SERVER_IO_ERROR=1
 # sccache requires a value for the region. So by default we use The Default Region
 ENV SCCACHE_REGION=us-east-1
-RUN arch=${TARGETARCH} \
-  && case $arch in \
-    amd64) rarch=x86_64 ;; \
-    arm64) rarch=aarch64 ;; \
-  esac \
-  && curl -Ls "https://github.com/mozilla/sccache/releases/download/$SCCACHE_VERSION/sccache-$SCCACHE_VERSION-$rarch-unknown-linux-musl.tar.gz" | \
-    tar xz -C /tmp \
-  && mv "/tmp/sccache-$SCCACHE_VERSION-$rarch-unknown-linux-musl/sccache" /usr/bin \
-  && rm "/tmp/sccache-$SCCACHE_VERSION-$rarch-unknown-linux-musl" -r
+# Build sccache from source with mimalloc as the global allocator instead of
+# downloading the release binary: the release binary is linked with musl, whose
+# allocator is slow under the load of a parallel build, and the whole build is
+# about 10% faster with mimalloc. The image has no `cc`, so use clang.
+RUN mkdir /tmp/sccache \
+  && curl -fsSL "https://github.com/mozilla/sccache/archive/refs/tags/${SCCACHE_VERSION}.tar.gz" | \
+    tar xz -C /tmp/sccache --strip-components=1 \
+  && cd /tmp/sccache \
+  && cargo add "mimalloc@=${MIMALLOC_CRATE_VERSION}" \
+  && printf '\n#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n' >> src/main.rs \
+  && CC="clang-${LLVM_VERSION}" CXX="clang++-${LLVM_VERSION}" AR="llvm-ar-${LLVM_VERSION}" \
+    RUSTFLAGS="-C linker=clang-${LLVM_VERSION} -C link-arg=-fuse-ld=lld" \
+    cargo build --release --locked --bin sccache \
+  && mv target/release/sccache /usr/bin/sccache \
+  && cd / \
+  && rm -rf /tmp/sccache "${CARGO_HOME}/registry" "${CARGO_HOME}/git" \
+  && sccache --version
 
 COPY requirements.txt /
 RUN pip3 install --break-system-packages --no-cache-dir -r /requirements.txt
