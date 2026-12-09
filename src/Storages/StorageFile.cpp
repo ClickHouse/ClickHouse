@@ -3462,7 +3462,12 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    /// The sort stops filtering by its own threshold once the reader does. The Vortex scan does it for these types
+    /// with the filter pushdown, see `VortexExpressionConverter::tryConvertTopKThreshold`.
+    const bool vortex = boost::iequals(storage->format_name, "Vortex")
+        && (isNativeInteger(sort_column.type) || isDateOrDate32OrDateTimeOrDateTime64(sort_column.type))
+        && (storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())).vortex.filter_push_down;
+    if (!boost::iequals(storage->format_name, "Parquet") && !vortex)
         return false;
 
     if (info.formatReadsHivePartitionColumns())
