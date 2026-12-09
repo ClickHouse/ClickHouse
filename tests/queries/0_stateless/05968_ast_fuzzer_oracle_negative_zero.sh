@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: ast_fuzzer_runs / ast_fuzzer_oracle are EXPERIMENTAL-tier settings and
+#              are not allowed when `allow_feature_tier=0` (the Fast test default).
+#
+# `-0` and `0` of a floating-point type are one value. DISTINCT, min and max keep whichever of them
+# comes first, while GROUP BY makes the key `0`, so two queries that agree can show different rows:
+# `SELECT DISTINCT x` shows `-0` where `GROUP BY x`, the partitions of TLP or another plan show `0`.
+# That is not a mismatch, at the top level or inside an array or a tuple. NaN is in the data too:
+# every NaN is shown as `nan`. The fuzzer makes keys that tell `-0` from `0`, such as `1 / x`, and
+# `optimize_group_by_function_keys` drops such a key as a function of `x`, which merges the groups of
+# `-0` and `0`: a real difference of the results, not a matter of representation, so it is off here.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_negative_zero (k UInt8, x Float64, y Float32, a Array(Float64), p Tuple(Float64, String))
+    ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO t_negative_zero VALUES (0, -0., -0., [-0.], (-0., 'a')), (1, 0., 0., [0.], (0., 'a')), (1, 1., 1., [1.], (1., 'b'));
+    INSERT INTO t_negative_zero SELECT 2, nan, nan, [nan], (nan, 'c');
+    INSERT INTO t_negative_zero SELECT 2, -nan, -nan, [-nan], (-nan, 'c');
+"
+
+# The DISTINCT-via-GROUP-BY oracle is the only one that reads the table with a GROUP BY for these seeds.
+group_by_reads()
+{
+    $CLICKHOUSE_CLIENT --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count() FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal
+            AND current_database = currentDatabase() AND query ILIKE '%GROUP BY%'
+            AND has(tables, currentDatabase() || '.t_negative_zero')"
+}
+
+seeds="
+SELECT DISTINCT x FROM t_negative_zero;
+SELECT DISTINCT y FROM t_negative_zero;
+SELECT DISTINCT a FROM t_negative_zero;
+SELECT DISTINCT p FROM t_negative_zero;
+SELECT DISTINCT x, y FROM t_negative_zero WHERE k = 1;
+SELECT DISTINCT a, p FROM t_negative_zero WHERE k = 1;
+SELECT min(x), max(x), min(y), max(y) FROM t_negative_zero WHERE k = 1;
+"
+rounds=$(for _ in $(seq 1 20); do echo "$seeds"; done)
+
+mismatches=0
+for _ in $(seq 1 5)
+do
+    batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
+        SET send_logs_level = 'none';
+        SET max_threads = 1, optimize_group_by_function_keys = 0;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        $rounds
+    " 2>&1 >/dev/null | grep -c 'oracle mismatch')
+    mismatches=$((mismatches + batch_mismatches))
+    [[ $(group_by_reads) -gt 0 ]] && break
+done
+
+echo "oracle mismatches: $mismatches"
+echo "DISTINCT via GROUP BY checked: $([[ $(group_by_reads) -gt 0 ]] && echo 1 || echo 0)"
