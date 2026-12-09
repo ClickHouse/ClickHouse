@@ -119,7 +119,9 @@ Las funcionalidades experimentales están deshabilitadas en los servicios de Cli
 
 ### Colecciones con nombre {#named-collections}
 
-Las [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections) creadas mediante DDL pueden habilitarse en algunos servicios de ClickHouse Cloud. Contacta con Support para confirmar la disponibilidad. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
+Las [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections) creadas mediante DDL están en vista previa privada en ClickHouse Cloud. Contacta con Soporte para habilitarlas en tu servicio. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
+
+Las copias de seguridad aún no admiten colecciones con nombre, por lo que fallará la restauración de cualquier copia de seguridad con tablas o diccionarios que las incluyan. Para comprobar si tu servicio utiliza colecciones con nombre, ejecuta `SELECT name FROM system.named_collections` con un usuario que pueda ver todas las colecciones con nombre (por ejemplo, un administrador). Si la consulta devuelve alguna fila, contacta con Soporte antes de restaurar una copia de seguridad. Un resultado vacío no es concluyente si hay privilegios `SHOW NAMED COLLECTIONS` con alcance limitado que ocultan una o más colecciones. Este problema se resolverá en ClickHouse 26.12.
 
 ## Valores predeterminados y consideraciones operativas {#operational-defaults-and-considerations}
 
