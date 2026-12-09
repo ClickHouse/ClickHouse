@@ -270,6 +270,9 @@ private:
     /// and publish an empty log with the next number. See the comment in the implementation.
     void skipLogNumberOfFormerLeader();
 
+    /// For a shared log, on `load`: remove the empty logs before the newest one, which the takeovers leave behind.
+    void dropEmptyLogsOfFormerLeaders();
+
     /// Which mutation of the shared on-disk state the lease check in front of it guards. Only
     /// selects which test failpoints are armed — the lease check itself is the same everywhere.
     enum class WriteStage : uint8_t

@@ -183,7 +183,13 @@ void MergeTreeDeduplicationLog::load(bool throw_on_broken_log)
         assertMayWriteSharedState();
 
         if (may_write_shared_state)
+        {
+            /// Every log has been read completely (a read error has thrown above), so a log with no
+            /// records is known to be empty, and not merely unreadable.
+            if (throw_on_broken_log)
+                dropEmptyLogsOfFormerLeaders();
             skipLogNumberOfFormerLeader();
+        }
 
         /// Start new log, drop previous
         rotateAndDropIfNeeded();
@@ -193,6 +199,32 @@ void MergeTreeDeduplicationLog::load(bool throw_on_broken_log)
         /// log file on object storages when the table is shut down without writing any record: finalizing
         /// an empty `WriteMode::Append` buffer registers the blob in the metadata without uploading any
         /// object, and a subsequent load would fail to read it (e.g. with `NoSuchKey` on S3).
+    }
+}
+
+void MergeTreeDeduplicationLog::dropEmptyLogsOfFormerLeaders()
+{
+    /// Every takeover publishes an empty log (see `skipLogNumberOfFormerLeader`), and `dropOutdatedLogs` drops old
+    /// logs only once the newer ones hold `deduplication_window` records. Without this, the logs of a table where
+    /// the leadership changes more often than blocks are inserted would pile up, and every takeover would list and
+    /// read all of them. An empty log holds no records: it matters only while it has the highest number, because the
+    /// next leader starts numbering after it. So the newest log is kept, and the empty ones before it are removed.
+    /// None of them is written by anyone: a former leader writes only its newest log and the one after it, which
+    /// is not visible yet.
+    if (existing_logs.size() < 2)
+        return;
+
+    const size_t newest_log_number = existing_logs.rbegin()->first;
+    for (auto it = existing_logs.begin(); it != existing_logs.end() && it->first != newest_log_number;)
+    {
+        if (it->second.entries_count == 0)
+        {
+            LOG_DEBUG(getLogger("MergeTreeDeduplicationLog"), "Dropping empty deduplication log {}", it->second.path);
+            disk->removeFileIfExists(it->second.path);
+            it = existing_logs.erase(it);
+        }
+        else
+            ++it;
     }
 }
 
