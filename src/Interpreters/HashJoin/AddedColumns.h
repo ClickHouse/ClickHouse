@@ -80,6 +80,9 @@ struct LazyOutput
     ColumnAccessIndexes output_access_indexes;
     std::optional<size_t> row_store_row_length;
     bool has_columns = false;
+    size_t emit_bytes_per_row = 0;
+    size_t emit_dictionary_bytes = 0;
+    size_t emit_dictionary_bytes_per_row = 0;
 
     [[nodiscard]] const PaddedPODArray<UInt64> & getRowRefs() const { return row_refs; }
     [[nodiscard]] size_t getRowCount() const { return row_count; }
@@ -99,7 +102,7 @@ struct LazyOutput
     [[nodiscard]] size_t buildOutput(
         size_t size_to_reserve,
         const Block & left_block,
-        const IColumn::Offsets & left_offsets,
+        IColumn::OffsetsView left_offsets,
         MutableColumns & columns,
         const UInt64 * row_refs_begin,
         const UInt64 * row_refs_end,
@@ -111,7 +114,7 @@ struct LazyOutput
 
     [[nodiscard]] size_t buildOutputFromBlocksLimitAndOffset(
         MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end,
-        const PaddedPODArray<UInt64> & left_sizes, const IColumn::Offsets & left_offsets,
+        PaddedSpan<const UInt64> left_sizes, IColumn::OffsetsView left_offsets,
         size_t rows_offset, size_t rows_limit, size_t bytes_limit) const;
 };
 
@@ -126,6 +129,11 @@ struct EmitPlan
     std::vector<GatherColumn> gather;
     std::optional<size_t> row_store_row_length;
     bool has_columns = false;
+    /// Average bytes the output columns take per stored right row, a `LowCardinality` counting its indexes; 0 when not
+    /// resolved. Their dictionary values take at most `emit_dictionary_bytes` per chunk, or `emit_dictionary_bytes_per_row`.
+    size_t emit_bytes_per_row = 0;
+    size_t emit_dictionary_bytes = 0;
+    size_t emit_dictionary_bytes_per_row = 0;
 };
 
 /// `type_name` is parallel to `positions`. `with_gather` is false for joinGet, whose output type may
@@ -208,6 +216,9 @@ public:
         lazy_output.emit_gather = std::move(plan.gather);
         lazy_output.row_store_row_length = plan.row_store_row_length;
         lazy_output.has_columns = plan.has_columns;
+        lazy_output.emit_bytes_per_row = plan.emit_bytes_per_row;
+        lazy_output.emit_dictionary_bytes = plan.emit_dictionary_bytes;
+        lazy_output.emit_dictionary_bytes_per_row = plan.emit_dictionary_bytes_per_row;
     }
 
     [[nodiscard]] size_t size() const { return columns.size(); }
@@ -299,7 +310,7 @@ private:
               * and
               * ColumnLowCardinality(size = 0, UInt16(size = 0), ColumnUnique(size = 1, String(size = 1)))
               */
-            if (typeid(*dest_column) != typeid(*column_from_block))
+            if (!typeidEquals(typeid(*dest_column), typeid(*column_from_block)))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Columns {} and {} have different types {} and {}",
                                 dest_column->getName(), column_from_block->getName(),
                                 demangle(typeid(*dest_column).name()), demangle(typeid(*column_from_block).name()));
