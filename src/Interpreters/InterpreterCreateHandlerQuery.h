@@ -33,6 +33,13 @@ public:
     /// `RESTORE ... ON CLUSTER` of handlers require such a user.
     static bool hasFullAccess(const ContextPtr & current_context);
 
+    /// Whether the user of `current_context` may store `handler` without its query being checked against the privileges
+    /// of the user: full access, which for a handler with SQL SECURITY NONE includes the `NAMED COLLECTION` privilege,
+    /// because the query of such a handler runs with full access, named collections included.
+    /// `RESTORE ... ON CLUSTER` requires it for every handler it restores: unlike `CREATE HANDLER ... ON CLUSTER`,
+    /// which refuses the DEFINER and SQL SECURITY clauses, it gets them from the backup.
+    static bool hasFullAccessToStore(const ASTCreateHandlerQuery & handler, const ContextPtr & current_context);
+
 private:
     ASTPtr query_ptr;
 };

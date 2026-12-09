@@ -86,6 +86,14 @@ SQLSecurityType getSQLSecurityType(const ASTCreateHandlerQuery & handler)
     return SQLSecurityType::INVOKER;
 }
 
+/// Whether the user may store `handler` without its query being checked against the privileges of the user.
+/// A NONE query runs with full access, named collections included.
+bool hasFullAccessToStoreImpl(const ASTCreateHandlerQuery & handler, const ContextPtr & context)
+{
+    return hasFullAccessImpl(context)
+        && (getSQLSecurityType(handler) != SQLSecurityType::NONE || context->getAccess()->isGranted(AccessType::NAMED_COLLECTION));
+}
+
 /// Checks the grants `processSQLSecurityOption` demands for the SQL SECURITY a handler already has.
 void checkAccessForStoredSQLSecurity(const ASTCreateHandlerQuery & handler, const ContextPtr & context)
 {
@@ -311,9 +319,7 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
 
     const auto type = getSQLSecurityType(handler);
     const bool runs_as_definer = type != SQLSecurityType::INVOKER;
-    /// A NONE query runs with full access, named collections included.
-    const bool full_access = hasFullAccessImpl(context)
-        && (type != SQLSecurityType::NONE || context->getAccess()->isGranted(AccessType::NAMED_COLLECTION));
+    const bool full_access = hasFullAccessToStoreImpl(handler, context);
     /// The query of a self-definer is checked when it runs as the definer, which then has all the privileges of the account.
     /// A session authenticated with a credential limited by `GRANTS` has fewer privileges, so its query is checked here.
     const bool self_definer = type == SQLSecurityType::DEFINER
@@ -409,6 +415,11 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
 bool InterpreterCreateHandlerQuery::hasFullAccess(const ContextPtr & current_context)
 {
     return hasFullAccessImpl(current_context);
+}
+
+bool InterpreterCreateHandlerQuery::hasFullAccessToStore(const ASTCreateHandlerQuery & handler, const ContextPtr & current_context)
+{
+    return hasFullAccessToStoreImpl(handler, current_context);
 }
 
 void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(

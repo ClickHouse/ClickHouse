@@ -27,7 +27,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/InterpreterCreateHandlerQuery.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -90,7 +89,6 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int CANNOT_RESTORE_DATABASE;
     extern const int INCORRECT_QUERY;
@@ -399,7 +397,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
-    bool restores_sql_defined_handlers = false;
+    std::optional<String> sql_defined_handlers_data_path;
 
     {
         std::lock_guard lock{mutex};
@@ -519,7 +517,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         /// `ALTER HANDLER` setting every clause would give it, so it also requires `ALTER HANDLER`.
                         if (restore_settings.create_handler == RestoreHandlerCreationMode::kReplace)
                             required_access.emplace_back(AccessType::ALTER_HANDLER);
-                        restores_sql_defined_handlers = true;
+                        sql_defined_handlers_data_path = table_info.data_path_in_backup;
                     }
                 }
                 /// Privileges required to restore ACL system tables are checked separately
@@ -670,15 +668,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     }
 
     /// The hosts of `RESTORE ... ON CLUSTER` may run the query with full access, and they cannot check the queries of the
-    /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So, as for
-    /// `CREATE HANDLER ... ON CLUSTER`, the initiating user must have full access.
-    if (restores_sql_defined_handlers && mode == Mode::CHECK_ACCESS_ONLY && !InterpreterCreateHandlerQuery::hasFullAccess(context))
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED,
-            "RESTORE ... ON CLUSTER of SQL-defined handlers requires a user with full access: the queries of the handlers "
-            "cannot be checked against the privileges of the user `{}` on the other hosts. Run the restore on each host "
-            "instead, or exclude the table `system.handlers` from the restore",
-            context->getUserName());
+    /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So the
+    /// handlers this host would restore are checked here, on the initiator.
+    if (mode == Mode::CHECK_ACCESS_ONLY && sql_defined_handlers_data_path)
+        checkAccessToRestoreSQLDefinedHandlersOnCluster(*this, *sql_defined_handlers_data_path);
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))

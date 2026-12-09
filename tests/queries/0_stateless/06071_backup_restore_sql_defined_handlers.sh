@@ -15,8 +15,10 @@ P="/h_${DB}"
 BASE="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}"
 U_DEFINER="u_definer_${DB}"
 U_RESTORER="u_restorer_${DB}"
+U_ADMIN="u_admin_${DB}"
 backup_all="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_all')"
 backup_two="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_two')"
+backup_none="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_none')"
 
 show_handlers()
 {
@@ -35,13 +37,14 @@ drop_handlers()
     $CLICKHOUSE_CLIENT -q "
         DROP HANDLER IF EXISTS \`${H}_a_plain\`;
         DROP HANDLER IF EXISTS \`${H}_b_definer\`;
-        DROP HANDLER IF EXISTS \`${H}_c_param\`;"
+        DROP HANDLER IF EXISTS \`${H}_c_param\`;
+        DROP HANDLER IF EXISTS \`${H}_d_none\`;"
 }
 
 cleanup()
 {
     drop_handlers
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${U_DEFINER}, ${U_RESTORER}"
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${U_DEFINER}, ${U_RESTORER}, ${U_ADMIN}"
 }
 trap cleanup EXIT
 cleanup
@@ -130,6 +133,23 @@ $CLICKHOUSE_CLIENT --user "${U_RESTORER}" -q "RESTORE TABLE system.handlers ON C
 drop_handlers
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE system.handlers ON CLUSTER test_shard_localhost FROM ${backup_two}" | cut -f2
 count_handlers
+
+echo '--- which for a handler with SQL SECURITY NONE includes NAMED COLLECTION: its query can use any named collection ---'
+# The hosts of the query run it with full access, so they would accept the handler for a user who cannot create it.
+$CLICKHOUSE_CLIENT -q "
+    CREATE HANDLER \`${H}_d_none\` URL '${P}/none' SQL SECURITY NONE AS SELECT 'none' FORMAT TSV;
+    CREATE USER ${U_ADMIN} NOT IDENTIFIED;
+    GRANT ALL ON *.* TO ${U_ADMIN} WITH GRANT OPTION;
+    REVOKE NAMED COLLECTION ADMIN ON *.* FROM ${U_ADMIN};"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE system.handlers TO ${backup_none}" | cut -f2
+drop_handlers
+$CLICKHOUSE_CLIENT --user "${U_ADMIN}" -q "RESTORE TABLE system.handlers ON CLUSTER test_shard_localhost FROM ${backup_none}" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+$CLICKHOUSE_CLIENT --user "${U_ADMIN}" -q "RESTORE TABLE system.handlers ON CLUSTER test_shard_localhost FROM ${backup_none}" 2>&1 | grep -o -m1 "includes the NAMED COLLECTION privilege"
+count_handlers
+$CLICKHOUSE_CLIENT -q "GRANT NAMED COLLECTION ON * TO ${U_ADMIN}"
+$CLICKHOUSE_CLIENT --user "${U_ADMIN}" -q "RESTORE TABLE system.handlers ON CLUSTER test_shard_localhost FROM ${backup_none}" | cut -f2
+count_handlers
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/none"
 
 echo '--- a restore of handlers is refused where CREATE HANDLER is: with allow_ddl = 0 ---'
 drop_handlers

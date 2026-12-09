@@ -51,6 +51,14 @@ RESTORED
 requires a user with full access
 RESTORED
 2
+--- which for a handler with SQL SECURITY NONE includes NAMED COLLECTION: its query can use any named collection ---
+BACKUP_CREATED
+ACCESS_DENIED
+includes the NAMED COLLECTION privilege
+0
+RESTORED
+3
+none
 --- a restore of handlers is refused where CREATE HANDLER is: with allow_ddl = 0 ---
 QUERY_IS_PROHIBITED
 0

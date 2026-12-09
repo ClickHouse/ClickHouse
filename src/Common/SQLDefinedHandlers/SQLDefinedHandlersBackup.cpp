@@ -36,6 +36,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int HANDLER_ALREADY_EXISTS;
     extern const int KEEPER_EXCEPTION;
@@ -45,6 +46,101 @@ namespace
 {
 
 constexpr std::string_view sql_extension = ".sql";
+
+using HandlerFiles = VectorWithMemoryTracking<std::pair<String /* data path */, String /* filename */>>;
+
+/// Lists the files of the handlers in the directories `data_paths` of the backup.
+HandlerFiles listHandlerFiles(const IBackup & backup, const Strings & data_paths)
+{
+    HandlerFiles entry_files;
+    for (const auto & data_path : data_paths)
+    {
+        Strings filenames = backup.listFiles(data_path, /*recursive*/ false);
+        ::sort(filenames.begin(), filenames.end());
+
+        for (auto & filename : filenames)
+        {
+            if (!filename.ends_with(sql_extension))
+                throw Exception(
+                    ErrorCodes::CANNOT_RESTORE_TABLE,
+                    "Cannot restore SQL-defined handlers: File name {} doesn't have the extension {}",
+                    String{joinBackupPath(data_path, filename)},
+                    sql_extension);
+            entry_files.emplace_back(data_path, std::move(filename));
+        }
+    }
+    return entry_files;
+}
+
+/// Reads and parses the `CREATE HANDLER` statements in `entry_files`.
+/// With several directories the same handler legitimately appears in more than one of them (the backup of a
+/// shared storage holds an identical directory for every host sharing it), so identical definitions collapse
+/// into one. The same name with a different definition means that the directories hold handlers which could
+/// not have coexisted in one storage; silently picking one of the definitions would restore a wrong handler,
+/// so such a backup is refused.
+VectorWithMemoryTracking<ASTPtr> readHandlerStatements(const RestorerFromBackup & restorer, const HandlerFiles & entry_files)
+{
+    const auto backup = restorer.getBackup();
+    const auto context = restorer.getContext();
+
+    VectorWithMemoryTracking<ASTPtr> create_queries;
+    create_queries.reserve(entry_files.size());
+    UnorderedMapWithMemoryTracking<String /* handler name */, std::pair<String /* statement */, String /* file */>> statements_by_name;
+    for (const auto & [data_path, filename] : entry_files)
+    {
+        restorer.checkIsQueryCancelled();
+
+        const String handler_name = unescapeForFileName(filename.substr(0, filename.size() - sql_extension.size()));
+        const String filepath = joinBackupPath(data_path, filename);
+
+        String statement;
+        {
+            auto in = backup->readFile(filepath);
+            readStringUntilEOF(statement, *in);
+        }
+
+        ParserCreateHandlerQuery parser(statement.data() + statement.size());
+        auto ast = parseQuery(
+            parser,
+            statement,
+            "in file " + filepath + " from backup " + backup->getNameForLogging(),
+            0,
+            context->getSettingsRef()[Setting::max_parser_depth],
+            context->getSettingsRef()[Setting::max_parser_backtracks]);
+
+        /// The entries are written by `backupSQLDefinedHandlers`: a `CREATE HANDLER` statement in the file named
+        /// after the handler. Anything else is not such a backup.
+        const auto & create = ast->as<const ASTCreateHandlerQuery &>();
+        if (create.is_alter || !create.cluster.empty() || create.handler_name != handler_name)
+            throw Exception(
+                ErrorCodes::CANNOT_RESTORE_TABLE,
+                "Cannot restore SQL-defined handlers: file {} in backup {} is not the CREATE HANDLER statement of the handler `{}`",
+                filepath,
+                backup->getNameForLogging(),
+                handler_name);
+
+        String formatted_statement = ast->formatWithSecretsOneLine();
+        auto [it, inserted] = statements_by_name.try_emplace(handler_name, formatted_statement, filepath);
+        if (!inserted)
+        {
+            if (it->second.first != formatted_statement)
+                throw Exception(
+                    ErrorCodes::CANNOT_RESTORE_TABLE,
+                    "Cannot restore SQL-defined handlers: backup {} holds different definitions of the handler `{}` in the "
+                    "files {} and {}. The backup was taken from hosts which did not share the storage of handlers, and it "
+                    "is being restored into a storage shared by the hosts of this query. Restore the part of one host "
+                    "without ON CLUSTER, choosing it with the settings shard_num_in_backup and replica_num_in_backup",
+                    backup->getNameForLogging(),
+                    handler_name,
+                    it->second.second,
+                    filepath);
+            continue;
+        }
+
+        create_queries.push_back(std::move(ast));
+    }
+    return create_queries;
+}
 
 }
 
@@ -107,6 +203,38 @@ void registerSQLDefinedHandlersDirForRestore(RestorerFromBackup & restorer, cons
 }
 
 
+void checkAccessToRestoreSQLDefinedHandlersOnCluster(const RestorerFromBackup & restorer, const String & data_path_in_backup)
+{
+    const auto context = restorer.getContext();
+
+    if (!InterpreterCreateHandlerQuery::hasFullAccess(context))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "RESTORE ... ON CLUSTER of SQL-defined handlers requires a user with full access: the queries of the handlers "
+            "cannot be checked against the privileges of the user `{}` on the other hosts. Run the restore on each host "
+            "instead, or exclude the table `system.handlers` from the restore",
+            context->getUserName());
+
+    /// `CREATE HANDLER ... ON CLUSTER` refuses the DEFINER and SQL SECURITY clauses, but the statements of a backup
+    /// have them, and what full access means depends on them. Which handlers the host will store is not known here
+    /// (it depends on the handlers the host has), so every handler the host can read is checked.
+    const auto entry_files = listHandlerFiles(*restorer.getBackup(), {data_path_in_backup});
+    for (const auto & ast : readHandlerStatements(restorer, entry_files))
+    {
+        const auto & create = ast->as<const ASTCreateHandlerQuery &>();
+        if (!InterpreterCreateHandlerQuery::hasFullAccessToStore(create, context))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "RESTORE ... ON CLUSTER of the SQL-defined handler `{}` requires a user with full access, which for a handler "
+                "with SQL SECURITY NONE includes the NAMED COLLECTION privilege: the query of the handler cannot be checked "
+                "against the privileges of the user `{}` on the other hosts. Run the restore on each host instead, or "
+                "exclude the table `system.handlers` from the restore",
+                create.handler_name,
+                context->getUserName());
+    }
+}
+
+
 void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & data_path_in_backup)
 {
     auto & factory = SQLDefinedHandlersFactory::instance();
@@ -137,24 +265,7 @@ void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & dat
 
     auto backup = restorer.getBackup();
 
-    VectorWithMemoryTracking<std::pair<String /* data path */, String /* filename */>> entry_files;
-    for (const auto & data_path : data_paths)
-    {
-        Strings filenames = backup->listFiles(data_path, /*recursive*/ false);
-        ::sort(filenames.begin(), filenames.end());
-
-        for (auto & filename : filenames)
-        {
-            if (!filename.ends_with(sql_extension))
-                throw Exception(
-                    ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "Cannot restore SQL-defined handlers: File name {} doesn't have the extension {}",
-                    String{joinBackupPath(data_path, filename)},
-                    sql_extension);
-            entry_files.emplace_back(data_path, std::move(filename));
-        }
-    }
-
+    const auto entry_files = listHandlerFiles(*backup, data_paths);
     if (entry_files.empty())
         return; /// Nothing to restore.
 
@@ -164,7 +275,7 @@ void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & dat
     /// with full access (the default `distributed_ddl_use_initial_user_and_roles = false`), so the checks below may
     /// pass for an initiating user who could not create these handlers. The initiating host must therefore require
     /// full access of the initiating user before the query is dispatched, as it does for `CREATE HANDLER ... ON
-    /// CLUSTER` (see `RestorerFromBackup::checkAccessForObjectsFoundInBackup`). An initiator predating the restore of
+    /// CLUSTER` (see `checkAccessToRestoreSQLDefinedHandlersOnCluster`). An initiator predating the restore of
     /// handlers requires nothing for them, so the handlers must not be restored: fail close. Its coordination
     /// version shows whether the initiator ran the check.
     if (restore_settings.internal && !restorer.getRestoreCoordination()->doesInitiatorCheckSQLDefinedHandlersRestoreRights())
@@ -178,67 +289,7 @@ void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & dat
     auto context = restorer.getContext();
 
     /// Read and parse every statement before anything is checked or stored.
-    /// With several directories the same handler legitimately appears in more than one of them (the backup of a
-    /// shared storage holds an identical directory for every host sharing it), so identical definitions collapse
-    /// into one. The same name with a different definition means that the directories hold handlers which could
-    /// not have coexisted in one storage; silently picking one of the definitions would restore a wrong handler,
-    /// so such a backup is refused.
-    VectorWithMemoryTracking<ASTPtr> create_queries;
-    create_queries.reserve(entry_files.size());
-    UnorderedMapWithMemoryTracking<String /* handler name */, std::pair<String /* statement */, String /* file */>> statements_by_name;
-    for (const auto & [data_path, filename] : entry_files)
-    {
-        restorer.checkIsQueryCancelled();
-
-        const String handler_name = unescapeForFileName(filename.substr(0, filename.size() - sql_extension.size()));
-        const String filepath = joinBackupPath(data_path, filename);
-
-        String statement;
-        {
-            auto in = backup->readFile(filepath);
-            readStringUntilEOF(statement, *in);
-        }
-
-        ParserCreateHandlerQuery parser(statement.data() + statement.size());
-        auto ast = parseQuery(
-            parser,
-            statement,
-            "in file " + filepath + " from backup " + backup->getNameForLogging(),
-            0,
-            context->getSettingsRef()[Setting::max_parser_depth],
-            context->getSettingsRef()[Setting::max_parser_backtracks]);
-
-        /// The entries are written by `backupSQLDefinedHandlers`: a `CREATE HANDLER` statement in the file named
-        /// after the handler. Anything else is not such a backup.
-        const auto & create = ast->as<const ASTCreateHandlerQuery &>();
-        if (create.is_alter || !create.cluster.empty() || create.handler_name != handler_name)
-            throw Exception(
-                ErrorCodes::CANNOT_RESTORE_TABLE,
-                "Cannot restore SQL-defined handlers: file {} in backup {} is not the CREATE HANDLER statement of the handler `{}`",
-                filepath,
-                backup->getNameForLogging(),
-                handler_name);
-
-        String formatted_statement = ast->formatWithSecretsOneLine();
-        auto [it, inserted] = statements_by_name.try_emplace(handler_name, formatted_statement, filepath);
-        if (!inserted)
-        {
-            if (it->second.first != formatted_statement)
-                throw Exception(
-                    ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "Cannot restore SQL-defined handlers: backup {} holds different definitions of the handler `{}` in the "
-                    "files {} and {}. The backup was taken from hosts which did not share the storage of handlers, and it "
-                    "is being restored into a storage shared by the hosts of this query. Restore the part of one host "
-                    "without ON CLUSTER, choosing it with the settings shard_num_in_backup and replica_num_in_backup",
-                    backup->getNameForLogging(),
-                    handler_name,
-                    it->second.second,
-                    filepath);
-            continue;
-        }
-
-        create_queries.push_back(std::move(ast));
-    }
+    auto create_queries = readHandlerStatements(restorer, entry_files);
 
     const auto mode = restore_settings.create_handler;
 
