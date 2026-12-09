@@ -393,7 +393,7 @@ IProcessor::Status WindowTransform::prepare()
 
 void WindowTransform::computeQueryResultPreview()
 {
-    Chunk preview = std::move(query_result_preview_input);
+    Chunk preview = std::exchange(query_result_preview_input, Chunk{});
 
     /// The marker must not enter the one-shot pipeline: the fresh transform would divert
     /// the chunk right back instead of computing it. It is put back on the computed preview, which
@@ -475,7 +475,8 @@ void WindowTransform::computeQueryResultPreview()
 
 void WindowTransform::work()
 {
-    if (query_result_preview_input)
+    /// Test the marker: a preview without rows and columns is still a preview.
+    if (isQueryResultPreview(query_result_preview_input))
     {
         computeQueryResultPreview();
         return;
