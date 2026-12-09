@@ -8,3 +8,4 @@ one part, columns cache	1
 ranges refiner	1
 06070_full_scan	1	1
 06070_refiner	1	1
+06070_update	30	1	1	1
