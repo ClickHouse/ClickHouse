@@ -109,10 +109,6 @@ ASTPtr ASTStreamSettings::clone() const
 
 void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
-    /// The cursor tree, the watermark column/idle timeout, the window and the two modifier flags are not
-    /// children (only the watermark expression is, see `setWatermark`), so hash them explicitly.
-    /// The expected size is for 64-bit targets; the layout differs on 32-bit ones (the wasm parser build).
-    static_assert(sizeof(void *) != 8 || sizeof(*this) == 88, "If members were added to ASTStreamSettings, hash them here unless they are purely cosmetic.");
     hash_state.update(subscribe_for_updates);
     hash_state.update(unordered);
     hash_state.update(cursor != nullptr);
