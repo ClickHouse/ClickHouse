@@ -2,6 +2,7 @@
 #include <Formats/FormatSettings.h>
 
 #include <algorithm>
+#include <Formats/ColumnJSONParser.h>
 #include <Formats/JSONExtractTree.h>
 #include <Formats/SchemaInferenceUtils.h>
 
@@ -63,6 +64,8 @@
 #include <IO/WriteHelpers.h>
 #include <IO/parseDateTimeBestEffort.h>
 
+#include <Interpreters/convertFieldToType.h>
+
 #include <Common/memcpySmall.h>
 
 #include <base/memcmpSmall.h>
@@ -82,9 +85,54 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+namespace
+{
+
+/// A stored value of such a type converts to another one of them as a number.
+bool isNumberLikeType(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isDateOrDate32()
+        || which.isDateTime() || which.isDateTime64() || which.isTime() || which.isTime64();
+}
+
+/// The stored value of a `ColumnJSONParser` element converted to `to_type`, Null if the conversion does not apply or the value
+/// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`.
+Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type)
+{
+    WhichDataType which_to(to_type);
+    bool number_like = (isNumberLikeType(type) || WhichDataType(type).isEnum()) && isNumberLikeType(to_type);
+    bool ipv4_to_ipv6 = WhichDataType(type).isIPv4() && which_to.isIPv6();
+    if (!number_like && !ipv4_to_ipv6)
+        return {};
+    return convertFieldToType(column[row], to_type, &type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
+}
+
+template <typename NumberType>
+bool tryConvertStoredValueToNumber(const IColumn & column, size_t row, const IDataType & type, NumberType & value, String & error)
+{
+    static const DataTypePtr number_type = std::make_shared<DataTypeNumber<NumberType>>();
+    Field converted = convertStoredValue(column, row, type, *number_type);
+    if (converted.isNull())
+    {
+        error = fmt::format("cannot convert a value of type {} to {}", type.getName(), TypeName<NumberType>);
+        return false;
+    }
+    value = static_cast<NumberType>(converted.safeGet<NearestFieldType<NumberType>>());
+    return true;
+}
+
+}
+
 template <typename JSONParser>
 bool jsonElementToStringImpl(const typename JSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth, size_t depth)
 {
+    if constexpr (std::is_same_v<JSONParser, ColumnJSONParser>)
+    {
+        if (element.writeStoredValueAsJSON(buf, format_settings))
+            return true;
+    }
+
     if (element.isInt64())
     {
         writeIntText(element.getInt64(), buf);
@@ -177,6 +225,15 @@ bool tryGetNumericValueFromJSONElement(
     bool precise_float_parsing,
     String & error)
 {
+    if constexpr (std::is_same_v<JSONParser, ColumnJSONParser>)
+    {
+        const IColumn * stored_column = nullptr;
+        size_t stored_row = 0;
+        const IDataType * stored_type = nullptr;
+        if (element.getStoredValue(stored_column, stored_row, stored_type))
+            return tryConvertStoredValueToNumber(*stored_column, stored_row, *stored_type, value, error);
+    }
+
     switch (element.type())
     {
         case ElementType::DOUBLE:
@@ -2040,6 +2097,14 @@ public:
         String & error) const override
     {
         auto & column_dynamic = assert_cast<ColumnDynamic &>(column);
+
+        /// A stored value keeps its type.
+        if constexpr (std::is_same_v<JSONParser, ColumnJSONParser>)
+        {
+            element.insertIntoDynamic(column_dynamic);
+            return true;
+        }
+
         /// Check if element is NULL.
         if (element.isNull())
         {
@@ -3116,10 +3181,124 @@ private:
     }
 };
 
+/// The leaf of a scalar type for `ColumnJSONParser`: a value whose stored type is not a type of the elements (see
+/// `ColumnJSONParser::Element::getStoredValue`) is converted from the stored value, never from its text.
+class StoredValueNode : public JSONExtractTreeNode<ColumnJSONParser>
+{
+public:
+    StoredValueNode(std::unique_ptr<JSONExtractTreeNode<ColumnJSONParser>> nested_, const DataTypePtr & type_)
+        : nested(std::move(nested_))
+        , type(type_)
+        , value_type(removeNullable(removeLowCardinality(type_)))
+        , is_low_cardinality(type_->lowCardinality())
+        , is_string(isStringOrFixedString(value_type))
+    {
+    }
+
+    bool insertResultToColumn(
+        IColumn & column,
+        const ColumnJSONParser::Element & element,
+        const JSONExtractInsertSettings & insert_settings,
+        const FormatSettings & format_settings,
+        String & error) const override
+    {
+        const IColumn * stored_column = nullptr;
+        size_t stored_row = 0;
+        const IDataType * stored_type = nullptr;
+        /// A string type is written with the text of the value.
+        if (is_string || !element.getStoredValue(stored_column, stored_row, stored_type))
+            return nested->insertResultToColumn(column, element, insert_settings, format_settings, error);
+
+        if (stored_type->equals(*value_type))
+        {
+            if (is_low_cardinality)
+                assert_cast<ColumnLowCardinality &>(column).insertFromFullColumn(*stored_column, stored_row);
+            else
+                column.insertFrom(*stored_column, stored_row);
+            return true;
+        }
+
+        Field converted = convertStoredValue(*stored_column, stored_row, *stored_type, *value_type);
+        if (converted.isNull())
+        {
+            error = fmt::format("cannot convert a value of type {} to {}", stored_type->getName(), type->getName());
+            return false;
+        }
+        column.insert(converted);
+        return true;
+    }
+
+private:
+    std::unique_ptr<JSONExtractTreeNode<ColumnJSONParser>> nested;
+    DataTypePtr type;
+    DataTypePtr value_type;
+    bool is_low_cardinality;
+    bool is_string;
+};
+
+/// The types whose nodes dispatch an element to the nodes of other types.
+bool isStructuralType(const DataTypePtr & type)
+{
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nullable:
+        case TypeIndex::Array:
+        case TypeIndex::Tuple:
+        case TypeIndex::Map:
+        case TypeIndex::Variant:
+        case TypeIndex::Dynamic:
+        case TypeIndex::Object:
+            return true;
+        case TypeIndex::LowCardinality:
+        {
+            /// See the special nodes for `LowCardinality` below: any other dictionary type has a nested node.
+            switch (removeNullable(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType())->getTypeId())
+            {
+                case TypeIndex::UInt8:
+                case TypeIndex::UInt16:
+                case TypeIndex::UInt32:
+                case TypeIndex::UInt64:
+                case TypeIndex::Int8:
+                case TypeIndex::Int16:
+                case TypeIndex::Int32:
+                case TypeIndex::Int64:
+                case TypeIndex::Float32:
+                case TypeIndex::Float64:
+                case TypeIndex::String:
+                case TypeIndex::FixedString:
+                case TypeIndex::UUID:
+                    return false;
+                default:
+                    return true;
+            }
+        }
+        default:
+            return false;
+    }
+}
+
+template <typename JSONParser>
+std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTreeNode(const DataTypePtr & type, const char * source_for_exception_message);
+
 }
 
 template <typename JSONParser>
 std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const DataTypePtr & type, const char * source_for_exception_message)
+{
+    auto node = buildJSONExtractTreeNode<JSONParser>(type, source_for_exception_message);
+    if constexpr (std::is_same_v<JSONParser, ColumnJSONParser>)
+    {
+        if (!isStructuralType(type))
+            return std::make_unique<StoredValueNode>(std::move(node), type);
+    }
+    return node;
+}
+
+namespace
+{
+
+template <typename JSONParser>
+std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTreeNode(const DataTypePtr & type, const char * source_for_exception_message)
 {
     switch (type->getTypeId())
     {
@@ -3309,6 +3488,8 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
     }
 }
 
+}
+
 #if USE_SIMDJSON
 template bool jsonElementToString<SimdJSONParser>(const SimdJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<SimdJSONParser>> buildJSONExtractTree<SimdJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
@@ -3325,5 +3506,11 @@ template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float6
 template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 #endif
+
+template bool jsonElementToString<ColumnJSONParser>(const ColumnJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
+template std::unique_ptr<JSONExtractTreeNode<ColumnJSONParser>> buildJSONExtractTree<ColumnJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
+template bool tryGetNumericValueFromJSONElement<ColumnJSONParser, Float64>(Float64 & value, const ColumnJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ColumnJSONParser, Int64>(Int64 & value, const ColumnJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<ColumnJSONParser, UInt64>(UInt64 & value, const ColumnJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 
 }
