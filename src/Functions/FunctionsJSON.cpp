@@ -422,8 +422,7 @@ private:
     /// For a `JSON` or `Dynamic` first argument: the loop of `Executor::run` over the stored values, read by `ColumnJSONParser`.
     /// The document of a `Dynamic` row is its value, absent where it is NULL. The document of a `JSON` row is the value of the
     /// combined subcolumn of the leading constant keys, as the accessor `json['a']['b']` reads it (as `extractCombinedSubcolumn`
-    /// with `type_json_skip_null_typed_paths`), or the row if there are none; the other keys are moves in it. It does not depend
-    /// on the parser of the `String` input, so it is instantiated once.
+    /// with `type_json_skip_null_typed_paths`), or the row if there are none; the other keys are moves in it.
     template <typename Name, template <typename> typename Impl, bool case_insensitive>
     static NO_INLINE ColumnPtr runForJSONColumn(
         const ColumnsWithTypeAndName & arguments,
