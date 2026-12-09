@@ -1505,8 +1505,18 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
 static Poco::JSON::Object::Ptr getPartitionField(
     ASTPtr partition_by_element,
     const std::unordered_map<String, Int32> & column_name_to_source_id,
+    const IcebergSchemaProcessor & schema_processor,
     Int32 & partition_iter)
 {
+    auto get_source_id = [&](const String & name)
+    {
+        if (auto it = column_name_to_source_id.find(name); it != column_name_to_source_id.end())
+            return it->second;
+        if (auto source_id = schema_processor.tryGetColumnIDByName(0, name))
+            return *source_id;
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", name);
+    };
+
     const auto * partition_function = partition_by_element->as<ASTFunction>();
     if (!partition_function)
     {
@@ -1516,11 +1526,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
 
         Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
         auto field = ast_identifier->name();
-        auto it = column_name_to_source_id.find(field);
-        if (it == column_name_to_source_id.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
-        result->set(Iceberg::f_source_id, it->second);
+        result->set(Iceberg::f_source_id, get_source_id(field));
         result->set(Iceberg::f_field_id, ++partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
@@ -1556,9 +1563,7 @@ static Poco::JSON::Object::Ptr getPartitionField(
     Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
     result->set(Iceberg::f_name, field.value());
 
-    if (!column_name_to_source_id.contains(*field))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
-    result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
+    result->set(Iceberg::f_source_id, get_source_id(*field));
     result->set(Iceberg::f_field_id, ++partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
@@ -1607,7 +1612,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
 
 static std::pair<Poco::JSON::Object::Ptr, Int32> getPartitionSpec(
     ASTPtr partition_by,
-    const std::unordered_map<String, Int32> & column_name_to_source_id)
+    const std::unordered_map<String, Int32> & column_name_to_source_id,
+    const IcebergSchemaProcessor & schema_processor)
 {
     Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
     result->set(Iceberg::f_spec_id, 0);
@@ -1624,14 +1630,15 @@ static std::pair<Poco::JSON::Object::Ptr, Int32> getPartitionSpec(
                 const auto * expression_list = child->as<ASTExpressionList>();
                 for (const auto & expression_list_child : expression_list->children)
                 {
-                    auto partition_field = getPartitionField(expression_list_child, column_name_to_source_id, partition_iter);
+                    auto partition_field
+                        = getPartitionField(expression_list_child, column_name_to_source_id, schema_processor, partition_iter);
                     fields->add(partition_field);
                 }
             }
         }
         else
         {
-            auto partition_field = getPartitionField(partition_by, column_name_to_source_id, partition_iter);
+            auto partition_field = getPartitionField(partition_by, column_name_to_source_id, schema_processor, partition_iter);
             fields->add(partition_field);
         }
     }
@@ -1852,23 +1859,33 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     schema_array->add(schema_representation);
     new_metadata_file_content->set(Iceberg::f_schemas, schema_array);
 
+    IcebergSchemaProcessor schema_processor(true);
+    schema_processor.addIcebergTableSchema(schema_representation);
+
     new_metadata_file_content->set(Iceberg::f_default_spec_id, 0);
     Poco::JSON::Object::Ptr partition_spec = new Poco::JSON::Object;
     partition_spec->set(Iceberg::f_spec_id, 0);
     partition_spec->set(Iceberg::f_fields, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     Poco::JSON::Array::Ptr partition_specs = new Poco::JSON::Array;
-    const auto & [part_spec, last_partition_id] = getPartitionSpec(partition_by, column_name_to_source_id);
+    const auto & [part_spec, last_partition_id] = getPartitionSpec(partition_by, column_name_to_source_id, schema_processor);
     const auto partition_fields = part_spec->getArray(Iceberg::f_fields);
     for (UInt32 i = 0; i < partition_fields->size(); ++i)
     {
         const auto partition_field = partition_fields->getObject(i);
         const auto source_id = partition_field->getValue<Int32>(Iceberg::f_source_id);
-        if (icebergTypeContainsVariant(schema_fields->getObject(source_id - 1)->get(Iceberg::f_type)))
+        const auto source_type = removeNullable(schema_processor.getFieldCharacteristics(0, source_id).type);
+        if (isDynamic(source_type))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot partition an Iceberg table by the column {}: the Iceberg type `variant` cannot be a partition source, "
                 "only primitive types can",
                 partition_field->getValue<String>(Iceberg::f_name));
+        if (isTuple(source_type) || isArray(source_type) || isMap(source_type))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot partition an Iceberg table by the column {}: only primitive types can be partition sources, got {}",
+                partition_field->getValue<String>(Iceberg::f_name),
+                source_type->getName());
     }
     partition_specs->add(part_spec);
     new_metadata_file_content->set(Iceberg::f_partition_specs, partition_specs);
@@ -1901,10 +1918,6 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
                 "Invalid iceberg sort order: expected {} elements, but got {}",
                 sort_columns.size(),
                 transform_and_column_pairs.size());
-
-        /// Resolves columns and struct fields nested in them, but nothing inside a list or a map.
-        IcebergSchemaProcessor schema_processor(/*allow_geo_parser=*/ true);
-        schema_processor.addIcebergTableSchema(schema_representation);
 
         Poco::JSON::Array::Ptr sorting_fields = new Poco::JSON::Array;
         for (size_t i = 0; i < transform_and_column_pairs.size(); ++i)
