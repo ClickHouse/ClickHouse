@@ -660,8 +660,7 @@ void KeeperTCPHandler::runImpl()
             }
             else if (result.has_requests)
             {
-                /// Requests after `Close` are not processed. Drop them, so that the next poll sees the end of the stream.
-                /// `eof` is called only when nothing is buffered, so it does not block on a socket without new data.
+                /// Drop post-`Close` requests so the next poll reaches EOF; buffers are drained first, so `eof` never blocks.
                 if (getReadBuffer().available())
                     getReadBuffer().ignore(getReadBuffer().available());
                 else if (in->available())
@@ -1103,8 +1102,8 @@ void KeeperTCPHandler::closeAllConnections()
         conn->closing_for_shutdown.store(true, std::memory_order_release);
         shutdownSocketDescriptor(conn->socket());
 
-        /// A handler that stopped polling its socket after `Close` waits only on the response pipe, so wake it there.
-        /// The drain flag is already set, and the handler checks it right after `poll`, before it reads any response.
+        /// A handler that stopped polling its socket waits only on the response pipe, so wake it there.
+        /// Safe because the drain flag is set first and checked right after `poll`, before any response is read.
         UInt8 single_byte = 1;
         [[maybe_unused]] ssize_t result = write(conn->poll_wrapper->getResponseFD(), &single_byte, sizeof(single_byte));
     }
