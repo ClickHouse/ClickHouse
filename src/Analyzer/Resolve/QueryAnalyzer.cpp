@@ -1106,8 +1106,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
-    /// The planner and the reader resolve the expression over the physical columns, and for a table they require `SELECT`
-    /// on each column it uses, so only those are suggested for a typo.
+    /// The planner and the reader resolve it over the physical columns and require `SELECT` on each column it uses.
     std::optional<Names> hint_columns;
     if (access_storage_id)
     {
