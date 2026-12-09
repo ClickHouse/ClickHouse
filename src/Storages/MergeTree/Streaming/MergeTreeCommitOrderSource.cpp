@@ -43,6 +43,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
 }
 
 namespace ErrorCodes
@@ -105,6 +106,17 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "An incremental refresh from a `Distributed` table is not supported when the underlying table {} on a shard "
                 "has no UUID (e.g. it is in an `Ordinary` database)",
+                storage_.getStorageID().getNameForLogs());
+
+        /// The shard has several replicas, and the next refresh can read it from another one. The positions in a table
+        /// that is not replicated do not apply to the table on another replica (it has its own block numbers).
+        if (reports_cursor && reading_context.context->getSettingsRef()[Setting::report_streaming_cursor]
+            && reading_context.context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table]
+            && storage_.getTableSharedID().empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "An incremental refresh from a `Distributed` table with several replicas of a shard requires the underlying "
+                "table on the shards to be replicated (e.g. `ReplicatedMergeTree`), so that the cursor does not depend on "
+                "the replica, but the table {} is not",
                 storage_.getStorageID().getNameForLogs());
     }
 
