@@ -13,6 +13,8 @@
 #include <Interpreters/InstrumentationManager.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,11 +28,11 @@ namespace ErrorCodes
 
 namespace
 {
-    std::vector<std::string> getTypeIndexToTypeName()
+    VectorWithMemoryTracking<std::string> getTypeIndexToTypeName()
     {
         constexpr std::size_t types_size = magic_enum::enum_count<ASTSystemQuery::Type>();
 
-        std::vector<std::string> type_index_to_type_name;
+        VectorWithMemoryTracking<std::string> type_index_to_type_name;
         type_index_to_type_name.resize(types_size);
 
         auto entries = magic_enum::enum_entries<ASTSystemQuery::Type>();
@@ -50,7 +52,7 @@ const char * ASTSystemQuery::typeToString(Type type)
     /** During parsing if SystemQuery is not parsed properly it is added to Expected variants as description check IParser.h.
       * Description string must be statically allocated.
       */
-    static std::vector<std::string> type_index_to_type_name = getTypeIndexToTypeName();
+    static VectorWithMemoryTracking<std::string> type_index_to_type_name = getTypeIndexToTypeName();
     const auto & type_name = type_index_to_type_name[static_cast<UInt64>(type)];
     return type_name.data();
 }
@@ -164,7 +166,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     print_keyword("SYSTEM") << " ";
     print_keyword(typeToString(type));
 
-    std::unordered_set<Type> queries_with_on_cluster_at_end = {
+    UnorderedSetWithMemoryTracking<Type> queries_with_on_cluster_at_end = {
         Type::CLEAR_FILESYSTEM_CACHE,
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
@@ -671,6 +673,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_CONNECTIONS_CACHE:
         case Type::CLEAR_MMAP_CACHE:
         case Type::CLEAR_QUERY_CONDITION_CACHE:
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         case Type::CLEAR_MARK_CACHE:
         case Type::CLEAR_PRIMARY_INDEX_CACHE:

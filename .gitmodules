@@ -10,9 +10,6 @@
 [submodule "contrib/lz4"]
 	path = contrib/lz4
 	url = https://github.com/lz4/lz4
-[submodule "contrib/librdkafka"]
-	path = contrib/librdkafka
-	url = https://github.com/ClickHouse/librdkafka
 [submodule "contrib/cctz"]
 	path = contrib/cctz
 	url = https://github.com/ClickHouse/cctz
@@ -25,9 +22,6 @@
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2
-[submodule "contrib/mariadb-connector-c"]
-	path = contrib/mariadb-connector-c
-	url = https://github.com/ClickHouse/mariadb-connector-c
 [submodule "contrib/jemalloc"]
 	path = contrib/jemalloc
 	url = https://github.com/ClickHouse/jemalloc
@@ -43,21 +37,12 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libhdfs3"]
-	path = contrib/libhdfs3
-	url = https://github.com/ClickHouse/libhdfs3
 [submodule "contrib/libxml2"]
 	path = contrib/libxml2
 	url = https://github.com/GNOME/libxml2
-[submodule "contrib/libgsasl"]
-	path = contrib/libgsasl
-	url = https://github.com/ClickHouse/libgsasl
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
-[submodule "contrib/cppkafka"]
-	path = contrib/cppkafka
-	url = https://github.com/ClickHouse/cppkafka
 [submodule "contrib/brotli"]
 	path = contrib/brotli
 	url = https://github.com/ClickHouse/brotli
@@ -107,9 +92,6 @@
 [submodule "contrib/krb5"]
 	path = contrib/krb5
 	url = https://github.com/ClickHouse/krb5
-[submodule "contrib/cyrus-sasl"]
-	path = contrib/cyrus-sasl
-	url = https://github.com/ClickHouse/cyrus-sasl
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
@@ -119,9 +101,6 @@
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
-[submodule "contrib/xz"]
-	path = contrib/xz
-	url = https://github.com/tukaani-project/xz
 [submodule "contrib/abseil-cpp"]
 	path = contrib/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp.git
@@ -170,9 +149,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/minizip-ng"]
-	path = contrib/minizip-ng
-	url = https://github.com/ClickHouse/minizip-ng
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
@@ -258,9 +234,6 @@
 [submodule "contrib/libfiu"]
 	path = contrib/libfiu
 	url = https://github.com/ClickHouse/libfiu.git
-[submodule "contrib/isa-l"]
-	path = contrib/isa-l
-	url = https://github.com/ClickHouse/isa-l.git
 [submodule "contrib/c-ares"]
 	path = contrib/c-ares
 	url = https://github.com/c-ares/c-ares.git
@@ -377,7 +350,7 @@
 	url = https://github.com/kaniini/libucontext
 [submodule "contrib/Jieba-CPP"]
 	path = contrib/Jieba-CPP
-	url = https://github.com/amosbird/Jieba-CPP
+	url = https://github.com/ClickHouse/Jieba-CPP
 [submodule "contrib/MeCab"]
 	path = contrib/MeCab
 	url = https://github.com/taku910/mecab
@@ -436,3 +409,6 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
+[submodule "contrib/misa77"]
+	path = contrib/misa77
+	url = https://github.com/welcome-to-the-sunny-side/misa77
