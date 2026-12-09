@@ -63,6 +63,8 @@ class WindowTransform final : public IProcessor
     void addInputBlock(Chunk chunk);
     void computeReadyRows();
     void recordCurrentRowBounds();
+    /// Records the current row and the next rows of its block up to the partition end, when rows need no frame or peer group bounds.
+    void recordRowsToBlockOrPartitionEnd();
     void evaluateRowsBatch();
     void startNextPartition();
     void releaseUnusedBlocks();
@@ -78,6 +80,8 @@ public:
 
 private:
     const WindowTransformParams params;
+    /// Without frame or peer group bounds, the rows need at most the partition end, which is the same for all rows of a partition.
+    const bool rows_need_own_bounds;
 
     /// Processors contract.
     std::optional<Chunk> pending_input;

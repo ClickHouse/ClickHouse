@@ -77,6 +77,12 @@ void Peers::advanceCurrentRow(const SlidingBlocks & blocks)
     current_row.row_index_in_partition += 1;
 }
 
+void Peers::advanceCurrentRow(RowNumber row, int64_t rows)
+{
+    current_row.location = row;
+    current_row.row_index_in_partition += rows;
+}
+
 const RowPoint & Peers::current() const
 {
     return current_row;

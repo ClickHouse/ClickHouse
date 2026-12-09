@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <ranges>
 #include <utility>
 
@@ -128,6 +129,8 @@ bool isRowReady(const WindowFunctionRequirements & required, const Frame & frame
 WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output_header_, const WindowTransformParams & params_)
     : IProcessor({input_header_}, {output_header_})
     , params(params_)
+    , rows_need_own_bounds(params.requirements.frame_start || params.requirements.frame_end
+        || params.requirements.peers_start || params.requirements.peers_end)
     , indexes(params)
     , arguments(params.input_header, params.functions)
     , frame(params)
@@ -169,7 +172,7 @@ void WindowTransform::addInputBlock(Chunk chunk)
 
 void WindowTransform::computeReadyRows()
 {
-    /// Cancellation is checked per row here; window functions evaluate each batch without cancellation checks
+    /// Cancellation is checked per row, or per run of rows recorded together; window functions evaluate each batch without cancellation checks
     while (!isCancelled())
     {
         if (bounds.rows != 0 && peers.current().location.block != batch_start.block)
@@ -185,15 +188,25 @@ void WindowTransform::computeReadyRows()
             startNextPartition();
         }
 
-        if (params.requirements.peers_start || params.requirements.peers_end)
-            peers.advancePeerGroupBounds(blocks, partition.bounds());
-        if (params.requirements.frame_start || params.requirements.frame_end)
-            frame.advance(blocks, peers.current(), partition.bounds());
-        if (!isRowReady(params.requirements, frame, peers, partition))
-            break;
+        if (!rows_need_own_bounds)
+        {
+            if (params.requirements.partition_end && !partition.bounds().end_visible)
+                break;
 
-        recordCurrentRowBounds();
-        peers.advanceCurrentRow(blocks);
+            recordRowsToBlockOrPartitionEnd();
+        }
+        else
+        {
+            if (params.requirements.peers_start || params.requirements.peers_end)
+                peers.advancePeerGroupBounds(blocks, partition.bounds());
+            if (params.requirements.frame_start || params.requirements.frame_end)
+                frame.advance(blocks, peers.current(), partition.bounds());
+            if (!isRowReady(params.requirements, frame, peers, partition))
+                break;
+
+            recordCurrentRowBounds();
+            peers.advanceCurrentRow(blocks);
+        }
     }
 
     evaluateRowsBatch();
@@ -219,6 +232,40 @@ void WindowTransform::recordCurrentRowBounds()
     if (params.requirements.partition_end)
         bounds.partition_end.push_back(partition.bounds().rows_count);
     ++bounds.rows;
+}
+
+void WindowTransform::recordRowsToBlockOrPartitionEnd()
+{
+    const RowPoint & current = peers.current();
+    const RowNumber & partition_end = partition.bounds().end;
+
+    /// The rows run to the partition end if it is in this block, otherwise to the end of the block.
+    const bool partition_ends_in_block = partition_end.block == current.location.block;
+    const int64_t rows_end = partition_ends_in_block ? partition_end.row : blocks.blockAt(current.location.block).rows_count;
+    const int64_t rows = rows_end - current.location.row;
+    chassert(rows > 0);
+
+    if (bounds.rows == 0)
+        batch_start = current.location;
+
+    /// One-row partitions are common, and a single row is cheaper to append directly.
+    if (rows == 1)
+    {
+        bounds.row.push_back(current.row_index_in_partition);
+        if (params.requirements.partition_end)
+            bounds.partition_end.push_back(partition.bounds().rows_count);
+    }
+    else
+    {
+        const size_t old_size = bounds.row.size();
+        bounds.row.resize(old_size + rows);
+        std::iota(bounds.row.begin() + old_size, bounds.row.end(), current.row_index_in_partition);
+        if (params.requirements.partition_end)
+            bounds.partition_end.resize_fill(bounds.partition_end.size() + rows, partition.bounds().rows_count);
+    }
+    bounds.rows += rows;
+
+    peers.advanceCurrentRow(partition_ends_in_block ? partition_end : RowNumber{current.location.block + 1, 0}, rows);
 }
 
 void WindowTransform::evaluateRowsBatch()

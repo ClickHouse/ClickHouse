@@ -22,6 +22,8 @@ public:
     void enterPartition(RowNumber partition_start);
     void advancePeerGroupBounds(const SlidingBlocks & blocks, const PartitionBounds & partition);
     void advanceCurrentRow(const SlidingBlocks & blocks);
+    /// Moves the current row `rows` rows forward, to `row`.
+    void advanceCurrentRow(RowNumber row, int64_t rows);
 
     [[nodiscard]] const RowPoint & current() const;
     [[nodiscard]] const PeersBounds & bounds() const;
