@@ -37,6 +37,6 @@ GROUP BY c WITH ROLLUP ORDER BY c NULLS LAST SETTINGS group_by_use_nulls = 1;
 
 SELECT '-- count still drops the asterisk instead of expanding it';
 SELECT count(*), countIf(*, c > 0) FROM (SELECT number AS c, number + 1 AS d FROM numbers(3))
-GROUP BY c WITH ROLLUP ORDER BY c NULLS LAST SETTINGS group_by_use_nulls = 0;
+GROUP BY c WITH ROLLUP ORDER BY c NULLS LAST, count() SETTINGS group_by_use_nulls = 0;
 SELECT count(*), countIf(*, c > 0) FROM (SELECT number AS c, number + 1 AS d FROM numbers(3))
-GROUP BY c WITH ROLLUP ORDER BY c NULLS LAST SETTINGS group_by_use_nulls = 1;
+GROUP BY c WITH ROLLUP ORDER BY c NULLS LAST, count() SETTINGS group_by_use_nulls = 1;
