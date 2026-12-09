@@ -28,6 +28,7 @@ namespace FailPoints
 {
     extern const char file_cache_dynamic_resize_fail_to_evict[];
     extern const char file_cache_pause_eviction_after_removing_files[];
+    extern const char file_cache_pause_eviction_with_locked_key[];
 }
 
 void QueueEvictionInfo::releaseHoldSpace(const CacheStateGuard::Lock & lock)
@@ -520,6 +521,8 @@ bool EvictionCandidates::eraseCandidatesFromKeyMetadata(const KeyMetadataPtr & k
         chassert(false);
         return false;
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
 
     for (const auto & checked_candidate : chunk)
         eraseCandidateFromKeyMetadata(checked_candidate.fileSegment(), locked_key);
