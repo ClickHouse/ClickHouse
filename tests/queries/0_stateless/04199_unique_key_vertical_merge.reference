@@ -23,4 +23,19 @@ overwrite	102	b2
 overwrite	104	over104
 overwrite	105	b5
 overwrite_count	18	18
+edge	1_1_2_1	0	100	1	b0
+edge	1_1_2_1	1	101	3	b1
+edge	1_1_2_1	2	102	5	b2
+edge	1_1_2_1	3	103	7	b3
+edge	1_1_2_1	4	104	9	b4
+edge	1_1_2_1	5	105	11	b5
+edge	2_3_3_1	0	200	0	c0
+edge	2_3_3_1	1	203	3	c3
+edge	2_3_3_1	2	204	4	c4
+edge	2_3_3_1	3	206	6	c6
+edge	2_3_3_1	4	207	7	c7
+edge	2_3_3_1	5	208	8	c8
+edge	2_3_3_1	6	209	9	c9
 algorithm	Vertical	20
+algorithm	Vertical	6
+algorithm	Vertical	7

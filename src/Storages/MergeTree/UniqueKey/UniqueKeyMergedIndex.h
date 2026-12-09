@@ -17,6 +17,7 @@ class IMergeTreeDataPart;
 class MergedPartOffsets;
 class DeleteBitmapSnapshot;
 struct MergeTreeDataPartChecksums;
+struct MergeTreeSettings;
 using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 using MergeTreeDataPartsVector = std::vector<MergeTreeDataPartPtr>;
 
@@ -55,6 +56,7 @@ void writeDenseIndexOnMerge(
     const MergedPartOffsets & merged_part_offsets,
     IDataPartStorage & merged_part_storage,
     const ContextPtr & context,
+    const MergeTreeSettings & storage_settings,
     MergeTreeDataPartChecksums & out_checksums,
     bool fsync);
 

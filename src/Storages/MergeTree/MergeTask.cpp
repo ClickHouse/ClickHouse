@@ -1324,8 +1324,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     ctx->ttl_skip_flags = std::make_shared<TemporaryDataBuffer>(
                         global_ctx->context->getTempDataOnDisk()->childScope({CurrentMetrics::TemporaryFilesForMerge}));
 
+                const bool has_bitmap_dead_rows = global_ctx->is_unique_key_merge
+                    && std::ranges::any_of(global_ctx->future_part->parts,
+                        [&](const auto & part) { return !global_ctx->delete_bitmap_snapshot->bitmapAt(part->info)->empty(); });
+
                 /// The merging algorithm writes `merged_rows_sources`; `finalizeRowsSources` rewrites it into the final file.
-                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags)
+                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags || has_bitmap_dead_rows)
                     ctx->merged_rows_sources = std::make_shared<RowsSourcesOnTemporaryDisk>(global_ctx->context->getTempDataOnDisk());
             }
 
@@ -2164,7 +2168,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeRowsSources() const
         return false;
 
     /// `rows_sources` gets the rows dropped outside the merging algorithm that the gather stage still reads: lightweight-deleted
-    /// rows when it reads without the mask, and the rows `TTLTransform` drops.
+    /// rows when it reads without the mask, the rows a delete bitmap kills, and the rows `TTLTransform` drops.
     Stopwatch watch;
     const size_t num_kept_row_sources = rewriteRowsSources(
         *ctx->merged_rows_sources->getTemporaryFileForReading(RowsSourcesTemporaryFile::FILE_ID),
@@ -2364,17 +2368,12 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
     {
         auto plan_for_part = std::make_unique<QueryPlan>();
 
-        /// Skips the rows the horizontal stage skipped, so the column lines up with `rows_sources`.
-        RangesInDataPart part_ranges(global_ctx->future_part->parts[part_num], nullptr, part_num, part_starting_offset);
-        if (global_ctx->is_unique_key_merge)
-            part_ranges.delete_bitmap = global_ctx->delete_bitmap_snapshot->bitmapAt(part_ranges.data_part->info);
-
         createReadFromPartStep(
             MergeTreeSequentialSourceType::Merge,
             *plan_for_part,
             *global_ctx->data,
             global_ctx->storage_snapshot,
-            std::move(part_ranges),
+            RangesInDataPart(global_ctx->future_part->parts[part_num], nullptr, part_num, part_starting_offset),
             global_ctx->alter_conversions[part_num],
             global_ctx->merged_part_offsets,
             Names{column_name},
@@ -2869,6 +2868,7 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
             *global_ctx->merged_part_offsets,
             global_ctx->new_data_part->getDataPartStorage(),
             global_ctx->data->getContext(),
+            *global_ctx->data_settings,
             global_ctx->gathered_data.checksums,
             ctx->need_sync);
     }
@@ -3790,7 +3790,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         if (global_ctx->is_unique_key_merge)
         {
             part_ranges.delete_bitmap = global_ctx->delete_bitmap_snapshot->bitmapAt(part->info);
-            /// Counted here, once per merge: the vertical stage's reads skip the same rows again per column.
+            /// The reader drops these rows, so the merging algorithm writes no row source for them.
             *global_ctx->input_rows_filtered += part_ranges.delete_bitmap->cardinality();
         }
 

@@ -4,12 +4,15 @@
 
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ThrottlerArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_ROCKSDB
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
@@ -111,7 +114,7 @@ namespace
         /// After `reader`, so it is destroyed first.
         std::unique_ptr<rocksdb::Iterator> iterator;
         /// Rows a key already points at: the index maps each row to exactly one key.
-        std::vector<bool> seen_rows;
+        VectorWithMemoryTracking<bool> seen_rows;
 
         /// False once the source is exhausted; a read error throws instead of ending the scan early.
         [[nodiscard]] bool hasEntry() const
@@ -149,7 +152,7 @@ namespace
                     part.name, entries, part.rows_count);
 
             SourceCursor cursor{
-                .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(read_settings), .seen_rows = std::vector<bool>(part.rows_count)};
+                .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(read_settings), .seen_rows = VectorWithMemoryTracking<bool>(part.rows_count)};
             cursor.iterator->SeekToFirst();
             if (cursor.hasEntry())
                 cursors.push_back(std::move(cursor));
@@ -164,6 +167,7 @@ void writeDenseIndexOnMerge(
     const MergedPartOffsets & merged_part_offsets,
     IDataPartStorage & merged_part_storage,
     const ContextPtr & context,
+    const MergeTreeSettings & storage_settings,
     MergeTreeDataPartChecksums & out_checksums,
     bool fsync)
 {
@@ -174,8 +178,9 @@ void writeDenseIndexOnMerge(
             "UNIQUE KEY merge: merged part has {} rows, exceeds the dense index's UInt32 row-number capacity",
             merged_rows_count);
 
-    /// Throttled like the merge's own reads in `MergeTreeSequentialSource`.
+    /// Throttled and cached like the merge's own reads in `MergeTreeSequentialSource`.
     auto read_settings = context->getReadSettings();
+    setMergeCachePolicy(read_settings, storage_settings);
     addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
     addThrottler(read_settings.local_throttler, context->getMergesThrottler());
     std::vector<SourceCursor> cursors = openSourceCursors(sources, read_settings);
@@ -194,7 +199,11 @@ void writeDenseIndexOnMerge(
     for (size_t entries_read = 0; !heap.empty(); ++entries_read)
     {
         if (entries_read % CANCELLATION_CHECK_INTERVAL == 0)
+        {
             CurrentThread::checkIfNotCancelled();
+            /// TODO(unique-key): RocksDB's full Bloom filter keeps a hash per key until `Finish`; a partitioned filter would bound it.
+            CurrentMemoryTracker::check();
+        }
 
         const size_t c = heap.top();
         heap.pop();
@@ -234,6 +243,7 @@ void writeDenseIndexOnMerge(
     const MergedPartOffsets &,
     IDataPartStorage &,
     const ContextPtr &,
+    const MergeTreeSettings &,
     MergeTreeDataPartChecksums &,
     bool)
 {

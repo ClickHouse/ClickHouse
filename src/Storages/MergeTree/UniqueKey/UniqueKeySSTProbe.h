@@ -67,6 +67,7 @@ public:
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
     /// Every entry in key order, for a sequential scan that leaves no blocks in a cache.
+    /// Each of its moves that reads opens one buffer with `read_settings`, as a call of the reader does.
     [[nodiscard]] std::unique_ptr<rocksdb::Iterator> newIterator(const ReadSettings & read_settings) const;
 
     /// Read at open; `std::nullopt` for an empty SST or a read error.
