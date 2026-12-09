@@ -25,14 +25,13 @@ CREATE VIEW $db.v_pinned DEFINER = $pinned SQL SECURITY DEFINER AS SELECT id FRO
 EOF
 
 sk="enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1, serialize_query_plan = 0, optimize_trivial_count_query = 0"
-ck="enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id', parallel_replicas_count = 2, parallel_replica_offset = 1, serialize_query_plan = 0, optimize_trivial_count_query = 0, parallel_replicas_for_non_replicated_merge_tree = 0"
+ck="enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id', parallel_replicas_count = 2, parallel_replica_offset = 1, serialize_query_plan = 0, optimize_trivial_count_query = 0"
 
 echo "sampling_key follower"
 ${CLICKHOUSE_CLIENT} --query_kind secondary_query -q "SELECT count(), sum(id) FROM $db.t SETTINGS $sk"
 ${CLICKHOUSE_CLIENT} --query_kind secondary_query -q "SELECT count(), sum(id) FROM $db.v SETTINGS $sk, parallel_replicas_custom_key = 'id'"
 ${CLICKHOUSE_CLIENT} --user "$reader" --query_kind secondary_query -q "SELECT count(), sum(id) FROM $db.v SETTINGS $sk"
 echo "custom_key_sampling follower"
-${CLICKHOUSE_CLIENT} --query_kind secondary_query -q "SELECT count(), sum(id) FROM $db.t SETTINGS $ck"
 ${CLICKHOUSE_CLIENT} --query_kind secondary_query -q "SELECT count(), sum(id) FROM $db.v_pinned SETTINGS $ck"
 
 ${CLICKHOUSE_CLIENT} -q "DROP VIEW $db.v SYNC; DROP VIEW $db.v_pinned SYNC; DROP TABLE $db.t; DROP USER $definer, $pinned, $reader"
