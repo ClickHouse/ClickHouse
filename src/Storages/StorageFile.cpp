@@ -2925,9 +2925,9 @@ Chunk StorageFileSource::generate()
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
                 /// The path of a local file is absolute, so it identifies the file on the server.
+                object_with_metadata->path_for_content_cache = current_path;
                 if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                 {
-                    object_with_metadata->path_for_content_cache = current_path;
                     object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                     object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                 }
@@ -4145,9 +4145,9 @@ public:
                     md.etag = file.file.version_token;
                     md.etag_is_strong = isFileCacheVersionTokenSettled(static_cast<Int64>(file_stat.st_mtime));
                     object_with_metadata.emplace(path, std::move(md));
+                    object_with_metadata->path_for_content_cache = path;
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
-                        object_with_metadata->path_for_content_cache = path;
                         object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                         object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                     }

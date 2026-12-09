@@ -56,7 +56,9 @@ public:
 
     /// The key of the version of `object`, or nothing if its metadata does not identify the content: only a strong
     /// version token does (`ObjectMetadata::getContentCacheToken`), so for example a local file modified in the last
-    /// seconds is not cached.
+    /// seconds is not cached. The key has the path that identifies the object among all storages
+    /// (`RelativePathWithMetadata::path_for_content_cache`), because an object of another bucket or endpoint can have
+    /// the same relative path and the same version token.
     static std::optional<String> makeKey(const RelativePathWithMetadata & object);
 
 private:

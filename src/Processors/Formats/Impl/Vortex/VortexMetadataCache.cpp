@@ -47,13 +47,13 @@ VortexMetadataCache::VortexMetadataCache(size_t max_size_in_bytes, size_t max_co
 
 std::optional<String> VortexMetadataCache::makeKey(const RelativePathWithMetadata & object)
 {
-    if (!object.metadata)
+    if (!object.metadata || !object.path_for_content_cache)
         return std::nullopt;
     auto token = object.metadata->getContentCacheToken();
     if (!token)
         return std::nullopt;
     /// A path cannot have a zero byte, so the key splits into the path and the token in one way only.
-    return object.getPath() + '\0' + *token;
+    return *object.path_for_content_cache + '\0' + *token;
 }
 
 void VortexMetadataCache::onEntryRemoval(size_t weight_loss, const MappedPtr &)
