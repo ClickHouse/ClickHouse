@@ -1,15 +1,15 @@
 #include <Processors/Executors/Runtime/benchmarks/Shapes.h>
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
-#include <Processors/Executors/Runtime/V2/PipelineExecutor.h>
 #include <Functions/registerFunctions.h>
 #include <Interpreters/Context.h>
+#include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <benchmark/benchmark.h>
+
 #include <fmt/format.h>
 
-#include <functional>
 #include <memory>
 #include <string>
 
@@ -21,13 +21,12 @@ using namespace DB::Runtime::Bench;
 namespace
 {
 
-enum class Executor
+enum class ExecutorVersion
 {
     V1,
-    V2,
 };
 
-using Build = std::function<std::shared_ptr<Processors>(ContextPtr context, size_t threads)>;
+using Build = std::shared_ptr<Processors> (*)(ContextPtr context, size_t threads);
 
 struct Shape
 {
@@ -35,102 +34,87 @@ struct Shape
     Build build;
 };
 
-double contextSwitches()
+struct Usage
+{
+    UInt64 time_ns = 0;
+    UInt64 cpu_ns = 0;
+    UInt64 switches = 0;
+};
+
+Usage currentUsage()
 {
     rusage current{};
     getrusage(RUSAGE_SELF, &current);
-    return double(current.ru_nvcsw + current.ru_nivcsw);
+
+    return Usage{
+        .time_ns = clock_gettime_ns(CLOCK_MONOTONIC),
+        .cpu_ns = clock_gettime_ns(CLOCK_PROCESS_CPUTIME_ID),
+        .switches = UInt64(current.ru_nvcsw + current.ru_nivcsw),
+    };
 }
 
-void addMetrics(Runtime::V2::PoolMetrics & total, const IExecutor & executor)
+ExecutorPtr makeExecutor(ExecutorVersion executor_version, std::shared_ptr<Processors> processors)
 {
-    const auto * v2 = dynamic_cast<const Runtime::V2::PipelineExecutor *>(&executor);
-    if (!v2)
-        return;
-
-    const auto run = v2->getMetrics();
-    addCounters(total, run.workers);
-    addCounters(total, run.poller);
-}
-
-void reportMetrics(benchmark::State & state, const Runtime::V2::PoolMetrics & total)
-{
-    const auto average = [&](UInt64 value) { return benchmark::Counter(double(value), benchmark::Counter::kAvgIterations); };
-    state.counters["async_picks"] = average(total.workers.async_picks);
-    state.counters["local_picks"] = average(total.workers.local_picks);
-    state.counters["global_picks"] = average(total.workers.global_picks);
-    state.counters["steal_picks"] = average(total.workers.steal_picks);
-    state.counters["stolen_records"] = average(total.workers.stolen_records);
-    state.counters["steal_misses"] = average(total.workers.steal_misses);
-    state.counters["offloads"] = average(total.workers.offloads);
-    state.counters["parks"] = average(total.workers.parks);
-    state.counters["wakes"] = average(total.workers.wakes);
-    state.counters["wake_skips"] = average(total.workers.wake_skips);
-    state.counters["spawns"] = average(total.workers.spawns);
-    state.counters["no_op_wakes"] = average(total.workers.no_op_wakes);
-    state.counters["polls"] = average(total.poller.polls);
-    state.counters["fired"] = average(total.poller.fired);
-    state.counters["poller_wakes"] = average(total.poller.wakes);
-}
-
-ExecutorPtr makeExecutor(Executor executor, std::shared_ptr<Processors> processors)
-{
-    switch (executor)
+    switch (executor_version)
     {
-        case Executor::V1:
+        case ExecutorVersion::V1:
             return std::make_shared<Runtime::V1::PipelineExecutor>(std::move(processors), nullptr);
-        case Executor::V2:
-            return std::make_shared<Runtime::V2::PipelineExecutor>(std::move(processors), nullptr);
     }
 }
 
 ContextMutablePtr global_context;
 
-void runShape(benchmark::State & state, Executor executor, const Build & build)
+void runShape(benchmark::State & state, ExecutorVersion executor_version, Build build)
 {
     const size_t threads = state.range(0);
-    double switches = 0;
-    Runtime::V2::PoolMetrics metrics;
+    UInt64 time_ns = 0;
+    UInt64 cpu_ns = 0;
+    UInt64 switches = 0;
 
-    for (auto _ : state)
+    for ([[maybe_unused]] auto _ : state)
     {
-        state.PauseTiming();
         auto processors = build(global_context, threads);
-        state.ResumeTiming();
 
-        const double switches_before = contextSwitches();
-        auto pipeline_executor = makeExecutor(executor, processors);
-        pipeline_executor->execute(threads, false);
-        switches += contextSwitches() - switches_before;
+        const Usage before = currentUsage();
+        makeExecutor(executor_version, processors)->execute(threads, false);
+        const Usage after = currentUsage();
 
-        addMetrics(metrics, *pipeline_executor);
+        state.SetIterationTime(double(after.time_ns - before.time_ns) / 1e9);
+        time_ns += after.time_ns - before.time_ns;
+        cpu_ns += after.cpu_ns - before.cpu_ns;
+        switches += after.switches - before.switches;
     }
 
-    state.counters["switches"] = benchmark::Counter(switches, benchmark::Counter::kAvgIterations);
-    if (executor == Executor::V2)
-        reportMetrics(state, metrics);
+    state.counters["executor_real_ms"] = benchmark::Counter(double(time_ns) / 1e6, benchmark::Counter::kAvgIterations);
+    state.counters["executor_cpu_ms"] = benchmark::Counter(double(cpu_ns) / 1e6, benchmark::Counter::kAvgIterations);
+    state.counters["switches"] = benchmark::Counter(double(switches), benchmark::Counter::kAvgIterations);
 }
 
 const VectorWithMemoryTracking<Shape> shapes
 {
-    {"Chain", [](ContextPtr context, size_t) { return chain(context, Load{}); }},
+    {"Chain", [](ContextPtr context, size_t threads) { return chain(context, threads, Load{}); }},
     {"FanOut", [](ContextPtr context, size_t threads) { return fanOut(context, threads, Load{.chunks = 40 * threads}); }},
     {"FanIn", [](ContextPtr context, size_t threads) { return fanIn(context, threads, Load{.chunks = 40 * threads}); }},
     {"Hub", [](ContextPtr context, size_t threads) { return hub(context, threads, Load{.chunks = 30}); }},
-    {"ShortQuery", [](ContextPtr context, size_t) { return chain(context, Load{.chunks = 5}); }},
+    {"ShortQuery", [](ContextPtr context, size_t threads) { return chain(context, threads, Load{.chunks = 5}); }},
     {"FanInMerge", [](ContextPtr context, size_t threads) { return fanInMerge(context, 4 * threads, Load{.chunks = 40 * 4 * threads, .rows_per_chunk = 8192}); }},
-    {"ManySources", [](ContextPtr context, size_t threads) { return manySources(context, 1000, threads, Load{.chunks = 1000, .rows_per_chunk = 8192}); }},
+    {"ManySources", [](ContextPtr context, size_t threads) { return manySources(context, threads, Load{.chunks = 1000, .rows_per_chunk = 8192}); }},
     {"WideFanIn", [](ContextPtr context, size_t) { return fanIn(context, 64, Load{.chunks = 40 * 64}); }},
-    {"Delayed", [](ContextPtr context, size_t) { return delayed(context, Load{}); }},
+    {"Delayed", [](ContextPtr context, size_t threads) { return delayed(context, threads, Load{}); }},
     {"FanInAggregate", [](ContextPtr context, size_t threads) { return fanInAggregate(context, threads, Load{}); }},
     {"Aggregate", [](ContextPtr context, size_t threads) { return aggregate(context, threads, Load{.chunks = 40 * threads}); }},
-    {"ManyPartsInOrder", [](ContextPtr context, size_t threads) { return manyPartsInOrder(context, 1000, threads, Load{.rows_per_chunk = 8192}); }},
+    {"ManyPartsInOrder", [](ContextPtr context, size_t threads) { return manyPartsInOrder(context, threads, Load{.chunks = 1000, .rows_per_chunk = 8192}); }},
+    {"EarlyStop", [](ContextPtr context, size_t threads) { return earlyStop(context, threads, Load{.chunks = 8 * threads}); }},
+    {"DeepChain", [](ContextPtr context, size_t threads) { return deepChain(context, threads, Load{.chunks = 1000 * threads, .rows_per_chunk = 1024}); }},
+    {"HashJoin", [](ContextPtr context, size_t threads) { return hashJoin(context, threads, Load{.chunks = 4 * threads}); }},
+    {"FullSort", [](ContextPtr context, size_t threads) { return fullSort(context, threads, Load{.chunks = 10 * threads}); }},
+    {"UnevenStreams", [](ContextPtr context, size_t threads) { return unevenStreams(context, threads, Load{.chunks = 40 * threads}); }},
+    {"Repartition", [](ContextPtr context, size_t threads) { return repartition(context, threads, Load{.chunks = 40 * threads}); }},
 };
 
-const VectorWithMemoryTracking<std::pair<std::string, Executor>> executors
+const VectorWithMemoryTracking<std::pair<std::string, ExecutorVersion>> executors
 {
-    {"v1", Executor::V1},
-    {"v2", Executor::V2},
+    {"v1", ExecutorVersion::V1},
 };
 
 void registerAll()
@@ -142,7 +126,7 @@ void registerAll()
                 ->Arg(1)
                 ->Arg(4)
                 ->Arg(16)
-                ->UseRealTime()
+                ->UseManualTime()
                 ->MeasureProcessCPUTime()
                 ->Unit(benchmark::kMillisecond);
 }

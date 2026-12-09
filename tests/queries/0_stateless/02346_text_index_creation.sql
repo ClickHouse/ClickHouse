@@ -1,3 +1,4 @@
+-- Tags: no-msan
 DROP TABLE IF EXISTS tab;
 
 SELECT 'Must not have no arguments.';
@@ -522,6 +523,36 @@ CREATE TABLE tab
 (
     str String,
     INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'invalid_codec')
+)
+ENGINE = MergeTree
+ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- pfor is case-insensitive, the other codecs are not.';
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFOR')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFor')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'BITPACKING')
 )
 ENGINE = MergeTree
 ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
