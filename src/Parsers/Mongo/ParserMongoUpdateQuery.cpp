@@ -1,10 +1,11 @@
 #include <Parsers/Mongo/ParserMongoUpdateQuery.h>
 
 #include <string_view>
-#include <unordered_set>
 
 #include <rapidjson/document.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTExpressionList.h>
@@ -104,9 +105,9 @@ ASTPtr parseArithmeticOperand(const rapidjson::Value & value, std::string_view o
 }
 
 /// The values `$push` and `$addToSet` append, which `$each` turns into several of them.
-std::vector<ASTPtr> parseAppendedValues(const rapidjson::Value & value, std::string_view operator_name)
+VectorWithMemoryTracking<ASTPtr> parseAppendedValues(const rapidjson::Value & value, std::string_view operator_name)
 {
-    std::vector<ASTPtr> values;
+    VectorWithMemoryTracking<ASTPtr> values;
     if (value.IsObject() && value.MemberCount() >= 1 && stringView(value.MemberBegin()->name) == "$each")
     {
         if (value.MemberCount() != 1)
@@ -123,7 +124,7 @@ std::vector<ASTPtr> parseAppendedValues(const rapidjson::Value & value, std::str
     return values;
 }
 
-void parseUpdateOperator(std::string_view name, const rapidjson::Value & argument, std::vector<ASTPtr> & assignments)
+void parseUpdateOperator(std::string_view name, const rapidjson::Value & argument, VectorWithMemoryTracking<ASTPtr> & assignments)
 {
     if (!argument.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '{}' must be a document", name);
@@ -348,7 +349,7 @@ ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update)
 
     /// Every operator of the statement contributes to the same list of assignments, so a statement
     /// that both sets and increments is one `ALTER TABLE ... UPDATE` rather than two conditions.
-    std::vector<ASTPtr> assignments;
+    VectorWithMemoryTracking<ASTPtr> assignments;
     for (auto it = update.MemberBegin(); it != update.MemberEnd(); ++it)
     {
         auto name = stringView(it->name);
@@ -363,7 +364,7 @@ ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update)
       * a mutation can only assign a column once, so the field is named here rather than leaving
       * the generic complaint of `ALTER TABLE ... UPDATE` to explain it.
       */
-    std::unordered_set<std::string> written;
+    UnorderedSetWithMemoryTracking<std::string> written;
     for (const auto & assignment : assignments)
     {
         const auto & column = assignment->as<const ASTAssignment &>().column_name;

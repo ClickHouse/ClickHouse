@@ -14,10 +14,11 @@
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <cmath>
 #include <string_view>
-#include <unordered_map>
 
 namespace DB
 {
@@ -90,7 +91,7 @@ ASTPtr parseFieldOperator(
     const rapidjson::Value & document,
     const std::shared_ptr<QueryMetadata> & metadata)
 {
-    static const std::unordered_map<std::string_view, std::string> comparisons = {
+    static const UnorderedMapWithMemoryTracking<std::string_view, std::string> comparisons = {
         {"$eq", "equals"},
         {"$ne", "notEquals"},
         {"$lt", "less"},
@@ -309,7 +310,7 @@ bool MongoIdentityFunction::parseImpl(ASTPtr & node)
 
     /// Otherwise the document holds operators, and all of them have to hold at once: Mongo spells
     /// a range as `{"$gte": <from>, "$lte": <to>}`.
-    std::vector<ASTPtr> conditions;
+    VectorWithMemoryTracking<ASTPtr> conditions;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)
     {
         auto name = stringView(it->name);
@@ -382,7 +383,7 @@ bool IMongoLogicalFunction::parseImpl(ASTPtr & node)
     if (data.Empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' must be a non empty array of filters", getFunctionName());
 
-    std::vector<ASTPtr> child_trees;
+    VectorWithMemoryTracking<ASTPtr> child_trees;
     for (unsigned int i = 0; i < data.Size(); ++i)
     {
         auto parser = createParser(copyValue(data[i], metadata->getAllocator()), metadata, "");
@@ -429,7 +430,7 @@ bool IMongoArithmeticFunction::parseImpl(ASTPtr & node)
         return false;
     }
 
-    std::vector<ASTPtr> children;
+    VectorWithMemoryTracking<ASTPtr> children;
     for (unsigned int i = 0; i < data.Size(); ++i)
     {
         auto parser = createParser(copyValue(data[i], metadata->getAllocator()), metadata, "$arithmetic_function_element");

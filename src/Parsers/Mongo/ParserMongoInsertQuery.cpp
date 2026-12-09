@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <string>
-#include <vector>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -14,6 +13,7 @@
 
 #include <Parsers/Mongo/MongoConstants.h>
 #include <Parsers/Mongo/Utils.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -69,7 +69,7 @@ ASTPtr parseInsertedValue(const rapidjson::Value & value, std::string_view field
   * with the dotted path as the name, which is how the dialect and the wire protocol both map
   * nested documents onto columns.
   */
-void flattenDocument(const std::string & prefix, const rapidjson::Value & document, std::vector<InsertedField> & fields)
+void flattenDocument(const std::string & prefix, const rapidjson::Value & document, VectorWithMemoryTracking<InsertedField> & fields)
 {
     for (auto it = document.MemberBegin(); it != document.MemberEnd(); ++it)
     {
@@ -111,14 +111,15 @@ void flattenDocument(const std::string & prefix, const rapidjson::Value & docume
   * schema to infer: the columns are named by the fields of the documents, and every document of
   * one insert must consist of the same fields - the rows of one `INSERT` share a column list.
   */
-bool buildInsertQuery(const std::vector<const rapidjson::Value *> & documents, const std::shared_ptr<QueryMetadata> & metadata, ASTPtr & node)
+bool buildInsertQuery(
+    const VectorWithMemoryTracking<const rapidjson::Value *> & documents, const std::shared_ptr<QueryMetadata> & metadata, ASTPtr & node)
 {
-    std::vector<std::vector<InsertedField>> rows;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<InsertedField>> rows;
     for (const auto * document : documents)
     {
         if (!document->IsObject())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "An inserted document must be a document");
-        std::vector<InsertedField> fields;
+        VectorWithMemoryTracking<InsertedField> fields;
         flattenDocument("", *document, fields);
         if (fields.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "An inserted document must not be empty");
@@ -135,7 +136,7 @@ bool buildInsertQuery(const std::vector<const rapidjson::Value *> & documents, c
 
         /// The fields may come in any order; they are matched to the columns of the first
         /// document by name.
-        std::vector<InsertedField> reordered;
+        VectorWithMemoryTracking<InsertedField> reordered;
         reordered.reserve(first.size());
         for (const auto & column : first)
         {
@@ -207,7 +208,7 @@ bool ParserMongoInsertManyQuery::parseImpl(ASTPtr & node)
     if (data.Empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of 'insertMany' must hold at least one document");
 
-    std::vector<const rapidjson::Value *> documents;
+    VectorWithMemoryTracking<const rapidjson::Value *> documents;
     documents.reserve(data.Size());
     for (const auto & document : data.GetArray())
         documents.push_back(&document);

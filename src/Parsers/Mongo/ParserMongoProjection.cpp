@@ -12,6 +12,7 @@
 #include <Parsers/Mongo/ParserMongoAggregateExpression.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -32,7 +33,7 @@ bool ParserMongoProjection::parseImpl(ASTPtr & node)
     }
 
     auto result = make_intrusive<ASTExpressionList>();
-    std::vector<std::string> excluded;
+    VectorWithMemoryTracking<std::string> excluded;
     /// The computed fields are bounded together, not only one by one: see `MongoExpressionSizeBudget`.
     MongoExpressionSizeBudget budget;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)

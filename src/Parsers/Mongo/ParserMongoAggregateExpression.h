@@ -1,10 +1,10 @@
 #pragma once
 
 #include <string>
-#include <vector>
 
 #include <rapidjson/document.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST_fwd.h>
 
 namespace DB
@@ -64,7 +64,7 @@ ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value);
 struct MongoGroupOrder
 {
     /// The keys of the most recent `$sort`, in order, each with its direction: 1 or -1.
-    std::vector<std::pair<ASTPtr, int>> keys;
+    VectorWithMemoryTracking<std::pair<ASTPtr, int>> keys;
 
     /** Whether those keys are still columns of the stream the `$group` reads. A stage that builds
       * new documents - a `$project`, a `$group` - may leave the key out of them, and then the
@@ -100,7 +100,10 @@ struct MongoProjectedField
   * are bounded together, and not only one by one.
   */
 void expandMongoProjectedField(
-    const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result, MongoExpressionSizeBudget & budget);
+    const std::string & name,
+    const rapidjson::Value & value,
+    VectorWithMemoryTracking<MongoProjectedField> & result,
+    MongoExpressionSizeBudget & budget);
 
 }
 

@@ -2,13 +2,13 @@
 
 #include <optional>
 #include <string>
-#include <vector>
 #include <string_view>
 
 #include <rapidjson/document.h>
 
 #include <base/types.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST_fwd.h>
 
 namespace DB
@@ -141,7 +141,7 @@ std::optional<std::string> fieldOfSubtreeMatcher(const IAST & node);
 /** The fields whose subtrees a pattern of `|` joined `fieldSubtreePattern` covers - the pattern an
   * exclusion of fields is built out of - or nothing when the pattern is not one of those.
   */
-std::optional<std::vector<std::string>> fieldsOfSubtreePattern(const std::string & pattern);
+std::optional<VectorWithMemoryTracking<std::string>> fieldsOfSubtreePattern(const std::string & pattern);
 
 
 class MongoQueryKeyNameExtractor

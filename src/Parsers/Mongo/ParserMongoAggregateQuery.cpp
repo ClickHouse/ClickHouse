@@ -23,6 +23,7 @@
 #include <Parsers/Mongo/ParserMongoFilter.h>
 #include <Parsers/Mongo/Utils.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -68,7 +69,7 @@ ASTPtr makeCollectionSource(const std::string & database, const std::string & co
 }
 
 /// `*`, or `* EXCEPT (a, b)` when some of the columns of the source are replaced or removed.
-ASTPtr makeAsterisk(const std::vector<std::string> & excluded)
+ASTPtr makeAsterisk(const VectorWithMemoryTracking<std::string> & excluded)
 {
     auto asterisk = make_intrusive<ASTAsterisk>();
     if (excluded.empty())
@@ -374,7 +375,7 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
     }
     else
     {
-        std::vector<MongoProjectedField> key_fields;
+        VectorWithMemoryTracking<MongoProjectedField> key_fields;
         expandMongoProjectedField("_id", id_it->value, key_fields, chain.budget);
         for (auto & field : key_fields)
         {
@@ -407,8 +408,8 @@ void translateProject(SelectChain & chain, const rapidjson::Value & stage)
     if (!stage.IsObject() || stage.MemberCount() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$project' must be a non empty document");
 
-    std::vector<MongoProjectedField> fields;
-    std::vector<std::string> excluded;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
+    VectorWithMemoryTracking<std::string> excluded;
 
     /** Translates the projection of one field. A nested document of a projection projects the fields
       * below it the way their dotted paths would: `{"profile": {"name": 1}}` keeps `profile.name` as
@@ -505,7 +506,7 @@ void translateSet(SelectChain & chain, const rapidjson::Value & stage)
     if (!stage.IsObject() || stage.MemberCount() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$set' must be a non empty document");
 
-    std::vector<MongoProjectedField> fields;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
         expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields, chain.budget);
 
@@ -520,7 +521,7 @@ void translateSet(SelectChain & chain, const rapidjson::Value & stage)
       * way `$project` and `$unset` treat the name of a field as its whole subtree. Excluding only
       * the expanded leaves would leave the old siblings of the new document in the result.
       */
-    std::vector<std::string> replaced;
+    VectorWithMemoryTracking<std::string> replaced;
     replaced.reserve(stage.MemberCount());
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
         replaced.emplace_back(stringView(it->name));
@@ -606,7 +607,7 @@ void translateCount(SelectChain & chain, const rapidjson::Value & stage)
 
 void translateUnset(SelectChain & chain, const rapidjson::Value & stage)
 {
-    std::vector<std::string> removed;
+    VectorWithMemoryTracking<std::string> removed;
     if (stage.IsString())
         removed.emplace_back(stringView(stage));
     else if (stage.IsArray())
@@ -794,7 +795,7 @@ void translateUnwind(SelectChain & chain, const rapidjson::Value & stage)
           * although its array held nothing answers with no value at all.
           */
         auto select_list = make_intrusive<ASTExpressionList>();
-        std::vector<std::string> replaced = {path};
+        VectorWithMemoryTracking<std::string> replaced = {path};
         if (!index_name.empty())
             replaced.push_back(index_name);
         select_list->children.push_back(makeAsterisk(replaced));
@@ -862,7 +863,7 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
     if (stringView(new_root.MemberBegin()->name).starts_with("$"))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only a document is supported as the new root of '{}'", stage_name);
 
-    std::vector<MongoProjectedField> fields;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
     for (auto it = new_root.MemberBegin(); it != new_root.MemberEnd(); ++it)
         expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields, chain.budget);
 

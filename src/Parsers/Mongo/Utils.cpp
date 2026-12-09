@@ -455,12 +455,12 @@ std::optional<std::string> fieldOfSubtreeMatcher(const IAST & node)
     return unquoteFromPattern(pattern.substr(1, pattern.size() - 1 - SUBTREE_PATTERN_SUFFIX.size()));
 }
 
-std::optional<std::vector<std::string>> fieldsOfSubtreePattern(const std::string & pattern)
+std::optional<VectorWithMemoryTracking<std::string>> fieldsOfSubtreePattern(const std::string & pattern)
 {
     /// The pattern is `^<field>(\.|$)` joined by `|`, and a field is quoted so that every
     /// character that is not a word character is escaped. The suffix therefore cannot appear
     /// inside a quoted field - its `(` would carry a backslash there - so it delimits the fields.
-    std::vector<std::string> fields;
+    VectorWithMemoryTracking<std::string> fields;
     size_t position = 0;
     while (position < pattern.size())
     {

@@ -1,8 +1,5 @@
 #include <Parsers/Mongo/DocumentCollection.h>
 
-#include <unordered_set>
-#include <vector>
-
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsTransformers.h>
@@ -17,6 +14,8 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Mongo/Utils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 namespace DB
@@ -39,10 +38,10 @@ bool readsDocuments(const ASTSelectQuery & select);
   * the exclusion of whole fields this translation builds - a `REPLACE`, an `APPLY` or a pattern
   * written by hand says nothing about which fields of a document survive it.
   */
-std::optional<std::vector<std::string>> excludedFieldsOfAsterisk(const ASTAsterisk & asterisk)
+std::optional<VectorWithMemoryTracking<std::string>> excludedFieldsOfAsterisk(const ASTAsterisk & asterisk)
 {
     if (!asterisk.transformers || asterisk.transformers->children.empty())
-        return std::vector<std::string>{};
+        return VectorWithMemoryTracking<std::string>{};
 
     if (asterisk.transformers->children.size() != 1)
         return std::nullopt;
@@ -192,7 +191,7 @@ bool readsDocuments(const ASTSelectQuery & select)
 
 /// The names the select list of a select binds. An identifier of one of them names that expression
 /// rather than a field of the collection, which is how a `$sortByCount` orders by its own `count`.
-void collectAliases(const ASTPtr & node, std::unordered_set<String> & aliases)
+void collectAliases(const ASTPtr & node, UnorderedSetWithMemoryTracking<String> & aliases)
 {
     if (!node)
         return;
@@ -209,7 +208,7 @@ void collectAliases(const ASTPtr & node, std::unordered_set<String> & aliases)
   * `$$<name>`, and `$$<name>.<field>` reads a field of the element bound to it, not a path of the
   * stored document.
   */
-bool isBound(const String & name, const std::unordered_set<String> & bound)
+bool isBound(const String & name, const UnorderedSetWithMemoryTracking<String> & bound)
 {
     if (bound.contains(name))
         return true;
@@ -219,7 +218,7 @@ bool isBound(const String & name, const std::unordered_set<String> & bound)
     return dot != String::npos && bound.contains(name.substr(0, dot));
 }
 
-void collectLambdaParameters(const ASTFunction & lambda, std::unordered_set<String> & bound)
+void collectLambdaParameters(const ASTFunction & lambda, UnorderedSetWithMemoryTracking<String> & bound)
 {
     if (!lambda.arguments || lambda.arguments->children.empty())
         return;
@@ -239,7 +238,7 @@ void collectLambdaParameters(const ASTFunction & lambda, std::unordered_set<Stri
 /// `input_table` qualifies the path with the table it is read from - see `rewriteField`.
 ASTPtr makeDocumentPath(const ASTIdentifier & identifier, const String & input_table = {})
 {
-    std::vector<String> parts;
+    Strings parts;
     if (!input_table.empty())
         parts.push_back(input_table);
     parts.emplace_back(DOCUMENT_COLUMN);
@@ -278,7 +277,7 @@ ASTPtr makeDocumentSubtree(const ASTIdentifier & identifier, const String & inpu
   * are spelled, over a field of a document: a field that holds an object is present although its
   * path is `NULL`.
   */
-ASTPtr rewriteFieldNullCheck(const ASTFunction & function, const std::unordered_set<String> & bound, const String & input_table)
+ASTPtr rewriteFieldNullCheck(const ASTFunction & function, const UnorderedSetWithMemoryTracking<String> & bound, const String & input_table)
 {
     if ((function.name != "isNull" && function.name != "isNotNull") || !function.arguments || function.arguments->children.size() != 1)
         return nullptr;
@@ -356,7 +355,7 @@ ASTPtr rewriteElementWiseCondition(const ASTFunction & function, const String & 
         {
             if (input_table.empty())
                 return make_intrusive<ASTIdentifier>(String(OBJECT_ID_COLUMN));
-            return make_intrusive<ASTIdentifier>(std::vector<String>{input_table, String(OBJECT_ID_COLUMN)});
+            return make_intrusive<ASTIdentifier>(Strings{input_table, String(OBJECT_ID_COLUMN)});
         }
         return makeDocumentPath(field, input_table);
     };
@@ -417,7 +416,7 @@ ASTPtr rewriteElementWiseCondition(const ASTFunction & function, const String & 
   */
 void rewriteField(
     ASTPtr & node,
-    std::unordered_set<String> bound,
+    UnorderedSetWithMemoryTracking<String> bound,
     bool keep_name_as_alias = false,
     const String & input_table = {},
     bool input_keeps_object_id = true)
@@ -431,7 +430,7 @@ void rewriteField(
             object_id->setAlias(alias);
             return object_id;
         }
-        auto object_id = make_intrusive<ASTIdentifier>(std::vector<String>{input_table, String(OBJECT_ID_COLUMN)});
+        auto object_id = make_intrusive<ASTIdentifier>(Strings{input_table, String(OBJECT_ID_COLUMN)});
         /// A qualified name would also be the name of the column of the result.
         if (!alias.empty())
             object_id->setAlias(alias);
@@ -552,9 +551,9 @@ void rewriteSelect(ASTSelectQuery & select, bool sort_reads_input)
       * aggregation - name the columns the select produces, and a key of the `ORDER BY` that is not
       * one of them is still a field of the input.
       */
-    std::unordered_set<String> aliases;
+    UnorderedSetWithMemoryTracking<String> aliases;
     collectAliases(select.select(), aliases);
-    const std::unordered_set<String> input_scope;
+    const UnorderedSetWithMemoryTracking<String> input_scope;
 
     /** An asterisk next to fields of its own - what `$set` and `$addFields` are lowered into - keeps
       * every column of the input and adds the fields as columns beside it. The stored document is one
@@ -602,7 +601,7 @@ void rewriteSelect(ASTSelectQuery & select, bool sort_reads_input)
       * dotted name - `{"json.a": 1}` - is the nested field it names, and can capture the path of the
       * same name too.
       */
-    std::unordered_set<String> bound_names = aliases;
+    UnorderedSetWithMemoryTracking<String> bound_names = aliases;
     if (select_expressions)
     {
         for (const auto & child : select_expressions->children)

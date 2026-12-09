@@ -1,4 +1,3 @@
-#include <unordered_set>
 #include <Parsers/Mongo/MongoConstants.h>
 
 #include <cmath>
@@ -14,6 +13,7 @@
 #include <Parsers/Mongo/Utils.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <fmt/format.h>
 #include <rapidjson/stringbuffer.h>
@@ -365,7 +365,7 @@ std::pair<std::string, rapidjson::Value> convertMongoExtendedJSONWrapper(
       * wrapper, and converting it would silently drop those fields from an acknowledged write, so it
       * is refused instead.
       */
-    static const std::unordered_set<std::string_view> single_field_wrappers
+    static const UnorderedSetWithMemoryTracking<std::string_view> single_field_wrappers
         = {"$oid", "$numberInt", "$numberLong", "$numberDouble", "$numberDecimal", "$date"};
     if (single_field_wrappers.contains(name) && wrapper.MemberCount() != 1)
         throw Exception(
@@ -480,7 +480,7 @@ namespace
 /// opposed to any other `$`-named field such as an operator.
 bool isMongoExtendedJSONTypeWrapper(const rapidjson::Value & value)
 {
-    static const std::unordered_set<std::string_view> type_keywords
+    static const UnorderedSetWithMemoryTracking<std::string_view> type_keywords
         = {"$oid",
            "$symbol",
            "$numberInt",
