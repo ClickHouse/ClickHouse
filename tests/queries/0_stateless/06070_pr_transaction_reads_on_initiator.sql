@@ -16,9 +16,9 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_f
 SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 0, log_comment = '06070_implicit_0';
 SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 1, log_comment = '06070_implicit_1';
 
--- The row inserted by the transaction is visible only in its snapshot.
+-- The row inserted by the transaction is visible only in its snapshot. An async insert is not supported inside a transaction.
 BEGIN TRANSACTION;
-INSERT INTO t_06070 VALUES (2);
+INSERT INTO t_06070 SETTINGS async_insert = 0 VALUES (2);
 SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06070_explicit_0';
 SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 1, log_comment = '06070_explicit_1';
 ROLLBACK;
