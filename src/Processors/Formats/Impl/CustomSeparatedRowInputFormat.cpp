@@ -119,7 +119,7 @@ void CustomSeparatedRowInputFormat::resetReadBuffer()
 
 CustomSeparatedFormatReader::CustomSeparatedFormatReader(
     PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_)
-    : FormatWithNamesAndTypesReader(buf_, format_settings_), buf(&buf_), ignore_spaces(ignore_spaces_)
+    : FormatWithNamesAndTypesReader(buf_, format_settings_), buf(&buf_), ignore_spaces(ignore_spaces_), default_csv_delimiter(format_settings_.csv.delimiter)
 {
 }
 
@@ -138,7 +138,12 @@ void CustomSeparatedFormatReader::skipRowStartDelimiter()
 void CustomSeparatedFormatReader::skipFieldDelimiter()
 {
     skipSpaces();
-    assertString(format_settings.custom.field_delimiter, *buf);
+    /// This is called for every field, so check the common one-character delimiter inline instead of calling `assertString`.
+    const auto & delimiter = format_settings.custom.field_delimiter;
+    if (delimiter.size() == 1)
+        assertChar(delimiter.front(), *buf);
+    else
+        assertString(delimiter, *buf);
 }
 
 void CustomSeparatedFormatReader::skipRowEndDelimiter()
@@ -156,10 +161,25 @@ void CustomSeparatedFormatReader::skipRowBetweenDelimiter()
 void CustomSeparatedFormatReader::skipField()
 {
     skipSpaces();
-    if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV)
-        readCSVFieldWithTwoPossibleDelimiters(*buf, format_settings.csv, format_settings.custom.field_delimiter, format_settings.custom.row_after_delimiter);
-    else
-        skipFieldByEscapingRule(*buf, format_settings.custom.escaping_rule, format_settings);
+    /// Skipping is the main cost of reading a few columns from a wide file, so the `Escaped` and `Raw`
+    /// rules read the field directly, as `TabSeparatedFormatReader::skipField` does, instead of going
+    /// through the generic `skipFieldByEscapingRule` for every field.
+    NullOutput out;
+    switch (format_settings.custom.escaping_rule)
+    {
+        case FormatSettings::EscapingRule::Escaped:
+            readEscapedStringInto<NullOutput, false>(out, *buf);
+            break;
+        case FormatSettings::EscapingRule::Raw:
+            readStringInto(out, *buf);
+            break;
+        case FormatSettings::EscapingRule::CSV:
+            readCSVFieldWithTwoPossibleDelimiters(*buf, format_settings.csv, format_settings.custom.field_delimiter, format_settings.custom.row_after_delimiter);
+            break;
+        default:
+            skipFieldByEscapingRule(*buf, format_settings.custom.escaping_rule, format_settings);
+            break;
+    }
 }
 
 bool CustomSeparatedFormatReader::checkForEndOfRow()
@@ -398,6 +418,9 @@ void CustomSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
+    columns = 0;
+    format_settings.csv.delimiter = default_csv_delimiter;
+    format_settings.csv.custom_delimiter.clear();
 }
 
 CustomSeparatedSchemaReader::CustomSeparatedSchemaReader(
@@ -461,7 +484,7 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
                 const FormatSettings & settings)
             {
                 return std::make_shared<CustomSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, params, with_names, with_types, ignore_spaces, settings);
-            });
+            }, /*supports_reset_parser=*/ true);
         };
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);
         markFormatWithNamesAndTypesSupportsSamplingColumns(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", factory);
@@ -824,24 +847,29 @@ void registerCustomSeparatedSchemaReader(FormatFactory & factory)
             {
                 return std::make_shared<CustomSeparatedSchemaReader>(buf, with_names, with_types, ignore_spaces, settings);
             });
-            if (!with_types)
+            factory.registerAdditionalInfoForSchemaCacheGetter(format_name, [with_names](const FormatSettings & settings)
             {
-                factory.registerAdditionalInfoForSchemaCacheGetter(format_name, [with_names](const FormatSettings & settings)
-                {
-                    String result = getAdditionalFormatInfoByEscapingRule(settings, settings.custom.escaping_rule);
-                    if (!with_names)
-                        result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.custom.try_detect_header);
-                    return result + fmt::format(
-                            ", result_before_delimiter={}, row_before_delimiter={}, field_delimiter={},"
-                            " row_after_delimiter={}, row_between_delimiter={}, result_after_delimiter={}",
-                            settings.custom.result_before_delimiter,
-                            settings.custom.row_before_delimiter,
-                            settings.custom.field_delimiter,
-                            settings.custom.row_after_delimiter,
-                            settings.custom.row_between_delimiter,
-                            settings.custom.result_after_delimiter);
-                });
-            }
+                String result = getAdditionalFormatInfoByEscapingRule(settings, settings.custom.escaping_rule);
+                if (!with_names)
+                    result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.custom.try_detect_header);
+                /// The escaping rule is a setting here, not part of the format name, and `Escaped` and `Raw` share one key in
+                /// getAdditionalFormatInfoByEscapingRule although they split fields differently (`Escaped` reads a backslash and
+                /// the character after it as one unit, `Raw` does not). The other two decide how the text is split into rows
+                /// and values, so they change the schema, the row count, or whether the file can be read at all.
+                return result + fmt::format(
+                        ", escaping_rule={}, skip_trailing_empty_lines={}, allow_variable_number_of_columns={},"
+                        " result_before_delimiter={}, row_before_delimiter={}, field_delimiter={},"
+                        " row_after_delimiter={}, row_between_delimiter={}, result_after_delimiter={}",
+                        escapingRuleToString(settings.custom.escaping_rule),
+                        settings.custom.skip_trailing_empty_lines,
+                        settings.custom.allow_variable_number_of_columns,
+                        settings.custom.result_before_delimiter,
+                        settings.custom.row_before_delimiter,
+                        settings.custom.field_delimiter,
+                        settings.custom.row_after_delimiter,
+                        settings.custom.row_between_delimiter,
+                        settings.custom.result_after_delimiter);
+            });
         };
 
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);

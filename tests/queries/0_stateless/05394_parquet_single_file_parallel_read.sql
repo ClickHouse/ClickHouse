@@ -8,13 +8,30 @@ SET engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_05394.parquet')
 SELECT number AS id, toString(number % 1000) AS s, [number, number + 1] AS arr, (number, toString(number)) AS t
 FROM numbers(100000)
-SETTINGS output_format_parquet_row_group_size = 1000, output_format_parquet_use_custom_encoder = 1;
+SETTINGS output_format_parquet_row_group_size = 1000;
 
 -- The file is split between the streams, one source per stream.
 SELECT trimLeft(explain) FROM (
     EXPLAIN PIPELINE SELECT sum(id) FROM file(currentDatabase() || '_05394.parquet')
     SETTINGS max_threads = 4, parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0)
 WHERE trimLeft(explain) LIKE 'File %';
+
+-- The rows read by the sources are spread over all streams after the read.
+SELECT trimLeft(explain) FROM (
+    EXPLAIN PIPELINE SELECT id FROM file(currentDatabase() || '_05394.parquet')
+    SETTINGS max_threads = 4, parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0)
+WHERE trimLeft(explain) LIKE 'Resize %';
+-- In groups of 8 streams.
+SELECT trimLeft(explain) FROM (
+    EXPLAIN PIPELINE SELECT id FROM file(currentDatabase() || '_05394.parquet')
+    SETTINGS max_threads = 16, max_threads_min_free_memory_per_thread = 0, parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0)
+WHERE trimLeft(explain) LIKE 'Resize %';
+-- Not in groups if splitting a `Resize` is disabled.
+SELECT trimLeft(explain) FROM (
+    EXPLAIN PIPELINE SELECT id FROM file(currentDatabase() || '_05394.parquet')
+    SETTINGS max_threads = 16, max_threads_min_free_memory_per_thread = 0, parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0,
+        min_outstreams_per_resize_after_split = 0)
+WHERE trimLeft(explain) LIKE 'Resize %';
 
 -- Not split if the order of rows has to be preserved, or if the output must not be parallelized.
 SELECT trimLeft(explain) FROM (
@@ -35,7 +52,7 @@ WHERE trimLeft(explain) LIKE 'File %';
 -- according to the available memory.
 INSERT INTO FUNCTION file(currentDatabase() || '_05394_small.parquet')
 SELECT number AS id FROM numbers(8000)
-SETTINGS output_format_parquet_row_group_size = 1000, output_format_parquet_use_custom_encoder = 1;
+SETTINGS output_format_parquet_row_group_size = 1000;
 
 SELECT trimLeft(explain) = 'File × ' || toString((SELECT num_row_groups FROM file(currentDatabase() || '_05394_small.parquet', ParquetMetadata))) || ' 0 → 1'
 FROM (

@@ -58,8 +58,10 @@
     M(TemporaryFilesForJoin, "Number of temporary files created for JOIN") \
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
+    M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
+    M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \
     M(PackedPartsBufferedBytes, "Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.") \
     M(TemporaryFilesUnknown, "Number of temporary files created without known purpose") \
     M(Read, "Number of read (read, pread, io_getevents, etc.) syscalls in fly") \
@@ -217,12 +219,18 @@
     M(ObjectStorageS3Threads, "Number of threads in the S3ObjectStorage thread pool.") \
     M(ObjectStorageS3ThreadsActive, "Number of threads in the S3ObjectStorage thread pool running a task.") \
     M(ObjectStorageS3ThreadsScheduled, "Number of queued or active jobs in the S3ObjectStorage thread pool.") \
+    M(ObjectStorageParallelListingThreads, "Number of threads in the object storage parallel listing thread pool.") \
+    M(ObjectStorageParallelListingThreadsActive, "Number of threads in the object storage parallel listing thread pool running a task.") \
+    M(ObjectStorageParallelListingThreadsScheduled, "Number of queued or active jobs in the object storage parallel listing thread pool.") \
     M(StorageObjectStorageThreads, "Number of threads in the remote table engines thread pools.") \
     M(StorageObjectStorageThreadsActive, "Number of threads in the remote table engines thread pool running a task.") \
     M(StorageObjectStorageThreadsScheduled, "Number of queued or active jobs in remote table engines thread pool.") \
     M(ObjectStorageAzureThreads, "Number of threads in the AzureObjectStorage thread pool.") \
     M(ObjectStorageAzureThreadsActive, "Number of threads in the AzureObjectStorage thread pool running a task.") \
     M(ObjectStorageAzureThreadsScheduled, "Number of queued or active jobs in the AzureObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreads, "Number of threads in the GCSObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreadsActive, "Number of threads in the GCSObjectStorage thread pool running a task.") \
+    M(ObjectStorageGCSThreadsScheduled, "Number of queued or active jobs in the GCSObjectStorage thread pool.") \
     M(BuildVectorSimilarityIndexThreads, "Number of threads in the build vector similarity index thread pool.") \
     M(BuildVectorSimilarityIndexThreadsActive, "Number of threads in the build vector similarity index thread pool running a task.") \
     M(BuildVectorSimilarityIndexThreadsScheduled, "Number of queued or active jobs in the build vector similarity index thread pool.") \
@@ -244,7 +252,7 @@
     M(IcebergCompactionSnapshots, "Number of iceberg compactions.") \
     M(IcebergCompactionMerge, "Number of executing background Iceberg compaction merges.") \
     M(IcebergCompactionSourceFiles, "Number of input source files (data files and position delete files) participating in currently executing Iceberg compaction merges.") \
-    M(IcebergCompactionCleanupTasks, "Number of background tasks for removing data files superseded by Iceberg compaction, which are scheduled or still retained by Iceberg tables.") \
+    M(IcebergCompactionCleanupTasks, "Number of Iceberg tables with the background task that expires their outdated snapshots and removes the files only these snapshots reference, enabled by `enable_cleanup_old_data_files_compaction`.") \
     M(ObjectStorageSharedLeases, "Number of keys, such as Iceberg snapshots being read, currently leased in object storage by the queries of this server.") \
     M(ObjectStorageExclusiveLeases, "Number of exclusive leases, such as the compaction of an Iceberg table, currently held in object storage by this server.") \
     M(ParallelWithQueryThreads, "Number of threads in the threadpool for processing PARALLEL WITH queries.") \
@@ -267,6 +275,9 @@
     M(MergeTreePartsLoaderThreads, "Number of threads in the MergeTree parts loader thread pool.") \
     M(MergeTreePartsLoaderThreadsActive, "Number of threads in the MergeTree parts loader thread pool running a task.") \
     M(MergeTreePartsLoaderThreadsScheduled, "Number of queued or active jobs in the MergeTree parts loader thread pool.") \
+    M(SharedMergeTreeCacheHintsThreads, "Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.") \
+    M(SharedMergeTreeCacheHintsThreadsActive, "Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.") \
+    M(SharedMergeTreeCacheHintsThreadsScheduled, "Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.") \
     M(MergeTreeOutdatedPartsLoaderThreads, "Number of threads in the threadpool for loading Outdated data parts.") \
     M(MergeTreeOutdatedPartsLoaderThreadsActive, "Number of active threads in the threadpool for loading Outdated data parts.") \
     M(MergeTreeOutdatedPartsLoaderThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Outdated data parts.") \
@@ -343,6 +354,7 @@
     M(AttachedDatabase, "Active databases.") \
     M(AttachedTable, "Active tables.") \
     M(AttachedReplicatedTable, "Active replicated tables.") \
+    M(AttachedSharedTable, "Active SharedMergeTree tables.") \
     M(AttachedView, "Active views.") \
     M(AttachedDictionary, "Active dictionaries.") \
     M(PartsOutdated, "Not active data part, but could be used by only current SELECTs, could be deleted after SELECTs finishes.") \
@@ -359,7 +371,6 @@
     M(KafkaConsumers, "Number of active Kafka consumers") \
     M(KafkaConsumersWithAssignment, "Number of active Kafka consumers which have some partitions assigned.") \
     M(KafkaProducers, "Number of active Kafka producer created") \
-    M(KafkaLibrdkafkaThreads, "Number of active librdkafka threads") \
     M(KafkaBackgroundReads, "Number of background reads currently working (populating materialized views from Kafka)") \
     M(KafkaConsumersInUse, "Number of consumers which are currently used by direct or background reads") \
     M(KafkaWrites, "Number of currently running inserts to Kafka") \
@@ -381,14 +392,17 @@
     M(FilesystemCacheEvictionThreads, "Number of threads in the filesystem cache background eviction (removal) pool") \
     M(FilesystemCacheEvictionThreadsActive, "Number of threads in the filesystem cache background eviction pool running a task") \
     M(FilesystemCacheEvictionThreadsScheduled, "Number of queued or active jobs in the filesystem cache background eviction pool") \
+    M(FilesystemCacheCleanupHelperThreads, "Number of helper threads in the filesystem cache background cleanup, which removes the keys without file segments from the cache metadata and from disk, and the empty key directories found at startup") \
+    M(FilesystemCacheCleanupHelperThreadsActive, "Number of helper threads in the filesystem cache background cleanup running a task") \
+    M(FilesystemCacheCleanupHelperThreadsScheduled, "Number of queued or active jobs of the helper threads in the filesystem cache background cleanup") \
     M(FilesystemCacheDropCacheThreads, "Number of threads in the filesystem cache pool for parallel keys removal on SYSTEM DROP FILESYSTEM CACHE") \
     M(FilesystemCacheDropCacheThreadsActive, "Number of threads in the filesystem cache keys removal pool running a task") \
     M(FilesystemCacheDropCacheThreadsScheduled, "Number of queued or active jobs in the filesystem cache keys removal pool") \
     M(AsyncInsertCacheSize, "Number of async insert hash id in cache") \
     M(IcebergMetadataFilesCacheBytes, "Size of the Iceberg metadata cache in bytes") \
     M(IcebergMetadataFilesCacheFiles, "Number of cached files in the Iceberg metadata cache") \
-    M(GlueCatalogSchemaCacheBytes, "Size of the cache of current Iceberg schema field types in Glue catalogs in bytes") \
-    M(GlueCatalogSchemaCacheEntries, "Number of entries in the cache of current Iceberg schema field types in Glue catalogs") \
+    M(IcebergRESTCatalogWarehouseCacheSize, "Size of the warehouse cache of the Iceberg REST catalog server. Each warehouse counts as 1") \
+    M(IcebergRESTCatalogWarehouseCacheEntries, "Number of warehouses in the warehouse cache of the Iceberg REST catalog server") \
     M(PaimonMetadataFilesCacheBytes, "Size of the Paimon metadata cache in bytes") \
     M(PaimonMetadataFilesCacheFiles, "Number of cached files in the Paimon metadata cache") \
     M(ParquetMetadataCacheBytes, "Size of the Parquet metadata cache in bytes") \
@@ -424,6 +438,8 @@
     M(UniqueKeyIndexCacheEntries, "Total number of UNIQUE KEY index blocks cached") \
     M(DeleteBitmapCacheBytes, "Total size of the UNIQUE KEY delete-bitmap cache in bytes") \
     M(DeleteBitmapCacheEntries, "Total number of UNIQUE KEY delete bitmaps cached") \
+    M(UniqueKeySSTReaderCacheBytes, "Total size of the UNIQUE KEY SST reader cache in bytes") \
+    M(UniqueKeySSTReaderCacheEntries, "Total number of UNIQUE KEY SST readers cached") \
     M(NamedCollection, "Number of named collections") \
     M(PrimaryIndexCacheBytes, "Total size of primary index cache in bytes. Holds primary-key indices loaded on demand when `primary_key_lazy_load=1` and `use_primary_key_cache=1`. When the dedicated MergeTree metadata arena pool is enabled (`jemalloc_merge_tree_arenas` > 0 with jemalloc), the index columns are allocated there (`jemalloc.mergetree_arena.*`) even when owned by this cache. NEVER overlaps with `system.parts.primary_key_bytes_in_memory[_allocated]` — a part's index lives either in this cache (counted here) or in the part itself (counted there); never both. To get total primary-index memory across all parts, sum the two.") \
     M(PrimaryIndexCacheFiles, "Total number of index files cached in the primary index cache") \
@@ -445,6 +461,8 @@
     M(QueryCacheEntries, "Total number of entries in the query cache") \
     M(QueryConditionCacheBytes, "Total size of the query condition cache in bytes") \
     M(QueryConditionCacheEntries, "Total number of entries in the query condition cache") \
+    M(AICallResultCacheBytes, "Total size of the AI call result cache in bytes") \
+    M(AICallResultCacheCells, "Total number of entries in the AI call result cache") \
     M(EncryptionHeaderCacheBytes, "Total size of the encryption header cache in bytes") \
     M(EncryptionHeaderCacheEntries, "Total number of entries in the encryption header cache") \
     M(TimeSeriesMetricFamiliesDeduplicationCacheEntries, "Number of entries in the deduplication caches of the metric families tables of TimeSeries tables") \
@@ -503,6 +521,7 @@
     M(SharedMergeTreeMinReplicas, "The minimum number of replicas registered in Keeper across all tables. Note it might not be a sum of SharedMergeTreeMinActiveReplicas and SharedMergeTreeMinInactiveReplicas") \
     M(SharedMergeTreeMinPartitions, "The minimum number of partitions registered in Keeper across all SharedMergeTree tables") \
     M(SharedMergeTreeMaxPartitions, "The maximum number of partitions registered in Keeper across all SharedMergeTree tables") \
+    M(SharedMergeTreePartsUpdateLeaderLocksHeld, "Parts update leader locks held or being acquired by this replica, one per SharedMergeTree table where it is the leader") \
     M(CacheWarmerBytesInProgress, "Total size of remote file segments waiting to be asynchronously loaded into filesystem cache.") \
     M(DistrCacheOpenedConnections, "Number of open connections to Distributed Cache") \
     M(DistrCacheSharedLimitCount, "Number of opened connections according to DistributedCache::ConnectionPool::SharedLimit") \
@@ -518,7 +537,9 @@
     M(DistrCacheRegisteredServers, "Number of distributed cache registered servers") \
     M(DistrCacheRegisteredServersCurrentAZ, "Number of distributed cache registered servers in current az") \
     M(DistrCacheServerS3CachedClients, "Number of distributed cache S3 cached clients") \
-    M(DistrCacheServerRegistryConnections, "Number of active connections to ClickHouse server from Distributed Cache (not marked as cancelled because of limit)") \
+    M(DistrCacheServerRegistryConnections, "Number of client connections listed in the distributed cache server's registry, the ones marked for closing included") \
+    M(DistrCacheServerClientsSlowingDown, "Number of distributed cache clients whose slow-down window is open, as of the last stuck-request scan") \
+    M(DistrCacheServerStuckRequests, "Number of in-flight distributed cache server requests that made no progress for at least `distributed_cache_stuck_request_no_progress_timeout_ms`, or ran past `distributed_cache_max_request_processing_time_ms` without ending itself within one scan interval, as of the last stuck-request scan") \
     M(DistrCacheServerCommittedTemporaryFiles, "Number of committed temporary files owned by this distributed cache server process") \
     M(DistrCacheServerCommittedTemporaryFilesBytes, "Total size in bytes of committed temporary files owned by this distributed cache server process") \
     M(DistrCacheTemporaryDataServers, "Number of servers with committed temporary data") \
@@ -532,6 +553,9 @@
     \
     M(DiskConnectionsStored, "Total count of sessions stored in the session pool for disks") \
     M(DiskConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for disks") \
+    \
+    M(AmberConnectionsStored, "Total count of sessions stored in the session pool for Amber") \
+    M(AmberConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for Amber") \
     \
     M(BlobKillerThreads, "Number of threads in the thread pool of the object storage disk background removal process") \
     M(BlobKillerThreadsActive, "Number of threads in the thread pool of the object storage disk background removal process running a task") \
@@ -601,6 +625,12 @@
     M(StatelessWorkerThreads, "Number of threads in the stateless worker thread pool.") \
     M(StatelessWorkerThreadsActive, "Number of threads in the stateless worker thread pool running a task.") \
     M(StatelessWorkerThreadsScheduled, "Number of queued or active jobs in the stateless worker thread pool.") \
+    M(StatelessWorkerProbeThreads, "Number of threads in the pool that checks whether newly leased stateless workers are reachable.") \
+    M(StatelessWorkerProbeThreadsActive, "Number of threads in the pool that checks whether newly leased stateless workers are reachable, running a check.") \
+    M(StatelessWorkerProbeThreadsScheduled, "Number of queued or running reachability checks of newly leased stateless workers.") \
+    M(StatelessWorkerDiscoveryClientThreads, "Number of threads in the pool that sends lease requests to the stateless worker discovery service.") \
+    M(StatelessWorkerDiscoveryClientThreadsActive, "Number of threads in the pool that sends lease requests to the stateless worker discovery service, running a request.") \
+    M(StatelessWorkerDiscoveryClientThreadsScheduled, "Number of queued or running lease requests to the stateless worker discovery service.") \
     M(StatelessWorkerInUse, "Number of stateless workers currently in use by running queries.") \
     M(StatelessWorkerIdle, "Number of stateless workers currently held by the server but not used by any running query.") \
     M(StatelessWorkerServerActiveTasks, "Number of query execution tasks currently active on a stateless worker (accepted from a tenant and not yet released).") \
@@ -611,6 +641,9 @@
     M(ExchangeServerThreads, "Number of threads in the distributed exchange server handshake thread pool.") \
     M(ExchangeServerThreadsActive, "Number of threads in the distributed exchange server handshake thread pool running a task.") \
     M(ExchangeServerThreadsScheduled, "Number of queued or active jobs in the distributed exchange server handshake thread pool.") \
+    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.") \
+    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection.") \
+    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.") \
     M(StreamingExchangeSinksWithFullSendQueue, "Number of streaming exchange sinks that take no chunks because their queue of packets waiting for the socket is full.") \
     M(ReadonlyDisks, "Number of disks that were marked as readonly during disk check.") \
     M(BrokenDisks, "Number of disks that were marked as broken during disk check.") \
@@ -637,6 +670,7 @@
 
 namespace CurrentMetrics
 {
+    /// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of metrics and its data.
     #define M(NAME, DOCUMENTATION) extern const Metric NAME = Metric(__COUNTER__);
         APPLY_FOR_METRICS(M)
     #undef M
@@ -669,7 +703,7 @@ namespace CurrentMetrics
         return docs[event];
     }
 
-    Metric end() { return END; }
+    extern const Metric num_metrics = END;
 }
 
 #undef APPLY_FOR_METRICS

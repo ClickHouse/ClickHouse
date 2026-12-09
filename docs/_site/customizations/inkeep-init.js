@@ -30,9 +30,11 @@
   // the *.mintlify.site source includes a /docs prefix.
   var INKEEP_PREVIEW_URL_RE = /^https?:\/\/private-7c7dfe99\.mintlify\.(?:app|site)\/(?:docs(?:\/|(?=[?#]|$)))?/;
 
-  // cxkit-mintlify CDN bundle. @0.5 resolves to the latest 0.5.x; pin a full
-  // version (e.g. @0.5.119) when deploying for reproducible builds.
-  var INKEEP_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@inkeep/cxkit-mintlify@0.5/dist/index.js';
+  // cxkit-mintlify CDN bundle, pinned to an exact version with its subresource integrity hash, so a
+  // compromised CDN or package release cannot run its code on the docs site. To update, change the version
+  // and set the hash of the new file: `curl -sS <url> | openssl dgst -sha384 -binary | openssl base64 -A`.
+  var INKEEP_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@inkeep/cxkit-mintlify@0.5.119/dist/index.js';
+  var INKEEP_SCRIPT_INTEGRITY = 'sha384-OKNhfMZ+h0gW6FG70qh63B4y84W9fnZj2w7OfxSvMJF38jlZOgah0YnAXZ499OnJ';
 
   // ── Search tabs ──────────────────────────────────────────────────────────
   // Row 1 (always visible): the top-level tabs. 'Docs' is first because cxkit
@@ -44,7 +46,7 @@
   // tab that force-pushes EVERY result into it (`tabs.includes("All") &&
   // bucket.All.push(item)` in the cxkit bundle), which can't be filtered — so
   // changelogs could never be excluded from it.
-  var ROW1_TABS = ['Docs', 'Changelogs', 'Blogs', 'Website', 'GitHub'];
+  var ROW1_TABS = ['Docs', 'Knowledge Base', 'Changelogs', 'Blogs', 'Website', 'GitHub'];
   // Row 2 (docs sub-areas): shown only while a docs-context tab is active. A
   // docs source is tagged with BOTH 'Docs' and its sub-area, so selecting
   // 'Docs' shows everything and selecting a sub-area narrows it.
@@ -134,6 +136,8 @@
     var script = document.createElement('script');
     script.id = 'inkeep-cxkit-script';
     script.src = url;
+    script.integrity = INKEEP_SCRIPT_INTEGRITY;
+    script.crossOrigin = 'anonymous';
     script.type = 'text/javascript';
     script.onload = callback;
     document.head.appendChild(script);
@@ -202,6 +206,8 @@
           if (isPreview || /clickhouse\.com\/docs(\/|$)/.test(url)) {
             if (/\/resources\/changelogs(\/|$)/.test(url)) {
               tabs.push('Changelogs');
+            } else if (/\/resources\/support-center(\/|$)/.test(url)) {
+              tabs.push('Knowledge Base');
             } else {
               tabs.push('Docs');
               var sub = docsSubAreaTab(url);

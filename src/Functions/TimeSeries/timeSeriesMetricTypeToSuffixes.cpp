@@ -27,9 +27,10 @@ std::span<const std::string_view> suffixesForType(std::string_view type)
     /// The empty suffix for `counter` and `info` supports the classic exposition format, where the family name
     /// already includes the type suffix (e.g. a counter family `http_requests_total` with a series of the same
     /// name), while the OpenMetrics format appends the suffix to the family name (`http_requests` + `_total`).
+    /// The empty suffix for the histogram types is a native histogram, which is one series named like its family.
     static constexpr std::string_view counter[] = {"", "_total"};
-    static constexpr std::string_view histogram[] = {"_bucket", "_count", "_sum"};
-    static constexpr std::string_view gauge_histogram[] = {"_bucket", "_gcount", "_gsum"};
+    static constexpr std::string_view histogram[] = {"", "_bucket", "_count", "_sum"};
+    static constexpr std::string_view gauge_histogram[] = {"", "_bucket", "_gcount", "_gsum"};
     static constexpr std::string_view summary[] = {"", "_count", "_sum"};
     static constexpr std::string_view info[] = {"", "_info"};
     static constexpr std::string_view empty[] = {""};
@@ -56,13 +57,13 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeSeriesMetricTypeToSuffixes>(); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"type", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
@@ -71,7 +72,7 @@ public:
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         const auto * col_type = checkAndGetColumn<ColumnString>(arguments[0].column.get());
         if (!col_type)
@@ -102,6 +103,7 @@ REGISTER_FUNCTION(TimeSeriesMetricTypeToSuffixes)
 {
     FunctionDocumentation::Description description = R"(
 Returns the metric-name suffixes for a metric family of the given Prometheus type.
+The empty suffix of the types `histogram` and `gaugehistogram` is a native histogram, which is one series named like its family.
 )";
     FunctionDocumentation::Syntax syntax = "timeSeriesMetricTypeToSuffixes(type)";
     FunctionDocumentation::Arguments arguments = {
@@ -117,9 +119,9 @@ Returns the metric-name suffixes for a metric family of the given Prometheus typ
 SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
             )",
             R"(
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
             )"
         }
     };
