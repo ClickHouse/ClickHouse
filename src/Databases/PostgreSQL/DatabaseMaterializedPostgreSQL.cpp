@@ -518,6 +518,10 @@ StoragePtr DatabaseMaterializedPostgreSQL::tryGetTable(const String & name, Cont
             if (!replication_stopped && (isCoordinated() || partial_drop_recovery_in_progress))
                 return StoragePtr{};
 
+            /// After `stopReplication` a table that did not hold a consistent snapshot stays hidden.
+            if (isHiddenAfterStopReplication(name))
+                return StoragePtr{};
+
             wrap_nested = !replication_stopped;
         }
 
@@ -1318,6 +1322,13 @@ void DatabaseMaterializedPostgreSQL::stopReplication()
         /// From now on an empty map means "replication was stopped", not "startup has not finished",
         /// so user-facing reads stop wrapping the nested tables on the fly (see tryGetTable).
         replication_stopped = true;
+        /// Remember which tables did not hold a consistent snapshot when replication stopped: their wrappers are
+        /// gone now, but user-facing lookups must keep hiding them until the database is detached or dropped,
+        /// instead of falling back to the incomplete nested tables (see `isHiddenAfterStopReplication`).
+        tables_unavailable_after_stop.clear();
+        for (const auto & [table_name, storage] : materialized_tables)
+            if (!storage->as<StorageMaterializedPostgreSQL>()->hasNested())
+                tables_unavailable_after_stop.insert(table_name);
         tables_to_destroy.swap(materialized_tables);
     }
 
@@ -1617,6 +1628,7 @@ void DatabaseMaterializedPostgreSQL::recoverAfterRefusedDrop(bool force_resnapsh
         {
             std::lock_guard tables_lock(tables_mutex);
             replication_stopped = false;
+            tables_unavailable_after_stop.clear();
         }
         startup_task->activateAndSchedule();
     }
@@ -1840,8 +1852,16 @@ bool DatabaseMaterializedPostgreSQL::isTableHiddenFromUserAccess(const String & 
         return !isCoordinatedTableAvailable(table_name);
 
     std::lock_guard lock(tables_mutex);
+    if (isHiddenAfterStopReplication(table_name))
+        return true;
     auto it = materialized_tables.find(table_name);
     return it != materialized_tables.end() && !it->second->as<StorageMaterializedPostgreSQL>()->hasNested();
+}
+
+
+bool DatabaseMaterializedPostgreSQL::isHiddenAfterStopReplication(const String & table_name) const
+{
+    return materialized_tables.empty() && replication_stopped && tables_unavailable_after_stop.contains(table_name);
 }
 
 
@@ -1850,9 +1870,10 @@ bool DatabaseMaterializedPostgreSQL::isCoordinatedTableAvailable(const String & 
     std::lock_guard lock(tables_mutex);
 
     /// After `stopReplication` user-facing access falls back to the nested tables; before `startSynchronization`
-    /// has published the wrappers a coordinated table stays invisible (see tryGetTable).
+    /// has published the wrappers a coordinated table stays invisible (see tryGetTable). A table that did not hold a
+    /// consistent snapshot when replication stopped stays invisible as well.
     if (materialized_tables.empty())
-        return replication_stopped;
+        return replication_stopped && !tables_unavailable_after_stop.contains(table_name);
 
     auto it = materialized_tables.find(table_name);
     return it != materialized_tables.end() && it->second->as<StorageMaterializedPostgreSQL>()->hasNested();
@@ -1911,6 +1932,11 @@ StoragePtr DatabaseMaterializedPostgreSQL::getTableForRead(const String & table_
                 /// The table is not replicated - it is not visible to user-facing lookups either, see tryGetTable.
                 return StoragePtr{};
             }
+            fail_closed = true;
+        }
+        else if (isHiddenAfterStopReplication(table_name))
+        {
+            /// The table did not hold a consistent snapshot when replication stopped, see tryGetTable.
             fail_closed = true;
         }
         else if (replication_stopped)

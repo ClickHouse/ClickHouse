@@ -14,6 +14,7 @@
 #include <Databases/DatabaseAtomic.h>
 
 #include <atomic>
+#include <unordered_set>
 
 
 namespace DB
@@ -247,6 +248,14 @@ private:
     /// startup window user-facing reads must wrap the nested tables on the fly instead of exposing
     /// them directly (see `tryGetTable` and `getTableForRead`).
     bool replication_stopped TSA_GUARDED_BY(tables_mutex) = false;
+
+    /// Names of the tables whose wrappers did not hold a consistent snapshot (`hasNested` was false) when
+    /// `stopReplication` emptied `materialized_tables`. Until the database is detached or dropped, user-facing
+    /// lookups keep hiding them instead of falling back to their incomplete nested tables.
+    std::unordered_set<String> tables_unavailable_after_stop TSA_GUARDED_BY(tables_mutex);
+
+    /// Whether `table_name` is in `tables_unavailable_after_stop` and replication is stopped. Requires `tables_mutex`.
+    bool isHiddenAfterStopReplication(const String & table_name) const TSA_REQUIRES(tables_mutex);
 
     /// A third state of an empty `materialized_tables`, besides the startup window and the stopped replication:
     /// a refused `DROP DATABASE` has removed some of the nested tables. The surviving ones are stale - a
