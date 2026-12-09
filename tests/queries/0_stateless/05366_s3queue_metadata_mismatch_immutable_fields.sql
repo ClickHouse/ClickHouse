@@ -206,7 +206,8 @@ SELECT JSONExtractString(value, 'after_processing') FROM system.zookeeper WHERE 
 -- An `ALTER` of `after_processing` itself is written to keeper.
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 MODIFY SETTING after_processing = 'tag', after_processing_tag_key = 'k', after_processing_tag_value = 'v';
 SELECT JSONExtractString(value, 'after_processing') FROM system.zookeeper WHERE path = '/clickhouse/' || currentDatabase() || '_1/05366_stale' AND name = 'metadata';
-DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
+-- A table left in this database disagrees with keeper and cannot be loaded at the next server start.
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC SETTINGS ignore_drop_queries_probability = 0;
 
 -- Set `delete` directly in keeper, as another server would, while the definition and the copy of this server have
 -- `keep`. An explicit `keep` must still reach keeper, by a `MODIFY` and by a `RESET`.
