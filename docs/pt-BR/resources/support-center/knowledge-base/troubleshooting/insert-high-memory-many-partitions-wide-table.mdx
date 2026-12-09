@@ -1,0 +1,146 @@
+---
+title: 'Por que um INSERT pequeno em uma tabela com muitas colunas usa tanta memória?'
+sidebarTitle: 'Alto uso de memória em inserts pequenos'
+slug: /resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table
+description: 'Um INSERT que grava partes Wide reserva cerca de 2 MiB de buffers de gravação por stream de coluna de cada parte aberta, independentemente do número de linhas. Saiba como identificar esses inserts e reduzir o uso de memória.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'Data Ingestion']
+keywords: ['uso de memória do INSERT', 'partes no formato wide', 'buffers de gravação', 'muitas colunas', 'partições', 'min_bytes_for_wide_part', 'buffer de gravação adaptativo']
+---
+
+Quando o ClickHouse grava uma parte de dados no formato `Wide`, ele reserva dois buffers de gravação de 1 MiB para cada stream de coluna da parte antes mesmo de gravar a primeira linha. Em uma tabela com centenas de colunas, isso representa centenas de megabytes por parte, por menor que seja o número de linhas inseridas. Um `INSERT` cujas linhas pertencem a várias partições, ou que é executado com várias threads de inserção, mantém os buffers de várias partes ao mesmo tempo.
+
+## Reproduzindo o comportamento {#reproduce-the-behaviour}
+
+Os comandos a seguir criam uma tabela com 102 colunas, particionada por dia, e inserem 5000 linhas distribuídas em 10 partições. A configuração `min_bytes_for_wide_part = 0` faz com que toda parte seja `Wide`, independentemente do tamanho. O shell expande `$(seq ...)` para a lista de 100 colunas.
+
+```bash
+clickhouse-client --query "
+    CREATE TABLE metrics (day Date, id UInt64, $(seq -f 'm%g Float64' -s ', ' 1 100))
+    ENGINE = MergeTree
+    PARTITION BY day
+    ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0"
+
+clickhouse-client --query "
+    INSERT INTO metrics
+    SELECT toDate('2026-01-01') + number % 10, number, $(seq -f 'number + %g' -s ', ' 1 100)
+    FROM numbers(5000)"
+```
+
+[`system.query_log`](/pt-BR/reference/system-tables/query_log) mostra quanto custou o insert:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    written_rows,
+    formatReadableSize(written_bytes) AS written,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.metrics')
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─written_rows─┬─written──┬─memory─────┬─wide_parts─┬─compact_parts─┐
+1. │         5000 │ 3.86 MiB │ 448.88 MiB │         10 │             0 │
+   └──────────────┴──────────┴────────────┴────────────┴───────────────┘
+```
+
+O insert gravou menos de 4 MiB de dados e consumiu cerca de 450 MiB de memória. Os valores de memória apresentados neste artigo variam em alguns MiB de uma execução para outra.
+
+## Para onde vai a memória {#where-the-memory-goes}
+
+* **Dois buffers por stream.** Uma parte `Wide` armazena cada coluna em seus próprios arquivos. Para cada uma delas, o processo de gravação aloca um buffer de arquivo e um buffer de compressão de [`max_compress_block_size`](/pt-BR/reference/settings/session-settings/max#max_compress_block_size) bytes cada (1 MiB por padrão). Portanto, uma parte com 102 colunas simples reserva um pouco mais de 200 MiB.
+* **Vários streams por coluna.** Uma coluna do tipo `Nullable`, `Array`, `LowCardinality` ou `String` é gravada como dois streams, e uma `Map(String, Float64)`, como quatro. Em um teste que gravou uma parte com 50 colunas do mesmo tipo, colunas `Float64` ocuparam 110 MiB; colunas `Nullable(Float64)` ou `String`, 213 MiB; e colunas `Map(String, Float64)`, 421 MiB.
+* **Uma parte por partição.** O ClickHouse divide o bloco inserido pela chave de particionamento e grava uma parte para cada partição. A parte anterior só é finalizada depois que a próxima é gravada, então duas partes ficam abertas ao mesmo tempo, o que resulta nos 449 MiB mencionados acima. Em discos locais, o consumo não aumenta além disso com o número de partições.
+* **Mais partes abertas em armazenamento de objetos.** Em discos que suportam gravações em paralelo (S3, Azure Blob Storage), o ClickHouse adia a finalização das partes para enviar seus arquivos em paralelo. Ele mantém as partes abertas até que, juntas, somem [`max_insert_delayed_streams_for_parallel_write`](/pt-BR/reference/settings/session-settings/max-insert#max_insert_delayed_streams_for_parallel_write) streams (100 por padrão nesses discos), o que faz diferença em tabelas com menos colunas do que isso. A configuração também funciona em um disco local se for definida explicitamente: com o valor `100000`, um insert em 6 partições desta tabela manteve todas as seis partes abertas e usou 1.26 GiB.
+* **Threads de inserção.** Cada stream de inserção paralelo grava suas próprias partes. Um `INSERT ... SELECT` de 400000 linhas em duas partições desta tabela usou 484 MiB com `max_insert_threads = 1` e 958 MiB com duas threads de inserção.
+
+O número de linhas não faz diferença: um insert de 10 linhas nas mesmas 10 partições usou 436 MiB.
+
+## Como encontrar esses inserts {#how-to-find-such-inserts}
+
+Procure consultas `INSERT` com alto uso de memória que tenham criado partes `Wide`:
+
+```sql
+SELECT
+    event_time,
+    query_id,
+    written_rows,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND memory_usage > 100000000
+ORDER BY memory_usage DESC
+LIMIT 10;
+```
+
+Em seguida, verifique quantas colunas a tabela tem e quantas partes e partições os inserts criam em [`system.part_log`](/pt-BR/reference/system-tables/part_log):
+
+```sql
+SELECT count() AS columns
+FROM system.columns
+WHERE database = 'default' AND table = 'metrics';
+```
+
+```text
+   ┌─columns─┐
+1. │     102 │
+   └─────────┘
+```
+
+```sql
+SELECT
+    part_type,
+    count() AS parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.part_log
+WHERE event_date >= today() - 1
+    AND event_type = 'NewPart'
+    AND database = 'default'
+    AND table = 'metrics'
+GROUP BY part_type;
+```
+
+```text
+   ┌─part_type─┬─parts─┬─partitions─┬─rows─┐
+1. │ Wide      │    10 │         10 │ 5000 │
+   └───────────┴───────┴────────────┴──────┘
+```
+
+## Como reduzir o uso de memória {#how-to-reduce-the-memory}
+
+**Use buffers de gravação adaptativos.** Com buffers adaptativos, cada stream começa com um buffer de [`adaptive_write_buffer_initial_size`](/pt-BR/reference/settings/merge-tree-settings/other#adaptive_write_buffer_initial_size) bytes (16 KiB por padrão), que cresce à medida que os dados chegam. Eles são usados quando uma parte tem pelo menos [`min_columns_to_activate_adaptive_write_buffer`](/pt-BR/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) streams (500 por padrão; configuração disponível a partir da versão 26.1). Reduza o limiar para a tabela:
+
+```sql
+ALTER TABLE metrics MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 50;
+```
+
+O mesmo insert agora usa cerca de 38 MiB e continua gravando 10 partes `Wide`. A partir da versão 26.11, os buffers adaptativos também são ativados automaticamente quando os buffers de uma parte ocupariam pelo menos 1/32 do limite de memória do servidor ([`max_memory_ratio_to_activate_adaptive_write_buffer`](/pt-BR/reference/settings/merge-tree-settings/max#max_memory_ratio_to_activate_adaptive_write_buffer)).
+
+**Deixe as partes pequenas no formato `Compact`.** Uma parte `Compact` armazena todas as colunas em um único arquivo, portanto o seu gravador não reserva buffers grandes para cada coluna. Com o valor padrão de 10 MiB para [`min_bytes_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part), uma nova parte é `Compact` se o seu tamanho não comprimido estiver abaixo desse limiar. Se a tabela substituir essa configuração, como acontece na tabela de exemplo, remova a substituição:
+
+```sql
+ALTER TABLE metrics RESET SETTING min_bytes_for_wide_part;
+```
+
+O mesmo insert passa a gravar 10 partes `Compact` e usa cerca de 30 MiB. O padrão não ajuda em inserts maiores: 40000 linhas (31 MiB) em duas partições de uma tabela com configurações padrão foram gravadas como duas partes `Wide` e usaram 512 MiB. Consulte [Entendendo tipos de partes e formatos de armazenamento](/pt-BR/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats) para conhecer os trade-offs entre os formatos.
+
+**Faça insert em menos partições por vez.** Um insert das mesmas linhas em uma única partição da tabela de exemplo usou 225 MiB, metade do consumo. Agrupe as linhas pela chave de particionamento no cliente ou escolha uma chave de particionamento menos granular. Gravar em muitas partições também cria muitas partes pequenas; a configuração [`max_partitions_per_insert_block`](/pt-BR/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) (100 por padrão) rejeita, com o erro `TOO_MANY_PARTS`, inserts que afetam mais partições do que esse limite.
+
+**Limite o paralelismo da gravação.** Defina [`max_insert_threads`](/pt-BR/reference/settings/session-settings/max-insert#max_insert_threads) como `1` para inserts em tabelas muito largas. Em armazenamento de objetos, `max_insert_delayed_streams_for_parallel_write` limita quantos streams permanecem abertos: um valor menor sacrifica o paralelismo do envio em troca de menor consumo de memória.
+
+Para a memória usada pelas próprias linhas em um `INSERT ... SELECT`, consulte [Como reduzir o uso de memória de `INSERT INTO ... SELECT`](/pt-BR/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select).

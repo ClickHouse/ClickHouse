@@ -1,0 +1,139 @@
+---
+title: 'Por qué un ajuste de consulta en CREATE TABLE ... SETTINGS no afecta a las inserciones posteriores'
+sidebarTitle: 'Ajustes de consulta en CREATE TABLE'
+slug: /resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored
+description: 'Un ajuste de consulta en la cláusula SETTINGS de CREATE TABLE solo se aplica a la sentencia CREATE y no se almacena en la tabla. Descubra dónde definirlo para que las inserciones lo utilicen.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Troubleshooting']
+keywords: ['CREATE TABLE', 'SETTINGS', 'query settings', 'MergeTree settings', 'type_json_skip_duplicated_paths', 'UNKNOWN_SETTING']
+---
+
+La cláusula `SETTINGS` de `CREATE TABLE` admite dos tipos de ajustes: los ajustes del motor de tabla, que se almacenan en la definición de la tabla, y los ajustes de consulta, que se aplican únicamente a la propia sentencia `CREATE` y después se descartan. Un ajuste de consulta indicado ahí no pasa a ser una propiedad de la tabla, por lo que las consultas `INSERT` y `SELECT` posteriores no lo tienen en cuenta. Defínalo en su lugar en la consulta, la sesión, el usuario o un perfil de configuración.
+
+## Ejemplo {#example}
+
+La siguiente tabla se crea con un ajuste de `MergeTree` (`index_granularity`) y un ajuste de consulta (`type_json_skip_duplicated_paths`), de modo que las inserciones en esta tabla omitan las rutas JSON duplicadas:
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096, type_json_skip_duplicated_paths = 1;
+
+SHOW CREATE TABLE events;
+```
+
+La sentencia se ejecuta correctamente, pero solo se conserva el parámetro de configuración del motor:
+
+```text
+CREATE TABLE default.events
+(
+    `id` UInt64,
+    `payload` JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096
+```
+
+Una inserción con una ruta duplicada sigue fallando:
+
+```sql
+INSERT INTO events VALUES (1, '{"color": "red", "color": "blue"}');
+```
+
+```text
+Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path found during parsing JSON object: color. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert: ... (INCORRECT_DATA)
+```
+
+## Por qué ocurre esto {#why-this-happens}
+
+Cuando ClickHouse ejecuta una sentencia `CREATE TABLE`, examina cada nombre de la cláusula `SETTINGS`:
+
+* Un parámetro de configuración del motor de tabla se almacena junto con la tabla y aparece en `SHOW CREATE TABLE`.
+* Un ajuste de consulta se aplica a la sentencia `CREATE` y se elimina de la definición de la tabla. Esto es lo que permite escribir, por ejemplo, `SETTINGS allow_suspicious_low_cardinality_types = 1` para admitir un tipo de columna que, de lo contrario, `CREATE` rechazaría.
+* Un nombre que no es ni lo uno ni lo otro se rechaza. En una tabla `MergeTree`, el error es `UNKNOWN_SETTING`.
+
+Una tabla no tiene dónde almacenar ajustes de consulta, por lo que ese parámetro de configuración no se traslada a las consultas posteriores.
+
+El mismo nombre se rechaza en `ALTER TABLE ... MODIFY SETTING`, ya que esa sentencia solo acepta parámetros de configuración del motor:
+
+```sql
+ALTER TABLE events MODIFY SETTING type_json_skip_duplicated_paths = 1;
+```
+
+```text
+Code: 115. DB::Exception: Unknown setting 'type_json_skip_duplicated_paths'. (UNKNOWN_SETTING)
+```
+
+## Cómo saber de qué tipo es un parámetro de configuración {#how-to-tell-which-kind-a-setting-is}
+
+Los ajustes de consulta se encuentran en `system.settings`, y los ajustes de `MergeTree`, en `system.merge_tree_settings`:
+
+```sql
+SELECT 'query setting' AS kind, name
+FROM system.settings
+WHERE name = 'type_json_skip_duplicated_paths'
+UNION ALL
+SELECT 'MergeTree setting' AS kind, name
+FROM system.merge_tree_settings
+WHERE name = 'type_json_skip_duplicated_paths';
+```
+
+```text
+   ┌─kind──────────┬─name────────────────────────────┐
+1. │ query setting │ type_json_skip_duplicated_paths │
+   └───────────────┴─────────────────────────────────┘
+```
+
+Algunos nombres, como `parts_to_throw_insert`, aparecen en ambas tablas. En `CREATE TABLE ... SETTINGS` se tratan como parámetros de configuración del motor y se almacenan.
+
+Para ver qué se almacenó para una tabla, ejecute `SHOW CREATE TABLE` o consulte `create_table_query` en `system.tables`.
+
+## Dónde colocar un ajuste de consulta {#where-to-put-a-query-setting}
+
+En la sentencia `INSERT`. La cláusula `SETTINGS` va antes de `VALUES`, `FORMAT` o `SELECT`:
+
+```sql
+INSERT INTO events SETTINGS type_json_skip_duplicated_paths = 1 VALUES (1, '{"color": "red", "color": "blue"}');
+
+SELECT id, payload FROM events;
+```
+
+```text
+   ┌─id─┬─payload─────────┐
+1. │  1 │ {"color":"red"} │
+   └────┴─────────────────┘
+```
+
+Todo lo que aparece después de `VALUES` se considera datos. Una cláusula `SETTINGS` escrita después de los valores también se interpreta como datos y falla con el error 27, `CANNOT_PARSE_INPUT_ASSERTION_FAILED` (`Cannot parse input: expected '(' before: 'SETTINGS ...`).
+
+En el usuario que inserta los datos, o en un perfil de configuración asignado a ese usuario, para que todas las consultas de ese usuario apliquen el parámetro de configuración. Basta con cualquiera de las dos sentencias:
+
+```sql
+ALTER USER etl_user MODIFY SETTING type_json_skip_duplicated_paths = 1;
+
+CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1 TO etl_user;
+```
+
+`ALTER USER ... MODIFY SETTING` cambia un parámetro de configuración y conserva los demás. `ALTER USER ... SETTINGS` reemplaza toda la lista de ajustes del usuario.
+
+Un perfil de configuración solo afecta a los usuarios y roles a los que está asignado, y eso es precisamente lo que hace la cláusula `TO`. Un perfil creado sin `TO` no tiene ningún efecto hasta que lo asigne, por ejemplo, con `ALTER SETTINGS PROFILE etl_profile TO etl_user`. En ambos casos, el usuario recibe el parámetro de configuración en las sesiones nuevas: una sesión ya abierta conserva el valor anterior, así que vuelva a conectarse antes de comprobarlo con `SELECT getSetting('type_json_skip_duplicated_paths')`.
+
+Para la sesión o la conexión: ejecute `SET type_json_skip_duplicated_paths = 1`, pase `--type_json_skip_duplicated_paths 1` a `clickhouse-client` o añada `type_json_skip_duplicated_paths=1` a los parámetros de URL de la interfaz HTTP.
+
+<Note>
+  `type_json_skip_duplicated_paths` conserva el primer valor de una ruta duplicada y descarta los demás sin emitir ninguna advertencia, como muestra la salida anterior. Compruebe que este es el valor que desea antes de activarlo para todas las inserciones.
+</Note>
+
+## Páginas relacionadas {#related-pages}
+
+* [Ajustes de sesión a nivel de consulta](/es/concepts/features/configuration/settings/settings-query-level)
+* [Configuración de tablas `MergeTree`](/es/reference/settings/merge-tree-settings)
+* [`type_json_skip_duplicated_paths`](/es/reference/settings/formats/type-json#type_json_skip_duplicated_paths)
+* [Cómo configurar ajustes para un usuario en ClickHouse](/es/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting)
