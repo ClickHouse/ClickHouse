@@ -133,6 +133,10 @@ SELECT sum(a + 5), max(a + 5) FROM t_plan_hash_types
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, log_comment = 'different_shared_constant_1' FORMAT Null;
 SELECT sum(a + 5), max(a + 6) FROM t_plan_hash_types
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, log_comment = 'different_shared_constant_2' FORMAT Null;
+SELECT sum(a + 5), max(a + 5) FROM t_plan_hash_types
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, log_comment = 'same_shared_constant_rewritten_1' FORMAT Null;
+SELECT sum(a + 5), max(a + 6) FROM t_plan_hash_types
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, log_comment = 'same_shared_constant_rewritten_2' FORMAT Null;
 
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;

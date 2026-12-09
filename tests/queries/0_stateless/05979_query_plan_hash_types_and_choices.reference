@@ -14,5 +14,6 @@ same_parallel_replicas_local_plan	2	1	0
 same_parallel_replicas_remote_plan	2	1	0
 same_query_parameter	2	1	0
 same_rollup	2	1	0
+same_shared_constant_rewritten	2	1	0
 same_time_precision	2	1	0
 same_time_zone	2	1	0

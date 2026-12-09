@@ -12,6 +12,11 @@ struct PlanWalk;
 /// The hash of the shape of a plan: equal for two plans that differ only in their constants, and
 /// different whenever planning or optimization made a different choice.
 ///
+/// One exception: the planner computes an expression that occurs several times once, and two
+/// expressions that differ only in their constants are the same expression when their constants are
+/// equal. So `sum(a + 5), max(a + 5)` computes one column and `sum(a + 5), max(a + 6)` two, and a
+/// query gets another hash when two of its constants become equal or stop being equal.
+///
 /// Each step hashes what was chosen for it -- the step type, the shape of its expressions, its
 /// keys, the table and indexes it reads, the join algorithm -- and none of its literals, runtime
 /// data or names. Names are left out because the planner names a constant after its value
