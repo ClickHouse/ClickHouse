@@ -831,7 +831,9 @@ bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
 std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const BitstreamProgram & program, std::string required_substring)
 {
     auto jit = getRegexpJITInstancePtr();
-    auto compiled_module = jit->compileModule([&](llvm::Module & module) { emitRegexpBitstreamFunction(module, program); });
+    /// The emitter writes its vectors itself: SLP gains nothing there, but takes most of the compile time of a large pattern.
+    auto compiled_module = jit->compileModule(
+        [&](llvm::Module & module) { emitRegexpBitstreamFunction(module, program); }, /* slp_vectorization */ false);
 
     /// Until the holder owns the module, delete it on an exception. `jit` is copied, not moved: the instance can be reset meanwhile.
     try
