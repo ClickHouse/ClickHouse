@@ -50,6 +50,29 @@ namespace ErrorCodes
 namespace
 {
 
+/// From here, for `GPUMemoryPoolPeakBytes`: of the whole device, as the pool is.
+void resetMemoryPoolPeak()
+{
+    uint64_t no_peak = 0;
+    GPU::checkCuda(
+        cudaMemPoolSetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &no_peak),
+        "Cannot reset the most memory of the device in use from its pool");
+}
+
+void reportMemoryPoolPeak()
+{
+    uint64_t peak = 0;
+    GPU::checkCuda(
+        cudaMemPoolGetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &peak),
+        "Cannot get the most memory of the device in use from its pool");
+    ProfileEvents::increment(ProfileEvents::GPUMemoryPoolPeakBytes, peak);
+}
+
+}
+
+namespace
+{
+
 /// The streams that aggregate the rows, at most, each into groups of its own, as the `AggregatingTransform`s of
 /// `AggregatingStep`: as Sirius runs 4 to 8 tasks on a device at once, enough that one waiting for the device leaves it to
 /// the others, and few, as each keeps groups of its own.
@@ -181,11 +204,7 @@ protected:
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowths, memory.growths);
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthsThroughHost, memory.growths_through_host);
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthMicroseconds, memory.growth_microseconds);
-                uint64_t peak = 0;
-                GPU::checkCuda(
-                    cudaMemPoolGetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &peak),
-                    "Cannot get the most memory of the device in use from its pool");
-                ProfileEvents::increment(ProfileEvents::GPUMemoryPoolPeakBytes, peak);
+                reportMemoryPoolPeak();
             }
         }
         if (next_part == num_parts)
@@ -294,6 +313,7 @@ protected:
         auto groups = std::make_shared<GPU::CudfGroups>();
         data->group_by.finalize(cuda::stream_ref{stream->get()}, *groups);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+        reportMemoryPoolPeak();
         return chunkOfGroups(std::move(groups), layout, stream);
     }
 
@@ -495,6 +515,7 @@ GPUAggregatingStep::GPUAggregatingStep(
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
+    resetMemoryPoolPeak();
     if (in_order)
     {
         auto data = std::make_shared<GPUInOrderAggregatedData>(num_streams, layout);
@@ -505,12 +526,6 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
     }
     /// With keys, the parts of the groups are finalized in as many streams as aggregate them; without, the one group is one part.
     const size_t num_part_streams = keys.empty() ? 1 : num_streams;
-
-    /// From here, for `GPUMemoryPoolPeakBytes`: of the whole device, as the pool is.
-    uint64_t no_peak = 0;
-    GPU::checkCuda(
-        cudaMemPoolSetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &no_peak),
-        "Cannot reset the most memory of the device in use from its pool");
 
     auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_part_streams, statistics);
     GPU::GroupByOptions options{

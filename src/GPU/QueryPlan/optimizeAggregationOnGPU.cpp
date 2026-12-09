@@ -15,6 +15,7 @@
 #include <GPU/QueryPlan/GPUExpressionStep.h>
 #include <GPU/QueryPlan/GPUFilterStep.h>
 #include <GPU/QueryPlan/GPUToHostStep.h>
+#include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 #include <GPU/QueryPlan/ReadFromGPUCompressedColumns.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -297,6 +298,11 @@ std::optional<RangesInDataParts> matchParts(
             }
         }
 
+        /// Of a part written without `compress_per_column_in_compact_parts`, a block of `data.bin` holds every column of a
+        /// granule, of which the device would take pieces with gaps between them.
+        if (compact && !MergeTreeCompressedColumnsReader::compactBlocksHoldOneColumn(*part, columns, reading.getReaderSettings()))
+            GPU_AGGREGATION_REFUSE("a compact part whose blocks hold more than one column of a granule");
+
         parts.push_back(part_with_ranges);
     }
 
@@ -347,7 +353,10 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
 {
     if (keys.empty())
         GPU_IN_ORDER_REFUSE("no keys");
-    const Names & primary_key = reading.getStorageMetadata()->getPrimaryKey().column_names;
+    const KeyDescription & primary_key_description = reading.getStorageMetadata()->getPrimaryKey();
+    const Names & primary_key = primary_key_description.column_names;
+    /// Of a key `DESC`, the rows of a part go from its greatest to its least value of it.
+    const std::vector<bool> & reverse = primary_key_description.reverse_flags;
     if (primary_key.size() < keys.size())
         GPU_IN_ORDER_REFUSE("more keys than the primary key has columns");
     for (size_t i = 0; i < keys.size(); ++i)
@@ -386,7 +395,7 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
         for (size_t i = 0; i < compared_keys; ++i)
         {
             if (const int order = (*left.index)[i]->compareAt(left_row, right_row, *(*right.index)[i], 1))
-                return order;
+                return i < reverse.size() && reverse[i] ? -order : order;
         }
         return 0;
     };

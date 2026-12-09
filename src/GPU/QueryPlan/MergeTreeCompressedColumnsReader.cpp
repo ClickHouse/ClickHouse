@@ -444,17 +444,21 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
         CLOCK_MONOTONIC_COARSE);
 }
 
-std::shared_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openCompactStream(
-    const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges)
+namespace
 {
-    /// Every column is in `data.bin`, a granule after another, each column of a granule after another, and a mark of each
-    /// of them: one stream reads the file through, as `MergeTreeReaderCompactSingleBuffer` does, rather than one of each
-    /// column, which on a remote disk would each read the blocks of the other columns too.
-    const size_t num_columns_in_mark = part.index_granularity_info.mark_type.with_substreams
-        ? part.getColumnsSubstreams().getTotalSubstreams()
-        : part.getColumns().size();
-    auto * load_marks_threadpool = settings.load_marks_asynchronously ? &part.storage.getContext()->getLoadMarksThreadpool() : nullptr;
-    auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
+
+/// The columns of the marks of a compact part: its columns, or the substreams of them.
+size_t compactColumnsInMark(const IMergeTreeDataPart & part)
+{
+    return part.index_granularity_info.mark_type.with_substreams ? part.getColumnsSubstreams().getTotalSubstreams()
+                                                                 : part.getColumns().size();
+}
+
+std::shared_ptr<MergeTreeMarksLoader> compactMarksLoader(const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, bool asynchronously)
+{
+    auto * load_marks_threadpool
+        = asynchronously && settings.load_marks_asynchronously ? &part.storage.getContext()->getLoadMarksThreadpool() : nullptr;
+    return std::make_shared<MergeTreeMarksLoader>(
         std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part.shared_from_this(), std::make_shared<AlterConversions>()),
         part.storage.getContext()->getMarkCache().get(),
         part.index_granularity_info.getMarksFilePath(MergeTreeDataPartCompact::DATA_FILE_NAME),
@@ -463,8 +467,41 @@ std::shared_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openCom
         settings.save_marks_in_cache,
         settings.read_settings,
         load_marks_threadpool,
-        num_columns_in_mark,
+        compactColumnsInMark(part),
         settings.use_streaming_marks_compression);
+}
+
+}
+
+bool MergeTreeCompressedColumnsReader::compactBlocksHoldOneColumn(
+    const IMergeTreeDataPart & part, const std::vector<NameAndTypePair> & columns, const MergeTreeReaderSettings & settings)
+{
+    chassert(part.getType() == MergeTreeDataPartType::Compact);
+    if (part.getMarksCount() == 0)
+        return true;
+
+    /// A part is written with `compress_per_column_in_compact_parts` or without it throughout, so that its first granule
+    /// tells: the column of it starts a block, and the next column, or the next granule, starts another one.
+    const size_t num_columns_in_mark = compactColumnsInMark(part);
+    const auto marks = compactMarksLoader(part, settings, false)->loadMarks();
+    for (const auto & column : columns)
+    {
+        const size_t mark_column = markColumnOf(part, column);
+        if (marks->getMark(0, mark_column).offset_in_decompressed_block != 0)
+            return false;
+        if (mark_column + 1 < num_columns_in_mark && marks->getMark(0, mark_column + 1).offset_in_decompressed_block != 0)
+            return false;
+    }
+    return true;
+}
+
+std::shared_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openCompactStream(
+    const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges)
+{
+    /// Every column is in `data.bin`, a granule after another, each column of a granule after another, and a mark of each
+    /// of them: one stream reads the file through, as `MergeTreeReaderCompactSingleBuffer` does, rather than one of each
+    /// column, which on a remote disk would each read the blocks of the other columns too.
+    auto marks_loader = compactMarksLoader(part, settings, true);
     marks_loader->startAsyncLoad();
 
     return std::make_shared<MergeTreeReaderStreamAllOfMultipleColumns>(
