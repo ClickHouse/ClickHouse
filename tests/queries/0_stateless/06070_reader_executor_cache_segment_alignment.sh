@@ -29,11 +29,14 @@ read_settings=(
     --enable_parallel_replicas 0
 )
 
+# `prewarm_mark_cache = 0`: the cold read then loads the marks through the cache, so the warm read does not
+# need the source for them even after the shared mark cache evicts them.
 $CLICKHOUSE_CLIENT --query "
     DROP TABLE IF EXISTS t_re_alignment;
     CREATE TABLE t_re_alignment (x UInt64 CODEC(NONE)) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, index_granularity = 8192,
         index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576,
+        prewarm_mark_cache = 0,
         disk = disk(type = cache, name = '$cache_name', path = '$cache_name/', max_size = '1Gi',
             max_file_segment_size = '32Mi', boundary_alignment = '4Mi', background_download_threads = 0,
             keep_free_space_size_ratio = 0, keep_free_space_elements_ratio = 0, load_metadata_asynchronously = 0,
