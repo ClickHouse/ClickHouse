@@ -993,7 +993,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
             [](const auto & lhs, const auto & rhs) { return lhs.part_index_in_query < rhs.part_index_in_query; });
     }
 
-    return {std::move(result_layers), std::move(borders), in_reverse_order};
+    return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
 }
 
 
@@ -1418,13 +1418,28 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
         });
 }
 
+size_t SplitPartsByRanges::numStreams() const
+{
+    if (streams.empty())
+        return layers.size();
+
+    size_t res = 0;
+    for (size_t num : streams)
+        res += num;
+    return res;
+}
+
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
     ContextPtr context)
 {
-    auto && [layers, borders, in_reverse_order] = std::move(split_ranges);
+    /// The layers which have several streams have no borders and are not read here.
+    chassert(split_ranges.streams.empty());
+    auto & layers = split_ranges.layers;
+    auto & borders = split_ranges.borders;
+    const bool in_reverse_order = split_ranges.in_reverse_order;
     auto filters = buildFilters(primary_key, borders, in_reverse_order);
     Pipes merging_pipes(layers.size());
 
