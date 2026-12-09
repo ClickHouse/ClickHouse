@@ -113,6 +113,7 @@ SELECT toTypeName(if(materialize(1), toDecimal64(1, 2), 0.)); -- { serverError N
 -- `map` is not injective when the lossy supertype merges different arguments into one value, so the
 -- optimizations that replace it by its arguments must not split equal maps into several groups.
 SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
+SELECT map(k, 1, 0.5, 2) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
 SELECT map('k', k, 'f', 0.0) AS m FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) LIMIT 1 BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_limit_by = 1;
 SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY m, c SETTINGS allow_lossy_numeric_supertype = 1, optimize_truncate_order_by_after_group_by_keys = 1;
 SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY m, c DESC SETTINGS allow_lossy_numeric_supertype = 1, optimize_truncate_order_by_after_group_by_keys = 1;
