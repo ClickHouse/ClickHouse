@@ -23,6 +23,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
+#include <Disks/DiskFromAST.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -49,7 +50,6 @@
 #include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <filesystem>
 #include <future>
 #include <ranges>
 
@@ -431,6 +431,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
+                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
+                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (!flags)
@@ -610,6 +613,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                      create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
                             required_access.push_back(std::move(*access));
                     }
+
+                    if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
+                        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
                 }
             }
 
@@ -905,11 +911,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         /// or concurrently mutated by its thread while we run here in the background.
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
-
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
 
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
@@ -1289,11 +1290,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
 
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
-
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
         database->createTableRestoredFromBackup(
@@ -1352,7 +1348,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
