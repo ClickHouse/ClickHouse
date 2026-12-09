@@ -36,6 +36,7 @@ SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_ro
 SELECT '-- a view read by its definer is planned into the outer query';
 CREATE VIEW v_tags DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
     SELECT timeSeriesGroupToTags(timeSeriesTagsToGroup([('k', toString(number))], '__name__', 'm')) AS tags FROM numbers(3);
+SELECT countIf(explain LIKE '%ReadFromSealedView%') FROM (EXPLAIN SELECT tags FROM v_tags);
 SELECT tags FROM v_tags ORDER BY toString(tags)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
 SELECT tags FROM v_tags ORDER BY toString(tags)
