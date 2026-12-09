@@ -1,3 +1,4 @@
+-- Random settings limits: prefer_external_sort_block_bytes=(65536, None)
 -- When external `DISTINCT` or `LIMIT 1 BY` spills a non-empty hash table, the integer keys of each seen run are sorted
 -- together, as offsets from the smallest key when they fit 16 or 32 bits. Each query spills and must return the
 -- result of the same query in memory.
