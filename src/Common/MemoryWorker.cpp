@@ -24,6 +24,7 @@
 #include <fmt/ranges.h>
 
 #include <filesystem>
+#include <limits>
 #include <optional>
 
 #include <unistd.h>
@@ -76,6 +77,9 @@ constexpr size_t low_memory_purge_min_bytes = 16ul << 20;
 
 std::mutex low_memory_worker_mutex;
 MemoryWorker * low_memory_worker TSA_GUARDED_BY(low_memory_worker_mutex) = nullptr;
+
+/// `releaseFreedPagesOnLowMemorySystem` has nothing to do while the global memory tracker is at or above this value.
+std::atomic<Int64> release_freed_pages_floor{std::numeric_limits<Int64>::max()};
 
 }
 #endif
@@ -749,6 +753,12 @@ void MemoryWorker::releaseFreedPagesOnLowMemorySystem()
     if (!keepsFreedPagesBriefly())
         return;
 
+    /// Read the tracker before the floor: a tracker corrected by a tick comes with that tick's floor or the maximum.
+    const Int64 tracked = total_memory_tracker.get();
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (tracked >= release_freed_pages_floor.load(std::memory_order_acquire))
+        return;
+
     std::lock_guard worker_lock(low_memory_worker_mutex);
     if (!low_memory_worker)
         return;
@@ -1197,6 +1207,9 @@ void MemoryWorker::updateResidentMemoryThread()
             }
 #endif
 
+#if USE_JEMALLOC
+            const Int64 tracked_at_measurement = total_memory_tracker.get();
+#endif
             const MemoryUsage memory_usage = getMemoryUsage(first_run);
 #if USE_JEMALLOC
             /// Pages freed after the sample above are measured too; `getMemoryUsage` refreshed the statistics.
@@ -1341,6 +1354,18 @@ void MemoryWorker::updateResidentMemoryThread()
             }
 #endif
 
+#if USE_JEMALLOC
+            /// No floor while the tracker is corrected, so that a reader of the corrected tracker never sees an older floor.
+            const bool publish_release_floor = correct_tracker && keepsFreedPagesBriefly();
+            Int64 freed_since_measurement = 0;
+            if (publish_release_floor)
+            {
+                release_freed_pages_floor.store(std::numeric_limits<Int64>::max(), std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_release);
+                freed_since_measurement = std::max<Int64>(0, tracked_at_measurement - total_memory_tracker.get());
+            }
+#endif
+
             /// update MemoryTracker with `allocated` (sanitizer allocator bytes, otherwise the maximum of
             /// resident and jemalloc `stats.allocated`, see `getMemoryUsage`) when:
             ///  - it's a first run of MemoryWorker (MemoryTracker could've missed some allocation before its initialization)
@@ -1356,6 +1381,17 @@ void MemoryWorker::updateResidentMemoryThread()
                 MemoryTracker::updateAllocated(memory_usage.allocated, /*log_change=*/false);
             else
                 MemoryTracker::updateUncorrected();
+#if USE_JEMALLOC
+            /// The corrected tracker over-counts by `counted`. Until it drops by the rest of `low_memory_purge_min_bytes`, the
+            /// dirty pages stay below that too, assuming freed pages are reused before new ones are faulted in.
+            if (publish_release_floor)
+            {
+                const size_t counted = dirty_bytes_at_measurement + static_cast<size_t>(freed_since_measurement);
+                if (counted <= low_memory_purge_min_bytes)
+                    release_freed_pages_floor.store(
+                        memory_usage.allocated - static_cast<Int64>(low_memory_purge_min_bytes - counted), std::memory_order_release);
+            }
+#endif
 
             /// Capture the settings generation before reading ratio/ceiling. We re-read
             /// it just before `setHardLimit` and skip the write if a reload happened
