@@ -1050,6 +1050,9 @@ bool optimizeAggregationFromGPUCompressedColumns(
     Names keys;
     for (const auto & key : columns->keys)
         keys.push_back(key.name);
+    const auto layout = GPUAggregatingStep::layoutOf(*top->step->getOutputHeader(), *aggregating->getOutputHeader(), keys, columns->aggregates);
+    const GPU::GroupByMethod method = GPU::chooseGroupByMethod(
+        layout.key_types, layout.value_types, layout.aggregates, in_order, context->getSettingsRef()[Setting::gpu_aggregation_hash_table]);
     top = add_node(
         std::make_unique<GPUAggregatingStep>(
             top->step->getOutputHeader(),
@@ -1058,8 +1061,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
             std::move(columns->aggregates),
             std::move(result_over_no_rows),
             GPUGroupsStatistics(params.stats_collecting_params),
-            context->getSettingsRef()[Setting::gpu_aggregation_hash_table],
-            in_order),
+            method),
         top,
         "GROUP BY on the device, one row per group");
 

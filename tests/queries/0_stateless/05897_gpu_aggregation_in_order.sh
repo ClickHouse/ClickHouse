@@ -66,7 +66,7 @@ function check_in_order()
         echo "$expected"
         return
     fi
-    if $CLICKHOUSE_CLIENT "${GPU_SETTINGS[@]}" --query "EXPLAIN $query" | grep -q "In order of the keys"; then
+    if $CLICKHOUSE_CLIENT "${GPU_SETTINGS[@]}" --query "EXPLAIN $query" | grep -q "Method: in the order of the keys"; then
         echo "in order"
     else
         echo "not in order"
