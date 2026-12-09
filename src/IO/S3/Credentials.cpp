@@ -1459,7 +1459,7 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
             /*doubleEncodeValue*/ false),
         std::make_shared<Aws::Client::S3ErrorMarshaller>())
 {
-    /// Like the web identity provider, read only the STS-specific variable: `AWS_ENDPOINT_URL` may point at an S3-compatible store.
+    /// Only the STS-specific variable: `AWS_ENDPOINT_URL` may point at an S3-compatible store.
     Aws::String sts_endpoint(sts_endpoint_override);
     if (sts_endpoint.empty())
         sts_endpoint = Aws::Environment::GetEnv("AWS_ENDPOINT_URL_STS");
