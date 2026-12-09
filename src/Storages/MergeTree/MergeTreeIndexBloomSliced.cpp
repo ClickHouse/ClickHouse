@@ -49,8 +49,12 @@ extern const int BAD_ARGUMENTS;
 extern const int INCORRECT_NUMBER_OF_COLUMNS;
 extern const int LOGICAL_ERROR;
 extern const int CORRUPTED_DATA;
+extern const int MEMORY_LIMIT_EXCEEDED;
 extern const int NO_SUCH_COLUMN_IN_TABLE;
+extern const int QUERY_WAS_CANCELLED;
 extern const int SUPPORT_IS_DISABLED;
+extern const int TIMEOUT_EXCEEDED;
+extern const int TOO_LARGE_ARRAY_SIZE;
 extern const int ZSTD_ENCODER_FAILED;
 }
 
@@ -642,12 +646,89 @@ std::vector<String> compactBloomSlicedTokens(const ITokenizer & tokenizer, const
 /// to the token itself. The build side uses it to decide whether a raw token is lost in a row (the
 /// mapping is not fully contained in the row's stored tokens) and the query side probes the main
 /// slices with exactly the same mapping, so the two sides always agree by construction.
-std::vector<String> probeTokensForRawToken(const ITokenizer & tokenizer, const MergeTreeIndexTextPreprocessor & preprocessor, const String & raw_token)
+///
+/// A preprocessor that is defined on every stored value need not be defined on a fragment of it
+/// (`base32Decode` of a 3-gram), and it may map a fragment to NULL (`nullIf`). Then the mapping is
+/// unknown and `std::nullopt` is returned: the build side tombstones such a raw token and the query
+/// side does not constrain anything with it, so both sides still agree and never prune a match.
+/// Errors that do not depend on the data (memory limit, cancellation) are propagated.
+std::optional<std::vector<String>> probeTokensForRawToken(
+    const ITokenizer & tokenizer, const MergeTreeIndexTextPreprocessor & preprocessor, const String & raw_token)
 {
-    const String value = preprocessor.processConstant(raw_token);
+    std::optional<String> value;
+    try
+    {
+        value = preprocessor.processConstantOrNull(raw_token);
+    }
+    catch (const Exception & e)
+    {
+        const int code = e.code();
+        if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::TIMEOUT_EXCEEDED
+            || code == ErrorCodes::LOGICAL_ERROR)
+            throw;
+        return std::nullopt;
+    }
+
+    if (!value)
+        return std::nullopt;
+
     VectorWithMemoryTracking<String> tokens;
-    tokenizer.stringToTokens(value.data(), value.size(), tokens);
+    tokenizer.stringToTokens(value->data(), value->size(), tokens);
     return compactBloomSlicedTokens(tokenizer, tokens);
+}
+
+/// Whether the tokenizer walks the value by UTF-8 code points rather than by bytes. Such a
+/// tokenizer can misparse a `String` value that is not valid UTF-8 (a lone leading byte `0xf0`
+/// swallows the following three bytes), so the tokens of a valid UTF-8 needle occurring in the
+/// value may be missing from the tokens of the whole value.
+bool isUTF8SensitiveTokenizer(const ITokenizer & tokenizer)
+{
+    switch (tokenizer.getType())
+    {
+        case ITokenizer::Type::SplitByNonAlpha:
+        case ITokenizer::Type::SplitByString:
+        case ITokenizer::Type::SplitByRegexp:
+        case ITokenizer::Type::Array:
+        case ITokenizer::Type::KeyValuePairs:
+            return false;
+        default:
+            return true;
+    }
+}
+
+/// Calls `callback` for every token the index stores for a value. For a UTF-8 sensitive tokenizer
+/// and a value that is not valid UTF-8, the tokens of every maximal valid UTF-8 run of the value are
+/// added as well. A valid UTF-8 needle occurring in the value starts with a byte that is not a
+/// continuation byte, so the greedy decoding below cannot consume it together with the preceding
+/// bytes: the needle lies within one run, decoded from the same code point boundaries, so every
+/// token of the needle is a token of that run. The extra tokens can only add false positives.
+template <typename Callback>
+void forEachStoredToken(const ITokenizer & tokenizer, bool utf8_sensitive, const char * data, size_t size, Callback && callback)
+{
+    forEachToken(tokenizer, data, size, callback);
+
+    if (!utf8_sensitive || UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(data), size))
+        return;
+
+    size_t run_start = 0;
+    size_t pos = 0;
+    while (pos < size)
+    {
+        const size_t length = UTF8::seqLength(static_cast<UInt8>(data[pos]));
+        if (pos + length <= size && UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(data + pos), length))
+        {
+            pos += length;
+            continue;
+        }
+
+        if (pos > run_start)
+            forEachToken(tokenizer, data + run_start, pos - run_start, callback);
+        ++pos;
+        run_start = pos;
+    }
+
+    if (pos > run_start)
+        forEachToken(tokenizer, data + run_start, pos - run_start, callback);
 }
 
 }
@@ -1470,13 +1551,18 @@ void MergeTreeIndexGranuleBloomSliced::deserializeBinaryWithMultipleStreams(
 }
 
 MergeTreeIndexAggregatorBloomSliced::MergeTreeIndexAggregatorBloomSliced(
-    MergeTreeIndexBloomSlicedParams params_, const ITokenizer * tokenizer_, MergeTreeIndexTextPreprocessorPtr preprocessor_)
-    : params(params_)
+    String index_column_name_,
+    MergeTreeIndexBloomSlicedParams params_,
+    const ITokenizer * tokenizer_,
+    MergeTreeIndexTextPreprocessorPtr preprocessor_)
+    : index_column_name(std::move(index_column_name_))
+    , params(params_)
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , owned_probe_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , probe_tokenizer(owned_probe_tokenizer ? owned_probe_tokenizer.get() : tokenizer_)
     , preprocessor(std::move(preprocessor_))
+    , utf8_sensitive_tokenizer(tokenizer && isUTF8SensitiveTokenizer(*tokenizer))
     /// Freeze the buffering mode for the whole lifetime of the aggregator, before any row is consumed.
     /// In inference mode the token frequency statistics of the first chunk are needed to size the
     /// signature, so tokens must be buffered per group even if inference later lands on a fixed hash
@@ -1538,8 +1624,9 @@ void MergeTreeIndexAggregatorBloomSliced::collectTombstoneTokensForRow(
     /// cap are still processed correctly, just without caching.
     static constexpr size_t MAX_PROBE_TOKENS_CACHE_SIZE = 1ULL << 20;
 
-    forEachToken(
+    forEachStoredToken(
         *tokenizer,
+        utf8_sensitive_tokenizer,
         raw_data,
         raw_size,
         [&](const char * token_data, size_t token_length)
@@ -1560,7 +1647,16 @@ void MergeTreeIndexAggregatorBloomSliced::collectTombstoneTokensForRow(
             }
             else
             {
-                uncached_probe_tokens = probeTokensForRawToken(*probe_tokenizer, *preprocessor, raw_token);
+                auto maybe_probe_tokens = probeTokensForRawToken(*probe_tokenizer, *preprocessor, raw_token);
+                /// The probe mapping is unknown, so the query side does not constrain the chunk with
+                /// this raw token anyway; tombstoning it keeps the chunk readable for it as well.
+                if (!maybe_probe_tokens)
+                {
+                    chunk_tombstone_hashes.insert(key);
+                    return false;
+                }
+
+                uncached_probe_tokens = std::move(*maybe_probe_tokens);
                 if (chunk_probe_tokens_cache.size() < MAX_PROBE_TOKENS_CACHE_SIZE)
                     probe_tokens = &chunk_probe_tokens_cache.emplace(std::move(raw_token), std::move(uncached_probe_tokens)).first->second;
                 else
@@ -1743,6 +1839,16 @@ void MergeTreeIndexAggregatorBloomSliced::flushVariableHashChunk(UInt64 group_co
             auto [it, inserted] = chunk.token_hash_counts.emplace(key.hash1, hash_count);
             if (!inserted)
                 it->second = std::min<UInt64>(it->second, hash_count);
+
+            /// The read side rejects chunks with more token hash counts (see `deserializeBinary`),
+            /// so enforce the same limit here: any part that builds must be readable.
+            if (chunk.token_hash_counts.size() > MAX_BLOOM_SLICED_TOKEN_HASH_COUNTS)
+                throw Exception(
+                    ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                    "Cannot build bloom_sliced index: a chunk of {} rows has more than {} distinct tokens. Use a smaller "
+                    "`rows_per_signature` or `min_hashes` equal to `hashes`, which does not store per-token hash counts",
+                    chunk.row_count,
+                    MAX_BLOOM_SLICED_TOKEN_HASH_COUNTS);
         }
 
         forEachBloomPosition(
@@ -1858,7 +1964,8 @@ void MergeTreeIndexAggregatorBloomSliced::update(const Block & block, size_t * p
             std::numeric_limits<UInt32>::max());
     }
 
-    auto [preprocessed_column, offset] = preprocessor->processColumn(block.getByPosition(0), *pos, rows_read);
+    const auto & index_column = block.getByName(index_column_name);
+    auto [preprocessed_column, offset] = preprocessor->processColumn(index_column, *pos, rows_read);
 
     // Expand `LowCardinality` wrappers before tokenizing so the index stores full string values, not dictionary keys.
     const auto column = preprocessed_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
@@ -1868,7 +1975,7 @@ void MergeTreeIndexAggregatorBloomSliced::update(const Block & block, size_t * p
     /// tokens of a chunk go into the chunk's tombstone Bloom filter.
     ColumnPtr raw_column;
     if (params.has_lossy_preprocessor)
-        raw_column = block.getByPosition(0).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        raw_column = index_column.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
 
     if (!variable_hash_buffering)
     {
@@ -1882,8 +1989,9 @@ void MergeTreeIndexAggregatorBloomSliced::update(const Block & block, size_t * p
             if (!column->isNullAt(row_in_block))
             {
                 const auto ref = column->getDataAt(row_in_block);
-                forEachToken(
+                forEachStoredToken(
                     *tokenizer,
+                    utf8_sensitive_tokenizer,
                     ref.data(),
                     ref.size(),
                     [&](const char * token_data, size_t token_length)
@@ -1922,8 +2030,9 @@ void MergeTreeIndexAggregatorBloomSliced::update(const Block & block, size_t * p
         if (!column->isNullAt(row_in_block))
         {
             const auto ref = column->getDataAt(row_in_block);
-            forEachToken(
+            forEachStoredToken(
                 *tokenizer,
+                utf8_sensitive_tokenizer,
                 ref.data(),
                 ref.size(),
                 [&](const char * token_data, size_t token_length)
@@ -1998,6 +2107,9 @@ std::vector<String> MergeTreeIndexConditionBloomSliced::stringToTokens(const Fie
 
     VectorWithMemoryTracking<String> tokens;
     const String value = preprocess ? preprocessor->processConstant(field.safeGet<String>()) : field.safeGet<String>();
+    /// See `forEachStoredToken`: only the tokens of a valid UTF-8 needle are guaranteed to be stored.
+    if (isUTF8SensitiveTokenizer(*tokenizer) && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+        return {};
     tokenizer->stringToTokens(value.data(), value.size(), tokens);
     return compactBloomSlicedTokens(*tokenizer, tokens);
 }
@@ -2009,6 +2121,9 @@ std::vector<String> MergeTreeIndexConditionBloomSliced::stringLikeToTokens(const
 
     VectorWithMemoryTracking<String> tokens;
     const String value = preprocess ? preprocessor->processConstant(field.safeGet<String>()) : field.safeGet<String>();
+    /// See `forEachStoredToken`: only the tokens of a valid UTF-8 needle are guaranteed to be stored.
+    if (isUTF8SensitiveTokenizer(*tokenizer) && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+        return {};
     tokenizer->stringLikeToTokens(value.data(), value.size(), tokens);
     return compactBloomSlicedTokens(*tokenizer, tokens);
 }
@@ -2111,8 +2226,9 @@ std::vector<BloomSlicedTokenGroup> MergeTreeIndexConditionBloomSliced::makeToken
     groups.reserve(raw_tokens.size());
     for (auto & raw_token : raw_tokens)
     {
+        /// An unknown probe mapping constrains nothing, exactly like an empty one.
         auto probe_tokens = probeTokensForRawToken(*tokenizer, *preprocessor, raw_token);
-        groups.push_back(BloomSlicedTokenGroup{.raw_token = std::move(raw_token), .probe_tokens = std::move(probe_tokens)});
+        groups.push_back(BloomSlicedTokenGroup{.raw_token = std::move(raw_token), .probe_tokens = probe_tokens ? std::move(*probe_tokens) : std::vector<String>{}});
     }
     return groups;
 }
@@ -2555,7 +2671,7 @@ MergeTreeIndexGranulePtr MergeTreeIndexBloomSliced::createIndexGranule() const
 
 MergeTreeIndexAggregatorPtr MergeTreeIndexBloomSliced::createIndexAggregator() const
 {
-    return std::make_shared<MergeTreeIndexAggregatorBloomSliced>(params, tokenizer.get(), preprocessor);
+    return std::make_shared<MergeTreeIndexAggregatorBloomSliced>(index.column_names[0], params, tokenizer.get(), preprocessor);
 }
 
 MergeTreeIndexConditionPtr MergeTreeIndexBloomSliced::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const

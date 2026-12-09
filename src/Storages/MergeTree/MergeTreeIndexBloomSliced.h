@@ -166,7 +166,10 @@ struct MergeTreeIndexGranuleBloomSliced final : public IMergeTreeIndexGranule
 struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
 {
     MergeTreeIndexAggregatorBloomSliced(
-        MergeTreeIndexBloomSlicedParams params_, const ITokenizer * tokenizer_, MergeTreeIndexTextPreprocessorPtr preprocessor_);
+        String index_column_name_,
+        MergeTreeIndexBloomSlicedParams params_,
+        const ITokenizer * tokenizer_,
+        MergeTreeIndexTextPreprocessorPtr preprocessor_);
 
     [[nodiscard]] bool empty() const override { return row_count == 0; }
     MergeTreeIndexGranulePtr getGranuleAndReset() override;
@@ -182,6 +185,9 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     void collectTombstoneTokensForRow(const char * raw_data, size_t raw_size, const std::unordered_set<std::string_view> & stored_tokens);
     void finishTombstoneBloomForChunk(BloomSlicedChunkMetadata & chunk);
 
+    /// The block passed to `update` holds the columns of all skip indexes of the part, so the
+    /// source column of this index must be found by name, not by position.
+    String index_column_name;
     MergeTreeIndexBloomSlicedParams params;
     /// A stateful tokenizer (`sparseGrams`) keeps a mutable iterator, so it must not be shared with other
     /// aggregators or conditions: own a clone of it. The probe mapping of a raw token is computed while
@@ -191,6 +197,8 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     std::shared_ptr<const ITokenizer> owned_probe_tokenizer;
     const ITokenizer * probe_tokenizer;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
+    /// See `forEachStoredToken`.
+    bool utf8_sensitive_tokenizer = false;
     /// Whether tokens are buffered per group for variable-hash processing. Frozen at construction
     /// (before any row is consumed) so that a parameter inference at the first chunk flush cannot
     /// flip the build path mid-part; see the constructor for details.

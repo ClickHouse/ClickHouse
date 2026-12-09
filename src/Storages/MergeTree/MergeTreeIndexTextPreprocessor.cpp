@@ -219,4 +219,17 @@ String MergeTreeIndexTextPreprocessor::processConstant(const String & input) con
     return String{output_column->getDataAt(0)};
 }
 
+std::optional<String> MergeTreeIndexTextPreprocessor::processConstantOrNull(const String & input) const
+{
+    if (actions_for_constant.getActions().empty())
+        return input;
+
+    auto input_type = std::make_shared<DataTypeString>();
+    ColumnPtr input_column = input_type->createColumnConst(1, Field(input));
+    ColumnPtr output_column = executeUnaryExpressionActions(actions_for_constant, input_column, input_type, preprocessor_column_name, 1);
+    if (output_column->isNullAt(0))
+        return std::nullopt;
+    return String{output_column->getDataAt(0)};
+}
+
 }
