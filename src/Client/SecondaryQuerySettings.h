@@ -59,20 +59,14 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// constraints changed is not restored.
 bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
 
-/// Marks the settings with which a replica applies the slice of the offset modes of parallel replicas as changed, with their
-/// effective values: `allow_experimental_parallel_reading_from_replicas`, `max_parallel_replicas`, `parallel_replicas_mode`,
-/// `parallel_replicas_custom_key` (only in the custom key modes), `parallel_replicas_custom_key_range_lower` and `_upper` (only
-/// in `custom_key_range`). For `MultiplexedConnections` and `HedgedConnections`, where they assign `parallel_replicas_count` /
-/// `parallel_replica_offset`.
+/// For the senders of offset parallel replicas. Marks the settings with which a replica applies its slice as changed,
+/// with their effective values.
 void markParallelReplicasSliceSettingsChanged(Settings & settings);
 
-/// For the server of a secondary query. Returns whether the initiator gave it a slice with `parallel_replicas_count` > 1 and
-/// `parallel_replica_offset` (`initiator_settings`), and `settings`, after the settings constraints, hold another slice.
+/// Whether the initiator passed a slice (`parallel_replicas_count` > 1) that `settings`, after the constraints, no longer hold.
 bool parallelReplicasSliceIsLost(const Settings & initiator_settings, const Settings & settings);
 
-/// For the server of a secondary query that the initiator gave a slice (`parallel_replicas_count` > 1 in
-/// `initiator_settings`). Returns the passed settings with which the server applies the slice and whose effect `settings`,
-/// after the settings constraints, no longer has. Empty when there is no slice.
+/// The passed settings that apply the initiator's slice and whose effect `settings`, after the constraints, no longer have.
 std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings & initiator_settings, const Settings & settings);
 
 }

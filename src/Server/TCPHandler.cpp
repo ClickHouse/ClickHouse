@@ -3051,15 +3051,12 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
     {
-        /// The initiator assigns the slice, not the user, and a slice only narrows what this server reads, as `SAMPLE ... OFFSET`
-        /// does, so taking the passed values does not get around the constraints.
+        /// A slice only narrows what this server reads, as `SAMPLE ... OFFSET` does, so restoring it does not get around the constraints.
         if (parallelReplicasSliceIsLost(passed_settings, state->query_context->getSettingsRef()))
         {
             state->query_context->setSetting("parallel_replicas_count", passed_settings.get("parallel_replicas_count"));
             state->query_context->setSetting("parallel_replica_offset", passed_settings.get("parallel_replica_offset"));
         }
-        /// Without them this server would read all its data instead of its slice, and the initiator would count every row once
-        /// per replica.
         if (auto lost = lostParallelReplicasSliceSettings(passed_settings, state->query_context->getSettingsRef()); !lost.empty())
             throw Exception(
                 ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
