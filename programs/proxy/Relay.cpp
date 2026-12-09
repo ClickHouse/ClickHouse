@@ -150,6 +150,21 @@ int copyLoop(CopyDirection * d) noexcept
         /// A read or write error simply ends the relay for this connection, so it is Ok to swallow it.
     }
 
+    /// A TLS destination cannot be half-closed, but its peer must still learn that the stream ended cleanly:
+    /// send `close_notify` before the relay is torn down, or a clean end looks like a truncation of the stream.
+    /// Nothing else writes to the destination now: this direction is its only writer.
+    if (clean_end_of_stream && !d->dst->plaintext() && !d->state->aborted.load(std::memory_order_acquire))
+    {
+        try
+        {
+            d->dst->raw().shutdown();
+        }
+        catch (...)  // NOLINT(bugprone-empty-catch)
+        {
+            /// The relay is torn down anyway: a peer that has gone away cannot receive the alert.
+        }
+    }
+
     finishDirection(*d->state, clean_end_of_stream, d->dst->fd(), d->dst->plaintext());
     return 0;
 }
