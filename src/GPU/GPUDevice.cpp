@@ -1,10 +1,12 @@
 #include <GPU/GPUDevice.h>
+#include <GPU/GPUKernelCache.h>
 
 #if USE_GPU
 
 #include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
 
+#include <cstdlib>
 #include <string_view>
 
 namespace DB::ErrorCodes
@@ -16,6 +18,8 @@ namespace DB::ServerSetting
 {
     extern const ServerSettingsUInt64 gpu_memory_pool_release_threshold;
     extern const ServerSettingsUInt64 gpu_pinned_memory_pool_release_threshold;
+    extern const ServerSettingsUInt64 gpu_expression_kernel_cache_size;
+    extern const ServerSettingsUInt64 gpu_expression_kernel_cache_elements_size;
 }
 
 namespace DB::GPU
@@ -43,6 +47,8 @@ GPUDeviceSettings GPUDeviceSettings::fromServerSettings(const ServerSettings & s
     return {
         .memory_pool_release_threshold = server_settings[ServerSetting::gpu_memory_pool_release_threshold],
         .pinned_memory_pool_release_threshold = server_settings[ServerSetting::gpu_pinned_memory_pool_release_threshold],
+        .kernel_cache_max_size_in_bytes = server_settings[ServerSetting::gpu_expression_kernel_cache_size],
+        .kernel_cache_max_count = server_settings[ServerSetting::gpu_expression_kernel_cache_elements_size],
     };
 }
 
@@ -66,6 +72,18 @@ cudaMemPool_t defaultMemoryPool()
     return pool;
 }
 
+/// The queues of work of the device, as `CUDA_DEVICE_MAX_CONNECTIONS` sets them, 8 by default.
+size_t numDeviceQueues()
+{
+    const char * connections = std::getenv("CUDA_DEVICE_MAX_CONNECTIONS"); // NOLINT(concurrency-mt-unsafe): read before any thread sets it.
+    if (!connections || !*connections)
+        return 8;
+    const size_t queues = std::strtoull(connections, nullptr, 10);
+    if (queues == 0)
+        throw Exception(ErrorCodes::GPU_ERROR, "`CUDA_DEVICE_MAX_CONNECTIONS` is `{}`, not a number of queues", connections);
+    return queues;
+}
+
 }
 
 GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
@@ -77,7 +95,12 @@ GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
       }
     , upload_stream(createStream())
     , decompression_stream(createStream())
+    , kernel_cache(std::make_unique<GPUKernelCache>(settings.kernel_cache_max_size_in_bytes, settings.kernel_cache_max_count))
 {
+    const size_t num_queues = numDeviceQueues();
+    for (size_t i = 0; i < num_queues; ++i)
+        pooled_streams.push_back(std::make_shared<StreamPtr>(createStream()));
+
     gpu_resources.upload = cuda::stream_ref{upload_stream.get()};
     gpu_resources.decompression = cuda::stream_ref{decompression_stream.get()};
 
@@ -105,6 +128,11 @@ GPUDevice::~GPUDevice()
     }
 
     PinnedMemoryPool::instance().drain();
+}
+
+std::shared_ptr<StreamPtr> GPUDevice::nextStream()
+{
+    return pooled_streams[next_pooled_stream.fetch_add(1, std::memory_order_relaxed) % pooled_streams.size()];
 }
 
 GPUDevice & GPUDevice::instance()

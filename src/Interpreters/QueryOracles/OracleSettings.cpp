@@ -20,9 +20,6 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         /// The oracle's own wall-clock cap (throws, never truncates).
         p.push_back({"max_execution_time", Field(UInt64(10)), "oracle sub-query time cap"});
 
-        /// Prevent the optimizer from pushing TLP predicates across subquery/JOIN boundaries.
-        p.push_back({"enable_optimize_predicate_expression", Field(false), "TLP predicate must not cross subquery/JOIN boundaries"});
-
         /// A seed's `SET aggregate_functions_null_for_empty = 1` would leak into oracle
         /// sub-queries and break NoREC: `count()` over zero input rows becomes NULL while
         /// `countIf` still aggregates every row and returns 0.
@@ -37,6 +34,11 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         /// disagrees. Pin the constraint optimizer (and the CNF conversion feeding it) off.
         p.push_back({"optimize_using_constraints", Field(false), "do not trust unchecked ASSUME constraints"});
         p.push_back({"convert_query_to_cnf", Field(false), "feeds optimize_using_constraints"});
+
+        /// A hash join compares a `Dynamic` key with a non-`Dynamic` one by type, unlike `equals`;
+        /// `TLP WHERE` lets the optimizer move an equality between WHERE and the JOIN keys, so a
+        /// leaked `allow_dynamic_type_in_join_keys = 1` could change semantics across rewrites.
+        p.push_back({"allow_dynamic_type_in_join_keys", Field(false), "Dynamic join-key compares by type; WHERE<->join-key relocation must not change results"});
 
         /// Neutralize session-leaked read/result caps that would truncate oracle sub-queries
         /// asymmetrically. The oracle's own caps (max_result_rows/bytes below) throw instead.
@@ -81,13 +83,25 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"max_final_threads", Field(UInt64(1)), "single-thread pin (see max_threads)"});
         p.push_back({"output_format_parallel_formatting", Field(false), "single-thread pin (see max_threads)"});
 
-        /// DDL enablement for OracleFixture: a seed's `SET readonly=1` denies fixture DDL from
-        /// the setting path (ContextAccess enforces readonly from the setting, not from the
-        /// internal query flag), and `SET implicit_transaction=1` wraps oracle statements in a
-        /// transaction under which DDL/unsupported kinds throw NOT_IMPLEMENTED. Either would
-        /// silently disable every fixture oracle fleet-wide, so both are pinned off.
-        p.push_back({"readonly", Field(UInt64(0)), "fixture DDL must not be denied by a leaked SET readonly"});
+        /// `SET implicit_transaction=1` would wrap oracle statements in a transaction under which
+        /// DDL / unsupported statement kinds throw NOT_IMPLEMENTED, silently disabling every fixture
+        /// oracle, so it is pinned off. `readonly` and `allow_ddl` are deliberately NOT pinned: they
+        /// are caller-owned access gates (CLI `--readonly`, idempotent HTTP methods, user profiles),
+        /// not leaked tuning knobs, and overriding them would let a read-only request create and drop
+        /// scratch objects. `OracleFixture` fails closed instead: it reports `valid() == false` when
+        /// the base context is read-only or DDL is disallowed, and the fixture oracles skip.
         p.push_back({"implicit_transaction", Field(false), "oracle statements must not run inside an implicit transaction (DDL throws)"});
+
+        /// The rows are collected as TabSeparated text: an inherited `format` / `output_format`
+        /// override wins over the context's default format, and HTTP framing wraps rows in packets.
+        p.push_back({"format", Field(String("")), "inherited format override would change the collected row text"});
+        p.push_back({"output_format", Field(String("TabSeparated")), "rows are compared as TabSeparated text"});
+        p.push_back({"framing_output_format", Field(String("None")), "rows are compared without HTTP framing"});
+
+        /// A fixture seed INSERT routed to the async insert queue may not be committed before the reads.
+        p.push_back({"async_insert", Field(false), "fixture seed INSERTs must commit before the reads"});
+        /// A leaked drop-ignore probability (stress runner) would leave the fixture tables behind.
+        p.push_back({"ignore_drop_queries_probability", Field(Float64(0)), "fixture cleanup DROP must not be ignored"});
 
         return p;
     }();

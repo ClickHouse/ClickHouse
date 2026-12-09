@@ -4,15 +4,9 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Common/Exception.h>
-#include <Common/ProfileEvents.h>
 #include <Common/FieldVisitorToString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-
-namespace ProfileEvents
-{
-extern const Event ASTFuzzerOracleMismatches;
-}
 
 namespace DB
 {
@@ -47,8 +41,6 @@ void raiseOracleMismatch(const std::string & message, const ContextPtr & context
 {
     if (fixture)
         fixture->preserve();
-
-    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
 
     Exception e(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH, "{}", message);
     const String changed = formatChangedSettings(context);
