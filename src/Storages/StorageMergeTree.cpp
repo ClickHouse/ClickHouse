@@ -2189,6 +2189,9 @@ void StorageMergeTree::restoreKilledMutationEntry(UInt64 mutation_version, Merge
         return;
 
     it->second.is_registered = true;
+    /// `killMutation` has remembered the version as removed unfinished. The mutation is back, so a query that waits
+    /// for it must not report it as killed once it finishes and `clearOldMutations` removes its entry.
+    unfinished_removed_mutation_versions.erase(mutation_version);
     if (!it->second.is_done)
         incrementMutationsCounters(mutation_counters, *it->second.commands);
 
