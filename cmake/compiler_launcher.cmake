@@ -22,8 +22,14 @@ if (NOT ENABLE_COMPILER_LAUNCHER_PROGRAM OR NOT (ENABLE_BUILD_PATH_MAPPING OR EN
     return ()
 endif ()
 
-if (NOT LLD_PATH)
-    message (FATAL_ERROR "ENABLE_COMPILER_LAUNCHER_PROGRAM needs lld (LLD_PATH). Configure with -DENABLE_COMPILER_LAUNCHER_PROGRAM=0 to use the scripts instead.")
+# The real lld: LLD_PATH is a script that creates empty files with the dummy launchers of clang-tidy builds.
+get_filename_component (COMPILER_LAUNCHER_COMPILER_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program (COMPILER_LAUNCHER_LLD NAMES "ld.lld-${COMPILER_VERSION_MAJOR}" "ld.lld" PATHS "${COMPILER_LAUNCHER_COMPILER_DIR}" NO_DEFAULT_PATH)
+if (NOT COMPILER_LAUNCHER_LLD)
+    find_program (COMPILER_LAUNCHER_LLD NAMES "ld.lld-${COMPILER_VERSION_MAJOR}" "ld.lld")
+endif ()
+if (NOT COMPILER_LAUNCHER_LLD)
+    message (FATAL_ERROR "ENABLE_COMPILER_LAUNCHER_PROGRAM needs lld. Configure with -DENABLE_COMPILER_LAUNCHER_PROGRAM=0 to use the scripts instead.")
 endif ()
 
 set (COMPILER_LAUNCHER_SOURCE "${PROJECT_SOURCE_DIR}/cmake/compiler_launcher.c")
@@ -36,7 +42,7 @@ set (COMPILER_LAUNCHER_COMMAND
     "--target=${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu"
     "--sysroot=${COMPILER_LAUNCHER_SYSROOT}/${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu/libc"
     "--gcc-toolchain=${COMPILER_LAUNCHER_SYSROOT}"
-    "--ld-path=${LLD_PATH}"
+    "--ld-path=${COMPILER_LAUNCHER_LLD}"
     # The sysroot has no libgcc_s / libgcc_eh, and the program does not unwind.
     -unwindlib=none
     -O2 -Wall -Wextra
