@@ -607,8 +607,8 @@ void FilterTransform::transform(Chunk & chunk)
         return;
     }
 
-    if (rows_filtered)
-        *rows_filtered += chunk_rows_before - chunk.getNumRows();
+    /// A preview is not a part of the result, so it is not accounted in `rows_filtered` and the
+    /// profile events of the filter (see `doTransform`): the real rows are counted anyway.
 
     /// A preview replaces the previous one, so a preview that the filter (e.g. `HAVING`) empties
     /// has to be delivered as well - dropping it would leave the previous, stale rows on the
@@ -679,6 +679,9 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
 
 void FilterTransform::doTransform(Chunk & chunk)
 {
+    /// A query result preview is not a part of the result (see `QueryResultPreview.h`), so it does not
+    /// count in the statistics of the filter.
+    const bool is_query_result_preview = isQueryResultPreview(chunk);
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     DataTypes types;
@@ -712,7 +715,8 @@ void FilterTransform::doTransform(Chunk & chunk)
 
     if (constant_filter_description.always_true || on_totals || isVirtualRow(chunk))
     {
-        incrementProfileEvents(num_rows_before_filtration, columns);
+        if (!is_query_result_preview)
+            incrementProfileEvents(num_rows_before_filtration, columns);
         if (constant_filter_description.always_true && !on_totals && !isVirtualRow(chunk))
             applyConstantColumnsAfterFilter(columns, num_rows_before_filtration);
         removeFilterIfNeed(columns);
@@ -723,7 +727,8 @@ void FilterTransform::doTransform(Chunk & chunk)
     if (constant_filter_description.always_false)
     {
         writeIntoQueryConditionCache(chunk.getChunkInfos().get<MarkRangesInfo>());
-        incrementProfileEvents(0, {});
+        if (!is_query_result_preview)
+            incrementProfileEvents(0, {});
         return;
     }
 
@@ -784,7 +789,8 @@ void FilterTransform::doTransform(Chunk & chunk)
     else
         num_filtered_rows = filter_description->countBytesInFilter();
 
-    incrementProfileEvents(num_filtered_rows, columns);
+    if (!is_query_result_preview)
+        incrementProfileEvents(num_filtered_rows, columns);
 
     /// If the current block is completely filtered out, let's move on to the next one.
     if (num_filtered_rows == 0)
