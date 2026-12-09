@@ -122,11 +122,14 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
   * identifiers are not used as names, e.g. in `PREWHERE`, for the synthetic column of an `INTERPOLATE` expression,
   * and for a lambda argument written as a quoted column identifier) is named differently there:
   * `__shadowed_<n>.<name>`, with the smallest `n` that is not an argument of an enclosing lambda either.
-  * A column whose own name already has this form is escaped the same way inside lambdas, so the names of
-  * different columns never coincide. Constants and the results of functions and lambdas calculated outside of
-  * the body (e.g. an aggregate function or a function that does not depend on the arguments), which are passed into
-  * the body of a lambda as inputs too, are named by the same policy, and so is any other function or lambda, since
-  * its name in the body of a lambda can be spelled as an argument as well. Outside of lambdas no node is renamed.
+  * A column whose own name contains `__shadowed_` is escaped the same way inside lambdas, so its name coincides
+  * neither with the name of another column nor with the name of a function that uses an escaped column,
+  * e.g. a column named `plus(__shadowed_0.value, value)` and `t.value + value` in the body of `value -> ...`.
+  * Constants and the results of functions calculated outside of the body (e.g. an aggregate function), which are
+  * passed into the body of a lambda as inputs too, are named by the same policy. Any other function or lambda is
+  * renamed only if its name is spelled as an argument, to `__shadowed_function_<n>.<name>`: the prefix differs,
+  * so it coincides neither with an escaped input nor with an input that is not renamed, whose name does not contain
+  * `__shadowed_`. Outside of lambdas no node is renamed.
   *
   * The policy depends only on the node and on the lambdas that enclose it, so `PlannerActionsVisitorImpl`,
   * which builds the actions, and the standalone `calculateActionNodeName`, which names aggregate function arguments,
@@ -180,7 +183,7 @@ public:
         if (column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
             return column_node_name;
 
-        return calculateNameInLambdas(column_node_name);
+        return calculateInputNameInLambdas(column_node_name);
     }
 
     /// Whether a column shadowed by a lambda argument has been named while naming this node.
@@ -202,7 +205,7 @@ public:
                 /// It is passed into the body as an input, like a captured column, so it is named differently
                 /// from a lambda argument with the same name, e.g. the argument `count()` of a lambda with `count()`.
                 String result = calculateActionNodeNameOutsideLambdas(node);
-                String result_in_lambdas = calculateNameInLambdas(result);
+                String result_in_lambdas = calculateInputNameInLambdas(result);
                 if (result_in_lambdas != result)
                     ++shadowed_columns_named;
                 return result_in_lambdas;
@@ -240,6 +243,7 @@ public:
 
 private:
     static constexpr std::string_view shadowed_column_name_prefix = "__shadowed_";
+    static constexpr std::string_view shadowed_function_name_prefix = "__shadowed_function_";
 
     /// The names calculated in the body of a lambda are valid only there.
     struct LambdaScope
@@ -270,36 +274,39 @@ private:
         return false;
     }
 
-    /// The name in the body of the lambdas entered of a node that is not a lambda argument and is named `name`
-    /// outside of lambdas: it differs from `name` if one of the lambdas declares an argument with this name.
-    [[nodiscard]] String calculateNameInLambdas(const String & name) const
+    /// `<prefix><n>.<name>` with the smallest `n` that is not an argument of the lambdas entered.
+    [[nodiscard]] String escapeNameInLambdas(std::string_view prefix, const String & name) const
     {
-        if (lambda_scopes.empty())
-            return name;
-
-        if (!isLambdaArgumentName(name) && !hasShadowedColumnNameForm(name))
-            return name;
-
         for (size_t i = 0;; ++i)
         {
-            String name_in_lambdas = fmt::format("{}{}.{}", shadowed_column_name_prefix, i, name);
+            String name_in_lambdas = fmt::format("{}{}.{}", prefix, i, name);
             if (!isLambdaArgumentName(name_in_lambdas))
                 return name_in_lambdas;
         }
     }
 
-    /// Whether the name is `__shadowed_<n>.<name>`.
-    [[nodiscard]] static bool hasShadowedColumnNameForm(std::string_view name)
+    /// The name in the body of the lambdas entered of an input of the body that is not a lambda argument (a column,
+    /// a constant, or a result calculated outside of the body) and is named `name` outside of lambdas: it differs from
+    /// `name` if one of the lambdas declares an argument with this name, or if `name` contains `__shadowed_`.
+    [[nodiscard]] String calculateInputNameInLambdas(const String & name) const
     {
-        if (!name.starts_with(shadowed_column_name_prefix))
-            return false;
+        if (lambda_scopes.empty())
+            return name;
 
-        size_t pos = shadowed_column_name_prefix.size();
-        size_t digits_begin = pos;
-        while (pos < name.size() && isNumericASCII(name[pos]))
-            ++pos;
+        if (!isLambdaArgumentName(name) && name.find(shadowed_column_name_prefix) == String::npos)
+            return name;
 
-        return pos != digits_begin && pos < name.size() && name[pos] == '.';
+        return escapeNameInLambdas(shadowed_column_name_prefix, name);
+    }
+
+    /// The name in the body of the lambdas entered of a function or a lambda calculated in the body and named `name`:
+    /// it differs from `name` if one of the lambdas declares an argument with this name.
+    [[nodiscard]] String calculateFunctionNameInLambdas(const String & name) const
+    {
+        if (lambda_scopes.empty() || !isLambdaArgumentName(name))
+            return name;
+
+        return escapeNameInLambdas(shadowed_function_name_prefix, name);
     }
 
     String calculateActionNodeNameImpl(const QueryTreeNodePtr & node)
@@ -614,7 +621,8 @@ private:
         /// or lambda: otherwise its node in the body would be the argument.
         if (node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION || node_type == QueryTreeNodeType::LAMBDA)
         {
-            String result_in_lambdas = calculateNameInLambdas(result);
+            String result_in_lambdas = node_type == QueryTreeNodeType::CONSTANT
+                ? calculateInputNameInLambdas(result) : calculateFunctionNameInLambdas(result);
             if (result_in_lambdas != result)
             {
                 ++shadowed_columns_named;
