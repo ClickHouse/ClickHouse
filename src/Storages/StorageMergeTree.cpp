@@ -935,7 +935,7 @@ void StorageMergeTree::alter(
                     /// or set a TTL for it, while the table has data parts with that key. It has looked at the parts before
                     /// the mutation of this ALTER has got its version, and a part with that key and a lower block number
                     /// could appear since then, see `mutate`. So the parts are looked at again.
-                    if (old_metadata.hasPreviousSortingKeys() && isInitialAlterQuery(local_context))
+                    if (new_metadata.hasPreviousSortingKeys() && isInitialAlterQuery(local_context))
                     {
                         const auto versions_of_parts = getSortingKeyVersionsOfParts();
                         if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(new_metadata, old_metadata, &versions_of_parts))

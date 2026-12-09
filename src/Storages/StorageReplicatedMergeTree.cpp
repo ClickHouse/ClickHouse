@@ -7578,8 +7578,9 @@ void StorageReplicatedMergeTree::alter(
         /// of these parts. It has looked at the parts that this replica has. The parts that are being inserted, and the parts
         /// that this replica has to get from other replicas, can have any of the previous sorting keys, so such an ALTER
         /// waits for them, as a mutation of such a column does (see `mutate`).
+        /// The ALTER that makes the first previous sorting key can alter a column of that key as well.
         std::optional<String> reason_why_alter_affects_previous_sorting_keys;
-        if (current_metadata->hasPreviousSortingKeys())
+        if (future_metadata.hasPreviousSortingKeys())
             reason_why_alter_affects_previous_sorting_keys = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata);
 
         auto throw_because_of_unknown_data_parts = [&]()

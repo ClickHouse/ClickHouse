@@ -17473,12 +17473,16 @@ std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys
     /// An ALTER of a column that a previous sorting key depends on replaces the key with an empty one, see `AlterCommands::apply`.
     auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
 
-    for (size_t version = 0; version < std::min(old_metadata.previous_sorting_keys.size(), new_metadata.previous_sorting_keys.size()); ++version)
+    /// An ALTER that starts a new version of the sorting key makes the current key of the table a previous one,
+    /// and it can alter a column of that key at the same time, as `checkAlterIsPossible` takes into account.
+    for (size_t version = 0; version < new_metadata.previous_sorting_keys.size(); ++version)
     {
         if (!is_version_of_parts(version))
             continue;
 
-        const KeyDescription & old_key = old_metadata.previous_sorting_keys[version].sorting_key;
+        const KeyDescription & old_key = version < old_metadata.previous_sorting_keys.size()
+            ? old_metadata.previous_sorting_keys[version].sorting_key
+            : old_metadata.sorting_key;
         if (!is_empty(old_key) && is_empty(new_metadata.previous_sorting_keys[version].sorting_key))
             return fmt::format("Cannot ALTER a column that the previous sorting key ({}) of the table depends on", fmt::join(old_key.column_names, ", "));
     }
