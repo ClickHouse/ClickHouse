@@ -52,3 +52,12 @@ SELECT count()
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
 SETTINGS max_threads = 8;" 2>&1 | grep -o -m1 'FAULT_INJECTED'
+
+# A `Join` table frees the block of a failed insert that no row of it reached the tables.
+$CLICKHOUSE_LOCAL -q "CREATE TABLE j (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k) SETTINGS persistent = 0;
+INSERT INTO j SELECT number, number FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT hash_join_throw_in_round_share;
+INSERT INTO j SELECT number + 1000, number FROM numbers(1000000) SETTINGS max_block_size = 1000000; -- { serverError FAULT_INJECTED }
+SELECT 'failed insert', total_rows, total_bytes < 1000000 FROM system.tables WHERE database = currentDatabase() AND name = 'j';
+INSERT INTO j VALUES (2000000, 2000000);
+SELECT 'next insert', count(), sum(v) FROM j SETTINGS optimize_trivial_count_query = 0;"

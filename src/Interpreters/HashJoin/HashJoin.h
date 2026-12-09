@@ -1013,6 +1013,8 @@ private:
     RoundResult closeRound(Round & round, bool stopped_externally = false);
     /// Releases what the round reserved in the workload and counts the round as completed. Only the first call does it.
     void releaseGrowthAndRecordRoundEnd(Round & round);
+    /// Moves the blocks of the round from index `from` on back to the streams they came from.
+    void giveBackBlocks(Round & round, size_t from);
 
     /// Runs the early round that a block asked for, or helps the one that runs, and returns after its end.
     bool runOrHelpEarlyRound(size_t stream, SpillCheck spill_check);

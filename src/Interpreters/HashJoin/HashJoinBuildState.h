@@ -261,6 +261,8 @@ struct HashJoinRound
     /// Number of kept blocks already at the front of each build stream's list before `blocks`.
     VectorWithMemoryTracking<size_t> kept_before;
     std::atomic<size_t> next_block{0};
+    /// With one worker, the blocks from this index on have no rows in the tables.
+    std::atomic<size_t> inserts_begun{0};
     std::atomic<size_t> workers{0};
     /// Active helper threads in `helpEarlyRound`, guarded by `HashJoinBuildState::early_mutex`.
     size_t helpers = 0;
