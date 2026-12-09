@@ -6281,6 +6281,23 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0, \
         {"26.5", false, true, "New setting that limits aggregation to at most LIMIT distinct keys for `SELECT key_expr FROM t GROUP BY key_expr LIMIT n` queries."}) \
+    DECLARE(Bool, optimize_trivial_min_max_query, true, R"(
+Enables or disables answering queries of the form `SELECT min(c), max(c), count(), count(c) FROM table` (without `WHERE`, `PREWHERE` and `GROUP BY`) from the table metadata, without reading the data.
+
+Currently supported for Iceberg tables, using the column bounds and null counts stored in the manifest files. The optimization is applied only when the snapshot has no delete files and every data file carries the statistics of the requested columns: the null counts for `count(c)`, and also the bounds for `min(c)` and `max(c)`. `min` and `max` are supported only for the Iceberg types `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` and `timestamptz_ns`. Bounds of other types are not exact in the manifests: `string` and `binary` bounds may be truncated, `decimal` bounds may be rounded, and `float` and `double` bounds do not account for `NaN`.
+
+The optimization assumes that the writer of the table stored tight bounds, that is, the exact minimum and maximum of each column in each data file. The Iceberg specification allows looser bounds: if a writer stores a lower bound below the actual minimum or an upper bound above the actual maximum, `min` and `max` return the bound instead of the actual value. Disable the setting for tables written by such writers.
+
+Possible values:
+
+   - 0 — Optimization disabled.
+   - 1 — Optimization enabled.
+
+See also:
+
+- [optimize_trivial_count_query](#optimize_trivial_count_query)
+)", 0, \
+        {"26.12", false, true, "New setting to answer `min`, `max` and `count` over Iceberg tables from the statistics in manifest files."}) \
     DECLARE(Bool, optimize_trivial_count_with_sparsity_filter, true, R"(
 Extends the [optimize_trivial_count_query](#optimize_trivial_count_query) optimization to
 queries of the form `SELECT count() FROM t WHERE col <op> const`, where `<op> const`
@@ -6333,7 +6350,7 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
-Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` format (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns whose column chunk statistics are present in every row group.
+Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
 
 Possible values:
 
@@ -11618,6 +11635,10 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
 )", BETA, \
         {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
+    DECLARE(Bool, use_ai_call_result_cache, true, R"(
+When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
+)", BETA, \
+        {"26.12", false, true, "New setting"}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \
@@ -11638,10 +11659,6 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL) \
-    DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
-Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL, \

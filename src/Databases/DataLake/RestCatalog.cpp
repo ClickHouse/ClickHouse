@@ -1648,6 +1648,26 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
             {
                 continue;
             }
+            /// A child repeats the levels sent as `parent` and adds one.
+            if (!base_namespace.empty())
+            {
+                const auto parent_levels = splitNamespaceLevels(base_namespace);
+                bool is_child = parent_levels.size() == static_cast<size_t>(idx);
+                for (int level = 0; is_child && level < idx; ++level)
+                    is_child = current_namespace_array->get(level).extract<String>() == parent_levels[level];
+                if (!is_child)
+                {
+                    std::vector<String> listed_levels;
+                    for (int level = 0; level <= idx; ++level)
+                        listed_levels.push_back(current_namespace_array->get(level).extract<String>());
+                    throw DB::Exception(
+                        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                        "Iceberg REST catalog listed the namespace `{}` among the children of `{}`. If the catalog ignores "
+                        "the `parent` query parameter, recreate the database with `SETTINGS flat_namespaces = 1`",
+                        fmt::join(listed_levels, "."),
+                        base_namespace);
+                }
+            }
             const auto full_namespace = base_namespace.empty()
                 ? current_namespace
                 : base_namespace + "." + current_namespace;

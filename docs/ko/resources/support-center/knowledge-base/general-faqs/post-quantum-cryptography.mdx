@@ -1,0 +1,208 @@
+---
+title: 'ClickHouse는 양자 내성 암호(post-quantum cryptography)를 사용합니까?'
+sidebarTitle: '양자 내성 암호'
+slug: /resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography
+description: 'ClickHouse의 저장 상태 데이터는 양자 컴퓨터로 해독할 수 없는 AES로 암호화됩니다. 전송 중 데이터는 TLS 1.3의 하이브리드 양자 내성 키 교환 방식인 X25519MLKEM768로 보호되며, 이 방식은 기본적으로 협상되고 구성을 통해 강제할 수도 있습니다.'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['post-quantum', 'PQC', 'quantum', 'ML-KEM', 'X25519MLKEM768', 'ML-DSA', 'TLS', 'encryption', 'AES', 'harvest now decrypt later']
+---
+
+예. ClickHouse 데이터의 기밀성은 양자 컴퓨터로 해독 가능한 암호 기술에 의존하지 않습니다.
+
+* **저장 상태 데이터**는 대칭 암호 알고리즘인 AES로 암호화됩니다. 키 교환이나 공개 키 연산 단계가 없으므로 양자 컴퓨터가 Shor 알고리즘으로 공격할 대상 자체가 없습니다.
+* **전송 중 데이터**는 하이브리드 양자 내성 키 교환 방식인 `X25519MLKEM768`을 사용하는 TLS 1.3으로 보호됩니다. ClickHouse는 버전 25.11부터 이 방식을 지원하는 모든 클라이언트와 기본적으로 이 방식을 협상하며, 그 외의 방식은 모두 거부하도록 구성할 수도 있습니다.
+* **SSH 인터페이스**도 현재 버전에서는 하이브리드 양자 내성 키 교환을 협상합니다.
+
+이 페이지의 나머지 부분에서는 세부 사항과 운영 중인 서버에서 이를 직접 확인하는 명령어를 소개하고, 제한 사항으로 아직 양자 내성이 적용되지 않은 부분과 그것이 크게 문제되지 않는 이유를 설명합니다.
+
+## 양자 컴퓨터가 무력화하는 암호 {#what-a-quantum-computer-breaks}
+
+충분히 큰 양자 컴퓨터는 두 종류의 암호 방식에 각기 다른 영향을 미칩니다.
+
+* **소인수분해와 이산 로그에 기반한 공개 키 암호**(RSA, Diffie-Hellman, 타원 곡선)는 Shor 알고리즘으로 무력화됩니다. TLS에서 이 알고리즘들은 두 가지 역할을 합니다. 하나는 세션 암호화에 쓰이는 키를 생성하는 키 교환이고, 다른 하나는 서버를 인증하는 서명입니다.
+* **대칭 키 암호와 해시 함수**(AES, ChaCha20, SHA-2)는 Grover 알고리즘의 영향만 받으며, 이 알고리즘은 완전 탐색 속도를 기껏해야 제곱근 수준으로 단축할 뿐입니다. 256비트 키는 이 모델에서도 128비트의 보안 강도를 유지합니다.
+
+시급한 것은 키 교환입니다. 공격자는 지금 암호화된 트래픽을 수집해 두었다가 양자 컴퓨터가 등장한 뒤에 복호화할 수 있습니다(&quot;harvest now, decrypt later&quot;). 따라서 지금 기존 방식의 키 교환으로 전송되는 데이터는 이미 미래의 양자 컴퓨터에 노출되어 있는 셈입니다. 서명은 사정이 다릅니다. 서명을 위조하려면 연결이 이루어지는 시점에 양자 컴퓨터가 있어야 하며, 위조하더라도 과거에 기록된 세션에는 아무런 영향을 주지 않습니다.
+
+양자 내성 알고리즘은 이러한 취약한 알고리즘을 대체합니다. NIST는 2024-08-13에 첫 3개 알고리즘을 표준화했습니다. 키 교환용 ML-KEM([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final))과 서명용 ML-DSA 및 SLH-DSA([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final))입니다.
+
+## 저장 상태 데이터 {#data-at-rest}
+
+저장된 데이터에 대한 암호화 기능은 사용자가 제공한 키로 AES 암호화를 수행합니다:
+
+| 기능                                                                                                    | 알고리즘                                              | 키(Key)                                                                                      |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [암호화된 디스크](/ko/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) | `AES_128_CTR` (기본값), `AES_192_CTR`, `AES_256_CTR` | 서버 구성에 지정된 디스크의 `key` 또는 `key_hex`                                                          |
+| 컬럼용 [암호화 코덱](/ko/reference/statements/create/table/codec#encryption-codecs)                              | `AES_128_GCM_SIV`, `AES_256_GCM_SIV`              | 서버 구성의 [`encryption_codecs`](/ko/reference/settings/server-settings/settings/other#encryption) |
+| [`encrypt`, `decrypt`](/ko/reference/functions/regular-functions/encryption-functions) 및 관련 함수           | 여러 모드에서 128, 192 또는 256비트 키를 사용하는 AES             | 함수의 인수                                                                                      |
+
+키는 구성에서 읽어 오거나 쿼리에서 전달되며, 암호화와 복호화에 그대로 사용됩니다. 키 협상도 없고 공개 키로 래핑하지도 않으므로, 이러한 기능은 처음부터 양자 컴퓨팅에 취약한 암호 기술에 의존하지 않았습니다.
+
+적용 가능한 양자 공격은 Grover 알고리즘뿐이며, 이마저도 실용화와는 거리가 멉니다. [NIST는](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs) &quot;Grover 알고리즘은 AES 공격에 거의 또는 전혀 이점을 제공하지 못할 가능성이 매우 높으며, AES 128은 앞으로 수십 년간 안전할 것&quot;이라고 판단합니다. 그럼에도 [CNSA 2.0](https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF)처럼 보안 정책에서 이에 대비한 안전 여유를 요구한다면 256비트 키를 사용하십시오. 암호화된 디스크는 기본값이 `AES_128_CTR`이므로 알고리즘을 명시적으로 설정해야 합니다:
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_encrypted>
+                <type>encrypted</type>
+                <disk>disk_local</disk>
+                <path>encrypted/</path>
+                <algorithm>AES_256_CTR</algorithm>
+                <key_hex>00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff</key_hex>
+            </disk_encrypted>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+다음 두 가지는 ClickHouse의 범위에 포함되지 않습니다.
+
+* **키 전달.** 시크릿 매니저나 배포 시스템을 통해 키가 서버로 전달되는 경우, 키를 전달하는 채널도 양자 내성을 갖추어야 합니다.
+* **스토리지 provider의 암호화.** 객체 스토리지나 블록 디바이스의 서버 측 암호화는 provider가 자체 키로 수행합니다. ClickHouse Cloud에서는 저장 상태의 데이터가 [AES-256 키](/ko/products/cloud/features/security#encryption)로 암호화됩니다.
+
+## 전송 중 데이터 {#data-in-transit}
+
+이 섹션에서는 ClickHouse 서버 자체에서 TLS를 종료하는 경우를 설명합니다. TLS를 종료하는 프록시나 로드 밸런서를 거치는 연결은 해당 구성 요소가 지원하는 범위 내에서 협상됩니다. 엔드포인트가 실제로 어떻게 동작하는지 확인하려면 [확인 방법](#how-to-check)의 명령어를 사용하십시오.
+
+### 기본적으로 협상되는 항목 {#what-is-negotiated-by-default}
+
+ClickHouse는 ML-KEM을 구현한 OpenSSL 3.5를 사용하며, TLS 1.3에서는 하이브리드 그룹 `X25519MLKEM768`([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024))을 우선 사용합니다. 이 그룹은 기존의 X25519와 양자 내성(post-quantum) 알고리즘인 ML-KEM-768, 두 가지 키 교환을 결합하고 두 결과를 모두 사용하여 세션 키를 도출합니다.
+
+두 방식 중 하나라도 깨지지 않는 한 세션은 안전하게 유지됩니다. ML-KEM만 단독으로 사용하지 않고 하이브리드 방식을 배포하는 이유가 바로 이것입니다. 격자 기반 암호는 타원 곡선보다 역사가 짧고 이에 대한 암호 분석은 현재 활발히 연구되는 분야입니다. 하지만 이 분야에서 어떤 진전이 이루어지더라도 하이브리드 연결이 대체하는 기존 방식보다 더 취약해지지는 않습니다.
+
+기본 구성에서는 다음과 같이 동작합니다.
+
+* 서버는 `X25519MLKEM768`을 허용하며, 클라이언트가 이를 지원 목록에 포함하면 항상 이를 선택합니다. 클라이언트가 처음에 기존 방식의 키 공유를 추측하여 보낸 경우에도 마찬가지입니다. 이때 서버는 클라이언트에 하이브리드 그룹으로 재시도하도록 요청합니다.
+* ClickHouse가 클라이언트로 동작할 때는 `X25519MLKEM768`을 가장 먼저 제시합니다. 여기에는 `clickhouse-client`, 분산 쿼리 및 복제를 위한 서버 간 연결, 그리고 `url` 및 `s3` 테이블 함수와 같은 아웃바운드 HTTPS 연결이 포함됩니다.
+* 상대방이 더 나은 방식을 지원하지 않으면 서버와 클라이언트 모두 기존 방식의 키 교환(X25519, NIST 곡선) 또는 TLS 1.2로 폴백됩니다.
+
+이는 서버의 모든 TLS 포트에 적용됩니다. 여기에는 HTTPS 인터페이스, native protocol(`tcp_port_secure`), 서버 간 HTTPS 포트, MySQL 및 PostgreSQL 와이어 프로토콜(wire protocols), gRPC, 그리고 ClickHouse Keeper의 클라이언트 포트와 Raft 포트가 모두 포함됩니다.
+
+TLS에서 달라지는 부분은 키 교환뿐입니다. 데이터는 이전과 동일한 대칭 암호 알고리즘으로 암호화되며, 기본값은 `TLS_AES_256_GCM_SHA384`입니다.
+
+### 버전 {#versions}
+
+하이브리드 키 교환은 OpenSSL 3.5 이상으로 빌드된 모든 릴리스에서 사용할 수 있습니다.
+
+* ClickHouse 25.11 이상
+* 25.8 LTS 릴리스: 25.8.23부터
+
+25.9 및 25.10을 포함한 이전 버전에서는 고전적인 타원 곡선 키 교환을 협상합니다. 서버가 어떤 OpenSSL로 빌드되었는지 확인하려면 다음을 실행하세요.
+
+```sql
+SELECT value FROM system.build_options WHERE name = 'OPENSSL_VERSION';
+```
+
+```text
+   ┌─value─┐
+1. │ 3.5.9 │
+   └───────┘
+```
+
+### 양쪽 모두의 지원이 필요합니다 {#it-takes-both-sides}
+
+키 교환은 협상을 통해 이루어지므로 클라이언트도 하이브리드 그룹을 지원해야 합니다. OpenSSL 3.5 이상으로 빌드된 클라이언트는 이를 지원하며, `clickhouse-client` 25.11 이상, Go 1.24 이상, 최신 버전의 Chrome과 Firefox도 마찬가지입니다. 이는 더 이상 특별한 기능이 아닙니다. Cloudflare는 2026-12-01 기준으로 자사가 처리하는 사람 트래픽의 73%가 양자 내성 암호로 암호화되어 있다고 [보고](https://blog.cloudflare.com/pq-is-still-safe/)했습니다.
+
+하이브리드를 [필수로 지정](#how-to-require-it)하지 않는 한, 하이브리드 그룹을 지원하지 않는 클라이언트도 기존 방식의 키 교환으로 연결됩니다.
+
+### 확인 방법 {#how-to-check}
+
+클라이언트 머신에 OpenSSL 3.5 이상을 설치한 상태에서 서버의 TLS 포트 중 아무 포트에나 연결하십시오.
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+마지막 줄은 키 교환(key exchange) 정보입니다. `curl -v`도 이 정보를 세 번째 필드로 출력합니다.
+
+```text
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / RSASSA-PSS
+```
+
+하이브리드 키 교환을 [필수로 설정](#how-to-require-it)한 후 서버가 기존 방식의 키 교환을 거부하는지 확인하려면 X25519만 제시하십시오. 이 경우 핸드셰이크가 실패해야 합니다.
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -groups X25519 -brief </dev/null
+```
+
+### 필수로 적용하는 방법 {#how-to-require-it}
+
+기본적으로 서버는 하이브리드 키 교환을 우선 사용하지만, 이를 강제하지는 않습니다. 기존(classical) 키 교환을 거부하려면 TLS 그룹 목록을 제한하십시오. 서버 구성의 [`openSSL`](/ko/reference/settings/server-settings/settings/other#openssl) 섹션에는 그룹 목록을 지정하는 옵션이 없으므로, 그룹 목록은 OpenSSL 설정 파일에서 지정합니다. ClickHouse는 `OPENSSL_CONF` 환경 변수가 이 파일을 가리키는 경우에만 해당 파일을 로드합니다.
+
+다음과 같이 파일을 생성하십시오(예: `/etc/clickhouse-server/openssl-pq.cnf`):
+
+```ini
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+Groups = X25519MLKEM768
+MinProtocol = TLSv1.3
+```
+
+그런 다음 서버 프로세스에 해당 변수를 설정하십시오. systemd를 사용한다면 `sudo systemctl edit clickhouse-server`를 실행한 후 다음 내용을 추가하십시오:
+
+```ini
+[Service]
+Environment=OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf
+```
+
+Docker를 사용하는 경우 `-e OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf`를 전달하고 파일을 마운트하십시오. 그런 다음 서버를 재시작하십시오.
+
+적용하기 전에 알아 두어야 할 사항이 세 가지 있습니다.
+
+* **`MinProtocol = TLSv1.3`을 유지하십시오.** 양자 내성(post-quantum) 그룹은 TLS 1.3에만 존재합니다. TLS 1.2가 여전히 허용된 상태에서 그룹 목록을 제한하면 TLS 1.2 클라이언트는 더 이상 타원 곡선 키 교환을 사용할 수 없어 RSA 키 교환으로 폴백합니다. RSA 키 교환은 양자 내성 방식이 아닐 뿐 아니라 [순방향 보안(forward secrecy)](/ko/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy)도 제공하지 않습니다.
+* **이 설정은 프로세스 전체에 적용됩니다**: 위에 나열된 모든 TLS 포트뿐 아니라 서버가 클라이언트로서 맺는 연결에도 적용됩니다. 다른 ClickHouse 서버, 객체 스토리지 엔드포인트, 딕셔너리 및 테이블 함수의 소스를 포함한 모든 피어가 하이브리드 그룹을 지원해야 합니다. 지원하지 않는 피어는 `handshake failure` 오류와 함께 거부됩니다.
+* **모든 클라이언트가 이를 지원해야 합니다**. 지원하지 않는 클라이언트는 더 이상 연결할 수 없습니다.
+
+OpenSSL은 이 외에도 여러 양자 내성 그룹을 제공하며, `Groups`에 콜론으로 구분하여 나열할 수 있습니다. `SecP256r1MLKEM768`과 `SecP384r1MLKEM1024`는 동일한 RFC에 정의된 NIST 곡선 기반 하이브리드로, 해당 곡선이나 ML-KEM-1024를 요구하는 정책에 적합합니다. `MLKEM1024`처럼 ML-KEM만 사용하는 그룹도 사용할 수 있지만, 고전 암호 부분의 보호를 포기하게 되므로 하이브리드를 사용하는 것이 좋습니다.
+
+양자 내성 키 교환을 지원하지 않는 서버에는 연결을 거부하는 클라이언트가 필요하다면, 동일한 파일을 `clickhouse-client` 및 기타 ClickHouse 도구에도 사용할 수 있습니다.
+
+## 인증 {#authentication}
+
+인증은 고전 암호가 여전히 남아 있는 영역이면서, 교체가 가장 덜 시급한 영역이기도 합니다. 교체 시한은 현재 기록되는 트래픽이 아니라 양자 컴퓨터의 등장 시점에 따라 결정됩니다. NIST의 전환 계획([IR 8547](https://csrc.nist.gov/pubs/ir/8547/final))은 양자 공격에 취약한 서명 및 키 교환 알고리즘을 2030년 이후 사용 중단(deprecated)으로 지정하고, 2035년 이후에는 사용을 금지합니다.
+
+* **서버 인증서**는 인터넷의 다른 곳과 마찬가지로 일반적으로 RSA 또는 ECDSA로 서명됩니다. 이를 깨뜨려 서버를 가장하려면 연결 시점에 양자 컴퓨터가 있어야 하며, 그렇더라도 이미 기록된 세션의 내용은 전혀 노출되지 않습니다. ClickHouse는 이러한 교체에 이미 대비되어 있습니다. 인증 기관이 ML-DSA 개인 키 기반 인증서를 발급하고 클라이언트가 이를 검증할 수 있다면(OpenSSL 3.5 이상), ClickHouse는 해당 인증서를 로드하여 TLS 1.3 연결을 인증합니다.
+* **비밀번호**는 `sha256_password`, `bcrypt_password`와 같은 해시 형태로 저장되므로 Shor 알고리즘의 영향을 받지 않습니다.
+* 사용자 인증에 사용되는 **SSH 키와 클라이언트 인증서**는 고전 서명에 기반하므로, 서버 인증서와 동일한 논리가 적용됩니다.
+
+## SSH 인터페이스 {#ssh-interface}
+
+[SSH 인터페이스](/ko/concepts/features/connect-to-clickhouse/protocols/ssh)는 TLS를 사용하지 않고 자체 키 교환 방식을 사용합니다. ClickHouse 26.7 이상과 25.8.31 및 26.3.20부터의 LTS 릴리스에서는 최신 OpenSSH 클라이언트로 접속하면 ML-KEM-768과 X25519를 결합한 하이브리드 방식인 `mlkem768x25519-sha256`이 협상됩니다.
+
+그 이전 릴리스에서는 버전에 따라 Streamlined NTRU Prime 기반의 하이브리드 양자 내성 키 교환 방식인 `sntrup761x25519-sha512` 또는 기존의 고전적 방식인 `curve25519-sha256`이 협상됩니다. 어떤 방식이 사용되는지 확인하려면 `ssh -v` 출력에서 `kex: algorithm` 줄을 찾으십시오.
+
+```text
+debug1: kex: algorithm: mlkem768x25519-sha256
+```
+
+## 요약 {#summary}
+
+|              | 알고리즘                       | 양자 내성 | 참고                                                                                        |
+| ------------ | -------------------------- | ----- | ----------------------------------------------------------------------------------------- |
+| 저장 상태의 데이터   | AES-128, AES-192, AES-256  | 예     | 대칭 키 방식입니다. Grover 알고리즘에 대한 안전 여유를 확보하려면 256비트 키를 사용하십시오.                                 |
+| TLS 세션 암호화   | AES-GCM, ChaCha20-Poly1305 | 예     | 대칭 키 방식입니다. 기본값은 AES-256-GCM입니다.                                                          |
+| TLS 키 교환     | `X25519MLKEM768`           | 예     | 25.11부터 클라이언트가 지원하는 경우 기본값으로 사용됩니다. 필수로 지정할 수 있습니다.                                       |
+| SSH 키 교환     | `mlkem768x25519-sha256`    | 예     | 26.7부터 최신 OpenSSH 클라이언트에서 기본값으로 사용됩니다.                                                    |
+| TLS 및 SSH 인증 | RSA, ECDSA, Ed25519        | 아니요   | &quot;지금 수집하고 나중에 복호화(harvest now, decrypt later)&quot; 공격에 노출되지 않습니다. ML-DSA 인증서를 지원합니다. |
+| 비밀번호 저장      | SHA-256, bcrypt            | 예     | 해시 함수입니다.                                                                                 |
