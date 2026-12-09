@@ -336,7 +336,8 @@ namespace
     /// Whether a read of a `Web` object can be served by any of several URLs (failover options of its URL shard, or all
     /// the URLs if the shard is not known). The metadata (`HEAD`) and the data (`GET`) are each taken from the first
     /// reachable URL, which is not recorded, and a strong ETag identifies the content only within one resource: two
-    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache.
+    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache and for
+    /// the caches of what is decoded from the object.
     bool webObjectHasSeveralURLs(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
         const auto & url_shards = web_object_storage.getURLShards();
@@ -2569,8 +2570,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
             /// The relative path alone does not identify the object: another bucket, container or
-            /// endpoint can have an object with the same key and version token.
-            object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
+            /// endpoint can have an object with the same key and version token. An object that
+            /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
+            if (object_storage->getType() != ObjectStorageType::Web
+                || !webObjectHasSeveralURLs(*object_with_metadata, assert_cast<const WebObjectStorage &>(*object_storage)))
+                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
