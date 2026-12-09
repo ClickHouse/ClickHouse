@@ -31,6 +31,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
@@ -63,6 +64,7 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
+    extern const SettingsBool restore_replace_external_table_functions_to_null;
 }
 
 namespace FailPoints
@@ -417,6 +419,25 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     flags |= AccessType::CREATE_VIEW;
                 else
                     flags |= AccessType::CREATE_TABLE;
+
+                /// The hosts of `RESTORE ... ON CLUSTER` create the table without the user, so the grant of a table
+                /// function it is created `AS` is checked here. Only a value in the query reaches every host: a host
+                /// may drop a session value.
+                if (mode == Mode::CHECK_ACCESS_ONLY && create.as_table_function)
+                {
+                    const auto properties = TableFunctionFactory::instance().tryGetProperties(
+                        create.as_table_function->as<const ASTFunction &>().name);
+                    /// The hosts replace the function as `setEngine` does.
+                    const bool hosts_replace_table_function_to_null
+                        = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
+                        && restore_settings.core_settings.tryGet("restore_replace_external_table_functions_to_null") != nullptr
+                        && !(properties && properties->allow_readonly);
+                    if (hosts_replace_table_function_to_null)
+                        required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
+                    else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
+                                 create.as_table_function->ptr(), context))
+                        required_access.push_back(std::move(*access));
+                }
             }
 
             if (restore_settings.shouldRestoreTableData() && table_info.has_data)
