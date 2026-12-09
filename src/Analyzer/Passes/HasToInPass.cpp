@@ -68,8 +68,8 @@ public:
 
         /// A secondary server lowers the shipped `in` back to `has` when it does not fold the set source into a constant
         /// (1 MiB or more), and may hold a LowCardinality set source in another dictionary layout, which hashes into
-        /// another set name. A constant array with an ordinary needle is still rewritten, to keep the set on a single server.
-        if ((!first_arg_constant || has_function_arguments_nodes[1]->getResultType()->lowCardinality())
+        /// another set name.
+        if (!first_arg_constant
             && (data_type.isLowCardinality() || ConstantValue::wrapToColumnConst(first_arg_column)->byteSize() >= 1_MiB))
             return;
 
@@ -139,7 +139,8 @@ public:
 
         /// `in` returns `LowCardinality(UInt8)` for a `LowCardinality` needle. Index analysis looks through the cast.
         if (second_arg_type->lowCardinality())
-            has_function_arguments_nodes[1] = foldConstantCast(buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext()));
+            has_function_arguments_nodes[1]
+                = foldConstantCast(buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext()));
 
         std::swap(has_function_arguments_nodes[0], has_function_arguments_nodes[1]);
         resolveOrdinaryFunctionNodeByName(*has_function_node, *in_function_name, getContext());

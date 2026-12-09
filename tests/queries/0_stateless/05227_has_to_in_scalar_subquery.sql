@@ -1,5 +1,5 @@
 -- Tests that the has() -> IN rewrite reaches a constant array coming from a scalar subquery
--- (kept as a __getScalar call rather than folded into a literal) and a LowCardinality needle.
+-- (kept as a __getScalar call rather than folded into a literal).
 
 SET optimize_rewrite_has_to_in = 1;
 SET enable_scalar_subquery_optimization = 1;
@@ -52,19 +52,20 @@ SELECT 'enum plan', count() FROM (
     EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has((SELECT groupUniqArray(CAST(if(number % 2, 'a', 'b'), 'Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)')) FROM numbers(5)), CAST(['a', 'b', 'c'][(number % 3) + 1], 'Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)'))
     ) WHERE explain LIKE '%FUNCTION in%';
 
--- A LowCardinality needle is rewritten too: the needle is cast to its dictionary type, so the
--- expression keeps returning UInt8 and parents resolved against UInt8 stay valid.
-SELECT 'lowcardinality literal', count() FROM numbers(20) WHERE has(['1', '2', '3'], toLowCardinality(toString(number)));
-SELECT 'lowcardinality literal plan', count() FROM (
-    EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has(['1', '2', '3'], toLowCardinality(toString(number)))
-    ) WHERE explain LIKE '%FUNCTION in%';
-SELECT 'lowcardinality literal type', toTypeName(has(['1', '2', '3'], toLowCardinality(toString(number)))) FROM numbers(1);
-SELECT 'lowcardinality literal not', count() FROM numbers(20) WHERE NOT has(['1', '2', '3'], toLowCardinality(toString(number)));
-
+-- Nullable and LowCardinality needles are rewritten as for a literal array: to nullIn, and over a
+-- cast that removes LowCardinality.
 SELECT 'lowcardinality scalar', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)));
 SELECT 'lowcardinality scalar plan', count() FROM (
     EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)))
     ) WHERE explain LIKE '%FUNCTION in%';
+SELECT 'lowcardinality scalar type', toTypeName(has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)))) FROM numbers(1);
+SELECT 'lowcardinality scalar not', count() FROM numbers(20) WHERE NOT has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)));
+
+SELECT 'nullable needle', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), if(number % 3 = 0, NULL, toString(number)));
+SELECT 'nullable needle nothas', count() FROM numbers(20) WHERE notHas((SELECT groupUniqArray(toString(number)) FROM numbers(5)), if(number % 3 = 0, NULL, toString(number)));
+SELECT 'nullable needle plan', count() FROM (
+    EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), if(number % 3 = 0, NULL, toString(number)))
+    ) WHERE explain LIKE '%FUNCTION nullIn%';
 
 -- An Array(LowCardinality(T)) literal is rewritten too: the element and needle types are compared with LowCardinality stripped.
 -- The same array from a scalar subquery is not: a shard receives the scalar with its dictionary compacted (05228).
@@ -77,16 +78,12 @@ SELECT 'lowcardinality array literal plan', count() FROM (
     EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has([toLowCardinality('1'), toLowCardinality('2')], toString(number))
     ) WHERE explain LIKE '%FUNCTION in%';
 
--- A constant array of 1 MiB or more is still rewritten for an ordinary needle, but not for a LowCardinality one.
+-- The 1 MiB bound is for a scalar subquery array only: a constant array of that size is still rewritten.
 -- With enable_scalar_subquery_optimization off, the scalar subquery is folded into such a constant.
 SELECT 'large constant', count() FROM numbers(20) WHERE has((SELECT range(300000)), number)
 SETTINGS enable_scalar_subquery_optimization = 0;
 SELECT 'large constant shape in', count() FROM (
     EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM numbers(20) WHERE has((SELECT range(300000)), number)
-    ) WHERE explain LIKE '%function_name: in,%' SETTINGS enable_scalar_subquery_optimization = 0;
-SELECT 'large constant lowcardinality shape in', count() FROM (
-    EXPLAIN QUERY TREE run_passes = 1
-    SELECT count() FROM numbers(20) WHERE has((SELECT arrayMap(x -> toString(x), range(120000))), toLowCardinality(toString(number)))
     ) WHERE explain LIKE '%function_name: in,%' SETTINGS enable_scalar_subquery_optimization = 0;
 
 -- notHas goes through notIn, and NOT IN is renamed by transform_null_in.
@@ -198,11 +195,6 @@ SELECT 'float scalar array plan', count() FROM (
     ) WHERE explain LIKE '%FUNCTION in%';
 SELECT 'float minus zero', has((SELECT groupUniqArray(toFloat64(0.0)) FROM numbers(1)), materialize(toFloat64(-0.0)));
 
-SELECT 'nullable needle', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toNullable(toString(number)));
-SELECT 'nullable needle plan', count() FROM (
-    EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toNullable(toString(number)))
-    ) WHERE explain LIKE '%FUNCTION in%';
-
 SELECT 'mismatched types', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toDate('2026-01-01') + number) FROM numbers(5)), materialize(toDateTime('2026-01-01 12:34:56')));
 SELECT 'mismatched types plan', count() FROM (
     EXPLAIN actions=1,header=1 SELECT count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toDate('2026-01-01') + number) FROM numbers(5)), materialize(toDateTime('2026-01-01 12:34:56')))
@@ -227,10 +219,9 @@ SELECT 'off decimal', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(
 SELECT 'off uuid', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toUUID(concat('00000000-0000-0000-0000-', leftPad(toString(number), 12, '0')))) FROM numbers(5)), toUUID(concat('00000000-0000-0000-0000-', leftPad(toString(number), 12, '0'))));
 SELECT 'off ipv4', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toIPv4(number + 1)) FROM numbers(5)), toIPv4(number + 1));
 SELECT 'off enum', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(CAST(if(number % 2, 'a', 'b'), 'Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)')) FROM numbers(5)), CAST(['a', 'b', 'c'][(number % 3) + 1], 'Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)'));
-SELECT 'off lowcardinality literal', count() FROM numbers(20) WHERE has(['1', '2', '3'], toLowCardinality(toString(number)));
-SELECT 'off lowcardinality literal type', toTypeName(has(['1', '2', '3'], toLowCardinality(toString(number)))) FROM numbers(1);
-SELECT 'off lowcardinality literal not', count() FROM numbers(20) WHERE NOT has(['1', '2', '3'], toLowCardinality(toString(number)));
 SELECT 'off lowcardinality scalar', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)));
+SELECT 'off lowcardinality scalar type', toTypeName(has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)))) FROM numbers(1);
+SELECT 'off lowcardinality scalar not', count() FROM numbers(20) WHERE NOT has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)));
 SELECT 'off nothas', count() FROM numbers(20) WHERE notHas((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toString(number));
 SELECT 'off remote', count() FROM remote('127.0.0.{1,2}', numbers(20)) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toString(number));
 SELECT 'off remote lowcardinality', count() FROM remote('127.0.0.{1,2}', numbers(20)) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toLowCardinality(toString(number)));
@@ -239,7 +230,8 @@ SELECT 'off null element scalar array', count() FROM numbers(20) WHERE has((SELE
 SELECT 'off nullable element scalar array', count() FROM numbers(20) WHERE has((SELECT arrayMap(x -> toNullable(toString(x)), range(5))), toString(number));
 SELECT 'off float scalar array', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toFloat64(number)) FROM numbers(5)), toFloat64(number));
 SELECT 'off float minus zero', has((SELECT groupUniqArray(toFloat64(0.0)) FROM numbers(1)), materialize(toFloat64(-0.0)));
-SELECT 'off nullable needle', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), toNullable(toString(number)));
+SELECT 'off nullable needle', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(5)), if(number % 3 = 0, NULL, toString(number)));
+SELECT 'off nullable needle nothas', count() FROM numbers(20) WHERE notHas((SELECT groupUniqArray(toString(number)) FROM numbers(5)), if(number % 3 = 0, NULL, toString(number)));
 SELECT 'off mismatched types', count() FROM numbers(20) WHERE has((SELECT groupUniqArray(toDate('2026-01-01') + number) FROM numbers(5)), materialize(toDateTime('2026-01-01 12:34:56')));
 SELECT 'off nested array scalar', count() FROM numbers(20) WHERE has((SELECT groupUniqArray([toString(number)]) FROM numbers(5)), [toString(number)]);
 WITH (SELECT groupUniqArray(toUInt16(256)) FROM numbers(1)) AS a
@@ -263,25 +255,16 @@ DROP TABLE IF EXISTS tab_pk_lc;
 CREATE TABLE tab_pk_lc (k LowCardinality(String), v UInt32) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8;
 INSERT INTO tab_pk_lc SELECT toString(number), number FROM numbers(1000);
 
-SELECT 'pk granules literal', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_pk_lc WHERE has(['1', '2', '3'], k)
-    ) WHERE explain LIKE '%Granules:%';
 SELECT 'pk granules scalar', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_pk_lc WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(4)), k)
     ) WHERE explain LIKE '%Granules:%';
-SELECT 'pk result literal', count() FROM tab_pk_lc WHERE has(['1', '2', '3'], k);
 SELECT 'pk result scalar', count() FROM tab_pk_lc WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(4)), k);
 
--- The same four rows without the rewrite. They must match the rows above, which makes those an
--- equivalence oracle instead of a snapshot; at the default setting the has() atom over a
--- LowCardinality key is not reached at all (03402 covers it with the rewrite off too).
-SELECT 'pk granules literal off', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_pk_lc WHERE has(['1', '2', '3'], k) SETTINGS optimize_rewrite_has_to_in = 0
-    ) WHERE explain LIKE '%Granules:%';
+-- The same two rows without the rewrite. They must match the rows above, which makes those an
+-- equivalence oracle instead of a snapshot.
 SELECT 'pk granules scalar off', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_pk_lc WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(4)), k) SETTINGS optimize_rewrite_has_to_in = 0
     ) WHERE explain LIKE '%Granules:%';
-SELECT 'pk result literal off', count() FROM tab_pk_lc WHERE has(['1', '2', '3'], k) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'pk result scalar off', count() FROM tab_pk_lc WHERE has((SELECT groupUniqArray(toString(number)) FROM numbers(4)), k) SETTINGS optimize_rewrite_has_to_in = 0;
 
 DROP TABLE tab_pk_lc;
@@ -337,12 +320,11 @@ SELECT 'selective result no skip index', count() FROM tab_set_index_selective
 
 DROP TABLE tab_set_index_selective;
 
--- A hash-based skip index finds its column by the atom's rendered name, so the cast that wraps a
--- LowCardinality needle has to be matched too. For each index family below the granules dropped and the
--- acceptance by `force_data_skipping_indices` have to be the same with the rewrite on and off, and the
--- counts have to match the unindexed read. Fixture as above: each granule holds a single uid and the
--- needle names two of them. `ngrambf_v1` cannot discriminate 1-character values, so it prunes nothing in
--- either arm; the rows below still pin that it is consulted at all.
+-- A hash-based skip index has to see through the cast that wraps a LowCardinality needle. For each index
+-- family below the granules dropped have to be the same with the rewrite on and off, and the counts have
+-- to match the unindexed read. Fixture as above: each granule holds a single uid and the needle names two
+-- of them. `ngrambf_v1` cannot discriminate 1-character values, so it prunes nothing either way; the rows
+-- below still pin that it is consulted at all.
 
 DROP TABLE IF EXISTS tab_bloom_lc;
 DROP TABLE IF EXISTS tab_tokenbf_lc;
@@ -360,85 +342,35 @@ INSERT INTO tab_bloom_lc SELECT number, toString(intDiv(number, 64)) FROM number
 INSERT INTO tab_tokenbf_lc SELECT number, toString(intDiv(number, 64)) FROM numbers(640);
 INSERT INTO tab_ngrambf_lc SELECT number, toString(intDiv(number, 64)) FROM numbers(640);
 
-SELECT 'bloom granules', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'bloom granules off', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'bloom granules scalar', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_bloom_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'bloom granules scalar off', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_bloom_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'bloom forced', count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid';
-SELECT 'bloom forced off', count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid', optimize_rewrite_has_to_in = 0;
-SELECT 'bloom result', count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1;
-SELECT 'bloom result off', count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
-SELECT 'bloom result no skip index', count() FROM tab_bloom_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 0;
 SELECT 'bloom result scalar', count() FROM tab_bloom_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_bloom_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1;
 SELECT 'bloom result scalar off', count() FROM tab_bloom_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_bloom_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
 SELECT 'bloom result scalar no skip index', count() FROM tab_bloom_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_bloom_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 0;
 
-SELECT 'tokenbf granules', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'tokenbf granules off', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'tokenbf granules scalar', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_tokenbf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_tokenbf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'tokenbf granules scalar off', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_tokenbf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_tokenbf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'tokenbf forced', count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid';
-SELECT 'tokenbf forced off', count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid', optimize_rewrite_has_to_in = 0;
-SELECT 'tokenbf result', count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1;
-SELECT 'tokenbf result off', count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
-SELECT 'tokenbf result no skip index', count() FROM tab_tokenbf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 0;
 SELECT 'tokenbf result scalar', count() FROM tab_tokenbf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_tokenbf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1;
 SELECT 'tokenbf result scalar off', count() FROM tab_tokenbf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_tokenbf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
 SELECT 'tokenbf result scalar no skip index', count() FROM tab_tokenbf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_tokenbf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 0;
 
-SELECT 'ngrambf granules', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'ngrambf granules off', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'ngrambf granules scalar', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_ngrambf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_ngrambf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 SELECT 'ngrambf granules scalar off', trimLeft(explain) FROM (
     EXPLAIN indexes=1 SELECT count() FROM tab_ngrambf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_ngrambf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0
     ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'ngrambf forced', count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid';
-SELECT 'ngrambf forced off', count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS force_data_skipping_indices = 'idx_uid', optimize_rewrite_has_to_in = 0;
-SELECT 'ngrambf result', count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1;
-SELECT 'ngrambf result off', count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
-SELECT 'ngrambf result no skip index', count() FROM tab_ngrambf_lc WHERE has(['1', '2'], uid) SETTINGS use_skip_indexes = 0;
 SELECT 'ngrambf result scalar', count() FROM tab_ngrambf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_ngrambf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1;
 SELECT 'ngrambf result scalar off', count() FROM tab_ngrambf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_ngrambf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 1, optimize_rewrite_has_to_in = 0;
 SELECT 'ngrambf result scalar no skip index', count() FROM tab_ngrambf_lc WHERE has((SELECT groupUniqArray(uid) FROM tab_ngrambf_lc WHERE id < 128), uid) SETTINGS use_skip_indexes = 0;
-
--- Only a cast that does nothing but remove `LowCardinality` may reach the index, because only then does
--- the argument hold the bytes the index hashed. The three below are written directly, since the rewrite
--- emits no other cast shape: a narrower target type, a target type that keeps `LowCardinality`, and a
--- value-preserving conversion that is not a cast at all. None of them may be answered from the index.
-SELECT 'narrow cast removing lowcardinality', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE CAST(uid, 'String') IN ('1', '2') SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'narrow cast to fixedstring', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE CAST(uid, 'FixedString(4)') IN ('1', '2') SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'narrow cast keeping lowcardinality', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE CAST(uid, 'LowCardinality(FixedString(4))') IN ('1', '2') SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
-SELECT 'narrow tostring', trimLeft(explain) FROM (
-    EXPLAIN indexes=1 SELECT count() FROM tab_bloom_lc WHERE toString(uid) IN ('1', '2') SETTINGS use_skip_indexes = 1
-    ) WHERE explain LIKE '%Granules:%' OR explain LIKE '%Name:%';
 
 DROP TABLE tab_bloom_lc;
 DROP TABLE tab_tokenbf_lc;

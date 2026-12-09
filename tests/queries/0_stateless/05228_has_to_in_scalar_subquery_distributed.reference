@@ -1,5 +1,8 @@
 projected lowcardinality needle	1	40
 projected string needle	1	40
+projected nullable needle	0	14
+projected nullable needle	1	26
+nullable needle rewritten	2
 order by predicate	0
 order by predicate	0
 order by predicate	0

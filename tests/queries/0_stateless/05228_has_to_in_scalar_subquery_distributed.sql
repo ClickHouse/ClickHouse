@@ -21,8 +21,8 @@ DROP TABLE IF EXISTS t_05228_dist;
 DROP TABLE IF EXISTS t_05228_dist_over_dist;
 DROP TABLE IF EXISTS t_05228_lc_array;
 
-CREATE TABLE t_05228_local (type UInt32, uid LowCardinality(String), uids String) ENGINE = MergeTree ORDER BY type;
-INSERT INTO t_05228_local SELECT 1, toString(number % 5), toString(number % 5) FROM numbers(20);
+CREATE TABLE t_05228_local (type UInt32, uid LowCardinality(String), uids String, uidn Nullable(String)) ENGINE = MergeTree ORDER BY type;
+INSERT INTO t_05228_local SELECT 1, toString(number % 5), toString(number % 5), if(number % 3 = 0, NULL, toString(number % 5)) FROM numbers(20);
 
 CREATE TABLE t_05228_lc_array (id UInt64, a Array(LowCardinality(String))) ENGINE = Memory;
 INSERT INTO t_05228_lc_array SELECT number, [toLowCardinality(if(number = 0, 'a', 'b'))] FROM numbers(2);
@@ -39,6 +39,14 @@ FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t_05228_local) GROUP BY p 
 -- The same with a plain String needle: the divergence is not specific to the LowCardinality cast.
 SELECT 'projected string needle', has((SELECT groupUniqArray(uids) FROM t_05228_local), uids) AS p, count()
 FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t_05228_local) GROUP BY p ORDER BY p;
+
+-- A Nullable needle goes through nullIn, which names its set the same way.
+SELECT 'projected nullable needle', has((SELECT groupUniqArray(uids) FROM t_05228_local), uidn) AS p, count()
+FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t_05228_local) GROUP BY p ORDER BY p;
+SELECT 'nullable needle rewritten', count() FROM (
+    EXPLAIN QUERY TREE run_passes = 1
+    SELECT has((SELECT groupUniqArray(uids) FROM t_05228_local), uidn) AS p, count() FROM t_05228_local GROUP BY p
+    ) WHERE explain ILIKE '%function_name: nullIn,%';
 
 SELECT 'order by predicate', uid FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t_05228_local)
 ORDER BY has((SELECT groupUniqArray(uid) FROM t_05228_local), uid) DESC, uid ASC LIMIT 3;

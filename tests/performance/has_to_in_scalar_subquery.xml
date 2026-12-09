@@ -3,7 +3,7 @@
 
     <!-- has() over a constant array is a linear Field scan per row, so these queries are only fast
          when RewriteHasToInPass turns them into a Set membership test. An Array-typed scalar
-         subquery and a LowCardinality needle are the two shapes it used to refuse.
+         subquery is the shape it used to refuse.
 
          Row counts are chosen so that the slow path stays a few seconds: the runner caps every
          measured query at max_execution_time (15 s by default) on both servers, and the reference
