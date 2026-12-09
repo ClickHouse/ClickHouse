@@ -137,58 +137,54 @@ enum class QuoteStart
     Yes,
 };
 
-/// Tracks the initial UTF-8 BOM across spans: a read buffer can split the BOM, so a per-span check is not enough.
-struct BomPrefix
+QuoteStart detectInitialBomQuoteStart(ReadBuffer & istr)
 {
-    size_t seen = 0;
-    bool active = true;
-};
+    if (istr.count() != 0)
+        return QuoteStart::Yes;
 
-/// Returns how many leading bytes of [span_start, span_end) belong to the initial BOM (they are ambiguous, see QuoteStart).
-/// `span_at_buffer_end` is true when the span stops only because the buffer ended, so the BOM may continue in the next span.
-size_t bomBytesInSpan(BomPrefix & bom, const char * span_start, const char * span_end, bool span_at_buffer_end, QuoteStart & state)
-{
-    if (!bom.active)
-        return 0;
     static constexpr unsigned char bom_bytes[3] = {0xEF, 0xBB, 0xBF};
-    const size_t seen_before = bom.seen;
-    size_t n = 0;
-    while (span_start + n < span_end && bom.seen < 3 && static_cast<unsigned char>(span_start[n]) == bom_bytes[bom.seen])
+    size_t seen = 0;
+    while (seen < 3 && !istr.eof() && static_cast<unsigned char>(*istr.position()) == bom_bytes[seen])
     {
-        ++n;
-        ++bom.seen;
+        ++istr.position();
+        ++seen;
     }
-    if (bom.seen == 3)
-    {
-        bom.active = false;
-        return n;
-    }
-    /// Still a possible BOM prefix, the next span may continue it.
-    if (span_start + n == span_end && span_at_buffer_end)
-        return n;
-    /// Not a BOM: the bytes seen in earlier spans were ordinary field content.
-    bom.active = false;
-    if (seen_before > 0)
-        state = QuoteStart::No;
-    return 0;
+
+    if (seen == 3)
+        return QuoteStart::Maybe;
+    if (seen > 0)
+        return QuoteStart::No;
+    return QuoteStart::Yes;
 }
 
-QuoteStart updateQuoteStart(
-    const char * span_start, const char * pos, QuoteStart state, size_t bom_bytes,
-    char delimiter, char tuple_delimiter, bool whitespace_is_skipped, bool bom_is_skipped)
+QuoteStart detectInitialBomQuoteStart(ReadBuffer & in, DB::Memory<> & memory, char *& pos, bool bom_is_skipped)
+{
+    if (in.count() != 0)
+        return QuoteStart::Yes;
+
+    static constexpr unsigned char bom_bytes[3] = {0xEF, 0xBB, 0xBF};
+    size_t seen = 0;
+    while (seen < 3 && loadAtPosition(in, memory, pos) && static_cast<unsigned char>(*pos) == bom_bytes[seen])
+    {
+        ++pos;
+        ++seen;
+    }
+
+    if (seen == 3)
+        return bom_is_skipped ? QuoteStart::Yes : QuoteStart::Maybe;
+    if (seen > 0)
+        return QuoteStart::No;
+    return QuoteStart::Yes;
+}
+
+[[gnu::noinline]] QuoteStart updateQuoteStart(
+    const char * span_start, const char * pos, QuoteStart state,
+    char delimiter, char tuple_delimiter, bool whitespace_is_skipped)
 {
     bool seen_ambiguous = false;
     for (const char * p = pos; p > span_start; --p)
     {
         char c = *(p - 1);
-        /// A BOM at the very start of the stream is skipped by readPrefix for some types and is field data for others.
-        if (static_cast<size_t>(p - span_start) <= bom_bytes)
-        {
-            /// The caller sets this when readPrefix skips the BOM for any column type (names, header detection, HiveText).
-            if (!bom_is_skipped)
-                seen_ambiguous = true;
-            break;
-        }
         if (c == delimiter)
             return seen_ambiguous ? QuoteStart::Maybe : QuoteStart::Yes;
         /// A tuple delimiter that differs from the field delimiter (e.g. HiveText) is ordinary field content
@@ -213,33 +209,35 @@ QuoteStart updateQuoteStart(
     return state;
 }
 
-}
-
-void CSVFormatReader::skipRow()
+template <bool allow_single_quotes>
+void skipRowImpl(ReadBuffer & istr, const FormatSettings & format_settings)
 {
     bool quotes = false;
-    QuoteStart quote_start = QuoteStart::Yes;
-    char quote_char = '"';
-    ReadBuffer & istr = *buf;
-    BomPrefix bom;
-    bom.active = istr.count() == 0;
+    QuoteStart quote_start = detectInitialBomQuoteStart(istr);
+    [[maybe_unused]] char quote_char = '"';
     const bool whitespace_is_skipped = format_settings.csv.trim_whitespaces && !format_settings.csv.allow_whitespace_or_tab_as_delimiter;
 
     while (!istr.eof())
     {
         if (quotes)
         {
-            auto * pos = (quote_char == '"') ? find_first_symbols<'"'>(istr.position(), istr.buffer().end()) : find_first_symbols<'\''>(istr.position(), istr.buffer().end());
+            char * pos;
+            if constexpr (allow_single_quotes)
+                pos = (quote_char == '"') ? find_first_symbols<'"'>(istr.position(), istr.buffer().end()) : find_first_symbols<'\''>(istr.position(), istr.buffer().end());
+            else
+                pos = find_first_symbols<'"'>(istr.position(), istr.buffer().end());
             istr.position() = pos;
 
             if (pos > istr.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
             if (pos == istr.buffer().end())
                 continue;
-            if (*pos == quote_char)
+
+            const char expected_quote = allow_single_quotes ? quote_char : '"';
+            if (*pos == expected_quote)
             {
                 ++istr.position();
-                if (!istr.eof() && *istr.position() == quote_char)
+                if (!istr.eof() && *istr.position() == expected_quote)
                     ++istr.position();
                 else
                 {
@@ -251,69 +249,80 @@ void CSVFormatReader::skipRow()
         else
         {
             const char * span_start = istr.position();
-            auto * pos = format_settings.csv.allow_single_quotes
-                ? find_first_symbols<'"', '\'', '\r', '\n'>(istr.position(), istr.buffer().end())
-                : find_first_symbols<'"', '\r', '\n'>(istr.position(), istr.buffer().end());
+            char * pos;
+            if constexpr (allow_single_quotes)
+                pos = find_first_symbols<'"', '\'', '\r', '\n'>(istr.position(), istr.buffer().end());
+            else
+                pos = find_first_symbols<'"', '\r', '\n'>(istr.position(), istr.buffer().end());
             istr.position() = pos;
 
             if (pos > istr.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
-            const bool bom_was_active = bom.active;
-            const size_t bom_bytes = bom_was_active
-                ? bomBytesInSpan(bom, span_start, pos, pos == istr.buffer().end(), quote_start)
-                : 0;
-            /// A span that ends at `\n` ends the row, so the quote-start state is not needed any more.
-            if (pos == istr.buffer().end() || *pos != '\n')
-            {
-                /// Fast path, same result as updateQuoteStart: a span that ends right after a delimiter is a field start.
-                if (!bom_was_active && pos > span_start && *(pos - 1) == format_settings.csv.delimiter)
-                    quote_start = QuoteStart::Yes;
-                else if (pos != span_start)
-                    quote_start = updateQuoteStart(
-                        span_start, pos, quote_start, bom_bytes,
-                        format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped, false);
-            }
-
-            if (pos == istr.buffer().end())
-                continue;
-
-            if (*pos == '"' || *pos == '\'')
-            {
-                if (*pos == '"' || format_settings.csv.allow_single_quotes)
-                {
-                    quotes = (*pos == '"') ? quote_start != QuoteStart::No : quote_start == QuoteStart::Yes;
-                    if (quotes)
-                        quote_char = *pos;
-                }
-                quote_start = QuoteStart::No;
-                ++istr.position();
-                continue;
-            }
-
-            if (*pos == '\n')
+            /// Check newline first so the common unquoted row-end path avoids quote-start bookkeeping.
+            if (pos < istr.buffer().end() && *pos == '\n') [[likely]]
             {
                 ++istr.position();
                 if (!istr.eof() && *istr.position() == '\r')
                     ++istr.position();
                 return;
             }
-            if (*pos == '\r')
+
+            if (pos != span_start)
+            {
+                /// Fast path, same result as updateQuoteStart: a span that ends right after a delimiter is a field start.
+                if (*(pos - 1) == format_settings.csv.delimiter)
+                    quote_start = QuoteStart::Yes;
+                else
+                    quote_start = updateQuoteStart(
+                        span_start, pos, quote_start,
+                        format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped);
+            }
+
+            if (pos == istr.buffer().end())
+                continue;
+
+            if (*pos == '"' || (allow_single_quotes && *pos == '\''))
+            {
+                if constexpr (allow_single_quotes)
+                {
+                    quotes = (*pos == '"') ? quote_start != QuoteStart::No : quote_start == QuoteStart::Yes;
+                    if (quotes)
+                        quote_char = *pos;
+                }
+                else
+                {
+                    quotes = quote_start != QuoteStart::No;
+                }
+                quote_start = QuoteStart::No;
+                ++istr.position();
+                continue;
+            }
+
+            /// `*pos == '\r'`
+            ++istr.position();
+            /// `\r\n` is a single line ending even if a bare `\r` is allowed, as in `skipEndOfLine`.
+            if (!istr.eof() && *istr.position() == '\n')
             {
                 ++istr.position();
-                /// `\r\n` is a single line ending even if a bare `\r` is allowed, as in `skipEndOfLine`.
-                if (!istr.eof() && *istr.position() == '\n')
-                {
-                    ++istr.position();
-                    return;
-                }
-                if (format_settings.csv.allow_cr_end_of_line)
-                    return;
-                if (quote_start == QuoteStart::Yes)
-                    quote_start = QuoteStart::Maybe;
+                return;
             }
+            if (format_settings.csv.allow_cr_end_of_line)
+                return;
+            if (quote_start == QuoteStart::Yes)
+                quote_start = QuoteStart::Maybe;
         }
     }
+}
+
+}
+
+void CSVFormatReader::skipRow()
+{
+    if (format_settings.csv.allow_single_quotes)
+        skipRowImpl<true>(*buf, format_settings);
+    else
+        skipRowImpl<false>(*buf, format_settings);
 }
 
 static void skipEndOfLine(ReadBuffer & in, bool allow_cr_end_of_line)
@@ -964,17 +973,16 @@ the types from input data will be compared with the types of the corresponding c
 )DOCS_MD"});
 }
 
+template <bool allow_single_quotes>
 static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
     ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings, bool bom_is_skipped)
 {
     char * pos = in.position();
     bool quotes = false;
-    char quote_char = '"';
-    QuoteStart quote_start = QuoteStart::Yes;
+    [[maybe_unused]] char quote_char = '"';
+    QuoteStart quote_start = detectInitialBomQuoteStart(in, memory, pos, bom_is_skipped);
     bool need_more_data = true;
     size_t number_of_rows = 0;
-    BomPrefix bom;
-    bom.active = in.count() == 0;
     const bool whitespace_is_skipped = settings.csv.trim_whitespaces && !settings.csv.allow_whitespace_or_tab_as_delimiter;
 
     if (max_rows && (max_rows < min_rows))
@@ -984,15 +992,20 @@ static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
     {
         if (quotes)
         {
-            pos = (quote_char == '"') ? find_first_symbols<'"'>(pos, in.buffer().end()) : find_first_symbols<'\''>(pos, in.buffer().end());
+            if constexpr (allow_single_quotes)
+                pos = (quote_char == '"') ? find_first_symbols<'"'>(pos, in.buffer().end()) : find_first_symbols<'\''>(pos, in.buffer().end());
+            else
+                pos = find_first_symbols<'"'>(pos, in.buffer().end());
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
             if (pos == in.buffer().end())
                 continue;
-            if (*pos == quote_char)
+
+            const char expected_quote = allow_single_quotes ? quote_char : '"';
+            if (*pos == expected_quote)
             {
                 ++pos;
-                if (loadAtPosition(in, memory, pos) && *pos == quote_char)
+                if (loadAtPosition(in, memory, pos) && *pos == expected_quote)
                     ++pos;
                 else
                 {
@@ -1004,53 +1017,55 @@ static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
         else
         {
             const char * span_start = pos;
-            pos = settings.csv.allow_single_quotes
-                ? find_first_symbols<'"', '\'', '\r', '\n'>(pos, in.buffer().end())
-                : find_first_symbols<'"', '\r', '\n'>(pos, in.buffer().end());
+            if constexpr (allow_single_quotes)
+                pos = find_first_symbols<'"', '\'', '\r', '\n'>(pos, in.buffer().end());
+            else
+                pos = find_first_symbols<'"', '\r', '\n'>(pos, in.buffer().end());
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
-            const bool bom_was_active = bom.active;
-            const size_t bom_bytes = bom_was_active
-                ? bomBytesInSpan(bom, span_start, pos, pos == in.buffer().end(), quote_start)
-                : 0;
-            /// A span that ends at `\n` ends the row, and the row end resets the state below.
-            /// An empty span keeps the state, and a span that ends right after a delimiter is a field start:
-            /// both give the same result as updateQuoteStart without calling it for every field.
-            if ((pos == in.buffer().end() || *pos != '\n') && pos != span_start)
-            {
-                if (!bom_was_active && *(pos - 1) == settings.csv.delimiter)
-                    quote_start = QuoteStart::Yes;
-                else
-                    quote_start = updateQuoteStart(
-                        span_start, pos, quote_start, bom_bytes,
-                        settings.csv.delimiter, settings.csv.tuple_delimiter, whitespace_is_skipped, bom_is_skipped);
-            }
-
-            if (pos == in.buffer().end())
-                continue;
-
-            if (*pos == '"' || *pos == '\'')
-            {
-                if (*pos == '"' || settings.csv.allow_single_quotes)
-                {
-                    quotes = (*pos == '"') ? quote_start != QuoteStart::No : quote_start == QuoteStart::Yes;
-                    if (quotes)
-                        quote_char = *pos;
-                }
-                quote_start = QuoteStart::No;
-                ++pos;
-                continue;
-            }
-
-            if (*pos == '\n')
+            /// Check newline first so the common unquoted row-end path avoids quote-start bookkeeping.
+            if (pos < in.buffer().end() && *pos == '\n') [[likely]]
             {
                 ++pos;
                 if (loadAtPosition(in, memory, pos) && *pos == '\r')
                     ++pos;
             }
-            else if (*pos == '\r')
+            else
             {
+                /// An empty span keeps the state, and a span that ends right after a delimiter is a field start:
+                /// both give the same result as updateQuoteStart without calling it for every field.
+                if (pos != span_start)
+                {
+                    if (*(pos - 1) == settings.csv.delimiter)
+                        quote_start = QuoteStart::Yes;
+                    else
+                        quote_start = updateQuoteStart(
+                            span_start, pos, quote_start,
+                            settings.csv.delimiter, settings.csv.tuple_delimiter, whitespace_is_skipped);
+                }
+
+                if (pos == in.buffer().end())
+                    continue;
+
+                if (*pos == '"' || (allow_single_quotes && *pos == '\''))
+                {
+                    if constexpr (allow_single_quotes)
+                    {
+                        quotes = (*pos == '"') ? quote_start != QuoteStart::No : quote_start == QuoteStart::Yes;
+                        if (quotes)
+                            quote_char = *pos;
+                    }
+                    else
+                    {
+                        quotes = quote_start != QuoteStart::No;
+                    }
+                    quote_start = QuoteStart::No;
+                    ++pos;
+                    continue;
+                }
+
+                /// `*pos == '\r'`
                 ++pos;
                 /// A bare `\r` that is not a line ending is skipped as whitespace by some deserializers (e.g. tuples),
                 /// so it must not change whether the next `"` starts a field.
@@ -1084,7 +1099,9 @@ static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
 
 std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings, bool bom_is_skipped)
 {
-    return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, bom_is_skipped);
+    if (settings.csv.allow_single_quotes)
+        return fileSegmentationEngineCSVWithBom<true>(in, memory, min_bytes, min_rows, max_rows, settings, bom_is_skipped);
+    return fileSegmentationEngineCSVWithBom<false>(in, memory, min_bytes, min_rows, max_rows, settings, bom_is_skipped);
 }
 
 void registerFileSegmentationEngineCSV(FormatFactory & factory);
@@ -1097,7 +1114,7 @@ void registerFileSegmentationEngineCSV(FormatFactory & factory)
         {
             return [settings, with_names] (ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
             {
-                return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, with_names || settings.csv.try_detect_header);
+                return fileSegmentationEngineCSVImpl(in, memory, min_bytes, min_rows, max_rows, settings, with_names || settings.csv.try_detect_header);
             };
         });
     };
