@@ -1,6 +1,7 @@
 #include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 
 #include <Common/Exception.h>
+#include <Common/RemoteHostFilter.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/String.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -112,8 +113,9 @@ static T getPositive(const Configuration & config, const String & key, Int64 def
     return static_cast<T>(value);
 }
 
-ClientSettings::ClientSettings(const Configuration & config_)
+ClientSettings::ClientSettings(const Configuration & config_, const RemoteHostFilter * remote_host_filter_)
     : config(config_)
+    , remote_host_filter(remote_host_filter_)
 {
     const String authentication = config.getString("hadoop.security.authentication", "simple");
     if (Poco::icompare(authentication, "kerberos") == 0)
@@ -175,6 +177,21 @@ ClientSettings::ClientSettings(const Configuration & config_)
     /// `input.localread.*`, `output.packetpool.size`, `rpc.client.ping.interval`,
     /// `dfs.client.read.striped.thread-pool.size`, `dfs.client.slow.*`, `dfs.client.read.write.metric.enable`,
     /// `dfs.client.log.severity`.
+}
+
+void ClientSettings::checkDatanodeAddress(const String & host, UInt32 port) const
+{
+    if (!remote_host_filter)
+        return;
+    try
+    {
+        remote_host_filter->checkHostAndPort(host, std::to_string(port));
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("The address of an HDFS datanode, which the namenode returned");
+        throw;
+    }
 }
 
 /// The same as `DFSUtilClient.getNameNodeIds` and `DFSUtilClient.getAddressesForNameserviceId` in Hadoop.

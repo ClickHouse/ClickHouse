@@ -32,6 +32,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
+    extern const int UNACCEPTABLE_URL;
 }
 
 namespace HDFS
@@ -60,9 +61,10 @@ bool isErasureCoded(const std::optional<ErasureCodingPolicy> & policy)
 }
 
 
-std::shared_ptr<Client> Client::create(const String & host, UInt16 port, Credentials credentials, const Configuration & configuration)
+std::shared_ptr<Client> Client::create(
+    const String & host, UInt16 port, Credentials credentials, const Configuration & configuration, const RemoteHostFilter * remote_host_filter)
 {
-    auto settings = std::make_shared<const ClientSettings>(configuration);
+    auto settings = std::make_shared<const ClientSettings>(configuration, remote_host_filter);
 
     VectorWithMemoryTracking<std::pair<String, UInt16>> namenodes;
     if (port != 0)
@@ -648,6 +650,7 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
 
     const auto & settings = client->getSettings();
     String errors;
+    size_t not_allowed = 0;
     for (const auto & datanode : block.locations)
     {
         try
@@ -673,10 +676,16 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
         {
             if (settings.not_retry_another_node && getCurrentExceptionCode() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
                 throw;
+            if (getCurrentExceptionCode() == ErrorCodes::UNACCEPTABLE_URL)
+                ++not_allowed;
             errors += fmt::format("{}: {}; ", datanode.toString(), getCurrentExceptionMessage(false));
         }
         LOG_INFO(log, "Cannot read the block {} of the HDFS file {} from {}", block.block.block_id, path, datanode.toString());
     }
+    /// Not retried with new locations: the namenode that returned these would return them again.
+    if (not_allowed && not_allowed == block.locations.size())
+        throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Cannot read the block {} of the HDFS file {}: none of its {} datanodes is allowed: {}",
+            block.block.block_id, path, block.locations.size(), errors);
     throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot read the block {} of the HDFS file {} from any of its {} datanodes: {}",
         block.block.block_id, path, block.locations.size(), errors);
 }

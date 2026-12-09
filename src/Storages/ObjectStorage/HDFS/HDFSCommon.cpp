@@ -241,7 +241,11 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
             credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
-    return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration);
+    /// The client connects to the datanodes that the namenode returns, and they are checked with `remote_url_allow_hosts`.
+    /// There is no global context without the server, for example, in the examples.
+    const auto global_context = Context::getGlobalContextInstance();
+    const RemoteHostFilter * remote_host_filter = global_context ? &global_context->getRemoteHostFilter() : nullptr;
+    return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration, remote_host_filter);
 }
 
 HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)

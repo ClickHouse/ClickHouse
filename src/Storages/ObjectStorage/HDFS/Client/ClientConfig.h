@@ -6,6 +6,11 @@
 #include <Poco/Timespan.h>
 
 
+namespace DB
+{
+class RemoteHostFilter;
+}
+
 namespace DB::HDFS
 {
 
@@ -35,7 +40,12 @@ private:
 /// The defaults are the ones of libhdfs3.
 struct ClientSettings
 {
-    explicit ClientSettings(const Configuration & config);
+    /// `remote_host_filter` can be null if there is no configuration of the server, for example, in the tools.
+    ClientSettings(const Configuration & config, const RemoteHostFilter * remote_host_filter_);
+
+    /// The addresses of the datanodes come from the namenode, and the client connects to them, so they are checked
+    /// with `remote_url_allow_hosts` the same as the address of the namenode. Throws `UNACCEPTABLE_URL`.
+    void checkDatanodeAddress(const String & host, UInt32 port) const;
 
     /// `hadoop.security.authentication`: `simple` or `kerberos`.
     bool use_kerberos = false;
@@ -92,6 +102,7 @@ struct ClientSettings
     [[nodiscard]] VectorWithMemoryTracking<String> getNameNodesOfNameService(const String & name) const;
 
     const Configuration config;
+    const RemoteHostFilter * const remote_host_filter;
 };
 
 }

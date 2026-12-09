@@ -558,6 +558,67 @@ def test_mongodb_discovered_member_host_filter(start_cluster):
         stop("mongodb_not_allowed")
 
 
+def test_hdfs_datanode_host_filter(start_cluster):
+    """The datanodes that the namenode returns are checked with the host filter before the client connects to them."""
+    # A fake namenode on 127.0.0.1:3306 returns one block on a fake datanode. The node allows only 127.0.0.1:3306 and 127.0.0.1:3308.
+    script = "/tmp/fake_hdfs.py"
+    node8.copy_file_to_container(
+        os.path.join(os.path.dirname(__file__), "fake_hdfs.py"), script
+    )
+
+    def start(name, datanode_port):
+        prefix = f"/tmp/{name}"
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"rm -f {prefix}.ready {prefix}.log; touch {prefix}.log; "
+                f"python3 {script} --namenode-port 3306 --datanode-port {datanode_port}"
+                f" --log {prefix}.log --ready-file {prefix}.ready"
+                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
+            ],
+            detach=True,
+        )
+        wait_condition(
+            lambda: node8.exec_in_container(
+                ["bash", "-c", f"cat {prefix}.ready 2>/dev/null"], nothrow=True
+            ),
+            lambda ready: ready.strip() == "ready",
+            max_attempts=40,
+            delay=0.5,
+        )
+
+    def stop(name):
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
+            ],
+            nothrow=True,
+        )
+
+    def log(name):
+        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
+
+    select = "SELECT * FROM hdfs('hdfs://127.0.0.1:3306/file.tsv', 'TSV', 's String')"
+
+    try:
+        start("hdfs_allowed", 3308)
+        assert node8.query(select) == "hello\n"
+        assert "datanode connection" in log("hdfs_allowed")
+    finally:
+        stop("hdfs_allowed")
+
+    try:
+        start("hdfs_not_allowed", 3307)
+        error = node8.query_and_get_error(select)
+        assert "UNACCEPTABLE_URL" in error and "127.0.0.1:3307" in error, error
+        assert "datanode connection" not in log("hdfs_not_allowed")
+    finally:
+        stop("hdfs_not_allowed")
+
+
 def test_table_function_remote(start_cluster):
     assert "not allowed in configuration file" not in node6.query_and_get_error(
         "SELECT * FROM remoteSecure('example01-01-{1|2}', system, events)",

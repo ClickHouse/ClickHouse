@@ -34,8 +34,10 @@ class Client : public std::enable_shared_from_this<Client>
 {
 public:
     /// `host` and `port` are of the namenode. If `port` is 0, `host` is a nameservice in the configuration
-    /// of the namenode HA (`dfs.ha.namenodes.<host>`).
-    static std::shared_ptr<Client> create(const String & host, UInt16 port, Credentials credentials, const Configuration & configuration);
+    /// of the namenode HA (`dfs.ha.namenodes.<host>`). The addresses of the datanodes are checked with
+    /// `remote_host_filter`, which can be null if there is no configuration of the server.
+    static std::shared_ptr<Client> create(
+        const String & host, UInt16 port, Credentials credentials, const Configuration & configuration, const RemoteHostFilter * remote_host_filter);
 
     ~Client();
 
