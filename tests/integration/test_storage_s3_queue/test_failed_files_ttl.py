@@ -6,6 +6,7 @@ import threading
 import uuid
 
 import pytest
+from kazoo.exceptions import NoNodeError
 
 from helpers.cluster import ClickHouseCluster
 
@@ -30,6 +31,44 @@ def _get_failed_znodes_czxid(node, failed_path):
         name, czxid = line.split("\t", 1)
         znodes[name] = int(czxid)
     return znodes
+
+
+def _find_retriable_marker(zk, failed_path, target_file_path, min_retries=1, timeout_s=60):
+    for _ in range(timeout_s * 2):
+        if zk.exists(failed_path):
+            try:
+                children = zk.get_children(failed_path)
+            except NoNodeError:
+                children = []
+            for zname in children:
+                if not zname.endswith(".retriable"):
+                    continue
+                try:
+                    raw, _ = zk.get(f"{failed_path}/{zname}")
+                except NoNodeError:
+                    continue
+                payload = json.loads(raw.decode())
+                if (
+                    payload.get("file_path") == target_file_path
+                    and int(payload.get("retries", 0)) >= min_retries
+                ):
+                    return zname, payload
+        time.sleep(0.5)
+    return None, None
+
+
+def _wait_s3queue_stopped(node, table, query_timeout_sec=15):
+    stopped_marker = (
+        f"StorageS3Queue (default.{table}): Background consumption is stopped"
+    )
+    prev_count = node.count_in_log(stopped_marker)
+    node.query(f"SYSTEM STOP {table}", timeout=query_timeout_sec)
+    for _ in range(60):
+        count = node.count_in_log(stopped_marker)
+        if count > prev_count:
+            return count
+        time.sleep(0.5)
+    pytest.fail(f"{table} did not become idle after SYSTEM STOP")
 
 from helpers.s3_queue_common import (
     generate_random_files,
@@ -2542,6 +2581,357 @@ def test_replaced_non_exhausted_retriable_marker_not_terminalized(started_cluste
             node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
         except Exception:
             pass
+        for obj in (
+            f"DROP VIEW IF EXISTS {table}_mv",
+            f"DROP TABLE IF EXISTS {table}",
+            f"DROP TABLE IF EXISTS {dst}",
+        ):
+            try:
+                node.query(obj, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        try:
+            zk.stop()
+            zk.close()
+        except Exception:
+            pass
+
+
+def test_live_loading_retries_honored_on_existing_metadata_lower(started_cluster):
+    """Lowering `s3queue_loading_retries` after `ObjectStorageQueueIFileMetadata` is
+    already constructed must not grant an extra retry in `prepareSetProcessingRequests`.
+    """
+    node = started_cluster.instances["instance"]
+    table = f"test_live_lower_{uuid.uuid4().hex[:8]}"
+    dst = f"{table}_dst"
+    keeper_path = f"/clickhouse/test_{table}"
+    files_path = f"{table}_data"
+    failed_path = f"{keeper_path}/failed"
+    processing_path = f"{keeper_path}/processing"
+    failpoint = "object_storage_queue_pause_before_new_file_claim"
+    query_timeout_sec = 15
+    zk = started_cluster.get_kazoo_client("zoo1")
+
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "enable_hash_ring_filtering": 1,
+                "s3queue_loading_retries": 100,
+                "failed_files_ttl_sec": 0,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+                "polling_backoff_ms": 0,
+                "processing_threads_num": 1,
+            },
+        )
+        file_rel = f"{files_path}/bad_live_lower.csv"
+        put_s3_file_content(started_cluster, file_rel, b"not,valid,data\n")
+        create_mv(node, table, dst)
+
+        marker, _ = _find_retriable_marker(zk, failed_path, file_rel, min_retries=1)
+        assert marker is not None, "Expected .retriable marker with retries >= 1"
+
+        _wait_s3queue_stopped(node, table, query_timeout_sec)
+        node_hash = marker.removesuffix(".retriable")
+        marker_path = f"{failed_path}/{marker}"
+        terminal_path = f"{failed_path}/{node_hash}"
+        raw, _ = zk.get(marker_path)
+        retries_at_pause = int(json.loads(raw.decode())["retries"])
+        assert 1 <= retries_at_pause < 100
+        assert zk.exists(terminal_path) is None
+        assert zk.exists(f"{processing_path}/{node_hash}") is None
+
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        assert zk.exists(f"{processing_path}/{node_hash}") is None
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {retries_at_pause}",
+            timeout=query_timeout_sec,
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+
+        terminal_raw = None
+        for _ in range(60):
+            if zk.exists(terminal_path) and not zk.exists(marker_path):
+                terminal_raw, _ = zk.get(terminal_path)
+                break
+            time.sleep(0.5)
+
+        assert terminal_raw is not None, (
+            "Expected exhausted marker to be terminalized after live lowering"
+        )
+        final_retries = int(json.loads(terminal_raw.decode())["retries"])
+        assert final_retries == retries_at_pause, (
+            f"Granted an extra retry attempt after lowering loading_retries to "
+            f"{retries_at_pause}: terminal retries={final_retries}"
+        )
+    finally:
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        except Exception:
+            pass
+        for obj in (
+            f"DROP VIEW IF EXISTS {table}_mv",
+            f"DROP TABLE IF EXISTS {table}",
+            f"DROP TABLE IF EXISTS {dst}",
+        ):
+            try:
+                node.query(obj, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        try:
+            zk.stop()
+            zk.close()
+        except Exception:
+            pass
+
+
+def test_live_loading_retries_honored_on_existing_metadata_raise(started_cluster):
+    """Raising `s3queue_loading_retries` after `ObjectStorageQueueIFileMetadata` is already
+    constructed must allow processing in `prepareSetProcessingRequests`, abort
+    terminalization in `tryTerminalizeExhaustedRetriableMarker`, and preserve already-terminal
+    `/failed/<hash>` nodes evaluated by `prepareSetProcessingRequests` while batch siblings process.
+    """
+    node = started_cluster.instances["instance"]
+    table = f"test_live_raise_{uuid.uuid4().hex[:8]}"
+    dst = f"{table}_dst"
+    keeper_path = f"/clickhouse/test_{table}"
+    files_path = f"{table}_data"
+    failed_path = f"{keeper_path}/failed"
+    processing_path = f"{keeper_path}/processing"
+    processed_path = f"{keeper_path}/processed"
+    claim_failpoint = "object_storage_queue_pause_before_new_file_claim"
+    term_failpoint = "object_storage_queue_pause_before_retriable_terminalization"
+    query_timeout_sec = 15
+    zk = started_cluster.get_kazoo_client("zoo1")
+
+    def get_event_value(event_name):
+        res = node.query(
+            f"SELECT value FROM system.events WHERE event = '{event_name}'",
+            timeout=query_timeout_sec,
+        ).strip()
+        return int(res) if res else 0
+
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "enable_hash_ring_filtering": 1,
+                "s3queue_loading_retries": 100,
+                "failed_files_ttl_sec": 0,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+                "polling_backoff_ms": 0,
+                "processing_threads_num": 1,
+            },
+        )
+
+        # Phase 1: Raise while paused between getFileMetadata() and prepareSetProcessingRequests().
+        file_a = f"{files_path}/a_raise_claim.csv"
+        put_s3_file_content(started_cluster, file_a, b"not,valid,data\n")
+        create_mv(node, table, dst)
+
+        marker_a, _ = _find_retriable_marker(zk, failed_path, file_a, min_retries=1)
+        assert marker_a is not None
+        _wait_s3queue_stopped(node, table, query_timeout_sec)
+        hash_a = marker_a.removesuffix(".retriable")
+        raw_a, _ = zk.get(f"{failed_path}/{marker_a}")
+        retries_a = int(json.loads(raw_a.decode())["retries"])
+        assert 1 <= retries_a < 100
+        assert zk.exists(f"{failed_path}/{hash_a}") is None
+        assert zk.exists(f"{processing_path}/{hash_a}") is None
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {retries_a}",
+            timeout=query_timeout_sec,
+        )
+        put_s3_file_content(started_cluster, file_a, b"1,2,3\n")
+        node.query(
+            f"SYSTEM ENABLE FAILPOINT {claim_failpoint}", timeout=query_timeout_sec
+        )
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM WAIT FAILPOINT {claim_failpoint} PAUSE", timeout=60)
+        assert zk.exists(f"{processing_path}/{hash_a}") is None
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {retries_a + 3}",
+            timeout=query_timeout_sec,
+        )
+        node.query(
+            f"SYSTEM DISABLE FAILPOINT {claim_failpoint}", timeout=query_timeout_sec
+        )
+
+        for _ in range(60):
+            if zk.exists(f"{processed_path}/{hash_a}") and (
+                int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec))
+                >= 1
+            ):
+                break
+            time.sleep(0.5)
+
+        assert zk.exists(f"{processed_path}/{hash_a}") is not None
+        assert zk.exists(f"{failed_path}/{hash_a}") is None
+        assert zk.exists(f"{failed_path}/{marker_a}") is None
+        assert (
+            int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec)) == 1
+        )
+
+        # Phase 2: Raise while paused inside tryTerminalizeExhaustedRetriableMarker().
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 100",
+            timeout=query_timeout_sec,
+        )
+        file_b = f"{files_path}/b_raise_term.csv"
+        put_s3_file_content(started_cluster, file_b, b"still,not,valid\n")
+        marker_b, _ = _find_retriable_marker(zk, failed_path, file_b, min_retries=1)
+        assert marker_b is not None
+        _wait_s3queue_stopped(node, table, query_timeout_sec)
+        hash_b = marker_b.removesuffix(".retriable")
+        raw_b, _ = zk.get(f"{failed_path}/{marker_b}")
+        retries_b = int(json.loads(raw_b.decode())["retries"])
+        assert 1 <= retries_b < 100
+        assert zk.exists(f"{failed_path}/{hash_b}") is None
+        assert zk.exists(f"{processing_path}/{hash_b}") is None
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {retries_b}",
+            timeout=query_timeout_sec,
+        )
+        put_s3_file_content(started_cluster, file_b, b"4,5,6\n")
+        node.query(
+            f"SYSTEM ENABLE FAILPOINT {term_failpoint}", timeout=query_timeout_sec
+        )
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM WAIT FAILPOINT {term_failpoint} PAUSE", timeout=60)
+        assert zk.exists(f"{processing_path}/{hash_b}") is None
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {retries_b + 3}",
+            timeout=query_timeout_sec,
+        )
+        node.query(
+            f"SYSTEM DISABLE FAILPOINT {term_failpoint}", timeout=query_timeout_sec
+        )
+
+        for _ in range(60):
+            if zk.exists(f"{processed_path}/{hash_b}") and (
+                int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec))
+                >= 2
+            ):
+                break
+            time.sleep(0.5)
+
+        assert zk.exists(f"{processed_path}/{hash_b}") is not None
+        assert zk.exists(f"{failed_path}/{hash_b}") is None
+        assert zk.exists(f"{failed_path}/{marker_b}") is None
+        assert (
+            int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec)) == 2
+        )
+        assert node.contains_in_log(
+            f"Retriable marker for {file_b} is not exhausted"
+        )
+
+        # Phase 3: Terminal `/failed/<hash>` appearing after listing must be skipped in
+        # prepareSetProcessingRequests even when loading_retries is raised, without failing
+        # the batch claim for its sibling `d_canary.csv`.
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 100",
+            timeout=query_timeout_sec,
+        )
+        file_c = f"{files_path}/c_terminal.csv"
+        file_d = f"{files_path}/d_canary.csv"
+        put_s3_file_content(started_cluster, file_c, b"terminal,bad,row\n")
+        marker_c, _ = _find_retriable_marker(zk, failed_path, file_c, min_retries=1)
+        assert marker_c is not None
+        _wait_s3queue_stopped(node, table, query_timeout_sec)
+        hash_c = marker_c.removesuffix(".retriable")
+        raw_c, _ = zk.get(f"{failed_path}/{marker_c}")
+        assert 1 <= int(json.loads(raw_c.decode())["retries"]) < 100
+        assert zk.exists(f"{failed_path}/{hash_c}") is None
+        assert zk.exists(f"{processing_path}/{hash_c}") is None
+
+        put_s3_file_content(started_cluster, file_d, b"10,20,30\n")
+        node.query(
+            f"SYSTEM ENABLE FAILPOINT {claim_failpoint}", timeout=query_timeout_sec
+        )
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM WAIT FAILPOINT {claim_failpoint} PAUSE", timeout=60)
+        assert zk.exists(f"{processing_path}/{hash_c}") is None
+
+        terminal_c_path = f"{failed_path}/{hash_c}"
+        zk.delete(f"{failed_path}/{marker_c}")
+        zk.create(terminal_c_path, raw_c)
+        _, before_c_stat = zk.get(terminal_c_path)
+        put_s3_file_content(started_cluster, file_c, b"7,8,9\n")
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 200",
+            timeout=query_timeout_sec,
+        )
+        batch_fail_before = get_event_value("ObjectStorageQueueFailedToBatchSetProcessing")
+        claim_fail_before = get_event_value("ObjectStorageQueueTrySetProcessingFailed")
+        terminal_skip_msg = f"File {file_c} has terminal failed state in Keeper"
+        terminal_skip_before = node.count_in_log(terminal_skip_msg)
+        node.query(
+            f"SYSTEM DISABLE FAILPOINT {claim_failpoint}", timeout=query_timeout_sec
+        )
+
+        hash_d = node.query(
+            f"SELECT sipHash64('{file_d}')", timeout=query_timeout_sec
+        ).strip()
+        for _ in range(60):
+            if zk.exists(f"{processed_path}/{hash_d}") and (
+                int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec))
+                >= 3
+            ):
+                break
+            time.sleep(0.5)
+
+        assert zk.exists(f"{processed_path}/{hash_d}") is not None
+        assert (
+            int(node.query(f"SELECT count() FROM {dst}", timeout=query_timeout_sec)) == 3
+        )
+        assert (
+            int(
+                node.query(
+                    f"SELECT sum(column1) FROM {dst}", timeout=query_timeout_sec
+                )
+            )
+            == 15
+        )
+        assert zk.exists(f"{processed_path}/{hash_c}") is None
+        assert zk.exists(terminal_c_path) is not None
+        _, after_c_stat = zk.get(terminal_c_path)
+        assert after_c_stat.czxid == before_c_stat.czxid
+        assert (
+            node.count_in_log(terminal_skip_msg) > terminal_skip_before
+        ), f"Expected {file_c} to reach terminal-state guard in prepareSetProcessingRequests"
+        assert (
+            get_event_value("ObjectStorageQueueFailedToBatchSetProcessing")
+            == batch_fail_before
+        )
+        assert (
+            get_event_value("ObjectStorageQueueTrySetProcessingFailed")
+            == claim_fail_before
+        )
+    finally:
+        for fp in (claim_failpoint, term_failpoint):
+            try:
+                node.query(f"SYSTEM DISABLE FAILPOINT {fp}", timeout=query_timeout_sec)
+            except Exception:
+                pass
         for obj in (
             f"DROP VIEW IF EXISTS {table}_mv",
             f"DROP TABLE IF EXISTS {table}",

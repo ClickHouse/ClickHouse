@@ -165,7 +165,7 @@ public:
     /// Does NOT recheck processed/failed terminal nodes - the downstream
     /// claim path already does that cheaply as part of its own Keeper call.
     /// Returns true if the marker's stored retry count is at or above the
-    /// current `max_loading_retries` limit (file should not be claimed).
+    /// current `loading_retries` limit (file should not be claimed).
     bool isRetriableMarkerExhausted() const;
 
     /// Called when isRetriableMarkerExhausted() returns true: atomically converts the
@@ -289,9 +289,10 @@ protected:
     const std::string node_name;
     const FileStatusPtr file_status;
     const size_t max_loading_retries;
-    /// Live reference to the table-level loading_retries setting, so that commit-time
-    /// failure decisions honor an ALTER TABLE ... MODIFY SETTING made while this file
-    /// was already claimed (max_loading_retries above is frozen at construction time).
+    /// Live reference to the table-level loading_retries setting, so that claim-time,
+    /// exhausted-marker, and commit-time failure decisions honor an
+    /// ALTER TABLE ... MODIFY SETTING made while this file metadata object already exists
+    /// (`max_loading_retries` above is the construction-time snapshot).
     std::atomic<UInt64> & loading_retries_ref;
     const std::atomic<size_t> & metadata_ref_count;
     const bool use_persistent_processing_nodes;

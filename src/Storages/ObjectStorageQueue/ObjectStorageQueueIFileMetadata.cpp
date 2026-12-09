@@ -369,13 +369,13 @@ bool ObjectStorageQueueIFileMetadata::isRetriableMarkerExhausted() const
     if (!data.empty())
         retries = NodeMetadata::fromString(data).retries;
 
-    return retries >= max_loading_retries;
+    return retries >= loading_retries_ref.load();
 }
 
 bool ObjectStorageQueueIFileMetadata::tryTerminalizeExhaustedRetriableMarker() const
 {
     /// isRetriableMarkerExhausted() found a `.retriable` marker whose stored retry count is
-    /// already at or above the current max_loading_retries (most commonly because the setting
+    /// already at or above the current `loading_retries` (most commonly because the setting
     /// was lowered after the marker was written). Nothing can ever clear that marker through
     /// the normal failure path - prepareFailedRequestsImpl only terminalizes it when a *new*
     /// attempt fails, and this exhausted marker is never allowed a new attempt. Do it here
@@ -418,10 +418,11 @@ bool ObjectStorageQueueIFileMetadata::tryTerminalizeExhaustedRetriableMarker() c
     UInt64 marker_retries = 0;
     if (!data.empty())
         marker_retries = NodeMetadata::fromString(data).retries;
-    if (marker_retries < max_loading_retries)
+    const auto current_max_loading_retries = loading_retries_ref.load();
+    if (marker_retries < current_max_loading_retries)
     {
         LOG_TEST(log, "Retriable marker for {} is not exhausted ({} < {}), not terminalizing it",
-                 path, marker_retries, max_loading_retries);
+                 path, marker_retries, current_max_loading_retries);
         return false;
     }
 
@@ -468,7 +469,7 @@ bool ObjectStorageQueueIFileMetadata::hasNonProcessableState() const
         return true;
 
     if (state == FileStatus::State::Failed)
-        return file_status->retries && file_status->retries >= max_loading_retries;
+        return file_status->retries && file_status->retries >= loading_retries_ref.load();
 
     if (state == FileStatus::State::Processing)
     {
@@ -507,11 +508,22 @@ bool ObjectStorageQueueIFileMetadata::trySetProcessing()
         /// so a lowered `loading_retries` is honored immediately.
         std::string failure_message;
         UInt64 keeper_retries = 0;
-        auto path_state = getPathState(failure_message, &keeper_retries, nullptr, nullptr);
+        bool is_terminal = false;
+        auto path_state = getPathState(failure_message, &keeper_retries, &is_terminal, nullptr);
 
         if (path_state == PathState::Failed)
         {
-            if (keeper_retries >= max_loading_retries)
+            /// In Keeper-backed modes (`!failed_node_path.empty()`), `is_terminal` is true
+            /// only when a permanent `/failed/<hash>` node already exists. Never allow a
+            /// later-raised `loading_retries` to treat an already-terminal failure as retryable.
+            if (!failed_node_path.empty() && is_terminal)
+            {
+                LOG_TEST(log, "File {} has terminal failed state in Keeper (retries: {})",
+                         path, keeper_retries);
+                return false;
+            }
+            const auto current_max_loading_retries = loading_retries_ref.load();
+            if (keeper_retries >= current_max_loading_retries)
             {
                 /// The cache's own hot-path Failed state agrees with Keeper that retries
                 /// are exhausted. If a live `.retriable` marker still exists (e.g. retries
@@ -520,7 +532,7 @@ bool ObjectStorageQueueIFileMetadata::trySetProcessing()
                 /// it would remain a `.retriable` node forever, invisible to both.
                 tryTerminalizeExhaustedRetriableMarker();
                 LOG_TEST(log, "File {} has confirmed failed state in Keeper (retries: {}/{})",
-                         path, keeper_retries, max_loading_retries);
+                         path, keeper_retries, current_max_loading_retries);
                 return false;
             }
             /// Keeper's live retry count is under the current limit: allow processing
@@ -575,7 +587,7 @@ bool ObjectStorageQueueIFileMetadata::trySetProcessing()
     if (hasNonProcessableState())
     {
         LOG_TEST(log, "File {} has non-processable state `{}` (retries: {}/{})",
-                 path, file_status->state.load(), file_status->retries.load(), max_loading_retries);
+                 path, file_status->state.load(), file_status->retries.load(), loading_retries_ref.load());
         return false;
     }
 
@@ -617,11 +629,22 @@ ObjectStorageQueueIFileMetadata::prepareSetProcessingRequests(Coordination::Requ
         /// so a lowered `loading_retries` is honored immediately.
         std::string failure_message;
         UInt64 keeper_retries = 0;
-        auto path_state = getPathState(failure_message, &keeper_retries, nullptr, nullptr);
+        bool is_terminal = false;
+        auto path_state = getPathState(failure_message, &keeper_retries, &is_terminal, nullptr);
 
         if (path_state == PathState::Failed)
         {
-            if (keeper_retries >= max_loading_retries)
+            /// In Keeper-backed modes (`!failed_node_path.empty()`), `is_terminal` is true
+            /// only when a permanent `/failed/<hash>` node already exists. Never allow a
+            /// later-raised `loading_retries` to treat an already-terminal failure as retryable.
+            if (!failed_node_path.empty() && is_terminal)
+            {
+                LOG_TEST(log, "File {} has terminal failed state in Keeper (retries: {})",
+                         path, keeper_retries);
+                return std::nullopt;
+            }
+            const auto current_max_loading_retries = loading_retries_ref.load();
+            if (keeper_retries >= current_max_loading_retries)
             {
                 /// The cache's own hot-path Failed state agrees with Keeper that retries
                 /// are exhausted. If a live `.retriable` marker still exists (e.g. retries
@@ -630,7 +653,7 @@ ObjectStorageQueueIFileMetadata::prepareSetProcessingRequests(Coordination::Requ
                 /// it would remain a `.retriable` node forever, invisible to both.
                 tryTerminalizeExhaustedRetriableMarker();
                 LOG_TEST(log, "File {} has confirmed failed state in Keeper (retries: {}/{})",
-                         path, keeper_retries, max_loading_retries);
+                         path, keeper_retries, current_max_loading_retries);
                 return std::nullopt;
             }
             /// Keeper's live retry count is under the current limit: allow processing
@@ -686,7 +709,7 @@ ObjectStorageQueueIFileMetadata::prepareSetProcessingRequests(Coordination::Requ
     if (hasNonProcessableState())
     {
         LOG_TEST(log, "File {} has non-processable state `{}` (retries: {}/{})",
-                path, file_status->state.load(), file_status->retries.load(), max_loading_retries);
+                path, file_status->state.load(), file_status->retries.load(), loading_retries_ref.load());
         return std::nullopt;
     }
 
