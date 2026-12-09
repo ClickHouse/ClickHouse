@@ -1,5 +1,6 @@
-<test>
+<test iceberg="0">
     <!-- A trivial LIMIT over a `SQL SECURITY NONE` view reads the view, here a FINAL over overlapping parts, on `max_threads` threads. -->
+    <!-- Not on Iceberg tables: they do not support FINAL. -->
     <create_query>
         CREATE TABLE sql_security_view_trivial_limit
         (k UInt64, ver UInt64, deleted Nullable(DateTime), a String, b String, c Decimal(20, 8), d LowCardinality(String))
