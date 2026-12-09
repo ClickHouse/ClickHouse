@@ -29,6 +29,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
 #include <Poco/Dynamic/Var.h>
@@ -666,6 +667,12 @@ bool commitMetadataFile(
         if (fail_points.pause_before_reconciliation)
             FailPointInjection::pauseFailPoint(fail_points.pause_before_reconciliation);
     };
+
+    if (check_fail_point(fail_points.refuse))
+    {
+        LOG_DEBUG(log, "Commit of metadata file {} was refused by a fail point", metadata_file_info.path);
+        return false;
+    }
 
     LOG_DEBUG(log, "Committing metadata file {} with snapshot {}", metadata_file_info.path, snapshot_id);
     bool committed = false;
