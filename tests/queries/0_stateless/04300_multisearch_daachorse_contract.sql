@@ -20,13 +20,13 @@ SELECT
     multiSearchAnyCaseInsensitiveUTF8(materialize(unhex('FF41')), [unhex('FF61')])
 SETTINGS force_daachorse_for_multi_search = 1;
 
-WITH arrayMap(i -> concat('needle_', toString(i)), range(255)) AS needles
+WITH arrayMap(i -> concat('needle_', leftPad(toString(i), 3, '0')), range(255)) AS needles
 SELECT
     length(needles),
     multiSearchAny(materialize('needle_254'), needles),
     multiSearchAny(materialize('missing'), needles);
 
-WITH arrayMap(i -> concat('needle_', toString(i)), range(256)) AS needles
+WITH arrayMap(i -> concat('needle_', leftPad(toString(i), 3, '0')), range(256)) AS needles
 SELECT
     length(needles),
     multiSearchAny(materialize('needle_255'), needles),
