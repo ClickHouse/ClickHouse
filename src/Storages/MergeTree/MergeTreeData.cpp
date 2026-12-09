@@ -2562,7 +2562,7 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
 
         const auto & [owner, rule, column] = violation;
         throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
-            "The {} {} has a part with the same name as the column {}, so the TTL would use the column in place of that part. "
+            "The {} {} has a part with the same name as the column {}, so the TTL would use one in place of the other. "
             "Rename the column or change the TTL. "
             "To suppress this exception, rerun the command with setting 'allow_suspicious_ttl_expressions = 1'",
             owner, rule, backQuote(column));

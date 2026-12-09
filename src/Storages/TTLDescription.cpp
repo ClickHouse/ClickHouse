@@ -1568,7 +1568,7 @@ TTLDescription TTLDescription::getTTLFromAST(
     else if (validation_mode == TTLValidationMode::Attach)
         build_strictness.emplace(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
 
-    /// The columns that evaluating this rule would use in place of a part of it with the same name.
+    /// The stored columns that evaluating this rule would confuse with a part of it that has the same name.
     Names colliding_columns;
 
     auto ttl_ast = result.expression_ast->clone();
@@ -1729,6 +1729,8 @@ TTLDescription TTLDescription::getTTLFromAST(
                 {
                     if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
+                    if (columns.hasPhysical(descr.column_name))
+                        colliding_columns.push_back(descr.column_name);
                     result.aggregate_descriptions.push_back(descr);
                 }
             }

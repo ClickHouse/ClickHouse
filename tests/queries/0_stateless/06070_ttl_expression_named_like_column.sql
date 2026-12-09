@@ -26,6 +26,8 @@ CREATE TABLE t_bad (k UInt8, a UInt8, b UInt8, `equals(a, b)` UInt8, x UInt64, d
     TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(a = b); -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (k UInt8, `1` UInt64, x UInt64, d DateTime) ENGINE = MergeTree ORDER BY k
     TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(1); -- { serverError BAD_TTL_EXPRESSION }
+CREATE TABLE t_bad (k UInt8, x UInt64, `sum(x)` UInt64, d DateTime) ENGINE = MergeTree ORDER BY k
+    TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(x); -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (a UInt8, b UInt8, `a = b` UInt8, d DateTime) ENGINE = MergeTree ORDER BY a
     TTL d + INTERVAL 1 DAY DELETE WHERE a = b; -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (k UInt8, d DateTime, `d + toIntervalDay(1)` DateTime) ENGINE = MergeTree ORDER BY k
@@ -109,6 +111,7 @@ ALTER TABLE t_legacy2 MODIFY TTL d + INTERVAL 100 YEAR DELETE WHERE `equals(a, b
 
 DETACH TABLE t_legacy;
 ATTACH TABLE t_legacy;
+ALTER TABLE t_legacy ADD COLUMN z2 UInt8;
 ALTER TABLE t_legacy REMOVE TTL;
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_legacy' ORDER BY position;
 
