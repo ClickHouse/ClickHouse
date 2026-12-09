@@ -45,14 +45,15 @@ DiskSetBuilder::estimateMemoryToWriteRun(size_t max_bytes_before_external_set, s
     return estimateMemoryToSortRun(getMinBytesInRun(max_bytes_before_external_set), max_block_size, key_bytes, buffer_size);
 }
 
-/// The builder adds each column of keys to a `DiskSetKeySorter`, which writes runs of sorted distinct keys to
-/// temporary files while tracked query memory exceeds `max_bytes_before_external_set`, and merges them into a
-/// `DiskSetImpl` in batches of `max_block_size` keys. The builder checks the size limits after each batch. In
-/// the `break` mode, it stops the merge at the batch that reaches the limits. It checks the time limit of the
-/// query after each column of keys and after each batch of every merge. The builder also counts the
-/// distinct keys as they arrive. The sorter passes on no keys until all have arrived, so the builder creates
-/// the set before the merge, with filters sized for these keys, or for fewer when the size limits let the set
-/// write fewer. The merge counts the memory of the filters towards the spill threshold.
+/// The builder adds each column of keys to a `DiskSetKeySorter`, and each run of `addSortedRun` as it is. The
+/// sorter writes runs of sorted distinct keys to temporary files while tracked query memory exceeds
+/// `max_bytes_before_external_set`, and merges them into a `DiskSetImpl` in batches of `max_block_size` keys.
+/// The builder checks the size limits after each batch. In the `break` mode, it stops the merge at the batch
+/// that reaches the limits. It checks the time limit of the query after each column of keys and after each
+/// batch of every merge. The builder also counts the distinct keys as they arrive. The sorter passes on no
+/// keys until all have arrived, so the builder creates the set before the merge, with filters sized for these
+/// keys, or for fewer when the size limits let the set write fewer. The merge counts the memory of the
+/// filters towards the spill threshold.
 template <typename Key>
 class DiskSetBuilderImpl final : public DiskSetBuilder
 {
@@ -60,7 +61,7 @@ public:
     DiskSetBuilderImpl(
         TemporaryDataOnDiskScopePtr tmp_data_,
         const SizeLimits & limits_,
-        size_t max_bytes_before_external_set,
+        size_t max_bytes_before_external_set_,
         size_t max_block_size_,
         size_t min_free_disk_space_,
         size_t max_bytes_for_bloom_filter_,
@@ -68,6 +69,9 @@ public:
         QueryStatusPtr process_list_element_);
 
     void add(ColumnPtr keys) override;
+    void addSortedRun(ColumnPtr keys) override;
+    void flushSortedRuns() override { sorter.flushSortedRuns(); }
+    [[nodiscard]] size_t getBytesInSortedRun(size_t num_threads) const override;
     std::unique_ptr<DiskSet> finish() override;
     [[nodiscard]] bool isTruncated() const override { return truncated; }
 
@@ -75,7 +79,7 @@ private:
     /// Checks the size limits, which apply to the distinct keys of the set and to their bytes (see
     /// `DiskSetImpl::getTotalByteCount`). In the `break` mode, a set that reaches the limits keeps the keys
     /// that reached them. A set in memory does the same with the block that reaches its limits.
-    void checkLimits();
+    void checkLimits(const DiskSetImpl<Key> & result);
 
     /// Returns the number of keys that the set is expected to write: the distinct keys that the builder
     /// counted, but at most the keys that the set writes before the size limits stop the merge in the `break`
@@ -89,6 +93,7 @@ private:
 
     TemporaryDataOnDiskScopePtr tmp_data;
     SizeLimits limits;
+    size_t max_bytes_before_external_set;
     size_t max_block_size;
     size_t min_free_disk_space;
     size_t max_bytes_for_bloom_filter;
@@ -102,16 +107,13 @@ private:
     std::unique_ptr<typename DiskSetBlockFilters<Key>::DistinctKeyCounter> distinct_key_counter;
 
     DiskSetKeySorter<Key> sorter;
-
-    /// The set is created with its file before the merge.
-    std::unique_ptr<DiskSetImpl<Key>> set;
 };
 
 template <typename Key>
 DiskSetBuilderImpl<Key>::DiskSetBuilderImpl(
     TemporaryDataOnDiskScopePtr tmp_data_,
     const SizeLimits & limits_,
-    size_t max_bytes_before_external_set,
+    size_t max_bytes_before_external_set_,
     size_t max_block_size_,
     size_t min_free_disk_space_,
     size_t max_bytes_for_bloom_filter_,
@@ -119,6 +121,7 @@ DiskSetBuilderImpl<Key>::DiskSetBuilderImpl(
     QueryStatusPtr process_list_element_)
     : tmp_data(std::move(tmp_data_))
     , limits(limits_)
+    , max_bytes_before_external_set(max_bytes_before_external_set_)
     , max_block_size(max_block_size_)
     , min_free_disk_space(min_free_disk_space_)
     , max_bytes_for_bloom_filter(max_bytes_for_bloom_filter_)
@@ -126,8 +129,8 @@ DiskSetBuilderImpl<Key>::DiskSetBuilderImpl(
     , process_list_element(std::move(process_list_element_))
     , sorter(
           tmp_data,
-          getMinBytesInRun(max_bytes_before_external_set),
-          max_bytes_before_external_set,
+          getMinBytesInRun(max_bytes_before_external_set_),
+          max_bytes_before_external_set_,
           min_free_disk_space,
           [this] { checkTimeLimit(); })
 {
@@ -149,11 +152,30 @@ void DiskSetBuilderImpl<Key>::add(ColumnPtr keys)
 }
 
 template <typename Key>
-void DiskSetBuilderImpl<Key>::checkLimits()
+void DiskSetBuilderImpl<Key>::addSortedRun(ColumnPtr keys)
 {
-    if (!limits.check(set->getTotalRowCount(), set->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED))
+    auto column = IColumn::mutate(std::move(keys));
+    auto & run = assert_cast<ColumnVector<Key> &>(*column).getData();
+    if (distinct_key_counter)
+        distinct_key_counter->add({run.data(), run.size()});
+    sorter.addSortedRun(std::move(run));
+    checkTimeLimit();
+}
+
+template <typename Key>
+size_t DiskSetBuilderImpl<Key>::getBytesInSortedRun(size_t num_threads) const
+{
+    const size_t bytes_in_run = getMinBytesInRun(max_bytes_before_external_set);
+    const size_t bytes_of_buffers = max_bytes_before_external_set ? max_bytes_before_external_set / 2 : bytes_in_run;
+    return std::min(bytes_in_run, bytes_of_buffers / num_threads);
+}
+
+template <typename Key>
+void DiskSetBuilderImpl<Key>::checkLimits(const DiskSetImpl<Key> & result)
+{
+    if (!limits.check(result.getTotalRowCount(), result.getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED))
     {
-        LOG_TRACE(getLogger("DiskSetBuilder"), "The set reached its size limits with {} keys", set->getTotalRowCount());
+        LOG_TRACE(getLogger("DiskSetBuilder"), "The set reached its size limits with {} keys", result.getTotalRowCount());
         truncated = true;
     }
 }
@@ -190,7 +212,7 @@ std::unique_ptr<DiskSet> DiskSetBuilderImpl<Key>::finish()
     if (sorter.empty())
         return std::make_unique<DiskSetImpl<Key>>(); /// A set without keys has no file
 
-    set = std::make_unique<DiskSetImpl<Key>>(
+    auto result = std::make_unique<DiskSetImpl<Key>>(
         tmp_data,
         min_free_disk_space,
         distinct_key_counter ? estimateKeysToWrite() : 0,
@@ -198,19 +220,19 @@ std::unique_ptr<DiskSet> DiskSetBuilderImpl<Key>::finish()
         max_bytes_for_cache);
     sorter.merge(max_block_size, [&](std::span<const Key> keys)
     {
-        set->add(keys);
-        checkLimits();
+        result->add(keys);
+        checkLimits(*result);
         if (truncated) /// The set keeps no more keys
             return false;
         checkTimeLimit();
         return true;
     });
-    set->finishWriting();
-    return std::move(set);
+    result->finishWriting();
+    return result;
 }
 
-template <typename Key>
 std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
+    size_t key_bytes,
     TemporaryDataOnDiskScopePtr tmp_data,
     const SizeLimits & limits,
     size_t max_bytes_before_external_set,

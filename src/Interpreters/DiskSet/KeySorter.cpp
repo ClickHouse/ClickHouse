@@ -4,10 +4,8 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
-#include <Common/RadixSort.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <base/sort.h>
 
 #include <algorithm>
 
@@ -24,20 +22,9 @@ namespace DB
 namespace
 {
 
-/// Sorts `keys` and drops their repeats.
-template <typename Key>
-void sortAndDeduplicate(PODArray<Key> & keys)
-{
-    if constexpr (sizeof(Key) <= sizeof(UInt64)) /// One pass per byte, or none for keys that come sorted
-        RadixSort<RadixSortUIntTraits<Key>>::executeLSDWithTrySort(keys.data(), keys.size());
-    else
-        ::sort(keys.begin(), keys.end()); /// Radix sort would take 16 or 32 passes
-    keys.resize(std::unique(keys.begin(), keys.end()) - keys.begin()); /// Sorting makes repeats adjacent
-}
-
 /// Returns the number of keys of `runs`.
 template <typename Key>
-size_t countKeys(std::span<const PODArray<Key>> runs)
+size_t countKeys(std::span<const PaddedPODArray<Key>> runs)
 {
     size_t keys = 0;
     for (const auto & run : runs)
@@ -66,6 +53,7 @@ DiskSetKeySorter<Key>::DiskSetKeySorter(
     , max_bytes_before_external_set(max_bytes_before_external_set_)
     , min_free_disk_space(min_free_disk_space_)
     , check_time_limit(std::move(check_time_limit_))
+    , run_builder(bytes_in_run)
 {
 }
 
@@ -75,37 +63,42 @@ DiskSetKeySorter<Key>::~DiskSetKeySorter() = default;
 template <typename Key>
 void DiskSetKeySorter<Key>::add(std::span<const Key> keys)
 {
-    /// Between calls, the buffer holds fewer keys than a run, so it takes a run and a column at once
-    /// instead of growing to the next power of two.
-    if (pending.size() + keys.size() > pending.capacity())
-        pending.reserve_exact(keys_in_run + keys.size());
-    pending.insert(keys.begin(), keys.end());
+    if (auto run = run_builder.add(keys))
+        addSortedRun(std::move(*run));
+}
 
-    if (pending.size() < keys_in_run)
-        return; /// Waits until the buffer holds a run
-
-    sortAndDeduplicate(pending);
-    if (pending.size() * 2 < keys_in_run)
-        return; /// Fewer than half a run stay, so the next sort follows at least half a run of new keys
-
-    memory_runs.emplace_back().swap(pending); /// The buffer becomes a run and starts empty
-    if (getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_before_external_set))
+template <typename Key>
+void DiskSetKeySorter<Key>::addSortedRun(Run run)
+{
+    chassert(!run.empty());
+    chassert(std::ranges::adjacent_find(run, std::greater_equal{}) == run.end());
+    memory_runs.push_back(std::move(run));
+    bytes_in_memory_runs += memory_runs.back().allocated_bytes();
+    if (bytes_in_memory_runs >= keys_in_run * sizeof(Key)
+        && getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_before_external_set))
         writeMemoryRuns(memory_runs.size()); /// Moves the runs to disk to free their memory
+}
+
+template <typename Key>
+void DiskSetKeySorter<Key>::flushSortedRuns()
+{
+    if (!memory_runs.empty())
+        writeMemoryRuns(memory_runs.size());
 }
 
 template <typename Key>
 void DiskSetKeySorter<Key>::writeMemoryRuns(size_t count)
 {
-    const std::span<const PODArray<Key>> written(memory_runs.data(), count);
+    const std::span<const Run> written(memory_runs.data(), count);
     const size_t keys = countKeys(written); /// An upper bound for the file: the merge drops repeats across runs
 
-    using Run = DiskSetRunMerge::Run<Key>;
-    std::vector<Run> runs;
+    using MergeRun = DiskSetRunMerge::Run<Key>;
+    std::vector<MergeRun> runs;
     runs.reserve(count);
     for (const auto & run : written)
-        runs.push_back(Run::inMemory({run.data(), run.size()}));
-    const Key first = std::ranges::min(runs, {}, &Run::first).first;
-    const Key last = std::ranges::max(runs, {}, &Run::last).last;
+        runs.push_back(MergeRun::inMemory({run.data(), run.size()}));
+    const Key first = std::ranges::min(runs, {}, &MergeRun::first).first;
+    const Key last = std::ranges::max(runs, {}, &MergeRun::last).last;
 
     auto file = std::make_unique<TemporaryDataBuffer>(tmp_data, getTemporaryFileReserveSize(keys * sizeof(Key), min_free_disk_space));
     auto chains = DiskSetRunMerge::makeChains(std::move(runs));
@@ -124,6 +117,8 @@ void DiskSetKeySorter<Key>::writeMemoryRuns(size_t count)
         file->describeFilePath());
 
     file_runs.push_back({std::move(file), first, last});
+    for (const auto & run : written)
+        bytes_in_memory_runs -= run.allocated_bytes();
     memory_runs.erase(memory_runs.begin(), memory_runs.begin() + count); /// Frees the runs that the file holds
 }
 
@@ -152,10 +147,10 @@ size_t DiskSetKeySorter<Key>::countRunsToWriteBeforeMerge(size_t batch_size) con
 template <typename Key>
 void DiskSetKeySorter<Key>::merge(size_t batch_size, const std::function<bool(std::span<const Key>)> & consume)
 {
-    if (!pending.empty())
+    if (auto run = run_builder.finish())
     {
-        sortAndDeduplicate(pending);
-        memory_runs.emplace_back().swap(pending); /// The last keys make a run, however few
+        memory_runs.push_back(std::move(*run)); /// The last keys make a run, however few
+        bytes_in_memory_runs += memory_runs.back().allocated_bytes();
     }
 
     /// A sorter without keys has no runs.
@@ -178,13 +173,13 @@ void DiskSetKeySorter<Key>::merge(size_t batch_size, const std::function<bool(st
     }
     ProfileEvents::increment(ProfileEvents::ExternalSetTailKeptKeys, countKeys<Key>(memory_runs));
 
-    using Run = DiskSetRunMerge::Run<Key>;
-    std::vector<Run> runs;
+    using MergeRun = DiskSetRunMerge::Run<Key>;
+    std::vector<MergeRun> runs;
     runs.reserve(file_runs.size() + memory_runs.size());
     for (const auto & file_run : file_runs)
-        runs.push_back(Run::inFile(*file_run.file, file_run.first, file_run.last));
+        runs.push_back(MergeRun::inFile(*file_run.file, file_run.first, file_run.last));
     for (const auto & run : memory_runs)
-        runs.push_back(Run::inMemory({run.data(), run.size()}));
+        runs.push_back(MergeRun::inMemory({run.data(), run.size()}));
     auto chains = DiskSetRunMerge::makeChains(std::move(runs));
 
     if (!file_runs.empty())

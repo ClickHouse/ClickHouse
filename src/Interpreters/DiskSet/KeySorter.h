@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/DiskSet/RunBuilder.h>
 #include <Common/PODArray.h>
 
 #include <functional>
@@ -18,16 +19,16 @@ using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
 /// the spill threshold of the set, and in runs written to temporary files once it does not. `Key` is an
 /// unsigned integer of 8 to 256 bits.
 ///
-/// Keys arrive in any order and collect in a buffer. Once the buffer holds `bytes_in_run` bytes, it is sorted
-/// as a whole and its repeats are dropped: by radix sort for keys of up to 64 bits and by comparisons for
-/// wider keys. If at least half of `bytes_in_run` bytes remain, they become a run, and otherwise they stay
-/// and are sorted again with the keys that follow, so that repeated keys do not make small runs. The runs
-/// stay in memory until query memory exceeds `max_bytes_before_external_set`, and then the runs in memory
-/// merge into one temporary file. `merge` merges all runs, in memory and in files. Before that, when query
-/// memory and the memory of the merge would exceed `max_bytes_before_external_set`, it writes as few runs in
-/// memory to a temporary file as free enough memory, as external `DISTINCT` does with the rest of its input.
-/// A merge reads runs that do not overlap, or share only the key at their boundary, one after another as one
-/// run, so the runs of keys that arrive in order need no comparisons between them.
+/// Keys arrive in any order, and a `DiskSetRunBuilder` makes runs of `bytes_in_run` bytes of sorted distinct
+/// keys from them. Threads that sort their own keys add their runs with `addSortedRun`, so the runs can be
+/// smaller.
+/// The runs stay in memory until query memory exceeds `max_bytes_before_external_set` and they hold at least
+/// `bytes_in_run` bytes together, and then the runs in memory merge into one temporary file, so a file takes
+/// many small runs and the final merge stays narrow. `merge` merges all runs, in memory and in files. Before
+/// that, when query memory and the memory of the merge would exceed `max_bytes_before_external_set`, it
+/// writes as few runs in memory to a temporary file as free enough memory, as external `DISTINCT` does with
+/// the rest of its input. A merge reads runs that do not overlap, or share only the key at their boundary,
+/// one after another as one run, so the runs of keys that arrive in order need no comparisons between them.
 ///
 /// An external sort of blocks sorts each block as it arrives and merges sorted blocks into each run, and
 /// again runs into the result, comparing rows of columns. Sorting a run as a whole and merging plain keys
@@ -47,11 +48,19 @@ public:
         std::function<void()> check_time_limit_);
     ~DiskSetKeySorter();
 
+    using Run = typename DiskSetRunBuilder<Key>::Run;
+
     /// Adds keys in any order and with repeats.
     void add(std::span<const Key> keys);
 
+    /// Adds a nonempty run of sorted distinct keys, as `DiskSetRunBuilder` makes them.
+    void addSortedRun(Run run);
+
+    /// Writes all completed runs in memory to a temporary file.
+    void flushSortedRuns();
+
     /// Whether no keys were added.
-    bool empty() const { return pending.empty() && memory_runs.empty() && file_runs.empty(); }
+    bool empty() const { return run_builder.empty() && memory_runs.empty() && file_runs.empty(); }
 
     /// Passes each distinct key once, in ascending order, to `consume`, in batches of `batch_size` keys but
     /// the last one, and stops when `consume` returns false. A batch is valid only until `consume` returns.
@@ -76,8 +85,8 @@ private:
     const size_t min_free_disk_space;
     const std::function<void()> check_time_limit;
 
-    /// The keys that are not in a run yet.
-    PODArray<Key> pending;
+    /// Makes runs of the keys that `add` takes.
+    DiskSetRunBuilder<Key> run_builder;
 
     /// A run that left memory for a temporary file, with its first and last keys, which tell a merge whether
     /// the run overlaps other runs.
@@ -88,8 +97,9 @@ private:
         Key last;
     };
 
-    /// Runs of sorted distinct keys.
-    std::vector<PODArray<Key>> memory_runs;
+    /// Runs of sorted distinct keys, and the bytes that the runs in memory take.
+    std::vector<Run> memory_runs;
+    size_t bytes_in_memory_runs = 0;
     std::vector<FileRun> file_runs;
 };
 

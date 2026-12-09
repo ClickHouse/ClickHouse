@@ -34,6 +34,20 @@ public:
     /// Adds a column of keys of the builder's key type.
     virtual void add(ColumnPtr keys) = 0;
 
+    /// Adds a nonempty column of sorted distinct keys of the builder's key type as one run, and takes its
+    /// memory. Threads that sort their own keys pass them so, in runs of `getBytesInSortedRun` bytes.
+    virtual void addSortedRun(ColumnPtr keys) = 0;
+
+    /// Writes the accumulated sorted runs now. Use after submitting all runs drained for a spill request.
+    virtual void flushSortedRuns() = 0;
+
+    /// Returns the bytes of the runs that each of `num_threads` threads sorts on its own for `addSortedRun`.
+    /// The buffers of the threads take half of the spill threshold together, so the runs in memory take the
+    /// other half and a temporary file merges about `num_threads` runs. A run takes at most
+    /// `getMinBytesInRun` bytes. With the threshold 0, the buffers take `getMinBytesInRun` bytes together, as
+    /// the one buffer of `add` does. The caller supplies a positive number of threads.
+    [[nodiscard]] virtual size_t getBytesInSortedRun(size_t num_threads) const = 0;
+
     /// Writes each distinct key once, up to the size limits. Call once, after the last `add`.
     virtual std::unique_ptr<DiskSet> finish() = 0;
 
