@@ -87,7 +87,8 @@ public:
     /// `ScatterByPartitionTransform::createForGroupLimit`), and the sorted transform of every stream for
     /// input in the order of the keys. Both bound the delay by the input rows that they consume, so this is
     /// enabled only when the input comes straight from a read and cannot stall behind a step that suppresses
-    /// rows. This affects only performance, so it is not serialized.
+    /// rows, and nothing is held back from an input that may never end (see `QueryPipelineBuilder::isUnbounded`).
+    /// This affects only performance then, so it is not serialized.
     void coalesceBeforeScatter() { coalesce_before_scatter = true; }
 
     /// Skip the resize-to-one-stream and limit every input stream on its own. Set when the streams carry

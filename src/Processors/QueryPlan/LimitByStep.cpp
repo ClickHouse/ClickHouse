@@ -195,8 +195,10 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         const bool scatter = parallel_limit_by && canScatterForGroupLimit(pipeline, key_column_positions);
         /// Over a flowing input (see `coalesceBeforeScatter`), the rows that reach the scatter are held back
         /// and released in chunks of this many rows. A `LIMIT` above needs the first rows as early as
-        /// possible, so they are not held back then.
-        const UInt64 coalesced_chunk_rows = scatter && coalesce_before_scatter && limit_hint == 0 ? settings.max_block_size : 0;
+        /// possible, and an input that may never end, such as a `STREAM` read, can stop flowing while rows
+        /// wait, so they are not held back then.
+        const UInt64 coalesced_chunk_rows
+            = scatter && coalesce_before_scatter && limit_hint == 0 && !pipeline.isUnbounded() ? settings.max_block_size : 0;
 
         /// Every stream sorted by the keys first keeps the first `group_limit_end` rows of each group and
         /// holds them back itself: it counts the rows that it reads, which keep flowing and bound the delay,
