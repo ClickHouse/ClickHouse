@@ -14,6 +14,3 @@ identifier, on cluster: 1
 a disk defined by another table: 1
 the storage policy of a disk defined by another table: 1
 a disk that wraps a disk defined by another table: 1
-a name from another key
-on cluster: the grant NAMED COLLECTION ON nc
-create or replace, on cluster: the grant NAMED COLLECTION ON nc

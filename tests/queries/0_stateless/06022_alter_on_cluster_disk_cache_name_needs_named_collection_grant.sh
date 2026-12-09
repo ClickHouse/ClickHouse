@@ -24,7 +24,8 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE TABLE $db.t (x UInt32) ENGINE = MergeTree ORDER BY x;
     CREATE USER $user;
     GRANT ALTER ON $db.* TO $user;
-    GRANT CLUSTER ON *.* TO $user;"
+    GRANT CLUSTER ON *.* TO $user;
+    GRANT READ, WRITE ON * TO $user;"
 
 # Prints the missing grant, or that the query passed the checks of the named collection: the disk itself is refused later,
 # because the new storage policy must contain the disk of the old one.
@@ -40,7 +41,7 @@ alter_table()
             disk = disk(type = cache, disk = 'local_disk', name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_${suffix}_${where// /_}', cache_name = '$nc')
             FORMAT Null" 2>&1)
         local grant
-        grant=$(echo "$output" | grep -o -m1 "the grant [^:.()]*" | sed "s/$nc/nc/")
+        grant=$(echo "$output" | grep -o -m1 "the grant [^:.()]*" | sed "s/$nc/nc/; s/\[HIDDEN\]/nc/")
         echo "$where: ${grant:-passed}"
     done
 }

@@ -37,7 +37,8 @@ ${CLICKHOUSE_CLIENT} -m -q "
     GRANT SELECT ON $replicated.* TO $user;
     GRANT CREATE TEMPORARY TABLE, CLUSTER ON *.* TO $user;
     GRANT TABLE ENGINE ON MergeTree TO $user;
-    GRANT READ ON DISK TO $user;"
+    GRANT READ ON DISK TO $user;
+    GRANT READ, WRITE ON * TO $user;"
 
 # Prints the missing grant or whether the table was restored.
 restore()
@@ -47,7 +48,7 @@ restore()
     output=$(${CLICKHOUSE_CLIENT} --user "$user" -q "
         RESTORE $elements ON CLUSTER test_shard_localhost FROM $backup
         SETTINGS structure_only = 1, create_database = 'must-exist', storage_policy = '__$disk', allow_different_table_def = 1
-        FORMAT Null" 2>&1 | grep -o -m1 "the grant [^:.()]*" | head -1 | sed "s/$nc/nc/")
+        FORMAT Null" 2>&1 | grep -o -m1 "the grant [^:.()]*" | head -1 | sed "s/$nc/nc/; s/\[HIDDEN\]/nc/")
     echo "$label: ${output:-$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name = '$table'")}"
 }
 

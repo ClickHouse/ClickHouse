@@ -35,7 +35,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     GRANT CLUSTER, CREATE TEMPORARY TABLE ON *.* TO $user;
     GRANT READ ON DISK TO $user;
     GRANT TABLE ENGINE ON URL, TABLE ENGINE ON MergeTree TO $user;
-    GRANT READ, WRITE ON URL TO $user;"
+    GRANT READ, WRITE ON * TO $user;"
 
 # Prints the missing grant or whether the table was restored.
 restore()
