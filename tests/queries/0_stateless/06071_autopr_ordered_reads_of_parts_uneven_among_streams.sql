@@ -17,9 +17,10 @@ SET max_threads = 2, max_streams_to_max_threads_ratio = 1, optimize_aggregation_
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- 2 streams on each of 2 replicas need 4 tasks. A piece of a part is not smaller than the 64 marks of
--- `merge_tree_min_rows_for_concurrent_read`, so one stream reads two parts and the other one. The two parts give 32
--- marks each to a request and last for 2 requests, the one part gives 64 and lasts for one. The estimate is 1.5 parts
--- for a stream, 42 marks of each in a request, and one request for a stream. With 2 parts for a stream it would be 2.
+-- `merge_tree_min_rows_for_concurrent_read`, so one stream reads two parts and the other one. A request takes 64 marks
+-- of a pool: 32 of each of the two parts, which last for 2 requests, and all 64 of the single part, which lasts for
+-- one. The estimate is 1.5 parts for a stream, 42 marks of each in a request, and one request for a stream. With 2
+-- parts for a stream it would be 2.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 4096, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 4096, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;
