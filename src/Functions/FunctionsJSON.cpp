@@ -865,7 +865,6 @@ public:
     bool useDefaultImplementationForNulls() const override { return false; }
     bool useDefaultImplementationForDynamic() const override { return true; }
     bool useDefaultImplementationForVariant() const override { return true; }
-    /// Only the document goes through the adaptors: a `Dynamic` or `Variant` key is passed to the function as is, as before.
     bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName &, size_t argument_index) const override
     {
         return argument_index == 0;
@@ -939,7 +938,7 @@ public:
     {
         if (hasDynamicOrVariantDocument(arguments))
         {
-            /// The `Dynamic` result type does not read the type-name argument, so check it here as for any other document.
+            /// Validates the type-name argument, which the `Dynamic` result type does not read.
             if constexpr (functionForcesTheReturnType<Impl>())
                 Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
             return IFunctionOverloadResolver::build(arguments);
