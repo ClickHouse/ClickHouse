@@ -10,5 +10,7 @@ definer view	1
 definer view, N	0
 local session	1
 readonly reset	1
+clamped reset	1
+clamped reset, subquery	1
 SETTING_CONSTRAINT_VIOLATION
 readonly constraint, auto	1

@@ -507,7 +507,13 @@ void SettingsConstraints::clampResetToDefault(
             /// value - the latter is a no-op reset, so dropping it is what we want either way.
             const Field default_value = settingDefaultValue(name);
             SettingsChanges reset_as_change{SettingChange{name, default_value}};
-            checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source, /* keep_explicit_unchanged= */ false);
+            /// The default of a `MaxThreads` setting is given as its number of threads here, which differs in text from
+            /// an automatic current value (see `sameMaxThreadsText`). Such a reset changes nothing: do not clamp it.
+            if (isMaxThreadsSetting(current_settings, name)
+                && current_settings.getValueString(name) == current_settings.getDefaultValueString(name))
+                reset_as_change.clear();
+            else
+                checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source, /* keep_explicit_unchanged= */ false);
 
             if (reset_as_change.empty())
             {
