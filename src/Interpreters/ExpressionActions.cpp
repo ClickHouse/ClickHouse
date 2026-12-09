@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
@@ -399,6 +400,49 @@ static size_t countConsumers(const ActionsDAG::Node * node, const ActionsDAGReve
     return res;
 }
 
+static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return lazy_executed_nodes.contains(node);
+}
+
+static bool hasLazilyExecutedNodesUsedOutside(
+    const ActionsDAG::Node * argument,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    const ActionsDAGReverseInfo & reverse_info)
+{
+    auto get_parents = [&](const ActionsDAG::Node * node) -> const auto &
+    {
+        return reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
+    };
+
+    if (!isLazilyExecuted(argument, lazy_executed_nodes))
+        return false;
+    if (get_parents(argument).size() != 1)
+        return true;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
+    part.insert(argument);
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(argument);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+        for (const auto * child : node->children)
+            if (isLazilyExecuted(child, lazy_executed_nodes) && part.insert(child).second)
+                nodes.push(child);
+    }
+
+    for (const auto * node : part)
+        if (node != argument)
+            for (const auto * parent : get_parents(node))
+                if (!part.contains(parent))
+                    return true;
+    return false;
+}
+
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
     const ActionsDAG & actions_dag,
     ShortCircuitFunctionEvaluation short_circuit_function_evaluation,
@@ -464,24 +508,47 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 
     auto reverse_info = getActionsDAGReverseInfo(nodes, actions_dag.getOutputs());
 
-    /// For each node we fill LazyExecutionInfo.
-    std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
-    for (const auto & node : nodes)
-        setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
-    for (const auto & [node, settings] : short_circuit_nodes)
+    auto find_lazy_executed_nodes = [&]
     {
-        /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
-        /// Recursively find nodes that should be lazy executed.
-        findLazyExecutedNodes(
-            node->children,
-            lazy_execution_infos,
-            settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
-            lazy_executed_nodes,
-            not_lazy_executed_nodes);
+        /// For each node we fill LazyExecutionInfo.
+        std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
+        for (const auto & node : nodes)
+            setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
+        for (const auto & [node, settings] : short_circuit_nodes)
+        {
+            /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
+            /// Recursively find nodes that should be lazy executed.
+            findLazyExecutedNodes(
+                node->children,
+                lazy_execution_infos,
+                settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
+                lazy_executed_nodes,
+                not_lazy_executed_nodes);
+        }
+        return lazy_executed_nodes;
+    };
+
+    auto lazy_executed_nodes = find_lazy_executed_nodes();
+
+    /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
+    /// is executed first again. This only shrinks the lazy set.
+    /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
+    bool order_restored = false;
+    for (const auto & [node, _] : short_circuit_eager_arguments)
+    {
+        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
+        {
+            short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
+            order_restored = true;
+        }
     }
+
+    if (order_restored)
+        lazy_executed_nodes = find_lazy_executed_nodes();
+
     return lazy_executed_nodes;
 }
 
