@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A deprecated source privilege (`S3`, `URL`, `SOURCES`) on `*.*` in the GRANTS clause of an authentication method
+# A deprecated source privilege (`S3`, `URL`, `SOURCES`, `ARROW FLIGHT`) on `*.*` in the GRANTS clause of an authentication method
 # is accepted like in the regular GRANT statement, and is stored exactly like `READ, WRITE ON <source>`.
 
 user="u_06070_${CLICKHOUSE_DATABASE}"
@@ -24,6 +24,14 @@ function login()
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&password=${password}" -d "$@"
 }
 
+function login_as()
+{
+    local name=$1
+    local password=$2
+    shift 2
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${name}&password=${password}" -d "$@"
+}
+
 function auth_grants()
 {
     admin "SELECT auth_grants FROM system.users WHERE name = '$1'"
@@ -31,7 +39,7 @@ function auth_grants()
 
 function cleanup()
 {
-    admin "DROP USER IF EXISTS ${user}, ${user}_ref, ${user}_2, ${user}_3, ${user}_eq, ${user}_eq2"
+    admin "DROP USER IF EXISTS ${user}, ${user}_ref, ${user}_2, ${user}_3, ${user}_eq, ${user}_eq2, ${user}_af, ${user}_af2"
 }
 trap cleanup EXIT
 
@@ -55,6 +63,8 @@ login "token" "SELECT sum(x) FROM t1" 2>&1 | grep -m1 -o "ACCESS_DENIED" | head 
 echo "-- GRANTS (SOURCES ON *.*)"
 admin "CREATE USER ${user}_2 IDENTIFIED WITH plaintext_password BY 'p' GRANTS (SOURCES ON *.*)"
 auth_grants "${user}_2"
+admin "ALTER USER ${user}_2 ADD IDENTIFIED WITH plaintext_password BY 'p' GRANTS (READ, WRITE ON *)"
+admin "SELECT length(auth_type) FROM system.users WHERE name = '${user}_2'"
 
 echo "-- GRANTS (URL, S3 ON *.*)"
 admin "CREATE USER ${user}_3 IDENTIFIED WITH plaintext_password BY 'p' GRANTS (URL, S3 ON *.*)"
@@ -80,3 +90,20 @@ admin "SELECT auth_grants[-1] FROM system.users WHERE name = '${user}'"
 
 echo "-- SHOW CREATE USER"
 admin "SHOW CREATE USER ${user}_3" | sed "s/${user}_3/user3/g"
+
+echo "-- GRANTS (ARROW FLIGHT ON *.*) is stored like GRANTS (READ, WRITE ON ARROW_FLIGHT)"
+admin "CREATE USER ${user}_af IDENTIFIED WITH plaintext_password BY 'af_full', plaintext_password BY 'af_limited' GRANTS (ARROW FLIGHT ON *.*)"
+auth_grants "${user}_af"
+admin "ALTER USER ${user}_af ADD IDENTIFIED WITH plaintext_password BY 'af_limited' GRANTS (READ, WRITE ON ARROW_FLIGHT)"
+admin "SELECT length(auth_type) FROM system.users WHERE name = '${user}_af'"
+
+echo "-- GRANT ARROW FLIGHT ON *.* grants READ ON ARROW_FLIGHT, also through the limited credential"
+admin "GRANT ARROW FLIGHT ON *.* TO ${user}_af"
+login_as "${user}_af" "af_full" "CHECK GRANT READ ON ARROW_FLIGHT"
+login_as "${user}_af" "af_limited" "CHECK GRANT READ ON ARROW_FLIGHT"
+
+echo "-- REVOKE ARROW FLIGHT ON *.* revokes READ ON ARROW_FLIGHT"
+admin "CREATE USER ${user}_af2 IDENTIFIED WITH plaintext_password BY 'af2'"
+admin "GRANT READ ON ARROW_FLIGHT TO ${user}_af2"
+admin "REVOKE ARROW FLIGHT ON *.* FROM ${user}_af2"
+login_as "${user}_af2" "af2" "CHECK GRANT READ ON ARROW_FLIGHT"
