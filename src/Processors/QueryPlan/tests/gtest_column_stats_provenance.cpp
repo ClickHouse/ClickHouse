@@ -619,9 +619,10 @@ TEST(ColumnStatsProvenance, ArrayJoinOfExactlyEmptyInputIsExactlyEmpty)
 
 TEST(ColumnStatsProvenance, FilterAboveArrayJoinIsNotPushedBelowIt)
 {
-    /// A filter above an array join leaves its row count unknown unless the input is empty. Pushed below, the filter
-    /// would make the estimate of the sub-join unknown (see `JoinEstimateUnderPlanTimeFilterIsUnknown`), so an empty
-    /// sub-join shows that the filter stays above.
+    /// A filter above an array join leaves its row count unknown unless the input is empty. If the filter were passed
+    /// below the array join, it would make the estimate of the sub-join unknown: the array join is not an expression
+    /// step, so the filter would not be a condition of the join (see `JoinEstimateUnderOtherPlanTimeFilterIsUnknown`).
+    /// An empty sub-join keeps its estimate of 0 rows, which shows that the filter stays above.
     for (const UInt64 join_rows : {UInt64{0}, UInt64{100}})
     {
         SCOPED_TRACE(join_rows);
@@ -1091,26 +1092,115 @@ TEST(ColumnStatsProvenance, JoinEstimatesArePropagated)
     EXPECT_TRUE(propagated_stats.composite);
 }
 
-TEST(ColumnStatsProvenance, JoinEstimateUnderPlanTimeFilterIsUnknown)
+TEST(ColumnStatsProvenance, JoinEstimateUnderJoinConditionFilterIsKept)
 {
     QueryPlan::Node join_node;
     join_node.step = makeOptimizedJoinStep(JoinKind::Inner, JoinStrictness::All, "l");
 
     const auto header = makeHeader("l");
-    QueryPlan::Node filter_node;
-    filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
-    filter_node.children = {&join_node};
+    QueryPlan::Node expression_node;
+    expression_node.step = std::make_unique<ExpressionStep>(header, ActionsDAG(header->getColumnsWithTypeAndName()));
+    expression_node.children = {&join_node};
+    QueryPlan::Node lower_filter_node;
+    lower_filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    lower_filter_node.children = {&join_node};
 
-    const auto stats = estimateReadRowsCount(filter_node);
-    /// The sub-join's estimate does not account for the filter above it, so the row count is unknown.
-    EXPECT_FALSE(stats.estimated_rows.has_value());
-    EXPECT_TRUE(stats.imprecise_estimate);
-    EXPECT_FALSE(stats.rows_exact);
-    EXPECT_TRUE(stats.composite);
-    ASSERT_TRUE(stats.column_stats.contains("l"));
-    EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(Unmodeled));
-    EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(RowSubset));
-    EXPECT_TRUE(stats.column_stats.at("l").range_provenance.has(RowSubset));
+    /// A filter directly above an inner join, above expressions over it, or above another such filter is one more
+    /// condition of the join. The join graph counts a condition it cannot estimate as keeping every row, so the join's
+    /// own estimate is kept, marked imprecise.
+    for (const auto & [filtered, trace] :
+         {std::pair{&join_node, "above the join"}, std::pair{&expression_node, "above an expression over the join"},
+          std::pair{&lower_filter_node, "above a filter over the join"}})
+    {
+        SCOPED_TRACE(trace);
+        QueryPlan::Node filter_node;
+        filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        filter_node.children = {filtered};
+
+        const auto stats = estimateReadRowsCount(filter_node);
+        EXPECT_EQ(stats.estimated_rows, 100);
+        EXPECT_TRUE(stats.imprecise_estimate);
+        EXPECT_FALSE(stats.rows_exact);
+        EXPECT_TRUE(stats.composite);
+        ASSERT_TRUE(stats.column_stats.contains("l"));
+        EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(Unmodeled));
+        EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(RowSubset));
+        EXPECT_TRUE(stats.column_stats.at("l").range_provenance.has(RowSubset));
+
+        /// Runtime-filter transport takes the estimate as a hard row cap, so under such a filter it gets none.
+        const auto transport_stats = estimateReadRowsCount(filter_node, {.for_runtime_filter_transport = true});
+        EXPECT_FALSE(transport_stats.estimated_rows.has_value());
+        EXPECT_TRUE(transport_stats.imprecise_estimate);
+    }
+
+    /// Without a filter, the transport gets the sub-join's estimate.
+    EXPECT_EQ(estimateReadRowsCount(join_node, {.for_runtime_filter_transport = true}).estimated_rows, 100);
+
+    /// An estimate that is already imprecise is not kept under a filter: without column statistics an equi-join is
+    /// estimated at its larger input, which can be far below the size of a many-to-many join.
+    QueryPlan::Node imprecise_join_node;
+    auto imprecise_join_step = makeLogicalJoinStep(JoinKind::Inner, JoinStrictness::All);
+    imprecise_join_step->setOptimized(100, {{"l", measuredColumnStats()}}, /*imprecise_estimate_=*/true);
+    imprecise_join_node.step = std::move(imprecise_join_step);
+    QueryPlan::Node filter_over_imprecise_node;
+    filter_over_imprecise_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    filter_over_imprecise_node.children = {&imprecise_join_node};
+    EXPECT_FALSE(estimateReadRowsCount(filter_over_imprecise_node).estimated_rows.has_value());
+    EXPECT_EQ(estimateReadRowsCount(imprecise_join_node).estimated_rows, 100);
+}
+
+TEST(ColumnStatsProvenance, JoinEstimateUnderOtherPlanTimeFilterIsUnknown)
+{
+    const auto header = makeHeader("l");
+    auto estimate_under_filter = [&](QueryPlan::Node & filtered)
+    {
+        QueryPlan::Node filter_node;
+        filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        filter_node.children = {&filtered};
+        return estimateReadRowsCount(filter_node);
+    };
+
+    /// A filter above an outer, cross, semi or set-operation join is not taken as a condition of that join, so the row
+    /// count is unknown.
+    for (const auto & [kind, strictness, set_operation] :
+         {std::tuple{JoinKind::Left, JoinStrictness::All, JoinSetOperation::None},
+          std::tuple{JoinKind::Cross, JoinStrictness::All, JoinSetOperation::None},
+          std::tuple{JoinKind::Left, JoinStrictness::Semi, JoinSetOperation::None},
+          std::tuple{JoinKind::Inner, JoinStrictness::All, JoinSetOperation::IntersectDistinct}})
+    {
+        SCOPED_TRACE(fmt::format("{} {} {}", toString(kind), toString(strictness), toString(set_operation)));
+        QueryPlan::Node join_node;
+        auto join_step = makeOptimizedJoinStep(kind, strictness, "l");
+        join_step->getJoinOperator().set_operation = set_operation;
+        join_node.step = std::move(join_step);
+
+        const auto stats = estimate_under_filter(join_node);
+        EXPECT_FALSE(stats.estimated_rows.has_value());
+        EXPECT_TRUE(stats.imprecise_estimate);
+        EXPECT_FALSE(stats.rows_exact);
+    }
+
+    /// Neither is a filter that a step other than an expression separates from an inner join, e.g. a sort.
+    QueryPlan::Node join_node;
+    join_node.step = makeOptimizedJoinStep(JoinKind::Inner, JoinStrictness::All, "l");
+    SortDescription sort_by_l;
+    sort_by_l.emplace_back("l");
+    QueryPlan::Node sorting_node;
+    sorting_node.step = std::make_unique<SortingStep>(header, sort_by_l, 0, SortingStep::Settings(8192));
+    sorting_node.children = {&join_node};
+    EXPECT_FALSE(estimate_under_filter(sorting_node).estimated_rows.has_value());
+
+    /// A second filter directly above the join does not change that: the join is filtered by both, as by a `HAVING`
+    /// above an aggregation and by the `WHERE` below it.
+    QueryPlan::Node lower_filter_node;
+    lower_filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    lower_filter_node.children = {&join_node};
+    QueryPlan::Node sorting_over_filter_node;
+    sorting_over_filter_node.step = std::make_unique<SortingStep>(header, sort_by_l, 0, SortingStep::Settings(8192));
+    sorting_over_filter_node.children = {&lower_filter_node};
+    EXPECT_FALSE(estimate_under_filter(sorting_over_filter_node).estimated_rows.has_value());
+    /// Without the filter above the sort, the filter directly above the join is a condition of it.
+    EXPECT_EQ(estimateReadRowsCount(sorting_over_filter_node).estimated_rows, 100);
 }
 
 TEST(ColumnStatsProvenance, JoinEstimatesOfEveryKindAreUnmodeled)
