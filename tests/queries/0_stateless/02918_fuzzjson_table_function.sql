@@ -92,15 +92,21 @@ SELECT * FROM fuzzJSON(02918_json_fuzzer, max_key_length=10, min_key_length=11) 
 SELECT * FROM fuzzJSON(02918_json_fuzzer, min_key_length=65537) LIMIT 10; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE 02918_fuzzjson_min_key_length (str String) ENGINE = FuzzJSON(02918_json_fuzzer, min_key_length=65537); -- { serverError BAD_ARGUMENTS }
 ATTACH TABLE 02918_fuzzjson_min_key_length_attach UUID 'f0f0f0f0-0291-4180-8000-000000065537' (str String) ENGINE = FuzzJSON(02918_json_fuzzer, min_key_length=65537); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE 02918_fuzzjson_min_key_length_tf AS fuzzJSON(02918_json_fuzzer, min_key_length=65537); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM (SELECT * FROM fuzzJSON(02918_json_fuzzer, min_key_length=65536) LIMIT 3);
 DROP NAMED COLLECTION IF EXISTS 02918_json_fuzzer_stored;
 CREATE NAMED COLLECTION 02918_json_fuzzer_stored AS json_str='{}';
 CREATE TABLE 02918_fuzzjson_stored (str String) ENGINE = FuzzJSON(02918_json_fuzzer_stored);
+CREATE TABLE 02918_fuzzjson_stored_tf AS fuzzJSON(02918_json_fuzzer_stored);
 ALTER NAMED COLLECTION 02918_json_fuzzer_stored SET min_key_length = 65537;
 DETACH TABLE 02918_fuzzjson_stored;
 ATTACH TABLE 02918_fuzzjson_stored;
+DETACH TABLE 02918_fuzzjson_stored_tf;
+ATTACH TABLE 02918_fuzzjson_stored_tf;
 SELECT count() FROM (SELECT * FROM 02918_fuzzjson_stored LIMIT 3);
+SELECT count() FROM (SELECT * FROM 02918_fuzzjson_stored_tf LIMIT 3);
 DROP TABLE 02918_fuzzjson_stored;
+DROP TABLE 02918_fuzzjson_stored_tf;
 DROP NAMED COLLECTION 02918_json_fuzzer_stored;
 SELECT * FROM fuzzJSON(02918_json_fuzzer, equals(random_seed, viewExplain('EXPLAIN', 'actions = 1', (SELECT count(*) FROM numbers(10))), 54321)) LIMIT 10; -- { serverError BAD_ARGUMENTS }
 
