@@ -14,6 +14,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Common/Exception.h>
 #include <Common/SettingsChanges.h>
 #include <Common/Jemalloc.h>
@@ -281,6 +282,47 @@ void StorageFactory::checkEngineFeatures(
 }
 
 
+namespace
+{
+
+/// The value as written of each `key = value` argument of an engine, by its argument list.
+using KeyValueArgumentValues = std::vector<std::pair<ASTPtr, ASTPtr>>;
+
+KeyValueArgumentValues getKeyValueArgumentValues(const ASTs & engine_args)
+{
+    KeyValueArgumentValues values;
+    for (const auto & argument : engine_args)
+        if (const auto * function = argument->as<ASTFunction>();
+            function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+            values.emplace_back(function->arguments, function->arguments->children[1]);
+    return values;
+}
+
+/// The definition keeps a secret `key = value` argument as written, also where the engine stored the value it evaluated to:
+/// the metadata file and backups must not hold a secret, and a changed `getMacro` must reach the table when it is loaded again.
+void keepSecretKeyValueArgumentsAsWritten(const ASTFunction & engine, const KeyValueArgumentValues & values)
+{
+    auto replaced = [](const auto & value) { return value.first->children.size() == 2 && value.first->children[1] != value.second; };
+    if (std::ranges::none_of(values, replaced))
+        return;
+
+    const auto secrets = findSecretArguments(engine);
+    const auto & arguments = engine.arguments->children;
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const bool is_secret = secrets.masked_arguments.contains(i) || secrets.replaced_arguments.contains(i)
+            || (secrets.start <= i && i < secrets.start + secrets.count);
+        const auto * function = arguments[i]->as<ASTFunction>();
+        if (!is_secret || !function || !function->arguments)
+            continue;
+        for (const auto & [key_and_value, value] : values)
+            if (key_and_value == function->arguments && key_and_value->children.size() == 2)
+                key_and_value->children[1] = value;
+    }
+}
+
+}
+
 StoragePtr StorageFactory::get(
     const ASTCreateQuery & query,
     const String & relative_data_path,
@@ -396,6 +438,8 @@ StoragePtr StorageFactory::get(
 
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
+    auto key_value_argument_values = getKeyValueArgumentValues(arguments.engine_args);
+
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
     /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
     /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
@@ -404,6 +448,8 @@ StoragePtr StorageFactory::get(
         ScopedJemallocThreadArena table_metadata_arena_scope(JemallocMergeTreeArena::getArenaIndex());
         res = storages.at(name).creator_fn(arguments);
     }
+    if (has_engine_args)
+        keepSecretKeyValueArgumentsAsWritten(*storage_def->engine, key_value_argument_values);
     setCurrentQueryMemoryDriftExpected();
 
     /// A replayed definition was checked when the table was created.

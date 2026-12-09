@@ -72,3 +72,37 @@ mkdir -p "${L}"
     "
     ${CLICKHOUSE_LOCAL} --path db -q "SELECT count() FROM d.t"
 )
+
+# A secret override stays as written in the metadata file and in a backup, and a changed macro reaches the table when it is loaded.
+# https://github.com/ClickHouse/ClickHouse/issues/139447
+S="${L}/secret"
+mkdir -p "${S}"
+secret_config()
+{
+    echo "<clickhouse><macros><s3_secret>$1</s3_secret><mysql_password>TOPSECRET42</mysql_password></macros><backups><allowed_path>${S}/backups</allowed_path></backups></clickhouse>" > "${S}/config.xml"
+}
+secret_local()
+{
+    ${CLICKHOUSE_LOCAL} --config-file "${S}/config.xml" --path "${S}/db" -m -q "$1"
+}
+
+secret_config testtest
+secret_local "
+    CREATE NAMED COLLECTION nc_mysql AS host = '127.0.0.1', port = 3306, database = 'd', user = 'u';
+    CREATE NAMED COLLECTION nc_s3 AS url = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_secret.csv', access_key_id = 'test', format = 'CSV';
+    CREATE TABLE t_mysql (x UInt8) ENGINE = MySQL(nc_mysql, password = concat('SEC', 'RET'), table = concat('t', '2'));
+    CREATE TABLE t_mysql_macro (x UInt8) ENGINE = MySQL(nc_mysql, password = getMacro('mysql_password'), table = 't');
+    CREATE TABLE t_s3 (x Int32) ENGINE = S3(nc_s3, secret_access_key = getMacro('s3_secret'));
+    INSERT INTO t_s3 SETTINGS s3_truncate_on_insert = 1 VALUES (1);
+    BACKUP TABLE t_mysql, TABLE t_mysql_macro, TABLE t_s3 TO File('b') FORMAT Null;
+"
+for t in t_mysql t_mysql_macro t_s3; do
+    grep -ohE 'ENGINE = .*' "${S}/db/metadata/default/${t}.sql" "${S}/backups/b/metadata/default/${t}.sql"
+done
+# The secrets are written only split or behind a macro, so a hit is a value the definition stored.
+grep -rlE 'SECRET|TOPSECRET42|testtest' "${S}/db/metadata/default/" "${S}/backups" | wc -l
+
+secret_config wrong_secret
+secret_local "SELECT count() FROM t_s3" 2>&1 | grep -q 'Code: 499' && echo 'rotated secret: error'
+secret_config testtest
+secret_local "SELECT count() FROM t_s3"

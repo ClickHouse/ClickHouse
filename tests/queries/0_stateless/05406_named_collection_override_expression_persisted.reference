@@ -4,3 +4,12 @@
 1
 0
 1
+ENGINE = MySQL(nc_mysql, password = concat('SEC', 'RET'), `table` = 't2')
+ENGINE = MySQL(nc_mysql, password = concat('SEC', 'RET'), `table` = 't2')
+ENGINE = MySQL(nc_mysql, password = getMacro('mysql_password'), `table` = 't')
+ENGINE = MySQL(nc_mysql, password = getMacro('mysql_password'), `table` = 't')
+ENGINE = S3(nc_s3, secret_access_key = getMacro('s3_secret'))
+ENGINE = S3(nc_s3, secret_access_key = getMacro('s3_secret'))
+0
+rotated secret: error
+1

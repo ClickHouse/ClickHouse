@@ -60,7 +60,8 @@ void validateNamedCollectionOverrides(
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
 /// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
 /// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
-/// evaluated to, so that loading the table again does not evaluate it again.
+/// evaluated to, so that loading the table again does not evaluate it again. `StorageFactory::get` puts a secret override
+/// back as written.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
