@@ -3592,20 +3592,22 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
 
     if ((*this)[MergeTreeSetting::leader_election])
     {
-        if ((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalSeconds() <= 0)
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds() <= 0)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The value of `leader_election_heartbeat_interval` must be a positive number of seconds, got {} s",
-                (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalSeconds());
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds()) / 1000.0);
         }
 
-        if ((*this)[MergeTreeSetting::leader_election_session_timeout].totalSeconds() <= 0)
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds() <= 0)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The value of `leader_election_session_timeout` must be a positive number of seconds, got {} s",
-                (*this)[MergeTreeSetting::leader_election_session_timeout].totalSeconds());
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds()) / 1000.0);
         }
 
         /// Compared in milliseconds, as the table uses them: a setting in seconds can have a fraction, and whole seconds
