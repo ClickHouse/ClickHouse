@@ -16,7 +16,6 @@ INSERT INTO t_prewhere SELECT number, number % 251, number * 7 FROM numbers(3e6)
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=1, parallel_replicas_local_plan=1, parallel_replicas_index_analysis_only_on_coordinator=1,
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3, cluster_for_parallel_replicas='test_cluster_one_shard_three_replicas_localhost';
 
-SET enable_analyzer=1;
 SET max_threads=4;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
 SET automatic_parallel_replicas_min_bytes_per_replica=1048576;
@@ -42,7 +41,10 @@ INSERT INTO t_ordered SELECT number % 1000, number * 7, number % 251 FROM number
 
 -- Sizing this read by the projected `small` and the ordered-by `k1` alone would give 38 KB per
 -- replica and reject it; with the sorting key included it is 8 MB per replica.
-SELECT small FROM t_ordered ORDER BY k1 LIMIT 10 FORMAT Null SETTINGS log_comment='05046_gate_ordered', optimize_read_in_order=1;
+-- The implicit min-max index on `k1` (`add_minmax_index_for_numeric_columns`) would let the top-K
+-- granule filter cut this ordered read down to a handful of granules, which is a correct and much
+-- smaller read, so the gate would rightly reject it - keep the filter off to keep the read at 8 MB.
+SELECT small FROM t_ordered ORDER BY k1 LIMIT 10 FORMAT Null SETTINGS log_comment='05046_gate_ordered', optimize_read_in_order=1, use_skip_indexes_for_top_k=0;
 
 SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 

@@ -1,4 +1,6 @@
--- Tags: no-parallel-replicas, long
+-- Tags: no-parallel-replicas, long, no-msan
+-- no-msan: it takes minutes under MSan even with local metadata, and over the 600 s timeout with `meta in keeper`
+-- and `s3 storage`. It checks the result of index analysis, which other builds cover as well.
 -- long: it creates and drops dozens of tables, which takes over the 180 s flaky-check limit with `meta in keeper` and `s3 storage`.
 -- no-parallel-replicas: the `pruning_selected_parts` row below reads `ProfileEvents` from the
 -- initiator's `query_log`, and with parallel replicas the counters are reported where each
@@ -562,7 +564,6 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryF
 -- declared inside one is as invisible to it as a bare one, and the element comes back unrelabelled.
 -- `Variant` is refused as a partition key (that minmax index needs `min`), so the carrier is a sorting
 -- key. Both directions are asserted: unfixed, `=` loses the matching row and `!=` keeps it.
-SET enable_variant_type = 1;
 
 CREATE TABLE oracle_variant (v Variant(DateTime('UTC'), String)) ENGINE = Memory;
 INSERT INTO oracle_variant SELECT CAST(toDateTime(1675195200, 'UTC') AS Variant(DateTime('UTC'), String));

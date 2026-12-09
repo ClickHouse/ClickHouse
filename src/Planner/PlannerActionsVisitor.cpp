@@ -2,8 +2,6 @@
 #include <ranges>
 #include <Planner/PlannerActionsVisitor.h>
 
-#include <WindowFunctions/IWindowFunction.h>
-
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -12,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
@@ -59,6 +58,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -226,6 +226,11 @@ public:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
+                if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+                {
+                    result = getStreamColumnName(*stream_column);
+                    break;
+                }
                 if (function_node.getFunctionName() == "__actionName")
                 {
                     /// Perform sanity check, because user may call this function with unexpected arguments
@@ -372,10 +377,10 @@ public:
 
                 buffer << ')';
 
-                if (function_node.isWindowFunction())
+                if (function_node.hasWindow())
                 {
                     buffer << " OVER (";
-                    buffer << calculateWindowNodeActionName(node, function_node.getWindowNode());
+                    buffer << calculateWindowNodeActionName(function_node.getWindowNode());
                     buffer << ')';
                 }
 
@@ -467,9 +472,8 @@ public:
         return name + "_" + constant_node.getResultType()->getName();
     }
 
-    String calculateWindowNodeActionName(const QueryTreeNodePtr & function_nodew_node_, const QueryTreeNodePtr & window_node_)
+    String calculateWindowNodeActionName(const QueryTreeNodePtr & window_node_)
     {
-        const auto & function_node = function_nodew_node_->as<const FunctionNode&>();
         const auto & window_node = window_node_->as<const WindowNode &>();
         WriteBufferFromOwnString buffer;
 
@@ -537,10 +541,9 @@ public:
             }
         }
 
-        auto window_frame_opt = extractWindowFrame(function_node);
-        if (window_frame_opt)
+        const WindowFrame & window_frame = window_node.getWindowFrame();
+        if (!window_frame.is_default)
         {
-            auto & window_frame = *window_frame_opt;
             if (window_node.hasPartitionBy() || window_node.hasOrderBy())
                 buffer << ' ';
 
@@ -573,7 +576,7 @@ public:
     ActionsScopeNode & operator=(const ActionsScopeNode &) = delete;
     ActionsScopeNode & operator=(ActionsScopeNode &&) = delete;
 
-    const QueryTreeNodePtr & getScopeNode() const
+    [[nodiscard]] const QueryTreeNodePtr & getScopeNode() const
     {
         return scope_node;
     }
@@ -763,7 +766,7 @@ private:
 
         void add(Levels levels) { mask |= levels.mask; }
 
-        size_t max() const { return 64 - getLeadingZeroBits(mask); }
+        [[nodiscard]] size_t max() const { return 64 - getLeadingZeroBits(mask); }
 
     private:
         uint64_t mask = 0;
@@ -1000,69 +1003,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const auto & constant_node = node->as<ConstantNode &>();
     const auto & constant_type = constant_node.getResultType();
 
-    auto constant_node_name = !override_column_name.empty() ? override_column_name : [&]()
-    {
-        /// A masked secret must be named by its placeholder, never by its value or source expression,
-        /// identically on initiator and secondary servers so distributed headers still match.
-        if (constant_node.isMasked())
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-
-        /* To ensure that headers match during distributed query we need to simulate action node naming on
-         * secondary servers. If we don't do that headers will mismatch due to constant folding.
-         *
-         *                                +--------+
-         *               -----------------| Server |----------------
-         *              /                 +--------+                \
-         *             /                                             \
-         *            v                                               v
-         *      +-----------+                                   +-----------+
-         *      | Initiator |                            ------ | Secondary |------
-         *      +-----------+                           /       +-----------+      \
-         *            |                                /                            \
-         *            |                               /                              \
-         *            v                              /                                \
-         *    +---------------+                     v                                  v
-         *    | Wrap in _CAST |      +----------------------------+        +----------------------+
-         *    | if needed     |      | Constant folded from _CAST |        | Constant folded from |
-         *    +---------------+      +----------------------------+        | another expression   |
-         *                                          |                      +----------------------+
-         *                                          v                                  |
-         *                           +----------------------------+                    v
-         *                           | Name ConstantNode the same |      +--------------------------+
-         *                           | as on initiator server     |      | Generate action name for |
-         *                           | (wrap in _CAST if needed)  |      | original expression      |
-         *                           +----------------------------+      +--------------------------+
-         */
-        if (planner_context->isASTLevelOptimizationAllowed())
-        {
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-        }
-
-        // Need to check if constant folded from QueryNode/UnionNode until https://github.com/ClickHouse/ClickHouse/issues/60847 is fixed.
-        if (constant_node.hasSourceExpression()
-            && !containsQueryOrUnionInSourceExpression(constant_node.getSourceExpression()))
-        {
-            if (constant_node.receivedFromInitiatorServer())
-                return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-            return action_node_name_helper.calculateActionNodeName(constant_node.getSourceExpression());
-        }
-
-        if (!constant_node.hasSourceExpression())
-        {
-            /** The constant did not come from the query text: a query tree pass built it the same way
-              * on this server as on the initiator (for example the index mask that
-              * `GroupingFunctionsResolvePass` adds as a trailing argument of `__groupingOrdinary`).
-              * There is no initiator naming to simulate, so name it exactly as the initiator does,
-              * or a header the initiator expects from this shard would not match. A constant that
-              * does come from the query text is unaffected: the initiator writes the ones that need
-              * a cast as `_CAST(...)`, which arrive here with a source expression, and the rest
-              * need no cast, so their name is the same either way.
-              */
-            return calculateActionNodeNameWithCastIfNeeded(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-        }
-
-        return calculateConstantActionNodeName(constant_node, planner_context->getQueryContext()->getSettingsRef()[Setting::optimize_const_name_size]);
-    }();
+    auto constant_node_name = !override_column_name.empty() ? override_column_name : action_node_name_helper.calculateActionNodeName(node);
 
     actions_stack[0].addConstantIfNecessary(
         constant_node_name, constant_node.getColumn(), constant_type, constant_node_name, constant_node.isDeterministic(),
@@ -1225,6 +1166,20 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const auto & function_node = node->as<FunctionNode &>();
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
+    const auto * query_tree_index_hint = FunctionIndexHint::tryGet(function_node.getFunction());
+    bool implied = query_tree_index_hint && query_tree_index_hint->isImplied();
+
+    size_t index_hint_function_level = actions_stack.size() - 1;
+    if (const auto * existing_node = actions_stack[index_hint_function_level].tryGetNode(function_node_name))
+    {
+        /// Equal hints share one node, so a user-written one makes it not implied.
+        auto * existing_index_hint = FunctionIndexHint::tryGet(existing_node->function_base);
+        if (existing_index_hint && !implied)
+            existing_index_hint->setImplied(false);
+
+        return {function_node_name, Levels(index_hint_function_level)};
+    }
+
     ActionsDAG index_hint_actions_dag;
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
@@ -1249,9 +1204,9 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     auto index_hint_function = std::make_shared<FunctionIndexHint>();
     index_hint_function->setActions(std::move(index_hint_actions_dag));
+    index_hint_function->setImplied(implied);
     auto index_hint_function_overload_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint_function));
 
-    size_t index_hint_function_level = actions_stack.size() - 1;
     actions_stack[index_hint_function_level].addFunctionIfNecessary(function_node_name, {}, index_hint_function_overload_resolver);
 
     return {function_node_name, Levels(index_hint_function_level)};
@@ -1325,6 +1280,13 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
+                getStreamColumnAccessorName(*stream_column),
+                getStreamColumnName(*stream_column));
+
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
     /// WITH-aliases are shared by pointer in the query tree (a DAG), so without this we would
@@ -1360,7 +1322,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
      * are wrapped into Nullable but keep their names, and a lambda capture built over such a constant
      * fails with a type mismatch.
      */
-    bool is_input_node = function_node.isAggregateFunction() || function_node.isWindowFunction()
+    bool is_input_node = function_node.isAggregationCall() || function_node.isWindowCall()
         || actions_stack.front().containsInputOrConstantNode(function_node_name);
     if (is_input_node)
     {
@@ -1569,11 +1531,11 @@ String calculateConstantActionNodeName(const Field & constant_literal)
     return ActionNodeNameHelper::calculateConstantActionNodeName(constant_literal);
 }
 
-String calculateWindowNodeActionName(const QueryTreeNodePtr & function_node, const QueryTreeNodePtr & window_node, const PlannerContext & planner_context, bool use_column_identifier_as_action_node_name)
+String calculateWindowNodeActionName(const QueryTreeNodePtr & window_node, const PlannerContext & planner_context, bool use_column_identifier_as_action_node_name)
 {
     QueryTreeNodeToName empty_map;
     ActionNodeNameHelper helper(empty_map, planner_context, use_column_identifier_as_action_node_name);
-    return helper.calculateWindowNodeActionName(function_node, window_node);
+    return helper.calculateWindowNodeActionName(window_node);
 }
 
 }

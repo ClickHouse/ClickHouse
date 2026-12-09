@@ -8,6 +8,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <Common/StringUtils.h>
+#include <IO/WriteHelpers.h>
+#include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -22,7 +25,7 @@ namespace ErrorCodes
 namespace
 {
 
-const std::unordered_map<TypeIndex, String> protobuf_simple_type_names =
+[[clang::no_destroy]] const UnorderedMapWithMemoryTracking<TypeIndex, String> protobuf_simple_type_names =
 {
     {TypeIndex::Int8, "int32"},
     {TypeIndex::UInt8, "uint32"},
@@ -36,12 +39,15 @@ const std::unordered_map<TypeIndex, String> protobuf_simple_type_names =
     {TypeIndex::UInt128, "bytes"},
     {TypeIndex::Int256, "bytes"},
     {TypeIndex::UInt256, "bytes"},
+    {TypeIndex::Int512, "bytes"},
+    {TypeIndex::UInt512, "bytes"},
     {TypeIndex::Float32, "float"},
     {TypeIndex::Float64, "double"},
     {TypeIndex::Decimal32, "bytes"},
     {TypeIndex::Decimal64, "bytes"},
     {TypeIndex::Decimal128, "bytes"},
     {TypeIndex::Decimal256, "bytes"},
+    {TypeIndex::Decimal512, "bytes"},
     {TypeIndex::String, "bytes"},
     {TypeIndex::FixedString, "bytes"},
     {TypeIndex::UUID, "bytes"},
