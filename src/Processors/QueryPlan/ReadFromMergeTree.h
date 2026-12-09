@@ -472,11 +472,11 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
-    /// How many tasks the read of the given parts by `replicas` replicas with `streams` streams each has, at least.
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
     /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
     /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
     /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
-    /// tasks: a pool has them for as long as its biggest piece of a part lasts.
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
     size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
