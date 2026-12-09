@@ -218,9 +218,10 @@ SELECT count() FROM file('$WORK_DIR/t/data/*.parquet') WHERE _file LIKE 'import%
 SELECT id, b FROM file('$WORK_DIR/t/data/*.parquet') ORDER BY id;
 "
 
-# Two metadata files on top of `V_BOTH`, written the way other engines write them: `n`, `s.z` and `l.d` added with an
-# `initial-default`, with the data files read under that schema (as after their manifest is rewritten under it), and the
-# names of `id` and `b` swapped in the mapping. The JOIN runtime filter must not prune by the manifest bounds of `id`.
+# Three metadata files on top of `V_BOTH`, written the way other engines write them: `n`, `s.z` and `l.d` added with an
+# `initial-default`, with the data files read under that schema (as after their manifest is rewritten under it), the
+# names of `id` and `b` swapped in the mapping (the JOIN runtime filter must not prune by the manifest bounds of `id`),
+# and the field ids of the mapping numbered depth-first.
 echo 'initial-default'
 cd "$CUR_DIR/data_iceberg" || exit 1
 rm -rf "$WORK_DIR"
@@ -261,6 +262,18 @@ for f in mapping:
 metadata["properties"]["schema.name-mapping.default"] = json.dumps(mapping)
 with open(os.path.join(metadata_dir, "00016-swapped.metadata.json"), "w") as f:
     json.dump(metadata, f)
+
+def number_depth_first(fields, next_id):
+    for field in fields:
+        field["field-id"] = next_id[0]
+        next_id[0] += 1
+        number_depth_first(field.get("fields", []), next_id)
+metadata = copy.deepcopy(base)
+depth_first_mapping = json.loads(base["properties"]["schema.name-mapping.default"])
+number_depth_first(depth_first_mapping, [1])
+metadata["properties"]["schema.name-mapping.default"] = json.dumps(depth_first_mapping)
+with open(os.path.join(metadata_dir, "00017-depth-first.metadata.json"), "w") as f:
+    json.dump(metadata, f)
 PY
 cd "$WORK_DIR" || exit 1
 $CLICKHOUSE_LOCAL -q "SELECT id, n, s.z, l FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00015-initial-default.metadata.json') ORDER BY id"
@@ -272,3 +285,10 @@ $CLICKHOUSE_LOCAL --print-profile-events --profile-events-delay-ms=-1 \
 $CLICKHOUSE_LOCAL -q "
 SELECT t.id, t.b FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00016-swapped.metadata.json') AS t
 INNER JOIN (SELECT 50 AS k) AS r ON t.id = r.k SETTINGS $RUNTIME_FILTER"
+
+# The mapping of a Hive table migrated to Iceberg numbers the field ids depth-first, while its schema numbers them level
+# by level. Such a mapping has field ids under other parents than the schema has (here the id of `l` in the schema is the
+# one of `s.x` in the mapping), so it is not used: the columns are matched by their names, as without a mapping.
+echo 'field ids under other parents'
+$CLICKHOUSE_LOCAL -q "
+SELECT id, b, s, l, m FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00017-depth-first.metadata.json') ORDER BY id"

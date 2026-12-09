@@ -1112,6 +1112,48 @@ void collectUnboundFieldIds(
     }
 }
 
+/// The field ids of the entries of a name mapping, each with the field id of the entry that it is in, nullopt at the top level.
+using ParentsOfMappedFieldIds = UnorderedMapWithMemoryTracking<Int64, std::optional<Int64>>;
+
+/// Fills `parents` with the entries of `scope`, which are in the entry with the field id `parent_id`. The entries in an entry
+/// without a field id are skipped: their parent is not known. Returns false if the mapping has a field id under two parents.
+bool collectParentsOfMappedFieldIds(const IcebergNameMapping & scope, std::optional<Int64> parent_id, ParentsOfMappedFieldIds & parents)
+{
+    checkStackSize();
+    /// `fields` has an entry per name, so a field with two names is seen twice, with the same parent.
+    for (const auto & [name, field] : scope.fields)
+    {
+        if (!field.field_id)
+            continue;
+        if (auto [it, inserted] = parents.emplace(*field.field_id, parent_id); !inserted && it->second != parent_id)
+            return false;
+        if (field.nested && !collectParentsOfMappedFieldIds(*field.nested, field.field_id, parents))
+            return false;
+    }
+    return true;
+}
+
+/// Whether the name mapping has a field id of the type (a schema, or a struct, a list or a map in it) under another parent
+/// than the type does. `parent_id` is the field id of the type, nullopt for a schema.
+/// What is not a valid type is skipped: this is called for a schema that may not be checked yet.
+bool nameMappingContradictsType(
+    const ParentsOfMappedFieldIds & mapped_parents, const Poco::JSON::Object::Ptr & type, std::optional<Int64> parent_id)
+{
+    checkStackSize();
+    const auto targets = tryGetNameMappingTargets(type);
+    if (!targets)
+        return false;
+    for (const auto & target : *targets)
+    {
+        if (auto it = mapped_parents.find(target.id); it != mapped_parents.end() && it->second != parent_id)
+            return true;
+        if (target.type.type() == typeid(Poco::JSON::Object::Ptr)
+            && nameMappingContradictsType(mapped_parents, target.type.extract<Poco::JSON::Object::Ptr>(), target.id))
+            return true;
+    }
+    return false;
+}
+
 /// Whether a name mapping gives every field of the type the one name the schema gives it, and gives the name of none
 /// of its fields to another field id. `scope` is the mapping at the level of the type, nullptr if it has no entries there.
 bool nameMappingNamesFieldsAsSchema(const IcebergNameMapping * scope, const Poco::JSON::Object::Ptr & type)
@@ -2012,11 +2054,34 @@ IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_ob
 
     auto mapping = std::make_shared<IcebergNameMapping>();
     parseNameMappingFields(fields_json, *mapping);
-    if (const auto schemas = metadata_object->getArray(f_schemas))
-        for (UInt32 i = 0; i < schemas->size(); ++i)
-            if (const auto schema = schemas->getObject(i))
-                collectUnboundFieldIds(schema->getArray(f_fields), mapping.get(), mapping->unbound_field_ids);
+
+    std::vector<Poco::JSON::Object::Ptr> schemas;
+    if (const auto schemas_json = metadata_object->getArray(f_schemas))
+        for (UInt32 i = 0; i < schemas_json->size(); ++i)
+            if (const auto schema = schemas_json->getObject(i))
+                schemas.push_back(schema);
     if (const auto schema = metadata_object->getObject(f_schema))
+        schemas.push_back(schema);
+
+    /// A mapping that has a field id under another parent than a schema of the table does was not made for these schemas.
+    /// E.g. the mapping of a Hive table migrated to Iceberg numbers the fields depth-first, while the schema numbers them
+    /// level by level, so with nested types an id is a field of a struct in the mapping and a top-level column in the schema.
+    /// Such a mapping cannot tell which field a column of a data file is, so it is not used: the table is read as a table
+    /// without a mapping, where a data file without field ids is matched by the names of its columns.
+    ParentsOfMappedFieldIds mapped_parents;
+    bool contradicts_schemas = !collectParentsOfMappedFieldIds(*mapping, std::nullopt, mapped_parents);
+    for (const auto & schema : schemas)
+        contradicts_schemas = contradicts_schemas || nameMappingContradictsType(mapped_parents, schema, std::nullopt);
+    if (contradicts_schemas)
+    {
+        LOG_DEBUG(
+            getLogger("IcebergSchemaProcessor"),
+            "Table property `{}` is not used: it has a field id under another parent than a schema of the table does",
+            f_name_mapping_default);
+        return nullptr;
+    }
+
+    for (const auto & schema : schemas)
         collectUnboundFieldIds(schema->getArray(f_fields), mapping.get(), mapping->unbound_field_ids);
     mapping->hash = sipHash64(mapping_json);
     return mapping;

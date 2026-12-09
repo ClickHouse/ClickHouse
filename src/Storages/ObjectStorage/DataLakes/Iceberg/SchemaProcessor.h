@@ -42,7 +42,8 @@ std::optional<Int32> tryGetInt32Value(const Poco::JSON::Object::Ptr & object, co
 /// The `field-id` of each field of a partition spec. A spec without any gets 1000, 1001, ..., the ids Iceberg assigns to it.
 std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Array::Ptr & spec_fields);
 
-/// The table property `schema.name-mapping.default` of the metadata, or nullptr when it is absent.
+/// The table property `schema.name-mapping.default` of the metadata. nullptr when it is absent, and when it has a field id
+/// under another parent than a schema of the metadata does: such a mapping was not made for these schemas, and is not used.
 /// Throws ICEBERG_SPECIFICATION_VIOLATION if the property is not a name mapping.
 IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object);
 

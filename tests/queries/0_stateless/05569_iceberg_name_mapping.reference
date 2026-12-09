@@ -142,3 +142,10 @@ initial-default
 join runtime filter
 IcebergRuntimeFilterPrunedFiles > 0
 50	5
+field ids under other parents
+1	10	(NULL)	[(NULL,'c1')]	{'k1':(NULL)}
+2	20	(NULL)	[]	{}
+3	30	(NULL)	[(NULL,'c3')]	{'k3':(NULL)}
+4	40	(400)	[(4,'c4')]	{'k4':(4)}
+5	50	(NULL)	[]	{}
+6	60	(NULL)	[]	{}
