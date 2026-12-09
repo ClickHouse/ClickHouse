@@ -3576,8 +3576,20 @@ static bool maskURLCredentials(String & url)
 
 String maskURLCredentialsForDiagnostics(String url)
 {
-    maskURLCredentials(url);
-    return url;
+    String result;
+    size_t begin = 0;
+    while (true)
+    {
+        size_t end = url.find('|', begin);
+        String alternative = url.substr(begin, end == String::npos ? String::npos : end - begin);
+        maskURLCredentials(alternative);
+        result += alternative;
+        if (end == String::npos)
+            break;
+        result += '|';
+        begin = end + 1;
+    }
+    return result;
 }
 
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)

@@ -8,6 +8,7 @@ nc_s3="${CLICKHOUSE_TEST_UNIQUE_NAME}_s3"
 nc_az="${CLICKHOUSE_TEST_UNIQUE_NAME}_az"
 nc_az_host="${CLICKHOUSE_TEST_UNIQUE_NAME}_az_host"
 nc_abfss="${CLICKHOUSE_TEST_UNIQUE_NAME}_abfss"
+nc_multi="${CLICKHOUSE_TEST_UNIQUE_NAME}_multi"
 
 function cleanup()
 {
@@ -16,6 +17,7 @@ function cleanup()
         DROP NAMED COLLECTION IF EXISTS $nc_az;
         DROP NAMED COLLECTION IF EXISTS $nc_az_host;
         DROP NAMED COLLECTION IF EXISTS $nc_abfss;
+        DROP NAMED COLLECTION IF EXISTS $nc_multi;
     "
 }
 trap cleanup EXIT
@@ -25,6 +27,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION $nc_az AS url = 'az://account.blob.core.windows.net/?sv=1&sig=c06017signature' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
     CREATE NAMED COLLECTION $nc_az_host AS url = 'az://account/container/data.csv?sv=1&sig=c06017signature' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
     CREATE NAMED COLLECTION $nc_abfss AS url = 'abfss://container/data.csv?sv=1&sig=c06017signature' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
+    CREATE NAMED COLLECTION $nc_multi AS url = 's3://u:c06017password@bucket/a.csv|s3://v:c06017password2@bucket/b.csv' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
 "
 
 while read -r query; do
@@ -37,4 +40,6 @@ SELECT * FROM url($nc_az)
 CREATE TABLE t_06017 (x UInt8) ENGINE = URL($nc_az)
 SELECT * FROM url($nc_az_host)
 SELECT * FROM url($nc_abfss)
+SELECT * FROM url($nc_multi, headers('X-Test' = '1'))
+CREATE TABLE t_06017 (x UInt8) ENGINE = URL($nc_multi, headers('X-Test' = '1'))
 QUERIES
