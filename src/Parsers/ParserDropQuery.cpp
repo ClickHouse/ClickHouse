@@ -3,6 +3,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -213,9 +214,9 @@ bool ParserDropQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return false;
 }
 
-std::map<String, Documentation> ParserDropQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserDropQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["DROP"] =
     {
