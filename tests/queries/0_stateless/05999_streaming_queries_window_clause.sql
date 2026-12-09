@@ -38,8 +38,9 @@ SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR d AS d TUMBLE INTER
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR dt AS dt TUMBLE INTERVAL 1 MILLISECOND; -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MICROSECOND; -- { serverError ILLEGAL_STREAM }
 
--- An interval is not zero, and the slide is not above the size.
+-- An interval is not zero and not too large, and the slide is not above the size.
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 0 SECOND; -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 9223372036854775808 SECOND; -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t_streaming_window_clause STREAM WATERMARK FOR ts AS ts HOP INTERVAL 1 SECOND EVERY INTERVAL 2 SECOND; -- { serverError ILLEGAL_STREAM }
 
 -- A read with a window and without an aggregation returns the rows of the table.

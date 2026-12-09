@@ -45,15 +45,7 @@ Int64 toUnits(UInt64 count, IntervalKind kind, const IDataType & time_attribute_
     return static_cast<Int64>(count * static_cast<UInt64>(units_per_interval));
 }
 
-PaneGrid makePaneGrid(const WindowSettings & window, const IDataType & time_attribute_type)
-{
-    const auto size = toUnits(window.size, window.size_kind, time_attribute_type);
-    const auto slide = toUnits(window.slide, window.slide_kind, time_attribute_type);
-    const auto pane = std::gcd(size, slide);
-    return {size, slide, pane};
-}
-
-void validatePaneGrid(const PaneGrid & grid, const WindowSettings & window, const IDataType & time_attribute_type)
+void validateWindow(const WindowSettings & window, const IDataType & time_attribute_type)
 {
     const auto unit = getUnit(time_attribute_type);
 
@@ -76,7 +68,9 @@ void validatePaneGrid(const PaneGrid & grid, const WindowSettings & window, cons
     validate_interval(window.size, window.size_kind);
     validate_interval(window.slide, window.slide_kind);
 
-    if (grid.slide > grid.size)
+    const auto size = toUnits(window.size, window.size_kind, time_attribute_type);
+    const auto slide = toUnits(window.slide, window.slide_kind, time_attribute_type);
+    if (slide > size)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
             "The slide of a window, {} {}, cannot be above its size, {} {}: some rows would be in no window",
             window.slide,
@@ -85,14 +79,20 @@ void validatePaneGrid(const PaneGrid & grid, const WindowSettings & window, cons
             window.size_kind.toKeyword());
 }
 
+PaneGrid makePaneGrid(const WindowSettings & window, const IDataType & time_attribute_type)
+{
+    const auto size = toUnits(window.size, window.size_kind, time_attribute_type);
+    const auto slide = toUnits(window.slide, window.slide_kind, time_attribute_type);
+    const auto pane = std::gcd(size, slide);
+    return {size, slide, pane};
+}
+
 }
 
 PaneGrid PaneGrid::create(const WindowSettings & window, const IDataType & time_attribute_type)
 {
-    const auto grid = makePaneGrid(window, time_attribute_type);
-    validatePaneGrid(grid, window, time_attribute_type);
-
-    return grid;
+    validateWindow(window, time_attribute_type);
+    return makePaneGrid(window, time_attribute_type);
 }
 
 }
