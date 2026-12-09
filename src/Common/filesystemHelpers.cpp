@@ -425,11 +425,11 @@ bool weaklyCanonicalPathStartsWith(const String & path, const String & prefix_pa
         return false;
 
     std::error_code ec;
-    const auto resolved_path = canonicalPathFollowingDanglingSymlinks(path, ec);
+    const auto resolved_path = canonicalPathFollowingDanglingSymlinks(pathFromString(path), ec);
     if (ec)
         return false;
 
-    const auto resolved_prefix_path = canonicalPathFollowingDanglingSymlinks(prefix_path, ec);
+    const auto resolved_prefix_path = canonicalPathFollowingDanglingSymlinks(pathFromString(prefix_path), ec);
     if (ec)
         return false;
 
