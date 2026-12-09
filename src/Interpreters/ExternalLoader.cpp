@@ -1215,8 +1215,11 @@ private:
         }
         catch (...)
         {
-            LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, lock);
+            {
+                LoadingGuardForAsyncLoad lock(async, mutex);
+                finishLoadingSingleObject(name, loading_id, lock);
+            }
+            event.notify_all();
             throw;
         }
     }
