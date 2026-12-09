@@ -540,7 +540,10 @@ private:
         KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
         if constexpr (PreparedKeyGetter<KeyGetter>)
         {
-            if (keep_keys && rows.num_rows * sizeof(UInt128) <= max_saved_bytes)
+            using Array = decltype(saved_keys.prebuilt_keys);
+            if (keep_keys
+                && PODArrayDetails::minimum_memory_for_elements(rows.num_rows, sizeof(UInt128), Array::pad_left, Array::pad_right)
+                    <= max_saved_bytes)
             {
                 /// Reserved before `buildAllKeys`, whose `resize` would round the allocation up to a power of two.
                 saved_keys.prebuilt_keys.reserve_exact(rows.num_rows);
@@ -554,7 +557,9 @@ private:
         [[maybe_unused]] UInt64 * map_hashes = nullptr;
         if constexpr (keeps_hash)
         {
-            if (block_rows * sizeof(UInt64) <= max_saved_bytes)
+            using Array = decltype(saved_keys.hashes);
+            if (PODArrayDetails::minimum_memory_for_elements(block_rows, sizeof(UInt64), Array::pad_left, Array::pad_right)
+                <= max_saved_bytes)
             {
                 saved_keys.hashes.reserve_exact(block_rows);
                 saved_keys.hashes.resize_fill(block_rows, 0);
