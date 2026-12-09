@@ -1,0 +1,111 @@
+---
+title: 'كيفية الحصول على سجل حجم خدمة ClickHouse Cloud من جداول النظام'
+sidebarTitle: 'سجل حجم خدمة Cloud'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables
+description: 'استعلم من الجدول system.asynchronous_metric_log لمعرفة عدد النسخ المتماثلة وإجمالي CPU وإجمالي الذاكرة لخدمة ClickHouse Cloud على مدار الوقت، ومواعيد تغيّرها.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Deployments and Scaling']
+keywords: ['service size', 'scaling history', 'replicas', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+تسجّل كل نسخة متماثلة من خدمة ClickHouse Cloud موارد CPU والذاكرة المخصصة لها في صورة المقياسين `CGroupMaxCPU` و`CGroupMemoryTotal` ضمن [`system.asynchronous_metric_log`](/ar/reference/system-tables/asynchronous_metric_log). اجمع هذه الصفوف على مستوى الدقيقة لتحصل على عدد النسخ المتماثلة وإجمالي CPU وإجمالي الذاكرة للخدمة على مدار الوقت. ثم قارن كل دقيقة بالدقيقة التي تسبقها لتحصل على قائمة باللحظات التي تغيّر فيها حجم الخدمة.
+
+## النسخ المتماثلة واستهلاك CPU والذاكرة في الدقيقة {#replicas-cpu-and-memory-per-minute}
+
+اضبط `start_time` و`end_time` على الفترة الزمنية التي تريد الاطلاع عليها:
+
+```sql
+WITH
+    toDateTime('2026-11-30 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+يُعيد الاستعلام الداخلي الموارد المخصصة لكل نسخة متماثلة في كل دقيقة. ويمثّل العمود `hostname` اسم الخادم الذي كتب الصف، ولذلك يحسب الاستعلام الخارجي عدد النسخ المتماثلة التي كانت قيد التشغيل في تلك الدقيقة، ويجمع ما لديها من أنوية CPU وذاكرة.
+
+## اللحظات التي تغيّر فيها الحجم فقط {#only-the-moments-when-the-size-changed}
+
+على مدى فترة طويلة، احتفظ فقط بالدقائق التي يختلف فيها عدد النسخ المتماثلة أو CPU أو الذاكرة عمّا كان عليه في الدقيقة السابقة:
+
+```sql
+WITH
+    toDateTime('2026-11-01 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    replicas,
+    total_cpu_cores,
+    formatReadableSize(total_memory_bytes) AS total_memory
+FROM
+(
+    SELECT
+        *,
+        lagInFrame((replicas, total_cpu_cores, total_memory_bytes)) OVER (ORDER BY t ASC) AS previous
+    FROM
+    (
+        SELECT
+            t,
+            count() AS replicas,
+            sum(cpu_cores) AS total_cpu_cores,
+            sum(memory_bytes) AS total_memory_bytes
+        FROM
+        (
+            SELECT
+                toStartOfMinute(event_time) AS t,
+                hostname,
+                maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+                maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+            FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+            WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+                AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+                AND event_time >= start_time AND event_time < end_time
+            GROUP BY t, hostname
+        )
+        GROUP BY t
+        ORDER BY t ASC WITH FILL FROM toStartOfMinute(start_time) TO end_time STEP INTERVAL 1 MINUTE
+    )
+)
+WHERE (replicas, total_cpu_cores, total_memory_bytes) != previous
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+تضيف `WITH FILL` صفًا من الأصفار لكل دقيقة من الدورة الزمنية لا تتوفر فيها بيانات، بما في ذلك الدقائق التي تسبق الصف الأول من السجل والتي تلي صفه الأخير، وتُعيد [`lagInFrame`](/ar/reference/functions/window-functions/lagInFrame) قيم الدقيقة السابقة. يمثّل الصف الأول من النتيجة الحجم عند بداية الدورة الزمنية، أو أول تشغيل للخدمة إذا لم تكن قيد التشغيل حينها. ويمثّل كل صف يليه تغييرًا، أما التوقف الذي يستمر حتى نهاية الدورة الزمنية فيكون الصف الأخير.
+
+في كلا الاستعلامين، اضبط `end_time` على وقت يسبق الوقت الحالي بدقيقة واحدة على الأقل؛ إذ يكتب الخادم الصفوف إلى جداول السجلات بتأخير يبلغ بضع ثوانٍ، فلا تكون صفوف الدقائق الأخيرة قد كُتبت بعدُ، أو لا تكون قد كُتبت كلها، فتُظهرها النتيجة على أنها توقف أو حجم أصغر.
+
+## كيفية قراءة النتيجة {#how-to-read-the-result}
+
+* الأرقام إجماليات لجميع النسخ المتماثلة. لعرض كل نسخة متماثلة على حدة، شغّل استعلام `SELECT` الداخلي من المثال الأول مع عبارة `WITH` الخاصة به.
+* تُحجِّم ClickHouse Cloud الخدمة وتُرقّيها بإضافة نسخ متماثلة جديدة قبل إزالة النسخ القديمة، راجع [Make Before Break](/ar/products/cloud/features/autoscaling/make-before-break). وطالما أن النسخ القديمة والجديدة موجودة معًا، تُظهر النتيجة عددًا من النسخ المتماثلة وقدرًا من CPU والذاكرة يفوق ما هُيِّئت له الخدمة.
+* الصف الذي يُظهر صفرًا من النسخ المتماثلة لا يمثل حجمًا مُقاسًا، بل يعني أن جداول السجلات لا تحتوي على صفوف لتلك الدقيقة. وعادةً ما تكون الخدمة حينها خاملة أو متوقفة، لكن الاستعلام لا يستطيع التمييز بين ذلك وبين دقيقة لم تكتب فيها النسخ المتماثلة قيد التشغيل أي مقاييس، ويَعُدّ الدقيقة التالية التي تحتوي على صفوف بدايةً.
+* تقرأ الاستعلامات جداول السجلات الخاصة بالنسخ المتماثلة الموجودة لحظة تشغيلها. وتذكر صفحة Make Before Break أن بيانات جداول النظام يُحتفَظ بها لمدة 30 يومًا عند استبدال النسخ المتماثلة، لذا لا تتوقع سجلًا أقدم من ذلك.
+* تمنع الاستعلامات على جداول النظام [الخدمة من الدخول في حالة خمول](/ar/products/cloud/features/monitoring/system-tables#system-considerations)، لذا تجنّب تشغيلها على فترات متقاربة.
+
+## صفحات ذات صلة {#related-pages}
+
+* [كيفية التحقق باستخدام SQL من موارد CPU والذاكرة المخصصة لخدمة ClickHouse Cloud والتي تستهلكها](/ar/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql)
+* [التحجيم المجدول](/ar/products/cloud/features/autoscaling/scheduled-scaling#handling-bursty-workloads)، وهي صفحة تتضمن استعلامًا لمعرفة الحجم الحالي لكل نسخة متماثلة
+* [التحجيم التلقائي](/ar/products/cloud/features/autoscaling/overview)
+* [الاستعلام عن قاعدة بيانات system في ClickHouse](/ar/products/cloud/features/monitoring/system-tables)

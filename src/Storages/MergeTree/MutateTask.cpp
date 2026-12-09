@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/TreeRewriter.h>
 
@@ -29,6 +30,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -115,6 +117,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsLightweightMutationProjectionMode lightweight_mutation_projection_mode;
     extern const MergeTreeSettingsUInt64 packed_skip_index_max_bytes;
     extern const MergeTreeSettingsBool materialize_ttl_recalculate_only;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
@@ -146,7 +149,6 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ABORTED;
-    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -395,6 +397,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
         }
         else
         {
+            /// The combined command keeps the identifier of the first command, so the rows affected by all
+            /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
             auto * predicate = alter->predicate->as<ASTFunction>();
@@ -602,11 +606,14 @@ static bool mustRebuildProjection(
 
 static UInt64 getExistingRowsCount(const Block & block)
 {
-    const auto & column = block.getByName(RowExistsColumn::name).column;
+    auto column = block.getByName(RowExistsColumn::name).column;
     const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(column.get());
 
     if (!row_exists_col)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "_row_exists column is not a plain ColumnUInt8");
+    {
+        LOG_WARNING(&Poco::Logger::get("MutationHelpers::getExistingRowsCount"), "_row_exists column type is not UInt8");
+        return block.rows();
+    }
 
     UInt64 existing_count = 0;
 
@@ -3101,6 +3108,8 @@ struct MutationContext
     Block updated_header;
 
     std::unique_ptr<MutationsInterpreter> interpreter;
+    /// The rows deleted by each command, if the part is replaced by an empty one without the interpreter.
+    AffectedRowsByMutationCommandsMap affected_rows_of_empty_part;
     UInt64 watch_prev_elapsed = 0;
     std::unique_ptr<MergeStageProgress> stage_progress;
 
@@ -3517,7 +3526,7 @@ void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & 
     Chunk squashed_chunk;
     {
         ProfileEventTimeIncrement<Microseconds> projection_watch(ProfileEvents::MutateTaskProjectionsCalculationMicroseconds);
-        Block block_to_squash = projection.calculate(projection_input, starting_offset, ctx->context);
+        Block block_to_squash = projection.calculate(projection_input, starting_offset, *ctx->metadata_snapshot, ctx->context);
 
         /// Everything is deleted by lightweight delete
         if (block_to_squash.rows() == 0)
@@ -3805,9 +3814,7 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     if (!ctx->indices_recalc_expr_list)
         return;
 
-    auto syntax_result
-        = TreeRewriter(ctx->context).analyze(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList());
-    auto expression = ExpressionAnalyzer(ctx->indices_recalc_expr_list, syntax_result, ctx->context).getActions(false);
+    auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
 
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
@@ -4061,7 +4068,7 @@ private:
                         *projection_data_part_storage_src, p_it->name(), p_it->name());
 
                     auto file_name_with_projection_prefix = fs::path(projection_data_part_storage_src->getPartDirectory()) / p_it->name();
-                    hardlinked_files.insert(file_name_with_projection_prefix);
+                    hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                 }
 
                 ctx->new_data_part->getDataPartStorage().checkpointTransaction();
@@ -4405,7 +4412,7 @@ private:
                         projection_data_part_storage_dst->createHardLinkFrom(
                             *projection_data_part_storage_src, p_it->name(), p_it->name());
 
-                        hardlinked_files.insert(file_name_with_projection_prefix);
+                        hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                     }
                 }
 
@@ -5421,6 +5428,8 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
+    /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
+    context_for_reading->setSetting("make_distributed_plan", false);
 
     for (const auto & command : *ctx->commands)
     {
@@ -5496,14 +5505,17 @@ bool MutateTask::prepare()
         }
     }
 
+    const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
+    const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
+
     auto is_storage_touched = isStorageTouchedByMutations(
         ctx->source_part,
         mutations_snapshot,
         ctx->metadata_snapshot,
         *commands_for_execution,
         context_for_reading,
-        [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); },
-        [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); }
+        check_operation_is_not_cancelled,
+        cancel_mutate_entry
     );
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
@@ -5563,8 +5575,25 @@ bool MutateTask::prepare()
             return command.type == MutationCommand::DELETE;
         });
 
+        /// The part is replaced by an empty one without an interpreter call, so the rows deleted by each command are counted here.
+        /// The counts are best effort: if the rows cannot be counted, the part is replaced all the same, and the commands report 0.
+        const bool count_affected_rows = has_only_delete_commands
+            && std::ranges::all_of(*commands_for_execution, [](const auto & command) { return command.command_identifier.has_value(); });
+
+        std::optional<VectorWithMemoryTracking<UInt64>> deleted_rows_by_command;
+        if (count_affected_rows)
+            deleted_rows_by_command = tryCountDeletedRowsOfFullyDeletedPart(
+                ctx->source_part, mutations_snapshot, *alter_conversions, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
+
         if (has_only_delete_commands)
         {
+            if (deleted_rows_by_command)
+            {
+                for (size_t i = 0; i < deleted_rows_by_command->size(); ++i)
+                    addAffectedRows(
+                        ctx->affected_rows_of_empty_part, *(*commands_for_execution)[i].command_identifier, (*deleted_rows_by_command)[i]);
+            }
+
             LOG_TRACE(ctx->log,
                 "Part {} is fully deleted, creating empty part with mutation version {}",
                 ctx->source_part->name, ctx->future_part->part_info.mutation);
@@ -5790,6 +5819,14 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
+    /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    {
+        ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
+    }
+
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {
         /// This mutation contains lightweight delete and we need to count the deleted rows,
@@ -5800,9 +5837,9 @@ bool MutateTask::prepare()
     {
         ctx->count_lightweight_deleted_rows = false;
 
-        /// Reuse the source count only if neither the deletion mask nor the storage type changes.
-        if (!lightweight_delete_mode && !ctx->changes_storage_type)
-            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count;
+        /// Only if storage type does not change we can be sure that number of rows will not be changed.
+        if (!ctx->changes_storage_type)
+            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count.value_or(ctx->source_part->rows_count);
     }
 
     /// All columns from part are changed and may be some more that were missing before in part
@@ -5810,10 +5847,6 @@ bool MutateTask::prepare()
     /// rewriting the whole part.
     if (rewrites_all_columns)
     {
-        /// A full rewrite can remove rows through a mutation or TTL. Do not reuse the source count.
-        if (!ctx->count_lightweight_deleted_rows)
-            ctx->new_data_part->existing_rows_count.reset();
-
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse claims that this new part can be deleted in temporary state without unlocking the blobs
         /// The blobs have to be removed along with the part, this temporary part owns them and does not share them yet.
@@ -5955,4 +5988,19 @@ const HardlinkedFiles & MutateTask::getHardlinkedFiles() const
     return ctx->hardlinked_files;
 }
 
+AffectedRowsByMutationCommandsMap MutateTask::getAffectedRows() const
+{
+    /// The rows affected by each command in cases where the mutation is executed with/without the mutation interpreter
+    ///
+    ///   How the part is mutated                 | `interpreter` | `affected_rows_of_empty_part`       | Result
+    ///   ----------------------------------------+---------------+-------------------------------------+------------------------------
+    ///   No rows affected, the part is cloned    | null          | empty                               | empty
+    ///   All rows deleted by `DELETE` commands,  | null          | counted in `prepare`                | `affected_rows_of_empty_part`
+    ///   the part is replaced by an empty one    |               |                                     |
+    ///   Only metadata or files are changed      | null          | empty                               | empty
+    ///   Otherwise                               | set           | empty                               | counted by `interpreter`
+    if (ctx->interpreter)
+        return ctx->interpreter->getAffectedRows();
+    return ctx->affected_rows_of_empty_part;
+}
 }
