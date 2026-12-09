@@ -257,14 +257,11 @@ The representation is set by `chart_output`:
   The series differ by color, which is done with ANSI escape sequences under the control of the setting
   [`output_format_pretty_color`](/reference/settings/formats/output-format#output_format_pretty_color):
   by default, they are used only if the output is a terminal.
-  Where the text is shown with a font that has no Braille patterns, for example, on a web page, they are taken
-  from another font and are not as wide as the other characters. For the chart to keep its shape there,
-  a plot of Braille patterns has blank Braille patterns (U+2800) rather than spaces in its empty places,
-  and its horizontal axis is a dotted line that is made of Braille patterns as well,
-  with blank Braille patterns between the labels under it. The labels themselves are ordinary characters,
-  so with such a font a label is to the left of its tick, the more so the more characters of labels
-  are to the left of it: a little for a few short labels, noticeably for many long ones, such as dates.
-  In a terminal, everything is aligned. For a web page, use the `svg` representation.
+  The text is made for a terminal, where all characters have the same width.
+  Where the text is shown with a font whose Braille patterns are not as wide as its other characters,
+  which happens on web pages, the plot is not as wide as the axis and the labels under it.
+  The empty places before Braille patterns are blank Braille patterns (U+2800) rather than spaces,
+  so at least the lines of the plot keep their shape there. For a web page, use the `svg` representation.
 - `svg`: a standalone SVG document without scripts and external resources. It has a light and a dark theme,
   chosen by the preferences of the viewer, and shows the values under the mouse pointer.
 - `auto` (the default): `unicode` if the output is a terminal, and `svg` otherwise.
@@ -306,9 +303,9 @@ y
      │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠒⠤⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡠⠔⠊⠁
      │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠑⠢⠤⢄⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡠⠤⠒⠉
    0 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠒⠒⠒⠒⠢⠔⠒⠒⠒⠊⠉⠁
-     └⡆⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⡆⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⢲⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⠂⢲
-      0⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀20⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀40⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀60
-      ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀x
+     └┬─────────────────┬────────────────┬─────────────────┬
+      0                20                40               60
+                                 x
 ```
 
 ### A bar chart of categories {#bar-chart-of-categories}
