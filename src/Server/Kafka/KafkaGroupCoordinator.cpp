@@ -10,6 +10,8 @@
 #include <base/scope_guard.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 
 
 namespace DB::KafkaBroker
@@ -631,6 +633,21 @@ bool offsetsTableExists(const BrokerSettings & settings, ContextPtr context)
     return DatabaseCatalog::instance().isTableExist(StorageID(settings.database, settings.offsets_table), context);
 }
 
+/// Returns the version of a committed offset: the current time in microseconds, strictly increasing within the server,
+/// so that two commits of the same partition in the same microsecond are still ordered as they were made.
+Int64 nextCommitTime()
+{
+    static std::atomic<Int64> last_commit_time{0};
+    Int64 now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Int64 prev = last_commit_time.load(std::memory_order_relaxed);
+    Int64 next;
+    do
+    {
+        next = std::max(now, prev + 1);
+    } while (!last_commit_time.compare_exchange_weak(prev, next, std::memory_order_relaxed));
+    return next;
+}
+
 }
 
 void commitOffsets(const String & group_id, const std::vector<CommittedOffset> & offsets, const BrokerSettings & settings, const QueryContextFactory & make_context)
@@ -656,8 +673,9 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
     for (size_t i = 0; i < offsets.size(); ++i)
     {
         const auto & offset = offsets[i];
-        query += fmt::format("{}({}, {}, {}, {}, {}, now64(6))",
-            i ? ", " : "", quoteString(group_id), quoteString(offset.topic), offset.partition, offset.offset, quoteString(offset.metadata));
+        query += fmt::format("{}({}, {}, {}, {}, {}, fromUnixTimestamp64Micro({}))",
+            i ? ", " : "", quoteString(group_id), quoteString(offset.topic), offset.partition, offset.offset, quoteString(offset.metadata),
+            nextCommitTime());
     }
 
     runQueryWithData(query, make_context());
@@ -672,7 +690,8 @@ std::vector<CommittedOffset> fetchCommittedOffsets(const String & group_id, cons
 
     runSelect(
         fmt::format(
-            "SELECT topic, partition, argMax(committed_offset, commit_time), argMax(metadata, commit_time) FROM {} WHERE group_id = {} GROUP BY topic, partition",
+            "SELECT topic, partition, tupleElement(latest, 1), tupleElement(latest, 2) FROM "
+            "(SELECT topic, partition, argMax((committed_offset, metadata), commit_time) AS latest FROM {} WHERE group_id = {} GROUP BY topic, partition)",
             offsetsTableName(settings), quoteString(group_id)),
         context,
         [&](const Block & block)
