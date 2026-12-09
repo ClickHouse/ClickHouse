@@ -3,8 +3,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/Allocator.h>
 #include <Common/Arena.h>
+#include <Common/ArenaAllocator.h>
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
 #include <Common/StringWithMemoryTracking.h>
@@ -39,7 +39,6 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
     {
         block_size = sizeof(Strings);
         block_alignment = alignof(Strings);
-        has_destructor = true;
     }
 
     /// The slot of the last `String` element so far, where the value of the next one starts.
@@ -92,6 +91,7 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         {
             element.previous_string_offset = previous_string_offset;
             previous_string_offset = element.offset;
+            last_string_offset = element.offset;
         }
         block_size = element.offset + slot_size;
         block_alignment = std::max(block_alignment, alignment);
@@ -113,8 +113,6 @@ SingleValueDataTuple::~SingleValueDataTuple()
 {
     if (!block || !layout->hasDestructor())
         return;
-    if (layout->hasStrings() && strings().data)
-        Allocator<false>().free(strings().data, strings().capacity);
     for (const auto & element : layout->getElements())
         if (element.kind == Kind::Field)
             field(element).~Field();
@@ -130,39 +128,52 @@ void SingleValueDataTuple::allocate(Arena * arena)
             new (slot(element)) Field();
 }
 
-void SingleValueDataTuple::growStrings(size_t size, size_t keep)
+void SingleValueDataTuple::reserveStrings(size_t size, Arena * arena)
 {
     auto & buffer = strings();
-    /// jemalloc rounds an allocation up to its size class, so the buffer takes the whole class. It costs no
-    /// memory and spares a reallocation for a row that is slightly longer.
-    const size_t capacity = ::Memory::getActualAllocationSize(size);
-    /// The new buffer comes first, so a failed allocation leaves the state as it was.
-    char * data = static_cast<char *>(Allocator<false>().alloc(capacity));
-    if (buffer.data)
-    {
-        if (keep)
-            memcpy(data, buffer.data, keep);
-        Allocator<false>().free(buffer.data, buffer.capacity);
-    }
-    buffer.data = data;
-    buffer.capacity = capacity;
+    if (size <= buffer.capacity)
+        return;
+    buffer.data = arena->alloc(size);
+    buffer.capacity = size;
 }
 
-char * SingleValueDataTuple::appendString(const Element & element, size_t size, size_t & strings_size)
+char * SingleValueDataTuple::extendStrings(size_t size, Arena * arena)
 {
-    if (strings_size + size > strings().capacity)
-        growStrings(strings_size + size, strings_size);
-    char * data = strings().data + strings_size;
-    strings_size += size;
-    setStringEnd(element, strings_size);
+    auto & buffer = strings();
+    buffer.data = static_cast<char *>(ArenaAllocator::realloc(buffer.data, buffer.capacity, buffer.capacity + size, arena));
+    char * data = buffer.data + buffer.capacity;
+    buffer.capacity += size;
     return data;
 }
 
 void SingleValueDataTuple::setString(const Element & element, std::string_view value, size_t & strings_size)
 {
-    char * data = appendString(element, value.size(), strings_size);
+    chassert(strings_size + value.size() <= strings().capacity);
     if (!value.empty())
-        memcpy(data, value.data(), value.size());
+        memcpy(strings().data + strings_size, value.data(), value.size());
+    strings_size += value.size();
+    setStringEnd(element, strings_size);
+}
+
+size_t SingleValueDataTuple::rowStringsSize(const ColumnTuple & tuple_column, size_t row_num) const
+{
+    const auto & elements = layout->getElements();
+    size_t size = 0;
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        if (elements[i].kind != Kind::String)
+            continue;
+        const IColumn * column = &tuple_column.getColumn(i);
+        if (elements[i].nullable)
+        {
+            const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
+            if (nullable_column.isNullAt(row_num))
+                continue;
+            column = &nullable_column.getNestedColumn();
+        }
+        size += assert_cast<const ColumnString &>(*column).getDataAt(row_num).size();
+    }
+    return size;
 }
 
 void SingleValueDataTuple::setElement(const Element & element, const IColumn & column, size_t row_num, size_t & strings_size)
@@ -202,6 +213,8 @@ void SingleValueDataTuple::set(const IColumn & column, size_t row_num, Arena * a
     const auto & tuple_column = assert_cast<const ColumnTuple &>(column);
     if (!block)
         allocate(arena);
+    if (layout->hasStrings())
+        reserveStrings(rowStringsSize(tuple_column, row_num), arena);
     const auto & elements = layout->getElements();
     size_t strings_size = 0;
     for (size_t i = 0; i < elements.size(); ++i)
@@ -244,6 +257,8 @@ void SingleValueDataTuple::set(const SingleValueDataBase & other, Arena * arena)
         return;
     if (!block)
         allocate(arena);
+    if (layout->hasStrings())
+        reserveStrings(source.stringsSize(), arena);
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
         setElement(element, source, strings_size);
@@ -357,7 +372,7 @@ void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & seria
         writeElement(element, buf);
 }
 
-void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf, size_t & strings_size)
+void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf, size_t & strings_size, Arena * arena)
 {
     if (element.nullable)
     {
@@ -384,19 +399,24 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
             UInt64 size = 0;
             readVarUInt(size, buf);
             SerializationString::checkStringSize(size, getDefaultFormatSettings());
-            if (buf.available() >= size)
+            if (size)
             {
-                buf.readStrict(appendString(element, size, strings_size), size);
+                if (buf.available() >= size)
+                {
+                    buf.readStrict(extendStrings(size, arena), size);
+                }
+                else
+                {
+                    /// The state can be truncated, so a value that goes past the buffer does not take its declared
+                    /// size at once. The staging string grows as the bytes arrive and enforces the memory limit, as
+                    /// in `readStringBinaryInto`.
+                    StringWithMemoryTracking staged;
+                    readStringGrowing(staged, size, buf);
+                    memcpy(extendStrings(size, arena), staged.data(), size);
+                }
             }
-            else
-            {
-                /// The state can be truncated, so a value that goes past the buffer does not take its declared
-                /// size at once. The staging string grows as the bytes arrive and enforces the memory limit, as in
-                /// `readStringBinaryInto`.
-                StringWithMemoryTracking staged;
-                readStringGrowing(staged, size, buf);
-                setString(element, staged, strings_size);
-            }
+            strings_size += size;
+            setStringEnd(element, strings_size);
             break;
         }
         case Kind::Field:
@@ -425,11 +445,13 @@ void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & seriali
     readBinary(has_value, buf);
     if (!has_value)
         return;
-    if (!block)
-        allocate(arena);
+    /// `deserialize` reads only into a new state, so the strings of the row start at the beginning of an empty
+    /// buffer.
+    chassert(!block);
+    allocate(arena);
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
-        readElement(element, buf, strings_size);
+        readElement(element, buf, strings_size, arena);
 }
 
 bool SingleValueDataTuple::isEqualTo(const IColumn &, size_t) const
