@@ -191,6 +191,7 @@ void registerAzureObjectStorage(ObjectStorageFactory & factory)
             .endpoint = AzureBlobStorage::processEndpoint(config, config_prefix),
             .auth_method = AzureBlobStorage::getAuthMethod(config, config_prefix),
             .client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *azure_settings, /*for_disk=*/ true),
+            .blob_metadata = {},
         };
 
         return std::make_shared<AzureObjectStorage>(

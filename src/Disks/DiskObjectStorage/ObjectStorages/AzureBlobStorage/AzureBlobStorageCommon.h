@@ -143,6 +143,7 @@ struct ConnectionParams
     Endpoint endpoint;
     AuthMethod auth_method;
     BlobClientOptions client_options;
+    std::map<String, String> blob_metadata;
 
     String getContainer() const { return endpoint.container_name; }
     String getConnectionURL() const;

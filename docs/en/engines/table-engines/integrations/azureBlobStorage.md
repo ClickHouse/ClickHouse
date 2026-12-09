@@ -70,6 +70,28 @@ Currently there are 3 ways to authenticate:
 - `SAS Token` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`. It is identified by presence of '?' in the url. See [azureBlobStorage](/sql-reference/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) for examples.
 - `Workload Identity` - Can be used by providing an `endpoint` or `storage_account_url`. If `use_workload_identity` parameter is set in config, ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) is used for authentication.
 
+## Blob metadata {#blob-metadata}
+
+A [named collection](/operations/named-collections.md) can carry user-defined metadata, which is attached to every blob written through it. Each key nested under `metadata` becomes a metadata entry on the blob:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://myaccount.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shardID>1</shardID>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores.
+
 ### Data cache {#data-cache}
 
 `Azure` table engine supports data caching on local disk.

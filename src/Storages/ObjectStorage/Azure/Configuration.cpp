@@ -5,6 +5,7 @@
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Common/assert_cast.h>
+#include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -66,6 +67,25 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "client_id",
     "tenant_id",
 };
+
+static constexpr std::string_view metadata_key_prefix = "metadata.";
+
+static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys = {
+    std::make_shared<re2::RE2>(R"(^metadata\.[^.]+$)"),
+};
+
+/// Azure requires metadata names to be valid C# identifiers.
+static void validateBlobMetadataName(const String & name)
+{
+    auto is_start = [](char c) { return isAlphaASCII(c) || c == '_'; };
+    if (name.empty() || !is_start(name[0])
+        || !std::all_of(name.begin() + 1, name.end(), [&](char c) { return is_start(c) || isNumericASCII(c); }))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Invalid Azure blob metadata name `{}`: it must start with a letter or underscore "
+            "and contain only letters, digits and underscores",
+            name);
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
@@ -204,7 +224,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
 void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, optional_regex_keys);
 
     String connection_url;
     String container_name;
@@ -254,6 +274,15 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         "partition_columns_in_data_file", partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE);
 
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
+
+    for (const auto & key : collection.getKeys())
+    {
+        if (!key.starts_with(metadata_key_prefix))
+            continue;
+        String name = key.substr(metadata_key_prefix.size());
+        validateBlobMetadataName(name);
+        connection_params.blob_metadata[name] = collection.get<String>(key);
+    }
 }
 
 static ASTPtr extractExtraCredentials(ASTs & args)

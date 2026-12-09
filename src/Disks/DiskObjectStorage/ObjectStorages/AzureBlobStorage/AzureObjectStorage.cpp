@@ -257,12 +257,19 @@ SmallObjectDataWithMetadata AzureObjectStorage::readSmallObjectAndGetObjectMetad
 std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NOLINT
     const StoredObject & object,
     WriteMode mode,
-    std::optional<ObjectAttributes>,
+    std::optional<ObjectAttributes> attributes,
     size_t buf_size,
     const WriteSettings & write_settings)
 {
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Azure storage doesn't support append");
+
+    Azure::Storage::Metadata metadata(connection_params.blob_metadata.begin(), connection_params.blob_metadata.end());
+    if (attributes)
+    {
+        for (const auto & [key, value] : *attributes)
+            metadata[key] = value;
+    }
 
     LOG_TEST(log, "Writing file: {}", object.remote_path);
 
@@ -282,7 +289,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         settings.get(),
         connection_params.getContainer(),
         std::move(blob_storage_log),
-        std::move(scheduler));
+        std::move(scheduler),
+        std::move(metadata));
 }
 
 void AzureObjectStorage::removeObjectImpl(
@@ -578,6 +586,7 @@ void AzureObjectStorage::applyNewSettings(
         .endpoint = AzureBlobStorage::processEndpoint(config, config_prefix),
         .auth_method = AzureBlobStorage::getAuthMethod(config, config_prefix),
         .client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *settings.get(), is_client_for_disk),
+        .blob_metadata = {},
     };
 
     auto new_client = AzureBlobStorage::getContainerClient(params, /*readonly=*/ true);

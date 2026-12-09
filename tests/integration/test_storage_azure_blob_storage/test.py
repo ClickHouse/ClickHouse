@@ -1898,3 +1898,56 @@ def test_blob_storage_log_multipart(cluster):
     assert int(r[3]) >= 1, blob_storage_log  # At least one log entry
 
     azure_query(node, "DROP TABLE test_blob_storage_log_multipart")
+
+
+def get_azure_blob_metadata(filename, port):
+    connection_string = (
+        f"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
+        f"AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
+        f"BlobEndpoint=http://127.0.0.1:{port}/devstoreaccount1;"
+    )
+    blob_service_client = BlobServiceClient.from_connection_string(connection_string)
+    blob_client = blob_service_client.get_container_client("cont").get_blob_client(filename)
+    return dict(blob_client.get_blob_properties().metadata)
+
+
+def test_write_named_collection_metadata(cluster):
+    node = cluster.instances["node"]
+    port = cluster.env_variables["AZURITE_PORT"]
+    expected = {"cluster_name": "test_cluster", "shardID": "1"}
+
+    azure_query(
+        node,
+        f"CREATE TABLE test_write_named_collection_metadata (key UInt64, data String) "
+        f"Engine = AzureBlobStorage(azure_conf_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+    )
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata VALUES (1, 'a')",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_file_content("test_write_metadata.csv", port) == '1,"a"\n'
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata SELECT number, randomString(100) FROM numbers(10000)",
+        settings={"azure_truncate_on_insert": 1, "azure_max_single_part_upload_size": 100},
+    )
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(node, "DROP TABLE test_write_named_collection_metadata")
+
+
+def test_named_collection_invalid_metadata_name(cluster):
+    node = cluster.instances["node"]
+    error = azure_query(
+        node,
+        f"CREATE TABLE test_invalid_metadata_name (key UInt64) "
+        f"Engine = AzureBlobStorage(azure_conf_bad_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+        expect_error=True,
+    )
+    assert "Invalid Azure blob metadata name" in error, error
