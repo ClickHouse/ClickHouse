@@ -1037,7 +1037,15 @@ public:
     /// Callers that switch the principal within the SAME authenticated session (e.g. `EXECUTE AS`)
     /// must read both limits back from the source context and pass them here, so the session cannot
     /// escape its credential's limit by impersonating a less restricted principal.
-    void setUser(const UUID & user_id_, const std::vector<UUID> & external_roles_ = {}, const std::shared_ptr<const AccessRightsElements> & authentication_grants_ = nullptr, time_t authentication_valid_until_ = 0);
+    /// `authenticated_user_id_` is stored in `ClientInfo::authenticated_user_id`: the ID of the account which logged in
+    /// with the credential whose limits are passed. It is reset if not specified, so a context which does not carry
+    /// the limits of the login credential never acts as the logged-in account.
+    void setUser(
+        const UUID & user_id_,
+        const std::vector<UUID> & external_roles_ = {},
+        const std::shared_ptr<const AccessRightsElements> & authentication_grants_ = nullptr,
+        time_t authentication_valid_until_ = 0,
+        std::optional<UUID> authenticated_user_id_ = {});
     UserPtr getUser() const;
 
     /// Limits the access rights to the intersection with the elements (or resets the limit if null).
@@ -1178,7 +1186,6 @@ public:
     void setCurrentAddress(const Poco::Net::SocketAddress & current_address);
     void setInitialUserName(const String & initial_user_name);
     void setAuthenticatedUserName(const String & authenticated_user_name);
-    void setAuthenticatedUserID(const std::optional<UUID> & authenticated_user_id);
     void setInitialAddress(const Poco::Net::SocketAddress & initial_address);
     void setInitialQueryId(const String & initial_query_id);
     void setInitialQueryStartTime(std::chrono::time_point<std::chrono::system_clock> initial_query_start_time);

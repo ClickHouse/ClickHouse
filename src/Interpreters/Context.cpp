@@ -2537,7 +2537,12 @@ ConfigurationPtr Context::getUsersConfig()
     return shared->users_config;
 }
 
-void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_roles_, const std::shared_ptr<const AccessRightsElements> & authentication_grants_, time_t authentication_valid_until_)
+void Context::setUser(
+    const UUID & user_id_,
+    const std::vector<UUID> & external_roles_,
+    const std::shared_ptr<const AccessRightsElements> & authentication_grants_,
+    time_t authentication_valid_until_,
+    std::optional<UUID> authenticated_user_id_)
 {
     /// Prepare lists of user's profiles, constraints, settings, roles.
     /// NOTE: AccessControl::read<User>() and other AccessControl's functions may require some IO work,
@@ -2607,6 +2612,7 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
     setExternalRolesWithLock(external_roles_, lock);
     setAuthenticationGrantsWithLock(authentication_grants_, lock);
     setAuthenticationValidUntilWithLock(authentication_valid_until_, lock);
+    client_info.authenticated_user_id = authenticated_user_id_;
 
     /// It's optional to specify the DEFAULT DATABASE in the user's definition.
     if (!database.empty())
@@ -9823,11 +9829,6 @@ void Context::setAuthenticatedUserName(const String & authenticated_user_name)
 {
     client_info.authenticated_user = authenticated_user_name;
     need_recalculate_access = true;
-}
-
-void Context::setAuthenticatedUserID(const std::optional<UUID> & authenticated_user_id)
-{
-    client_info.authenticated_user_id = authenticated_user_id;
 }
 
 void Context::setInitialAddress(const Poco::Net::SocketAddress & initial_address)

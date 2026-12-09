@@ -605,7 +605,9 @@ ContextMutablePtr Session::makeSessionContext()
     prepared_client_info.reset();
 
     /// Set user information for the new context: current profiles, roles, access rights.
-    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    new_session_context->setUser(
+        *user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil(),
+        new_session_context->getClientInfo().authenticated_user_id);
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -660,7 +662,9 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     /// Set user information for the new context: current profiles, roles, access rights.
     if (!access->tryGetUser())
     {
-        new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+        new_session_context->setUser(
+            *user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil(),
+            new_session_context->getClientInfo().authenticated_user_id);
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
@@ -802,7 +806,9 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
 
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
-        query_context->setUser(*user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+        query_context->setUser(
+            *user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil(),
+            query_context->getClientInfo().authenticated_user_id);
 
     if (apply_initiator_roles && user_id)
         query_context->setCurrentRoles(std::vector<UUID>{}, /* check_grants= */ false);
