@@ -1,4 +1,3 @@
-#include <Compression/CompressionFactory.h>
 #include <IO/Operators.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -25,37 +24,10 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
+const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name)
 {
-
-/// Resolves the codecs to use for estimating the compressed size of a whole column.
-///
-/// The writer applies a column's `CODEC` per substream: it resolves the codec description against the
-/// substream's type and, for structural substreams (`Array` offsets, null map, ...), keeps only the
-/// generic codecs and ignores the type entirely. The estimation these codecs feed serializes the whole
-/// column into a single buffer, so a type-specific codec can only be used when the column consists of a
-/// single stream carrying the column type itself, i.e. a plain numeric or date column. For every other
-/// column keep only the generic codecs - they dominate the ratio anyway - exactly as the writer does for
-/// structural substreams.
-///
-/// Which of the two applies is not decided here - the metadata does not describe the sample on its own,
-/// so `estimateCompressedColumnSize` picks between them per block. Only the type-specific resolution has
-/// to happen here, because it can throw: `T64` on a `Tuple` or `GCD` on a `Nullable` is rejected by the
-/// factory, so it is attempted only for a type whose default serialization is a single stream of it.
-ColumnCodecs resolveCodecsForWholeColumn(const ColumnDescription & description, const CompressionCodecPtr & default_codec)
-{
-    auto & factory = CompressionCodecFactory::instance();
-    auto generic = factory.get(description.codec, nullptr, default_codec, /*only_generic=*/true);
-
-    if (!isSerializedAsSingleStreamOfColumnType(*description.type->getDefaultSerialization(), description.type))
-        return {.generic = std::move(generic)};
-
-    return {
-        .type_specific = factory.get(description.codec, description.type.get(), default_codec),
-        .type_specific_for = description.type,
-        .generic = std::move(generic)};
-}
-
+    auto it = index_read_tasks.find(index_name);
+    return it != index_read_tasks.end() ? &it->second : nullptr;
 }
 
 NamesAndTypesList IndexReadTask::getNamesAndTypesList() const
@@ -154,42 +126,10 @@ MergeTreeReadTask::MergeTreeReadTask(
 {
     if (updater)
     {
-        /// Resolved once rather than per block, and taken from the table metadata because a part does
-        /// not record the codecs of its columns: `default_codec` is only the part-wide default, and a
-        /// part's `ColumnsDescription` is built from a `NamesAndTypesList`, which carries no codec.
-        /// A borrowed part carries no part-level codec; the server default stands in for it, which is the
-        /// same substitution `CompressionCodecFactory::get` makes for a null current default.
-        const auto part_codec = info->data_part_info->getDefaultCompressionCodec();
-        const auto default_codec = part_codec ? part_codec : CompressionCodecFactory::instance().getDefaultCodec();
-        const auto & metadata_columns = readers.main->getStorageSnapshot()->metadata->getColumns();
-        ColumnCodecByName resolved_codecs;
-        for (const auto & name : info->task_columns.getAllColumnNames())
-        {
-            const auto * description = metadata_columns.tryGet(name);
-            if (description && description->codec)
-                resolved_codecs.emplace(name, resolveCodecsForWholeColumn(*description, default_codec));
-        }
-
-        dataflow_cache_update_cb = [this, default_codec, column_codecs = std::move(resolved_codecs)](const ColumnsWithTypeAndName & columns,
-                                                           const NameSet & partially_read_columns,
-                                                           size_t read_bytes,
-                                                           std::optional<bool> & should_continue_sampling) -> void
-        {
-            chassert(updater);
-            const auto & part_columns = info->data_part_info->getColumns();
-            /// Cached map by shared pointer -- no per-block copy; null for borrowed parts (no size info).
-            static const std::unordered_map<String, ColumnSize> no_column_sizes;
-            auto column_sizes = info->data_part_info->getColumnSizes();
-            updater->recordInputColumns(
-                columns,
-                partially_read_columns,
-                part_columns,
-                column_sizes ? *column_sizes : no_column_sizes,
-                column_codecs,
-                default_codec,
-                read_bytes,
-                should_continue_sampling);
-        };
+        const auto & registry = updater->getReadRangesRegistry();
+        readers.main->setReadRangesRegistry(registry);
+        for (auto & reader : readers.prewhere)
+            reader->setReadRangesRegistry(registry);
     }
 }
 
@@ -542,7 +482,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
             max_stripe_block_rows = std::max(rows_to_read, static_cast<UInt64>(rows_before_filtration));
     }
 
-    auto read_result = readers_chain.read(rows_to_read, mark_ranges, patches_mark_ranges, dataflow_cache_update_cb, max_stripe_block_rows);
+    auto read_result = readers_chain.read(rows_to_read, mark_ranges, patches_mark_ranges, max_stripe_block_rows);
 
     /// All rows were filtered. Repeat.
     if (read_result.num_rows == 0)
@@ -576,8 +516,10 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
             /// (that will not be const here anymore, i.e. after materialize()). The contract is - not to shrink if column is shared.
             /// But if some subcolumns are shared, we'll clone them via IColumn::mutate() and then safely shrink.
             /// Shrinking reallocates the column, so don't do it if only a little memory would be freed (e.g. for small blocks).
+            /// A constant is skipped: `shrinkToFit` does nothing for it, and `mutate` would copy its value if it is shared.
             static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
-            if (column->use_count() == 1 && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
+            if (!isColumnConst(*column) && column->use_count() == 1
+                && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
             {
                 auto mutable_column = IColumn::mutate(std::move(column));
                 mutable_column->shrinkToFit();
@@ -587,12 +529,12 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         block = sample_block.cloneWithColumns(read_result.columns);
     }
 
+    const bool use_query_condition_cache = readers.main->getMergeTreeReaderSettings().use_query_condition_cache;
     BlockAndProgress res = {
         .block = std::move(block),
         .read_mark_ranges = read_result.read_mark_ranges,
-        .unmatched_mark_ranges = readers.main->getMergeTreeReaderSettings().use_query_condition_cache
-            ? read_result.computeUnmatchedMarkRanges()
-            : MarkRanges{},
+        .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
+        .prewhere_dropped_mark_ranges = use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
         .num_read_bytes = num_read_bytes };

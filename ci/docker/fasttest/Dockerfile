@@ -59,8 +59,6 @@ RUN curl -s https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dear
 # moreutils - provides ts fo FT
 # expect, bzip2, less - requried by FT
 # bsdmainutils - provides hexdump for FT
-# nasm - nasm copiler for one of submodules, required from normal build
-# yasm - asssembler for libhdfs3, required from normal build
 
 RUN apt-get update \
     && apt-get install \
@@ -86,8 +84,6 @@ RUN apt-get update \
         pv \
         jq \
         bzip2 \
-        nasm \
-        yasm \
         --yes --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*
@@ -148,7 +144,7 @@ RUN ln -s /usr/bin/lld-${LLVM_VERSION} /usr/bin/ld.lld
 RUN sed -i '/_IMPORT_CHECK_FILES_FOR_\(mlir-\|llvm-bolt\|merge-fdata\|MLIR\)/ {s|^|#|}' /usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm/LLVMExports-*.cmake
 
 ARG TARGETARCH
-ARG SCCACHE_VERSION=v0.17.0
+ARG SCCACHE_VERSION=v0.21.0
 ENV SCCACHE_IGNORE_SERVER_IO_ERROR=1
 # sccache requires a value for the region. So by default we use The Default Region
 ENV SCCACHE_REGION=us-east-1
@@ -203,11 +199,11 @@ RUN arch=${TARGETARCH:-amd64} \
 ENV PYTHONUNBUFFERED=1
 
 # Optional PGO+BOLT optimized toolchain override
-ARG TOOLCHAIN_COMMIT=51fdb0b1b64e10e205041802cd91d962fb1d281c
+ARG TOOLCHAIN_COMMIT=842c354337b638c73da75ffdf8560112df9919b9
 # S3 directory of that commit's artifacts. Praktika owns the prefix layout and
 # has changed it, so the location is pinned next to the commit instead of being
 # spelled from it; update_toolchain_dockerfile.py rewrites both lines together.
-ARG TOOLCHAIN_S3_DIR=REFs/master/51fdb0b1b64e10e205041802cd91d962fb1d281c/optimizetoolchain
+ARG TOOLCHAIN_S3_DIR=REFs/master/842c354337b638c73da75ffdf8560112df9919b9/optimizetoolchain
 RUN if [ "$TOOLCHAIN_COMMIT" != "none" ]; then \
     arch=${TARGETARCH:-amd64} && \
     case $arch in \
