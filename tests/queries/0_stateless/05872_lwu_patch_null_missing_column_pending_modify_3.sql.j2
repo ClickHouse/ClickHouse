@@ -48,6 +48,20 @@ WHERE database = currentDatabase() AND table = 't_nodefault_{{ version }}' AND n
 SELECT 'nodefault {{ version }}', id, s FROM t_nodefault_{{ version }} ORDER BY id;
 DROP TABLE t_nodefault_{{ version }} SYNC;
 
+-- twostage ({{ version }}): an old patch also sets a column read after the defaults are evaluated.
+DROP TABLE IF EXISTS t_twostage_{{ version }} SYNC;
+CREATE TABLE t_twostage_{{ version }} (id UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = '{{ version }}';
+INSERT INTO t_twostage_{{ version }} VALUES (1), (2);
+SYSTEM STOP MERGES t_twostage_{{ version }};
+ALTER TABLE t_twostage_{{ version }} ADD COLUMN s Nullable(String) DEFAULT 'old', ADD COLUMN b UInt64 DEFAULT 7;
+UPDATE t_twostage_{{ version }} SET s = NULL, b = 9 WHERE id = 1;
+ALTER TABLE t_twostage_{{ version }} MODIFY COLUMN s String DEFAULT 'abc' SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_twostage_{{ version }} MODIFY COLUMN s REMOVE DEFAULT;
+SELECT 'twostage {{ version }} s', id, s FROM t_twostage_{{ version }} ORDER BY id;
+SELECT 'twostage {{ version }} s, b', id, s, b FROM t_twostage_{{ version }} ORDER BY id;
+DROP TABLE t_twostage_{{ version }} SYNC;
+
 -- dropreadd ({{ version }}): the column is added again while the DROP of a stored column of that name is pending.
 {% for suffix, stored_type in [('same', 'String'), ('other', 'UInt64')] -%}
 DROP TABLE IF EXISTS t_dropreadd_{{ suffix }}_{{ version }} SYNC;

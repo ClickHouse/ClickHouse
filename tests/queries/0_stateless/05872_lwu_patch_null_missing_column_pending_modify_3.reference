@@ -10,6 +10,10 @@ nodefault v1 default
 nodefault v1	1	
 nodefault v1	2	u
 nodefault v1	3	
+twostage v1 s	1	
+twostage v1 s	2	
+twostage v1 s, b	1		9
+twostage v1 s, b	2		7
 dropreadd same v1 pending	2	['String']
 dropreadd same v1	1	abc
 dropreadd same v1	2	u
@@ -46,6 +50,10 @@ nodefault v2 default
 nodefault v2	1	
 nodefault v2	2	u
 nodefault v2	3	
+twostage v2 s	1	
+twostage v2 s	2	
+twostage v2 s, b	1		9
+twostage v2 s, b	2		7
 dropreadd same v2 pending	2	['String']
 dropreadd same v2	1	abc
 dropreadd same v2	2	u
