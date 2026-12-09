@@ -30,6 +30,44 @@ namespace DB::ErrorCodes
 namespace DB::Parquet
 {
 
+/// A copy that touches only the bytes it is given, for a source or a destination without padding. Short
+/// strings are copied in place: for them the call of `memcpy` costs more than the copy.
+static inline void copyStringBytes(char * to, const char * from, size_t size)
+{
+    if (size <= 16)
+        memcpySmall(to, from, size);
+    else
+        memcpy(to, from, size);
+}
+
+/// Appends `n` copies of a string. The first copy comes from the source; the others are made from what is
+/// already written, twice as much each time, so a long run takes a few copies and not one for each row.
+static void appendRepeatedString(ColumnString & col, std::string_view s, size_t n)
+{
+    auto & chars = col.getChars();
+    auto & col_offsets = col.getOffsets();
+
+    const size_t pos = chars.size();
+    const size_t old_rows = col_offsets.size();
+    const size_t total_bytes = s.size() * n;
+    chars.resize(pos + total_bytes);
+    col_offsets.resize(old_rows + n);
+    for (size_t i = 0; i < n; ++i)
+        col_offsets[old_rows + i] = pos + s.size() * (i + 1);
+
+    if (!total_bytes)
+        return;
+
+    char * out = reinterpret_cast<char *>(chars.data()) + pos;
+    copyStringBytes(out, s.data(), s.size());
+    for (size_t filled = s.size(); filled < total_bytes;)
+    {
+        const size_t length = std::min(filled, total_bytes - filled);
+        copyStringBytes(out + filled, out, length);
+        filled += length;
+    }
+}
+
 template <typename Get>
 static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, const char * source_end, Get && get)
 {
@@ -47,7 +85,7 @@ static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, cons
         if (likely(size_t(source_end - s.data()) >= s.size() + 15))
             memcpySmallAllowReadWriteOverflow15(out + pos, s.data(), s.size());
         else
-            memcpy(out + pos, s.data(), s.size());
+            copyStringBytes(out + pos, s.data(), s.size());
         pos += s.size();
         col_offsets[old_rows + i] = pos;
     }
@@ -2198,9 +2236,7 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
                 }
                 accountStringValueFilterRows(n, 0, 0);
             }
-            c.reserve(c.size() + n);
-            for (size_t i = 0; i < n; ++i)
-                c.insertData(data.data() + start, len);
+            appendRepeatedString(c, std::string_view(data.data() + start, len), n);
             break;
         }
         case Mode::Column:
