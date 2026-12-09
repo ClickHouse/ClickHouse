@@ -118,7 +118,8 @@ Field decimalToNumber(const Field & value, bool to_float, bool no_truncation)
 
 /// The stored value of a `ColumnJSONParser` element converted to `to_type`, Null if the conversion does not apply or the value
 /// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`.
-/// With `no_truncation`, a value with a fractional part does not convert to an integer type.
+/// A float value converts to a type other than a float or a decimal by its whole part, as a `Decimal` does. With
+/// `no_truncation`, a value with a fractional part does not convert to an integer type.
 Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type, bool no_truncation = false)
 {
     WhichDataType which(type);
@@ -155,6 +156,14 @@ Field convertStoredValue(const IColumn & column, size_t row, const IDataType & t
             value_type = time_type.get();
         else
             value_type = nullptr;
+    }
+    else if (which.isFloat() && !which_to.isFloat() && !isDecimalLikeType(to_type))
+    {
+        Float64 number = value.safeGet<Float64>();
+        Float64 whole = std::trunc(number);
+        if (no_truncation && whole != number)
+            return {};
+        value = Field(whole);
     }
     return convertFieldToType(value, to_type, value_type, {}, /*strict=*/ false, /*convert_inexact_floats=*/ true);
 }
