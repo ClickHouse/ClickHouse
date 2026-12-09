@@ -158,6 +158,13 @@ $.a	0
 $.t.x	0
 $.m.k1[0]	0
 $.arr[0].x	0
+parser of a rewritten value
+{"a":[1267650600228229401496703205377]}
+{"a":[1267650600228229120021726494720]}
+0
+0
+0
+3
 escaped dots in keys
 ['a%2Eb','s%2Eh.x']	['arr','k%2El']
 $["a.b"]	{"arr":[{"a.b":1,"k":2}],"k.l":2,"m":{"a%2Eb":1,"a.b":2},"s.h":{"x":1},"t.u":5}
@@ -215,4 +222,6 @@ INSERT SELECT and ALTER UPDATE
 query condition cache
 0
 3
+a rewritten value that does not fit its typed path
+{"t":[0,""]}	{"t":[0,""]}
 errors

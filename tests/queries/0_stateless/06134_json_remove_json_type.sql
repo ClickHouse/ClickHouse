@@ -155,6 +155,20 @@ SELECT '$.t.x', countIf(toString(JSONRemove(j, '$.t.x')) != toString(CAST(JSONRe
 SELECT '$.m.k1[0]', countIf(toString(JSONRemove(j, '$.m.k1[0]')) != toString(CAST(JSONRemove(j::String, '$.m.k1[0]'), toTypeName(j)))) FROM (SELECT JSONRemove(j, '$.big') AS j FROM t_remove_typed) SETTINGS allow_simdjson = 0;
 SELECT '$.arr[0].x', countIf(toString(JSONRemove(j, '$.arr[0].x')) != toString(CAST(JSONRemove(j::String, '$.arr[0].x'), toTypeName(j)))) FROM (SELECT JSONRemove(j, '$.big') AS j FROM t_remove_typed) SETTINGS allow_simdjson = 0;
 
+-- RapidJSON reads an integer above 2^64 as a double, so allow_simdjson decides the value a path rewrites; the formula uses the same parser.
+SELECT 'parser of a rewritten value';
+SET allow_simdjson = 1;
+DROP TABLE IF EXISTS t_remove_parser;
+CREATE TABLE t_remove_parser (id UInt32, j JSON(a Array(Int128))) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO t_remove_parser SELECT number, '{"a":[1,1267650600228229401496703205377]}' FROM numbers(3);
+SELECT toString(JSONRemove(j, '$.a[0]')) FROM t_remove_parser WHERE id = 0 SETTINGS allow_simdjson = 1;
+SELECT toString(JSONRemove(j, '$.a[0]')) FROM t_remove_parser WHERE id = 0 SETTINGS allow_simdjson = 0;
+SELECT countIf(toString(JSONRemove(j, '$.a[0]')) != toString(CAST(JSONRemove(j::String, '$.a[0]'), toTypeName(j)))) FROM t_remove_parser SETTINGS allow_simdjson = 1;
+SELECT countIf(toString(JSONRemove(j, '$.a[0]')) != toString(CAST(JSONRemove(j::String, '$.a[0]'), toTypeName(j)))) FROM t_remove_parser SETTINGS allow_simdjson = 0;
+-- The parser is part of the identity of the function for the query condition cache: the first query caches "no match" for every granule.
+SELECT count() FROM t_remove_parser WHERE startsWith(toString(JSONRemove(j, '$.a[0]')), '{"a":[1267650600228229401496703205377]') SETTINGS use_query_condition_cache = 1, allow_simdjson = 0;
+SELECT count() FROM t_remove_parser WHERE startsWith(toString(JSONRemove(j, '$.a[0]')), '{"a":[1267650600228229401496703205377]') SETTINGS use_query_condition_cache = 1, allow_simdjson = 1;
+
 -- With escaping, the key a.b is stored as a%2Eb and written as a.b, so the result is the formula for every member name.
 SELECT 'escaped dots in keys';
 SET json_type_escape_dots_in_keys = 1;
@@ -257,6 +271,11 @@ INSERT INTO t_remove_qcc SELECT number, '{"d":[1,2,3],"k1":5}' FROM numbers(3);
 SELECT count() FROM t_remove_qcc WHERE startsWith(JSONAllPathsWithTypes(JSONRemove(j, '$.d[0]'))['d'], 'Array(Nullable(String') SETTINGS use_query_condition_cache = 1;
 SELECT count() FROM t_remove_qcc WHERE startsWith(JSONAllPathsWithTypes(JSONRemove(j, '$.d[0]'))['d'], 'Array(Nullable(String') SETTINGS use_query_condition_cache = 1, output_format_json_quote_64bit_integers = 1;
 
+SELECT 'a rewritten value that does not fit its typed path';
+SELECT JSONRemove(j, '$.t[0]'), CAST(JSONRemove(j::String, '$.t[0]'), toTypeName(j))
+FROM (SELECT '{"t":[1,"a"]}'::JSON(t Tuple(Int64, String)) AS j)
+SETTINGS type_json_skip_invalid_typed_paths = 1;
+
 SELECT 'errors';
 SELECT JSONRemove(j, materialize('$.a')) FROM t_remove; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT JSONRemove(j, '$') FROM t_remove; -- { serverError BAD_ARGUMENTS }
@@ -274,3 +293,4 @@ DROP TABLE t_remove_layout;
 DROP TABLE t_remove_layout_copy;
 DROP TABLE t_remove_mt;
 DROP TABLE t_remove_qcc;
+DROP TABLE t_remove_parser;
