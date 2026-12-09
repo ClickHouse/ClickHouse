@@ -290,9 +290,6 @@ private:
     mutable std::optional<Iceberg::MetadataFileWithInfo> cached_latest_metadata TSA_GUARDED_BY(cached_latest_metadata_mutex);
     mutable String cached_latest_metadata_query_id TSA_GUARDED_BY(cached_latest_metadata_mutex);
 
-    /// `cached_latest_metadata` if this query stored it and no pointer setting overrides the listing.
-    std::optional<Iceberg::MetadataFileWithInfo> getLatestMetadataFoundByQuery(const ContextPtr & context) const;
-
     Iceberg::MetadataFileWithInfo fetchLatestMetadata(
         const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const;
 

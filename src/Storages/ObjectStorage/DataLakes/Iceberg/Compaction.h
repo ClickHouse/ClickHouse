@@ -38,9 +38,7 @@ void compactIcebergManifests(
     DB::ContextPtr context_,
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & table_id,
-    /// The latest metadata file already found in this query: the first attempt starts from it instead of looking it up.
-    const std::optional<MetadataFileWithInfo> & latest_metadata);
+    const StorageID & table_id);
 
 #endif
 }

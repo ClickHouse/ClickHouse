@@ -393,28 +393,23 @@ DataLakeStorageSettings IcebergMetadata::getMetadataLookupSettings() const
     return result;
 }
 
-std::optional<Iceberg::MetadataFileWithInfo> IcebergMetadata::getLatestMetadataFoundByQuery(const ContextPtr & context) const
-{
-    /// The value is the latest file found by listing, so it does not apply when a pointer setting selects the file.
-    if (explicit_metadata_file_path.get() || (*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
-        return std::nullopt;
-    /// Only the query that stored the value may reuse it: a value stored by another query may be stale for this one.
-    const String query_id = context->getCurrentQueryId();
-    if (query_id.empty())
-        return std::nullopt;
-    std::lock_guard lock(cached_latest_metadata_mutex);
-    if (cached_latest_metadata_query_id != query_id)
-        return std::nullopt;
-    return cached_latest_metadata;
-}
-
 std::pair<IcebergDataSnapshotPtr, TableStateSnapshot> IcebergMetadata::getRelevantState(
     const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergGetTableStateMicroseconds);
-    if (!force_fetch_latest_metadata && !ignore_metadata_pointer_overrides)
+    if (!force_fetch_latest_metadata && !ignore_metadata_pointer_overrides && !explicit_metadata_file_path.get()
+        && !(*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
     {
-        if (const auto latest_metadata = getLatestMetadataFoundByQuery(context))
+        /// Only the query that stored the value may reuse it: a value stored by another query may be stale for this one.
+        std::optional<Iceberg::MetadataFileWithInfo> latest_metadata;
+        const String query_id = context->getCurrentQueryId();
+        if (!query_id.empty())
+        {
+            std::lock_guard lock(cached_latest_metadata_mutex);
+            if (cached_latest_metadata_query_id == query_id)
+                latest_metadata = cached_latest_metadata;
+        }
+        if (latest_metadata)
             return getState(context, latest_metadata->path, latest_metadata->version);
     }
 
@@ -727,11 +722,6 @@ bool IcebergMetadata::optimizeManifestFiles(
 
         const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
 
-        /// Without a catalog, the latest metadata file was just found by listing in `update` of this query, so the first
-        /// attempt starts from it instead of listing again. A commit over an outdated file conflicts and is retried with a
-        /// fresh listing. With a catalog, the committed state is the catalog's pointer, so it is always asked.
-        const auto latest_metadata = catalog ? std::nullopt : getLatestMetadataFoundByQuery(context);
-
         // Perform manifest-only compaction using the current snapshot from the metadata file
         compactIcebergManifests(
             persistent_components,
@@ -741,8 +731,7 @@ bool IcebergMetadata::optimizeManifestFiles(
             context,
             write_format,
             catalog,
-            storage_id,
-            latest_metadata);
+            storage_id);
 
         return true;
     }
