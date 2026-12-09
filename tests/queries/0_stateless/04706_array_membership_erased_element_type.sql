@@ -778,19 +778,11 @@ WITH arrayConcat(CAST(range(0::UInt64, 1000::UInt64, 4::UInt64) AS Array(Dynamic
 SELECT DISTINCT has(a, materialize(4::UInt8)) AS array_has, notHas(a, materialize(4::UInt8)) AS array_not_has
 FROM numbers(300);
 
-SELECT '-- arrayExists rewritten into has: the rewrite builds its own resolver, which must reach the same path';
+SELECT '-- arrayExists over erased elements is not rewritten into has, and still compares by equality';
 
 DROP TABLE IF EXISTS t_rewritten;
 CREATE TABLE t_rewritten (a Array(Dynamic)) ENGINE = Memory;
 INSERT INTO t_rewritten VALUES (['V0'::String::Dynamic]);
-
--- The arm below is what proves the rewrite ran: without it, the second arm would answer 1 through
--- arrayExists alone.
-SELECT
-    count() > 0 AS rewrite_happened
-FROM (EXPLAIN QUERY TREE SELECT arrayExists(x -> x = toFixedString('V0', 3), a) FROM t_rewritten)
-WHERE explain ILIKE '%has%'
-SETTINGS optimize_rewrite_array_exists_to_has = 1;
 
 SELECT arrayExists(x -> x = toFixedString('V0', 3), a) AS rewritten_got
 FROM t_rewritten

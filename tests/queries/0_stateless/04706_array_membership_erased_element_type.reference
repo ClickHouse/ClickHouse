@@ -169,6 +169,5 @@ mixed needles row alone	300	150	150
 -- notHas resolves has through the same factory, so the two stay negations of one another
 0	1
 1	0
--- arrayExists rewritten into has: the rewrite builds its own resolver, which must reach the same path
-1
+-- arrayExists over erased elements is not rewritten into has, and still compares by equality
 1

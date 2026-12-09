@@ -1556,10 +1556,11 @@ private:
         {
             const auto & elements = col_array->getDataPtr();
             size_t elements_count = elements->size();
+            const IColumn::Offsets replicate_offsets(1, elements_count);
 
             auto matches = evaluateElementwiseEquality(
                 {elements, element_type, "elements"},
-                {needle_const->getDataColumnPtr()->cloneResized(1)->replicate({elements_count}), needle_type, "needle"});
+                {needle_const->getDataColumnPtr()->cloneResized(1)->replicate(replicate_offsets), needle_type, "needle"});
             if (!matches)
                 return nullptr;
 
