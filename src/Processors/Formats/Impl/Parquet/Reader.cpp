@@ -5439,8 +5439,10 @@ void Reader::applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup 
     segment_call.ns += static_cast<Float64>(decode_ns + evaluate_ns);
     const bool segment_ends = row_subgroup.segment_filters_ready && (measured->last || rows_out == 0);
     const auto & segment = row_subgroup.file_steps->plan->segments.at(measured->segment_idx);
-    prewhere_step_order->getStore().add(
-        measured->measurement_key, step_call, segment_ends ? segment.store_segment : nullptr, segment.order, segment_call);
+    auto & store = prewhere_step_order->getStore();
+    store.add(measured->planned_step_idx, step_call);
+    if (segment_ends)
+        store.addSegmentCall(measured->segment_idx, segment.order, segment_call);
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.

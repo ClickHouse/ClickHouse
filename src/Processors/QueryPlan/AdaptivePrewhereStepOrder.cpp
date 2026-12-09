@@ -6,7 +6,6 @@
 #include <Functions/logical.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
-#include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -14,7 +13,6 @@
 
 #include <algorithm>
 #include <ranges>
-#include <span>
 
 namespace DB
 {
@@ -82,24 +80,9 @@ bool canRunOnOtherRows(const ActionsDAG::Node * condition)
     });
 }
 
-UInt64 getMeasurementKey(std::span<const ActionsDAG::Node * const> conditions)
-{
-    SipHash hash;
-    for (const auto * condition : conditions)
-    {
-        hash.update(condition->result_name.size());
-        hash.update(condition->result_name);
-    }
-    return hash.get64();
-}
-
 /// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.
 bool isConditionMovable(const ActionsDAG::Node * condition, const NameSet & columns_read_as_stored)
 {
-    /// An alias of an `and` stays in place: depending on the conditions around it, the split runs it as one step or as steps of its
-    /// conjuncts, so its steps and their keys would change with the order.
-    if (isFunctionNamed(condition->getWithoutAlias(), "and"))
-        return false;
     return (isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition))
         && allReachableNodes({condition}, [&](const ActionsDAG::Node * node)
         {
@@ -139,24 +122,16 @@ std::optional<PrewhereExprInfo> AdaptivePrewhereStepOrder::splitInOrder(const Pr
         split_prewhere_info->prewhere_actions.clone(copies), split_prewhere_info->prewhere_column_name);
     prewhere_info_in_order->need_filter = true;
 
-    /// Adjacent steps can share one condition, an alias of an `and` that the split expanded into them: the planned steps of
-    /// `a < b AND (a != b AND b < 10) AS c` are {`a < b`, `c`} and {`c`}. It goes into the conjunction once, and doesn't start the
-    /// second of them: the split runs its first conjuncts in the step ahead.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> starts;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> steps_in_order;
     ActionsDAG::NodeRawConstPtrs conditions_in_order;
     for (const size_t step : order)
     {
-        const auto * last_of_step_ahead = conditions_in_order.empty() ? nullptr : conditions_in_order.back();
         auto & conditions = steps_in_order.emplace_back();
         for (const auto * condition : planned_steps[step])
-        {
             conditions.push_back(copies.at(condition));
-            if (conditions_in_order.empty() || conditions_in_order.back() != conditions.back())
-                conditions_in_order.push_back(conditions.back());
-        }
-        if (conditions.front() != last_of_step_ahead)
-            starts.insert(conditions.front());
+        starts.insert(conditions.front());
+        conditions_in_order.append_range(conditions);
     }
 
     auto & dag = prewhere_info_in_order->prewhere_actions;
@@ -186,7 +161,7 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::makePlan(PrewhereE
         {
             const size_t step = segment.first_step + j;
             plan->measured_steps[step] = MeasuredStep{
-                .measurement_key = getMeasurementKey(planned_steps[segment.first_step + segment.order[j]]),
+                .planned_step_idx = segment.first_step + segment.order[j],
                 .segment_idx = i,
                 .first = j == 0,
                 .last = j + 1 == segment.order.size(),
@@ -203,6 +178,13 @@ AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const S
         return nullptr;
     /// Split the way `Parquet::Reader::addSteps` does: only a PREWHERE that filters, on a copy.
     if (!prewhere_info || !prewhere_info->need_filter)
+        return nullptr;
+    /// The split may run an alias of an `and` as one step or as steps of its conjuncts, depending on the conditions around it.
+    auto is_alias_of_and = [](const ActionsDAG::Node & node)
+    {
+        return node.type == ActionsDAG::ActionType::ALIAS && isFunctionNamed(node.children.front(), "and");
+    };
+    if (std::ranges::any_of(prewhere_info->prewhere_actions.getNodes(), is_alias_of_and))
         return nullptr;
     auto split_prewhere_info
         = std::make_shared<PrewhereInfo>(prewhere_info->prewhere_actions.clone(), prewhere_info->prewhere_column_name);
@@ -244,10 +226,10 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::getPlannedPlan(con
     {
         if (run.size() < 2)
             continue;
-        const VectorWithMemoryTracking<UInt64> keys(std::from_range, run | std::views::transform(getMeasurementKey));
-        segments.push_back(
-            {static_cast<size_t>(run.begin() - planned_steps.begin()), &store.getSegment(keys),
-             PrewhereStepOrder(std::from_range, std::views::iota(size_t{0}, run.size()))});
+        const auto first_step = static_cast<size_t>(run.begin() - planned_steps.begin());
+        const size_t segment_idx = store.addSegment(first_step, run.size());
+        chassert(segment_idx == segments.size());
+        segments.push_back({first_step, PrewhereStepOrder(std::from_range, std::views::iota(size_t{0}, run.size()))});
     }
 
     auto segment_steps = [](const MeasuredSegment & segment)
@@ -269,9 +251,10 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan()
     auto segments = planned->segments;
     /// The order of the steps: each segment in the order `store` chooses, the others in place.
     PrewhereStepOrder order(std::from_range, std::views::iota(size_t{0}, planned_steps.size()));
-    for (auto & segment : segments)
+    for (size_t i = 0; i < segments.size(); ++i)
     {
-        segment.order = store.chooseOrder(*segment.store_segment);
+        auto & segment = segments[i];
+        segment.order = store.chooseOrder(i);
         for (size_t j = 0; j < segment.order.size(); ++j)
             order[segment.first_step + j] = segment.first_step + segment.order[j];
     }

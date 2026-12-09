@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
+#include <algorithm>
 #include <array>
 #include <ranges>
 
@@ -213,38 +214,35 @@ PrewhereOrderMeasurement & PrewhereOrderMeasurement::operator+=(const PrewhereOr
     return *this;
 }
 
-PrewhereStepMeasurementStore::Segment & PrewhereStepMeasurementStore::getSegment(std::span<const UInt64> planned_keys)
+size_t PrewhereStepMeasurementStore::addSegment(size_t first_step, size_t size)
 {
-    PrewhereStepOrder planned_order(std::from_range, std::views::iota(size_t{0}, planned_keys.size()));
     std::lock_guard lock(mutex);
-    const auto [it, inserted] = segments.try_emplace(VectorWithMemoryTracking<UInt64>(std::from_range, planned_keys));
-    if (inserted)
-        it->second = {.planned_keys = it->first, .current = std::move(planned_order), .costs = {}};
-    return it->second;
+    step_measurements.resize(std::max(step_measurements.size(), first_step + size));
+    segments.push_back(
+        {.first_step = first_step, .current = PrewhereStepOrder(std::from_range, std::views::iota(size_t{0}, size)), .costs = {}});
+    return segments.size() - 1;
 }
 
-void PrewhereStepMeasurementStore::add(
-    UInt64 measurement_key,
-    const PrewhereStepMeasurement & step_call,
-    Segment * segment,
-    const PrewhereStepOrder & order,
-    const PrewhereOrderMeasurement & segment_call)
+void PrewhereStepMeasurementStore::add(size_t step_idx, const PrewhereStepMeasurement & step_call)
 {
     std::lock_guard lock(mutex);
-    addAndDecay(step_measurements[measurement_key], step_call);
-    if (segment)
-        addAndDecay(segment->costs[order], segment_call);
+    addAndDecay(step_measurements[step_idx], step_call);
 }
 
-PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(Segment & segment)
+void PrewhereStepMeasurementStore::addSegmentCall(
+    size_t segment_idx, const PrewhereStepOrder & order, const PrewhereOrderMeasurement & segment_call)
 {
     std::lock_guard lock(mutex);
-    VectorWithMemoryTracking<PrewhereStepMeasurement> measurements;
-    for (const auto measurement_key : segment.planned_keys)
-        measurements.push_back(step_measurements[measurement_key]);
+    addAndDecay(segments[segment_idx].costs[order], segment_call);
+}
+
+PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(size_t segment_idx)
+{
+    std::lock_guard lock(mutex);
+    auto & segment = segments[segment_idx];
     /// The model proposes an order from the steps' measurements. A step's cost is measured where it ran, so an order's cost is known
     /// only after the order ran.
-    auto proposed = orderPrewhereSteps(measurements);
+    auto proposed = orderPrewhereSteps(std::span(step_measurements).subspan(segment.first_step, segment.current.size()));
 
     auto & costs = segment.costs;
     const auto proposed_cost = costs.try_emplace(proposed).first;

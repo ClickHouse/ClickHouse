@@ -608,4 +608,12 @@ std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrde
     return prewhere_step_order;
 }
 
+void FormatFilterInfo::sharePrewhereStepOrder(FormatFilterInfo & other)
+{
+    auto step_order = other.getPrewhereStepOrder();
+    std::lock_guard lock(prewhere_step_order_mutex);
+    prewhere_step_order = std::move(step_order);
+    prewhere_step_order_built = true;
+}
+
 }

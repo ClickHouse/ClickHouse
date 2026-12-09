@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -51,35 +50,28 @@ struct PrewhereOrderMeasurement
 /// The order to run the steps of one segment in. `steps` are in the planned order.
 PrewhereStepOrder orderPrewhereSteps(std::span<const PrewhereStepMeasurement> steps);
 
-/// The measurements of the PREWHERE steps, summed over the files that share the `FormatFilterInfo`, and the order chosen for each
-/// segment. A step's key is a hash of the names of its conditions, so it doesn't depend on the step's position.
+/// The measurements of the PREWHERE steps, summed over the files that share the `AdaptivePrewhereStepOrder`, and the order chosen for
+/// each segment. A step is addressed by its index among the planned steps, a segment by its index in the order the segments were added.
 class PrewhereStepMeasurementStore
 {
 public:
-    struct Segment;
+    /// Adds a segment of the planned steps `[first_step, first_step + size)`, and returns its index.
+    size_t addSegment(size_t first_step, size_t size);
 
-    /// The segment of the steps with the keys `planned_keys`, given in the planned order. Made on first use; the reference stays valid
-    /// as long as the store.
-    Segment & getSegment(std::span<const UInt64> planned_keys);
+    /// Adds one call of a step.
+    void add(size_t step_idx, const PrewhereStepMeasurement & step_call);
+    /// Adds one call of a segment, run in `order`.
+    void addSegmentCall(size_t segment_idx, const PrewhereStepOrder & order, const PrewhereOrderMeasurement & segment_call);
 
-    /// Adds one call of a step. If the call also ends its segment's call, `segment` is set: `segment_call` is that call and `order` the
-    /// order it ran in.
-    void add(
-        UInt64 measurement_key,
-        const PrewhereStepMeasurement & step_call,
-        Segment * segment = nullptr,
-        const PrewhereStepOrder & order = {},
-        const PrewhereOrderMeasurement & segment_call = {});
-
-    /// The order to run `segment` in on one row subgroup: the model's proposal while it is on trial, else the current order, which
+    /// The order to run the segment in on one row subgroup: the model's proposal while it is on trial, else the current order, which
     /// gives way to a clearly cheaper measured order.
-    PrewhereStepOrder chooseOrder(Segment & segment);
+    PrewhereStepOrder chooseOrder(size_t segment_idx);
 
-    /// The state of one segment. Callers hold it only as a handle: its fields are read and written under the store's `mutex`.
+private:
     struct Segment
     {
-        /// The measurement keys of its steps in the planned order. The orders below are indices into it.
-        std::span<const UInt64> planned_keys;
+        /// Its steps are the planned steps from `first_step` on, as many as `current` holds. The orders below are indices among them.
+        size_t first_step = 0;
         /// The order that runs when the model's proposal isn't on trial; the planned one until another passes a trial.
         PrewhereStepOrder current;
         /// By order, for the orders proposed or run so far: the sum of the segment's calls in that order, decayed as a step's
@@ -87,12 +79,9 @@ public:
         MapWithMemoryTracking<PrewhereStepOrder, PrewhereOrderMeasurement> costs;
     };
 
-private:
     std::mutex mutex;
-    /// By measurement key.
-    UnorderedMapWithMemoryTracking<UInt64, PrewhereStepMeasurement> step_measurements TSA_GUARDED_BY(mutex);
-    /// By the segment's measurement keys in the planned order.
-    MapWithMemoryTracking<VectorWithMemoryTracking<UInt64>, Segment> segments TSA_GUARDED_BY(mutex);
+    VectorWithMemoryTracking<PrewhereStepMeasurement> step_measurements TSA_GUARDED_BY(mutex);
+    VectorWithMemoryTracking<Segment> segments TSA_GUARDED_BY(mutex);
 };
 
 }

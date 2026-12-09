@@ -197,8 +197,8 @@ TEST(ParquetReaderPrewhere, ReadersOfOneFormatFilterInfoShareTheStepOrder)
     };
     EXPECT_EQ(choose(), &planned);
 
-    store.add(planned.steps[0].measured->measurement_key, passing(0.95));
-    store.add(planned.steps[1].measured->measurement_key, passing(0.01));
+    store.add(0, passing(0.95));
+    store.add(1, passing(0.01));
     const auto * reordered = choose();
     ASSERT_NE(reordered, &planned);
     ASSERT_EQ(reordered->steps.size(), 2u);
@@ -222,6 +222,22 @@ TEST(ParquetReaderPrewhere, ReadersOfOneFormatFilterInfoShareTheStepOrder)
     EXPECT_EQ(other_row_subgroup.file_steps, &other_planned);
 }
 
+/// A copy of a `FormatFilterInfo` that shares the step order returns the one of the original; a copy that doesn't returns its own.
+TEST(ParquetReaderPrewhere, CopyOfFormatFilterInfoSharesTheStepOrder)
+{
+    const auto context = contextWithAdaptiveStepOrder();
+    const auto prewhere_info = twoConditions();
+    auto copy = [&] { return std::make_shared<FormatFilterInfo>(nullptr, context, nullptr, nullptr, prewhere_info); };
+    const auto original = copy();
+    const auto sharing = copy();
+    sharing->sharePrewhereStepOrder(*original);
+
+    const auto step_order = original->getPrewhereStepOrder();
+    ASSERT_TRUE(step_order);
+    EXPECT_EQ(sharing->getPrewhereStepOrder(), step_order);
+    EXPECT_NE(copy()->getPrewhereStepOrder(), step_order);
+}
+
 /// The moved order is on trial against a planned order measured at no cost, on row subgroups of one granule whose rows pass both
 /// conditions. A row subgroup read to its last step adds its call: after 16 of them the moved order has failed the trial, and the
 /// planned order runs. One whose row group is no longer processed adds none, and leaves the trial as it is.
@@ -234,11 +250,10 @@ TEST(ParquetReaderPrewhere, RowSubgroupWithoutACallOfTheSegmentLeavesTheTrialAsI
     f.reader.preparePrewhere();
     const auto & planned = f.reader.planned_file_steps;
     ASSERT_EQ(planned.steps.size(), 2u);
-    const auto & segment = planned.plan->segments.at(0);
-    f.reader.prewhere_step_order->getStore().add(
-        planned.steps[0].measured->measurement_key, passing(0.95), segment.store_segment, segment.order,
-        {.granules_in = 16, .rows_in = 16 * 8192});
-    f.reader.prewhere_step_order->getStore().add(planned.steps[1].measured->measurement_key, passing(0.01));
+    auto & store = f.reader.prewhere_step_order->getStore();
+    store.add(0, passing(0.95));
+    store.add(1, passing(0.01));
+    store.addSegmentCall(0, planned.plan->segments.at(0).order, {.granules_in = 16, .rows_in = 16 * 8192});
 
     Reader::RowGroup row_group;
     /// Whether the next row subgroup runs the planned order.

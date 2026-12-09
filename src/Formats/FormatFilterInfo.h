@@ -317,10 +317,13 @@ public:
     /// Call after `initKeyConditionOnce`.
     std::shared_ptr<const KeyCondition> getPrewherePassCondition(const Block & keys);
 
-    /// The step order shared by the formats that share this struct, see `AdaptivePrewhereStepOrder`. Null if
-    /// the context has expired or `create` makes none, as when `adaptive_prewhere_step_order` is off. Only
-    /// Parquet uses it.
+    /// The step order shared by the formats that share this struct, or that of the struct given to
+    /// `sharePrewhereStepOrder`, see `AdaptivePrewhereStepOrder`. Null if the context has expired or `create`
+    /// makes none, as when `adaptive_prewhere_step_order` is off. Only Parquet uses it.
     std::shared_ptr<AdaptivePrewhereStepOrder> getPrewhereStepOrder();
+
+    /// Makes this struct, a copy of `other` with the same `prewhere_info`, return the step order of `other`.
+    void sharePrewhereStepOrder(FormatFilterInfo & other);
 
     /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
     /// the condition is deterministic and covers `prewhere_info`.

@@ -171,9 +171,6 @@ struct Read
         planned = order->getPlannedPlan({"a", "b", "c"});
     }
 
-    /// The measurement key of the planned step `step`, which is in a segment.
-    [[nodiscard]] UInt64 key(size_t step) const { return planned->measured_steps.at(step)->measurement_key; }
-
     /// The plan of the next row subgroup.
     [[nodiscard]] AdaptivePrewhereStepOrder::PlanPtr choose() const { return order->choosePlan(); }
 };
@@ -197,42 +194,39 @@ std::vector<Names> columnsOfSteps(const AdaptivePrewhereStepOrder::Plan & plan)
     return columns;
 }
 
-/// A store in which the model moves the step with key 2 ahead of the step with key 1.
+/// A store of one segment, of the steps 0 and 1, in which the model moves step 1 ahead of step 0.
 std::shared_ptr<PrewhereStepMeasurementStore> storeMovingStepOne()
 {
     auto store = std::make_shared<PrewhereStepMeasurementStore>();
-    store->add(1, weak);
-    store->add(2, selective);
+    store->addSegment(0, 2);
+    store->add(0, weak);
+    store->add(1, selective);
     return store;
 }
 
-/// A segment of the two steps with keys 1 and 2, and its two orders.
-const std::vector<UInt64> planned_keys{1, 2};
+/// The two orders of a segment of two steps.
 const PrewhereStepOrder planned_order{0, 1};
 const PrewhereStepOrder moved_order{1, 0};
 
-/// Adds one call of the segment with the steps `keys`: `granules` granules at `ns_per_row`, run in `order`. The step call added with
-/// it is empty, so the steps' measurements don't change.
-void addSegment(
-    PrewhereStepMeasurementStore & store, const PrewhereStepOrder & order, Float64 ns_per_row, UInt64 granules = 100,
-    const std::vector<UInt64> & keys = planned_keys)
+/// Adds one call of the segment 0: `granules` granules at `ns_per_row`, run in `order`.
+void addSegment(PrewhereStepMeasurementStore & store, const PrewhereStepOrder & order, Float64 ns_per_row, UInt64 granules = 100)
 {
     const auto rows = static_cast<Float64>(granules * rows_per_granule);
     const PrewhereOrderMeasurement call{.granules_in = static_cast<Float64>(granules), .rows_in = rows, .ns = ns_per_row * rows};
-    store.add(keys.front(), {}, &store.getSegment(keys), order, call);
+    store.addSegmentCall(0, order, call);
 }
 
-/// The order the store chooses for a row subgroup of the segment `planned_keys`.
+/// The order the store chooses for a row subgroup of the segment 0.
 PrewhereStepOrder choose(PrewhereStepMeasurementStore & store)
 {
-    return store.chooseOrder(store.getSegment(planned_keys));
+    return store.chooseOrder(0);
 }
 
 }
 
 /// Which steps can move.
 
-/// In `a < 90 AND b < 999 AND a >= 5` the two conditions on `a` are separate steps with different keys, and all three steps move.
+/// In `a < 90 AND b < 999 AND a >= 5` the two conditions on `a` are separate steps, and all three steps move.
 /// Written next to each other they are one step, which can move too. Without `b < 999`, that step is alone and has nothing to swap
 /// with.
 TEST(AdaptivePrewhereStepOrder, ConditionsOnOneColumnApartMove)
@@ -241,9 +235,7 @@ TEST(AdaptivePrewhereStepOrder, ConditionsOnOneColumnApartMove)
     const auto * a_below = conditions.compare("less", conditions.a, 90);
     const auto * b_below = conditions.compare("less", conditions.b, 999);
     const auto * a_above = conditions.compare("greaterOrEquals", conditions.a, 5);
-    const Read apart(conditions.dag, {a_below, b_below, a_above});
     ASSERT_EQ(movableSteps(conditions.dag, {a_below, b_below, a_above}), (std::vector<bool>{true, true, true}));
-    EXPECT_NE(apart.key(0), apart.key(2));
     EXPECT_EQ(movableSteps(conditions.dag, {a_below, a_above, b_below}), (std::vector<bool>{true, true}));
     EXPECT_EQ(movableSteps(conditions.dag, {a_below, a_above}), (std::vector<bool>{false}));
 }
@@ -295,8 +287,39 @@ TEST(AdaptivePrewhereStepOrder, LookupOnAColumnOrItsSafeCastMoves)
     EXPECT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{false, true, true, true}));
 }
 
-/// The split doesn't recognize an alias of a runtime filter lookup as a lookup, so it runs it in one step with `a < 90`, under one
-/// key. That step moves like any other, and counts its one lookup.
+/// `or(__applyFilter('rf_a', a), isNull(a))`, what an ANTI join adds, moves. With `isNull` of `intDiv(100, a)`, or with `a < 90` as a
+/// third child, it stays.
+TEST(AdaptivePrewhereStepOrder, LookupOfAnAntiJoinMoves)
+{
+    Conditions conditions;
+    const auto * lookup = conditions.lookup("rf_a", conditions.a);
+    const auto * a_is_null = conditions.function("isNull", {&conditions.a});
+    auto movable = [&](ActionsDAG::NodeRawConstPtrs children)
+    {
+        return movableSteps(conditions.dag, {conditions.compare("less", conditions.b, 10), conditions.function("or", std::move(children))});
+    };
+    EXPECT_EQ(movable({lookup, a_is_null}), (std::vector<bool>{true, true}));
+    const auto * division = conditions.function("intDiv", {conditions.constant(100), &conditions.a});
+    EXPECT_EQ(movable({lookup, conditions.function("isNull", {division})}), (std::vector<bool>{false, false}));
+    EXPECT_EQ(movable({lookup, a_is_null, conditions.compare("less", conditions.a, 90)}), (std::vector<bool>{false, false}));
+}
+
+/// A lookup on `tuple(a, b)` moves. On `tuple(a, _CAST(b, 'UInt8'))`, whose cast isn't safe, it stays.
+TEST(AdaptivePrewhereStepOrder, LookupOnATupleOfColumnsMoves)
+{
+    Conditions conditions;
+    const auto & narrow_b = conditions.dag.addCast(conditions.b, std::make_shared<DataTypeUInt8>(), {}, getContext().context);
+    auto movable = [&](const ActionsDAG::Node & second)
+    {
+        const auto * key = conditions.function("tuple", {&conditions.a, &second});
+        return movableSteps(conditions.dag, {conditions.compare("less", conditions.c, 10), conditions.lookup("rf_ab", *key)});
+    };
+    EXPECT_EQ(movable(conditions.b), (std::vector<bool>{true, true}));
+    EXPECT_EQ(movable(narrow_b), (std::vector<bool>{false, false}));
+}
+
+/// The split doesn't recognize an alias of a runtime filter lookup as a lookup, so it runs it in one step with `a < 90`. That
+/// step moves like any other, and counts its one lookup.
 TEST(AdaptivePrewhereStepOrder, StepOfALookupAndAnotherConditionIsMeasured)
 {
     Conditions conditions;
@@ -308,19 +331,20 @@ TEST(AdaptivePrewhereStepOrder, StepOfALookupAndAnotherConditionIsMeasured)
     EXPECT_EQ(read.planned->measured_steps.at(0)->runtime_filter_lookups, 1);
 }
 
-/// `(a < 90 AND b < 20) AS cond_ab AND c < 10 AND b > 5`: the split runs `cond_ab` as two steps, one on `a` and one on `b`, which
-/// stay in place. The other two conditions move, whether written before or after `cond_ab`.
-TEST(AdaptivePrewhereStepOrder, AliasOfAnAndStaysInPlaceAndTheConditionsNextToItMove)
+/// `(a < 90 AND b < 20) AS cond_ab AND c < 10 AND b > 5` gets no step order: the split may run `cond_ab` as one step or as two.
+/// Without the alias it gets one.
+TEST(AdaptivePrewhereStepOrder, PrewhereWithAnAliasOfAnAndGetsNoStepOrder)
 {
     Conditions conditions;
     const auto * a_and_b_below
         = conditions.function("and", {conditions.compare("less", conditions.a, 90), conditions.compare("less", conditions.b, 20)});
-    const auto * cond_ab = &conditions.dag.addAlias(*a_and_b_below, "cond_ab");
     const auto * c_below = conditions.compare("less", conditions.c, 10);
     const auto * b_above = conditions.compare("greater", conditions.b, 5);
-
-    EXPECT_EQ(movableSteps(conditions.dag, {cond_ab, c_below, b_above}), (std::vector<bool>{false, false, true, true}));
-    EXPECT_EQ(movableSteps(conditions.dag, {c_below, b_above, cond_ab}), (std::vector<bool>{true, true, false, false}));
+    Settings settings;
+    settings.set("adaptive_prewhere_step_order", true);
+    EXPECT_TRUE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {a_and_b_below, c_below, b_above}), settings));
+    const auto * cond_ab = &conditions.dag.addAlias(*a_and_b_below, "cond_ab");
+    EXPECT_FALSE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {cond_ab, c_below, b_above}), settings));
 }
 
 /// The model: which of two neighbors goes first.
@@ -422,12 +446,13 @@ TEST(AdaptivePrewhereStepOrder, AddCallCountsRowsPassingNoneInLargeCallsOnly)
 TEST(AdaptivePrewhereStepOrder, MeasurementsDecay)
 {
     const auto store = std::make_shared<PrewhereStepMeasurementStore>();
-    store->add(1, measured(/*read=*/ 0, /*evaluate=*/ 10, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1));
+    store->addSegment(0, 2);
+    store->add(0, measured(/*read=*/ 0, /*evaluate=*/ 10, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1));
     for (size_t i = 0; i < 16; ++i)
-        store->add(2, measured(/*read=*/ 0, /*evaluate=*/ 100, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1, /*granules=*/ 8));
+        store->add(1, measured(/*read=*/ 0, /*evaluate=*/ 100, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1, /*granules=*/ 8));
     EXPECT_EQ(choose(*store), planned_order);
     for (size_t i = 0; i < 48; ++i)
-        store->add(2, measured(/*read=*/ 0, /*evaluate=*/ 1, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1, /*granules=*/ 8));
+        store->add(1, measured(/*read=*/ 0, /*evaluate=*/ 1, /*rows_passed=*/ 0.5, /*granules_passed=*/ 1, /*granules=*/ 8));
     EXPECT_EQ(choose(*store), moved_order);
 }
 
@@ -480,11 +505,25 @@ TEST(AdaptivePrewhereStepOrder, ProposalThatFailsTheTrialIsNotTriedAgain)
 TEST(AdaptivePrewhereStepOrder, CurrentOrderGivesWayToACheaperOrderTheModelDoesNotPropose)
 {
     PrewhereStepMeasurementStore store;
+    store.addSegment(0, 2);
     addSegment(store, planned_order, 10);
     addSegment(store, moved_order, 9.8);
     EXPECT_EQ(choose(store), planned_order);
     addSegment(store, planned_order, 11);
     EXPECT_EQ(choose(store), moved_order);
+}
+
+/// An order's cost follows the data, so an order proposed late in a read is compared with what the current order costs now.
+TEST(AdaptivePrewhereStepOrder, LateProposalIsComparedWithWhatTheCurrentOrderCostsNow)
+{
+    const auto store = storeMovingStepOne();
+    for (size_t i = 0; i < 30; ++i)
+        addSegment(*store, planned_order, 10);
+    for (size_t i = 0; i < 5; ++i)
+        addSegment(*store, planned_order, 13);
+    /// The planned order costs 12.9 ns per row now, 10.4 over all its calls. The moved order, at 12, is cheaper only than the former.
+    addSegment(*store, moved_order, 12);
+    EXPECT_EQ(choose(*store), moved_order);
 }
 
 /// The plans of one step order.
@@ -508,20 +547,19 @@ TEST(AdaptivePrewhereStepOrder, ReadMakesAPlanOncePerOrderAndChoosesPerRowSubgro
     EXPECT_TRUE(planned->measured_steps[0]->first && planned->measured_steps[1]->last);
     EXPECT_EQ(read.choose(), planned);
 
-    const std::vector<UInt64> keys{read.key(0), read.key(1)};
-    read.store->add(keys[0], weak);
-    read.store->add(keys[1], selective);
+    read.store->add(0, weak);
+    read.store->add(1, selective);
     const auto reordered = read.choose();
     ASSERT_NE(reordered, planned);
     EXPECT_EQ(columnsOfSteps(*reordered), (std::vector<Names>{{"b"}, {"a"}}));
     ASSERT_TRUE(reordered->measured_steps[0] && reordered->measured_steps[1]);
-    EXPECT_EQ(reordered->measured_steps[0]->measurement_key, keys[1]);
+    EXPECT_EQ(reordered->measured_steps[0]->planned_step_idx, 1);
     EXPECT_TRUE(reordered->measured_steps[0]->first && reordered->measured_steps[1]->last);
     EXPECT_EQ(reordered->segments.at(0).order, moved_order);
     EXPECT_EQ(read.choose(), reordered);
 
-    addSegment(*read.store, planned_order, 10, /*granules=*/ 100, keys);
-    addSegment(*read.store, moved_order, 12, /*granules=*/ 100, keys);
+    addSegment(*read.store, planned_order, 10);
+    addSegment(*read.store, moved_order, 12);
     EXPECT_EQ(read.choose(), planned);
 }
 
@@ -535,10 +573,10 @@ TEST(AdaptivePrewhereStepOrder, EachSegmentIsOrderedApart)
         {conditions.compare("less", conditions.a, 95), conditions.compare("less", conditions.b, 50),
          conditions.notRowNumber(conditions.c), conditions.compare("less", conditions.a, 90),
          conditions.compare("less", conditions.b, 1)});
-    read.store->add(read.key(0), weak);
-    read.store->add(read.key(1), measured(1000, 1, 0.5, 1));
-    read.store->add(read.key(3), measured(1000, 1, 0.9, 1));
-    read.store->add(read.key(4), selective);
+    read.store->add(0, weak);
+    read.store->add(1, measured(1000, 1, 0.5, 1));
+    read.store->add(3, measured(1000, 1, 0.9, 1));
+    read.store->add(4, selective);
     EXPECT_EQ(columnsOfSteps(*read.choose()), (std::vector<Names>{{"b"}, {"a"}, {"c"}, {"b"}, {"a"}}));
 }
 
@@ -556,9 +594,9 @@ TEST(AdaptivePrewhereStepOrder, SplitRunsTheStepAfterASegmentAlone)
     EXPECT_EQ(splitIntoSteps(conditions.dag, {b_below, c_below, a_below, a_not_row_number}).back(), (std::vector<size_t>{2, 3}));
 
     Read read(conditions.dag, {a_below, b_below, c_below, a_not_row_number});
-    read.store->add(read.key(0), weak);
-    read.store->add(read.key(1), selective);
-    read.store->add(read.key(2), measured(1000, 1, 0.5, 0.5));
+    read.store->add(0, weak);
+    read.store->add(1, selective);
+    read.store->add(2, measured(1000, 1, 0.5, 0.5));
     EXPECT_EQ(columnsOfSteps(*read.choose()), (std::vector<Names>{{"b"}, {"c"}, {"a"}, {"a"}}));
 }
 
@@ -571,52 +609,23 @@ TEST(AdaptivePrewhereStepOrder, StepOfTwoConditionsMovesWhole)
         conditions.dag,
         {conditions.lookup("a_weak", conditions.a), conditions.lookup("a_selective", conditions.a),
          conditions.lookup("rf_b", conditions.b)});
-    read.store->add(read.key(0), onCallsOf(small_calls, 0.5));
-    read.store->add(read.key(1), onCallsOf(small_calls, 0.1));
+    read.store->add(0, onCallsOf(small_calls, 0.5));
+    read.store->add(1, onCallsOf(small_calls, 0.1));
     EXPECT_EQ(columnsOfSteps(*read.choose()), (std::vector<Names>{{"b"}, {"a"}}));
 }
 
-/// `(a < 90 AND b < 20) AS cond_ab AND c < 10 AND b > 5`, in a DAG that also holds an unused `rowNumberInBlock()`. The planned split
-/// runs `cond_ab` as one step: it expands no alias in a DAG with a stateful function. The split of the order with `b > 5` ahead of
-/// `c < 10` drops the unused function and runs `cond_ab` as two steps. Those aren't the planned steps, so the plan of the planned
-/// order runs.
+/// `a < 90 AND a < 90 AND b < 10`: the planned split runs the condition written twice in one step. The split of the order with
+/// `b < 10` first runs it as two steps. Those aren't the planned steps, so the plan of the planned order runs.
 TEST(AdaptivePrewhereStepOrder, OrderWhoseSplitRunsOtherStepsKeepsThePlannedOrder)
 {
     Conditions conditions;
-    conditions.function("rowNumberInBlock", {});
-    const auto * a_and_b_below
-        = conditions.function("and", {conditions.compare("less", conditions.a, 90), conditions.compare("less", conditions.b, 20)});
-    const ActionsDAG::NodeRawConstPtrs all{
-        &conditions.dag.addAlias(*a_and_b_below, "cond_ab"), conditions.compare("less", conditions.c, 10),
-        conditions.compare("greater", conditions.b, 5)};
-    ASSERT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{false, true, true}));
+    const auto * a_below = conditions.compare("less", conditions.a, 90);
+    const ActionsDAG::NodeRawConstPtrs all{a_below, a_below, conditions.compare("less", conditions.b, 10)};
+    ASSERT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{true, true}));
     Read read(conditions.dag, all);
-    read.store->add(read.key(1), weak);
-    read.store->add(read.key(2), selective);
+    read.store->add(0, weak);
+    read.store->add(1, selective);
     /// The store chooses the moved order, but the plan is that of the planned order.
-    EXPECT_EQ(read.store->chooseOrder(*read.planned->segments.at(0).store_segment), moved_order);
+    EXPECT_EQ(read.store->chooseOrder(0), moved_order);
     EXPECT_EQ(read.choose(), read.planned);
-}
-
-/// `a < b AND (a != b AND b < 10) AS cond AND c < 10 AND a < 90`: the split runs `a != b` of `cond` in the step of `a < b`, and
-/// `b < 10` as the next step. The two steps share `cond` and stay in place. The segment behind them reorders: once `a < 90` is
-/// measured to go ahead of `c < 10`, the plan runs the planned steps with those two swapped.
-TEST(AdaptivePrewhereStepOrder, SegmentBehindAnAliasOfAnAndSharedByTwoStepsReorders)
-{
-    Conditions conditions;
-    const auto * a_not_b_and_b_below = conditions.function(
-        "and", {conditions.function("notEquals", {&conditions.a, &conditions.b}), conditions.compare("less", conditions.b, 10)});
-    const ActionsDAG::NodeRawConstPtrs all{
-        conditions.function("less", {&conditions.a, &conditions.b}), &conditions.dag.addAlias(*a_not_b_and_b_below, "cond"),
-        conditions.compare("less", conditions.c, 10), conditions.compare("less", conditions.a, 90)};
-    ASSERT_EQ(splitIntoSteps(conditions.dag, all), (std::vector<std::vector<size_t>>{{0, 1}, {1}, {2}, {3}}));
-    ASSERT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{false, false, true, true}));
-
-    Read read(conditions.dag, all);
-    read.store->add(read.key(2), weak);
-    read.store->add(read.key(3), selective);
-    const auto plan = read.choose();
-    ASSERT_NE(plan, read.planned);
-    EXPECT_EQ(columnsOfSteps(*read.planned), (std::vector<Names>{{"a", "b"}, {"b"}, {"c"}, {"a"}}));
-    EXPECT_EQ(columnsOfSteps(*plan), (std::vector<Names>{{"a", "b"}, {"b"}, {"a"}, {"c"}}));
 }

@@ -18,8 +18,9 @@ namespace DB
 struct IndexReadTask;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
-/// `step_conditions`, if set, receives for each step the conditions of the flattened conjunction that it runs. A condition in
-/// `step_starts` always starts a new step. Both hold nodes of the DAG of `prewhere_info`.
+/// `step_conditions`, if set, receives for each step the conditions it runs: conditions of the flattened conjunction, or conjuncts
+/// of an alias of an `and` that the split expanded. A condition in `step_starts` always starts a new step. Both hold nodes of the
+/// DAG of `prewhere_info`.
 bool tryBuildPrewhereSteps(
     PrewhereInfoPtr prewhere_info,
     const ExpressionActionsSettings & actions_settings,

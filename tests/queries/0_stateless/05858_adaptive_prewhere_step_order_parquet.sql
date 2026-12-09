@@ -26,6 +26,9 @@ SET max_threads = 1, max_parsing_threads = 1;
 -- One row group per file, read as one row subgroup.
 SET output_format_parquet_row_group_size = 32768, output_format_parquet_row_group_size_bytes = 536870912,
     input_format_parquet_max_block_size = 32768, input_format_parquet_prefer_block_bytes = 0;
+-- The pages and the codec of the files are not what the test checks, and a tiny gzip page per batch takes minutes to write in a
+-- sanitizer build.
+SET output_format_parquet_data_page_size = 1048576, output_format_parquet_compression_method = 'zstd';
 -- No row group, page or decoded column skipped before the conditions run.
 SET use_query_condition_cache = 0, use_columns_cache = 0, input_format_parquet_filter_push_down = 0,
     input_format_parquet_page_filter_push_down = 0, input_format_parquet_bloom_filter_push_down = 0,

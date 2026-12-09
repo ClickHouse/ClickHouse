@@ -21,7 +21,8 @@ struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 
 /// Chooses the order of the PREWHERE steps of a Parquet read, per row subgroup, from what each step has cost and rejected so far.
-/// One object per `FormatFilterInfo` (`getPrewhereStepOrder`), shared by the readers of the files that share it.
+/// One object per `FormatFilterInfo` (`getPrewhereStepOrder`), shared by the readers of the files that share it. A per-file copy of
+/// the `FormatFilterInfo` with the same PREWHERE shares the object too (`sharePrewhereStepOrder`).
 /// - The planned steps are the steps that `tryBuildPrewhereSteps` (the split) makes of the PREWHERE; their order is the planned order.
 /// - A step is movable if running it on rows that another step would have removed can't throw or change the result, see
 ///   `isConditionMovable` in the `.cpp`. That depends on which columns a file reads as stored
@@ -37,8 +38,9 @@ public:
     /// What the reader needs to measure one step of a segment.
     struct MeasuredStep
     {
-        UInt64 measurement_key = 0;
-        /// Index in `Plan::segments`.
+        /// Index among the planned steps.
+        size_t planned_step_idx = 0;
+        /// Index in `Plan::segments`, and of the segment in `store`.
         size_t segment_idx = 0;
         /// Whether it runs first / last in its segment, in this plan's order.
         bool first = false;
@@ -51,7 +53,6 @@ public:
     {
         /// Index of its first step in `Plan::prewhere.steps`.
         size_t first_step = 0;
-        PrewhereStepMeasurementStore::Segment * store_segment = nullptr;
         /// The order its steps run in, in this plan: `order[i]` is the index within the segment, in the planned order, of the step
         /// that runs `i`-th.
         PrewhereStepOrder order;
@@ -68,7 +69,7 @@ public:
     using PlanPtr = std::shared_ptr<const Plan>;
 
     /// Null if `adaptive_prewhere_step_order` or `allow_reorder_prewhere_conditions` is off, there is no PREWHERE, it doesn't filter,
-    /// or it doesn't split into steps.
+    /// it holds an alias of an `and`, or it doesn't split into steps.
     static std::shared_ptr<AdaptivePrewhereStepOrder> create(const PrewhereInfoPtr & prewhere_info, const Settings & settings);
 
     [[nodiscard]] PrewhereStepMeasurementStore & getStore() { return store; }
