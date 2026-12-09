@@ -10,9 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 function run_query()
 {
     local output exit_code
-    output=$(ulimit -s 1024; ${CLICKHOUSE_LOCAL} --max_query_size 0 --max_ast_elements 10000000 <<< "$1" 2>&1)
+    output=$(ulimit -s 1024; ${CLICKHOUSE_LOCAL} --max_query_size 0 --max_ast_elements 10000000 "${@:2}" <<< "$1" 2>&1)
     exit_code=$?
-    if [[ ${exit_code} == 0 ]] || grep -q -F 'TOO_DEEP_RECURSION' <<< "${output}"
+    if [[ ${exit_code} == 0 ]] || { [[ ${exit_code} -lt 128 ]] && grep -q -F 'TOO_DEEP_RECURSION' <<< "${output}"; }
     then
         echo 'OK'
     else
@@ -44,3 +44,14 @@ do
     query+=" JOIN numbers(1) AS t${i} ON 1"
 done
 run_query "${query}"
+
+# The tree of a query is dumped without analysis, when secrets are displayed.
+config="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.xml"
+trap 'rm -f "${config}"' EXIT
+echo '<clickhouse><display_secrets_in_show_and_select>1</display_secrets_in_show_and_select></clickhouse>' > "${config}"
+query="EXPLAIN QUERY TREE run_passes = 0 SELECT 1 FROM t"
+for ((i = 1; i < 10000; i++))
+do
+    query+=" JOIN t ON 1"
+done
+run_query "${query} FORMAT Null" --config-file "${config}" --format_display_secrets_in_show_and_select 1

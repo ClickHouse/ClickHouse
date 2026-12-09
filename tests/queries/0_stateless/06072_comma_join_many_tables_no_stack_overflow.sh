@@ -21,7 +21,7 @@ function comma_join()
 
     output=$(ulimit -s 1024; ${CLICKHOUSE_LOCAL} --max_query_size 0 --max_ast_elements 10000000 --max_expanded_ast_elements 10000000 <<< "${query}" 2>&1)
     exit_code=$?
-    if [[ ${exit_code} == 0 && ${output} == 1 ]] || grep -q -F 'TOO_DEEP_RECURSION' <<< "${output}"
+    if [[ ${exit_code} == 0 && ${output} == 1 ]] || { [[ ${exit_code} -lt 128 ]] && grep -q -F 'TOO_DEEP_RECURSION' <<< "${output}"; }
     then
         echo 'OK'
     else

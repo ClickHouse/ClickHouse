@@ -182,18 +182,35 @@ private:
 
 IQueryTreeNode::~IQueryTreeNode()
 {
-    /// Destroy a deep tree without recursion: a child owned only by this node gives its children to this node first.
-    while (!children.empty())
-    {
-        QueryTreeNodePtr child = std::move(children.back());
-        children.pop_back();
+    /// Destroy a deep tree without recursion and without allocations. A child owned only by this node is not destroyed
+    /// with its children: it goes to the `pending` list, which is linked through the last child of each node.
+    QueryTreeNodePtr pending;
+    QueryTreeNodePtr current_owner;
+    QueryTreeNodes * current = &children;
 
-        if (child && child.use_count() == 1)
+    while (true)
+    {
+        while (!current->empty())
         {
-            for (auto & grandchild : child->children)
-                children.push_back(std::move(grandchild));
-            child->children.clear();
+            QueryTreeNodePtr child = std::move(current->back());
+            current->pop_back();
+
+            if (!child || child.use_count() != 1 || child->children.empty())
+                continue;
+
+            /// Takes the place of `child`, so it does not allocate.
+            current->push_back(std::move(child->children.back()));
+            child->children.back() = std::move(pending);
+            pending = std::move(child);
         }
+
+        if (!pending)
+            break;
+
+        current_owner = std::move(pending);
+        pending = std::move(current_owner->children.back());
+        current_owner->children.pop_back();
+        current = &current_owner->children;
     }
 }
 
