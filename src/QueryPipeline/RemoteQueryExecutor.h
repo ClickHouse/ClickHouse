@@ -5,14 +5,17 @@
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/UniqueLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsEnums.h>
 #include <Core/UUID.h>
 #include <Interpreters/ClientInfo.h>
 #include <IO/Progress.h>
+#include <Common/TimerDescriptor.h>
 #include <Storages/IStorage_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <sys/types.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 
 
@@ -515,17 +518,40 @@ private:
     ReadResult readImpl();
     ReadResult readAsyncImpl();
 
-    /// Returns true if the query may be sent again after a network error
-    /// according to the `distributed_query_retries` setting.
-    bool canRetryAfterNetworkError(const Exception & e) const;
+    /// Whether a retry after a network error may still happen if a network error occurs now
+    /// (regardless of any particular exception), according to the `distributed_query_retries` setting.
+    bool mayRetryAfterNetworkError() const TSA_REQUIRES(was_cancelled_mutex);
 
-    /// The state-based part of `canRetryAfterNetworkError`: whether a retry may still happen
-    /// if a network error occurs now (regardless of any particular exception).
-    bool mayRetryAfterNetworkError() const;
+    /// If the query may be sent again after the network error `e`, drop the failed connections and
+    /// reset the executor state so that the next attempt re-sends the query (possibly to another
+    /// replica), and return true. The check and the reset are done under `was_cancelled_mutex`, so
+    /// that they do not race with a concurrent `finish` or `cancel`. Does not wait for the retry
+    /// interval: see `waitBeforeRetry` and `startRetryBackoff`.
+    bool tryPrepareRetryAfterNetworkError(const Exception & e);
 
-    /// Drop the failed connections and reset the executor state so that the next read attempt
-    /// re-sends the query (possibly to another replica), then wait for the retry interval.
-    void prepareRetryAfterNetworkError(const Exception & e);
+    /// Block the current thread for the retry interval, or until the executor is cancelled.
+    void waitBeforeRetry();
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// Arm `retry_backoff_timer` for the retry interval and return its descriptor, so that the
+    /// asynchronous reading waits for the retry without blocking a thread of the pipeline executor,
+    /// which may be needed by another source (e.g. a healthy shard that can satisfy a `LIMIT`).
+    /// Returns -1 if there is nothing to wait for.
+    int startRetryBackoff();
+
+    /// The descriptor to wait for if the retry interval started by `startRetryBackoff` has not
+    /// elapsed yet, otherwise -1 (and the timer is disarmed).
+    int getPendingRetryBackoffDescriptor() TSA_REQUIRES(was_cancelled_mutex);
+
+    /// Fires when the retry interval elapses, or right away when the executor is cancelled.
+    std::unique_ptr<TimerDescriptor> retry_backoff_timer TSA_GUARDED_BY(was_cancelled_mutex);
+    std::chrono::steady_clock::time_point retry_backoff_deadline TSA_GUARDED_BY(was_cancelled_mutex);
+    bool retry_backoff_armed TSA_GUARDED_BY(was_cancelled_mutex) = false;
+#endif
+
+    /// The indices (in `failover_pool`) of the replicas whose established connections failed with a
+    /// network error. A retry tries them last, see `tryPrepareRetryAfterNetworkError`.
+    VectorWithMemoryTracking<size_t> failed_replica_indices;
 
     /// Report the progress accumulated in `deferred_progress` and reset it.
     void flushDeferredProgress();

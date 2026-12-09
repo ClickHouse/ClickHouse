@@ -39,6 +39,9 @@
 
 #include <base/scope_guard.h>
 
+#include <algorithm>
+#include <limits>
+
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -68,6 +71,8 @@ namespace Setting
     extern const SettingsSeconds max_estimated_execution_time;
     extern const SettingsUInt64 min_execution_speed;
     extern const SettingsUInt64 min_execution_speed_bytes;
+    extern const SettingsUInt64 max_rows_to_read;
+    extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
     extern const SettingsOverflowMode timeout_overflow_mode;
@@ -662,10 +667,10 @@ void RemoteQueryExecutor::sendQuery(ClientInfo::QueryKind query_kind, AsyncCallb
         }
         catch (const Exception & e)
         {
-            if (!canRetryAfterNetworkError(e))
+            if (!tryPrepareRetryAfterNetworkError(e))
                 throw;
 
-            prepareRetryAfterNetworkError(e);
+            waitBeforeRetry();
         }
     }
 }
@@ -888,6 +893,10 @@ int RemoteQueryExecutor::sendQueryAsync()
             if (was_cancelled)
                 return -1;
 
+            /// The retry interval after a network error has not elapsed yet.
+            if (int backoff_fd = getPendingRetryBackoffDescriptor(); backoff_fd >= 0)
+                return backoff_fd;
+
             if (!read_context)
             {
                 /// The fragment span is opened before the read context: its fiber runs inside the span.
@@ -911,10 +920,12 @@ int RemoteQueryExecutor::sendQueryAsync()
         }
         catch (const Exception & e)
         {
-            if (!canRetryAfterNetworkError(e))
+            if (!tryPrepareRetryAfterNetworkError(e))
                 throw;
 
-            prepareRetryAfterNetworkError(e);
+            /// Wait for the retry interval without blocking the thread, see `startRetryBackoff`.
+            if (int backoff_fd = startRetryBackoff(); backoff_fd >= 0)
+                return backoff_fd;
         }
     }
 #else
@@ -951,10 +962,10 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         }
         catch (const Exception & e)
         {
-            if (!canRetryAfterNetworkError(e))
+            if (!tryPrepareRetryAfterNetworkError(e))
                 throw;
 
-            prepareRetryAfterNetworkError(e);
+            waitBeforeRetry();
         }
     }
 }
@@ -1022,10 +1033,16 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsync()
         }
         catch (const Exception & e)
         {
-            if (!canRetryAfterNetworkError(e))
+            if (!tryPrepareRetryAfterNetworkError(e))
                 throw;
 
-            prepareRetryAfterNetworkError(e);
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+            /// Wait for the retry interval without blocking the thread, see `startRetryBackoff`.
+            if (int backoff_fd = startRetryBackoff(); backoff_fd >= 0)
+                return ReadResult(backoff_fd);
+#else
+            waitBeforeRetry();
+#endif
         }
     }
 }
@@ -1033,6 +1050,16 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsync()
 RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsyncImpl()
 {
 #if defined(OS_LINUX) || defined(OS_DARWIN)
+    {
+        LockAndBlocker lock(was_cancelled_mutex);
+        if (was_cancelled)
+            return ReadResult(Block());
+
+        /// The retry interval after a network error has not elapsed yet.
+        if (int backoff_fd = getPendingRetryBackoffDescriptor(); backoff_fd >= 0)
+            return ReadResult(backoff_fd);
+    }
+
     if (!read_context)
     {
         LockAndBlocker lock(was_cancelled_mutex);
@@ -1109,17 +1136,6 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsyncImpl()
 #endif
 }
 
-bool RemoteQueryExecutor::canRetryAfterNetworkError(const Exception & e) const
-{
-    /// `ATTEMPT_TO_READ_AFTER_EOF` is what reading from the connection throws when the remote server
-    /// is stopped or killed: the socket is closed on the remote side and the read hits EOF.
-    if (e.code() != ErrorCodes::NETWORK_ERROR && e.code() != ErrorCodes::SOCKET_TIMEOUT
-        && e.code() != ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
-        return false;
-
-    return mayRetryAfterNetworkError();
-}
-
 bool RemoteQueryExecutor::mayRetryAfterNetworkError() const
 {
     if (!allow_query_retry)
@@ -1157,14 +1173,18 @@ bool RemoteQueryExecutor::mayRetryAfterNetworkError() const
         return false;
 
     /// While a retry is possible, the progress of the remote server is deferred, so the initiator would
-    /// see no rows read until the first block of the result. The minimum execution speed is checked on
-    /// the initiator against these counters, and it would fail with `TOO_SLOW` a query whose remote
-    /// server is making enough progress. The checks are more important than the retries.
+    /// see no rows read until the first block of the result. The minimum execution speed and the limits
+    /// on the number of rows and bytes to read are checked on the initiator against these counters:
+    /// the former would fail with `TOO_SLOW` a query whose remote server is making enough progress, and
+    /// the latter would not stop the remote servers whose combined reading exceeds the limit (each of them
+    /// may stay below it individually) until the first result arrives. The checks are more important
+    /// than the retries.
     const auto & settings = context->getSettingsRef();
-    if (settings[Setting::min_execution_speed] != 0 || settings[Setting::min_execution_speed_bytes] != 0)
+    if (settings[Setting::min_execution_speed] != 0 || settings[Setting::min_execution_speed_bytes] != 0
+        || settings[Setting::max_rows_to_read] != 0 || settings[Setting::max_bytes_to_read] != 0)
         return false;
 
-    return network_error_retries_count < context->getSettingsRef()[Setting::distributed_query_retries];
+    return network_error_retries_count < settings[Setting::distributed_query_retries];
 }
 
 void RemoteQueryExecutor::flushDeferredProgress()
@@ -1183,19 +1203,35 @@ void RemoteQueryExecutor::finishRetryWindow()
     flushDeferredProgress();
 }
 
-void RemoteQueryExecutor::prepareRetryAfterNetworkError(const Exception & e)
+bool RemoteQueryExecutor::tryPrepareRetryAfterNetworkError(const Exception & e)
 {
-    ++network_error_retries_count;
-
-    LOG_WARNING(
-        log,
-        "Query failed with a network error, will retry ({}/{}): {}",
-        network_error_retries_count,
-        context->getSettingsRef()[Setting::distributed_query_retries].value,
-        e.displayText());
+    /// `ATTEMPT_TO_READ_AFTER_EOF` is what reading from the connection throws when the remote server
+    /// is stopped or killed: the socket is closed on the remote side and the read hits EOF.
+    if (e.code() != ErrorCodes::NETWORK_ERROR && e.code() != ErrorCodes::SOCKET_TIMEOUT
+        && e.code() != ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
+        return false;
 
     {
+        /// The eligibility is checked under the same lock as the reset below: a concurrent `finish`
+        /// (e.g. when another shard satisfies a `LIMIT`) may drain the connections and update
+        /// the state checked by `mayRetryAfterNetworkError` (e.g. `got_exception_from_replica`).
         LockAndBlocker lock(was_cancelled_mutex);
+
+        /// The executor is finished or cancelled concurrently: nothing is going to read the result of a retry.
+        if (was_cancelled || finished)
+            return false;
+
+        if (!mayRetryAfterNetworkError())
+            return false;
+
+        ++network_error_retries_count;
+
+        LOG_WARNING(
+            log,
+            "Query failed with a network error, will retry ({}/{}): {}",
+            network_error_retries_count,
+            context->getSettingsRef()[Setting::distributed_query_retries].value,
+            e.displayText());
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         /// Unwind the I/O coroutine first, while the connections and their sockets are still alive.
@@ -1214,12 +1250,38 @@ void RemoteQueryExecutor::prepareRetryAfterNetworkError(const Exception & e)
 
         if (connections)
         {
-            /// Penalize the replica that failed mid-query, so that the retry connects to another
-            /// available replica even under deterministic `load_balancing` policies (e.g. `in_order`,
-            /// which would otherwise reconnect to the same host and burn all the retries there).
+            /// Penalize the replica that failed mid-query in the pool, so that other queries prefer
+            /// another replica, and remember it, so that the retry tries it last (see below).
             /// The connection failures during establishment are already counted by the pool itself.
+            bool new_failed_replica = false;
             for (const auto & address : connections->getFailedReplicaAddresses())
-                failover_pool->incrementErrorCount(address.host, address.port);
+            {
+                if (auto index = failover_pool->incrementErrorCount(address.host, address.port))
+                {
+                    if (std::find(failed_replica_indices.begin(), failed_replica_indices.end(), *index) == failed_replica_indices.end())
+                    {
+                        failed_replica_indices.push_back(*index);
+                        new_failed_replica = true;
+                    }
+                }
+            }
+
+            /// The error count in the pool alone is not enough for the retry to go to another replica:
+            /// the pool ignores up to `distributed_replica_max_ignored_errors` errors when it orders
+            /// the replicas, and a deterministic `load_balancing` policy (e.g. `in_order`) would choose
+            /// the failed replica again. So the retry gives the failed replicas the lowest priority among
+            /// the replicas with the same error count and `priority` in the configuration. It still goes
+            /// to a failed replica if there is no other.
+            if (new_failed_replica)
+            {
+                auto base_priority_func = priority_func ? priority_func : failover_pool->makeGetPriorityFunc(context->getSettingsRef());
+                priority_func = [base_priority_func, failed = failed_replica_indices](size_t index) -> Priority
+                {
+                    if (std::find(failed.begin(), failed.end(), index) != failed.end())
+                        return Priority{std::numeric_limits<Priority::Value>::max()};
+                    return base_priority_func(index);
+                };
+            }
 
             connections->disconnect();
 
@@ -1236,7 +1298,11 @@ void RemoteQueryExecutor::prepareRetryAfterNetworkError(const Exception & e)
     }
 
     FailPointInjection::pauseFailPoint(FailPoints::remote_query_executor_prepare_retry_pause);
+    return true;
+}
 
+void RemoteQueryExecutor::waitBeforeRetry()
+{
     /// Wait before the retry, but wake up as soon as the executor is cancelled (`tryCancel` notifies),
     /// e.g. when a `LIMIT` is satisfied by another shard or the user cancels the query, so a terminal
     /// executor does not have to wait out the whole retry interval.
@@ -1248,6 +1314,40 @@ void RemoteQueryExecutor::prepareRetryAfterNetworkError(const Exception & e)
         retry_interval,
         [this] { return TSA_SUPPRESS_WARNING_FOR_READ(was_cancelled); });
 }
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+int RemoteQueryExecutor::startRetryBackoff()
+{
+    const auto retry_interval = std::chrono::milliseconds(
+        context->getSettingsRef()[Setting::distributed_query_retry_interval_ms].totalMilliseconds());
+
+    LockAndBlocker lock(was_cancelled_mutex);
+    if (was_cancelled || retry_interval.count() <= 0)
+        return -1;
+
+    if (!retry_backoff_timer)
+        retry_backoff_timer = std::make_unique<TimerDescriptor>();
+
+    retry_backoff_deadline = std::chrono::steady_clock::now() + retry_interval;
+    retry_backoff_timer->setRelative(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(retry_interval).count()));
+    retry_backoff_armed = true;
+    return retry_backoff_timer->getDescriptor();
+}
+
+int RemoteQueryExecutor::getPendingRetryBackoffDescriptor()
+{
+    if (!retry_backoff_armed)
+        return -1;
+
+    /// The timer may fire early only on cancellation, which is checked by the callers before.
+    if (std::chrono::steady_clock::now() < retry_backoff_deadline)
+        return retry_backoff_timer->getDescriptor();
+
+    retry_backoff_timer->reset();
+    retry_backoff_armed = false;
+    return -1;
+}
+#endif
 
 void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
 {
@@ -1590,7 +1690,7 @@ void RemoteQueryExecutor::finishUnlocked()
             /// without a disconnect. A parallel-replicas follower is then left blocked in
             /// `receivePartitionMergeTreeReadTaskResponse` for the whole `receive_timeout`,
             /// holding the table's shared lock and stalling a subsequent `DROP TABLE` (#109265).
-            /// Also covers a concurrent `prepareRetryAfterNetworkError` that cleared `sent_query`
+            /// Also covers a concurrent `tryPrepareRetryAfterNetworkError` that cleared `sent_query`
             /// and is waiting to re-send: `tryCancel` sets `was_cancelled` so the waking `read()`
             /// returns empty instead of calling `sendQuery` again (`sendCancel` is skipped when
             /// `!sent_query`).
@@ -1844,8 +1944,13 @@ void RemoteQueryExecutor::tryCancel(const char * reason)
         return;
 
     was_cancelled = true;
-    /// Wake up a `prepareRetryAfterNetworkError` waiting before a retry.
+    /// Wake up a `waitBeforeRetry` waiting before a retry.
     retry_backoff_cv.notify_all();
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// And an asynchronous reading waiting for `retry_backoff_timer`: fire it right away.
+    if (retry_backoff_armed)
+        retry_backoff_timer->setRelative(static_cast<uint64_t>(1));
+#endif
 
     /// A parallel-replicas follower that has not announced yet is still planning, and the only packet
     /// it owes us is the announcement itself - which is worthless once we are cancelling, because it
@@ -1996,7 +2101,9 @@ bool RemoteQueryExecutor::processParallelReplicaPacketIfAny()
 {
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-    if (!read_context->readPacketTypeSeparately())
+    /// There is no read context while the reading waits for the retry interval after a network
+    /// error (see `startRetryBackoff`): the descriptor that became ready is the retry timer.
+    if (!read_context || !read_context->readPacketTypeSeparately())
         return false;
 
     OpenTelemetry::SpanHolder span_holder{"RemoteQueryExecutor::processParallelReplicaPacketIfAny"};

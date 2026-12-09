@@ -220,21 +220,31 @@ def assert_retry_ran_on_node3(query_id):
     assert remote_read_rows(node2, query_id) == 0
 
 
-@pytest.mark.parametrize("use_hedged_requests", [0, 1])
-def test_retry_prefers_another_replica(started_cluster, use_hedged_requests):
+@pytest.mark.parametrize("use_hedged_requests,max_ignored_errors", [(0, 0), (1, 0), (0, 1)])
+def test_retry_prefers_another_replica(started_cluster, use_hedged_requests, max_ignored_errors):
     """A replica that failed mid-query must be penalized in the connection pool, so the retry
     connects to another replica even under `load_balancing = 'in_order'` and even when the failed
     replica is reachable again by the time of the retry (e.g. after a transient network error).
 
     With `use_hedged_requests = 1`, `HedgedConnections` drops the failed replica before the error
     reaches the retry, so it must remember which replica failed instead of penalizing nobody (or a
-    surviving hedge)."""
+    surviving hedge).
+
+    With `distributed_replica_max_ignored_errors = 1`, the pool ignores the single error of the
+    failed replica when it orders the replicas, so the retry must deprioritize it by itself."""
 
     prepare_initiator()
 
-    query_id = f"dq_retry_prefers_another_replica_hedged_{use_hedged_requests}"
+    query_id = f"dq_retry_prefers_another_replica_hedged_{use_hedged_requests}_ignored_{max_ignored_errors}"
     result = run_query_and_kill_replica_while_retry_is_paused(
-        QUERY, {**SETTINGS, "use_hedged_requests": use_hedged_requests, "distributed_query_retries": 2}, query_id
+        QUERY,
+        {
+            **SETTINGS,
+            "use_hedged_requests": use_hedged_requests,
+            "distributed_query_retries": 2,
+            "distributed_replica_max_ignored_errors": max_ignored_errors,
+        },
+        query_id,
     )
 
     assert result.strip() == "45"

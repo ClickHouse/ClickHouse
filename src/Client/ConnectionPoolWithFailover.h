@@ -5,6 +5,7 @@
 #include <Client/ConnectionPool.h>
 
 #include <chrono>
+#include <optional>
 #include <vector>
 
 
@@ -112,18 +113,25 @@ public:
     }
 
     /// Penalize the nested pool with the given address, e.g. when an established connection
-    /// to it fails mid-query with a network error. Does nothing if no nested pool matches.
-    void incrementErrorCount(const String & replica_host, UInt16 replica_port)
+    /// to it fails mid-query with a network error. Returns the index of the nested pool,
+    /// or nothing (and does nothing) if no nested pool matches.
+    std::optional<size_t> incrementErrorCount(const String & replica_host, UInt16 replica_port)
     {
-        for (const auto & pool : nested_pools)
+        for (size_t i = 0; i < nested_pools.size(); ++i)
         {
+            const auto & pool = nested_pools[i];
             if (pool->getHost() == replica_host && pool->getPort() == replica_port)
             {
                 Base::incrementErrorCount(pool);
-                return;
+                return i;
             }
         }
+        return {};
     }
+
+    /// The priority function of the `load_balancing` policy from `settings`, the one used when no
+    /// explicit priority function is passed to `getMany`, `getManyChecked` or `getShuffledPools`.
+    GetPriorityForLoadBalancing::Func makeGetPriorityFunc(const Settings & settings);
 
     size_t getPoolSize() const { return Base::getPoolSize(); }
 
@@ -147,8 +155,6 @@ private:
             const Settings & settings,
             const QualifiedTableName * table_to_check = nullptr,
             AsyncCallback async_callback = {});
-
-    GetPriorityForLoadBalancing::Func makeGetPriorityFunc(const Settings & settings);
 
     GetPriorityForLoadBalancing get_priority_load_balancing;
 };
