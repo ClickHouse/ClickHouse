@@ -1,7 +1,6 @@
 -- Tags: no-random-settings
--- A top row with an array of fifty million empty `Tuple`s: its elements take no bytes, so counting them one by one
--- takes time that no byte limit stops. They are counted by the offsets of the array, and the re-merges at the lowered
--- threshold keep the memory bounded (base peak: 22.1 MiB).
+-- A top row with an array of fifty million empty `Tuple`s: counted by the offsets, not element by element; the
+-- re-merges at the lowered threshold keep the memory bounded (base peak: 22.1 MiB).
 SELECT count(), sum(k), sum(length(a)), sum(length(s))
 FROM
 (

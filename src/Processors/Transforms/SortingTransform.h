@@ -31,8 +31,7 @@ public:
     /// A nonzero `preferred_block_bytes` reduces the row limit using the average allocated row size.
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
-    /// `max_reserved_rows` caps the rows the merged columns reserve, besides the input's and the block's limits;
-    /// 0 leaves them to grow as they are filled.
+    /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const SortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
@@ -49,17 +48,13 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
-    /// Whether the bytes of the rows of every column of the header can be found in time independent of the size
-    /// of the arrays in them, as `byteSizeOfMergedRows` needs: the column is made only of numbers, `Decimal`,
-    /// `FixedString`, `String`, `Nullable`, `Tuple`, `Array` and `Map` of those, with `LowCardinality`, `Sparse` and
-    /// `Replicated` columns only around a column that holds no `Array`. With a column of any other type the sort
-    /// keeps the full re-merge threshold.
+    /// Whether the bytes of the rows of every column of the header can be counted without `IColumn::byteSizeAt` of
+    /// an `Array`; otherwise the sort keeps the full re-merge threshold.
     static bool canCountRowBytes(const Block & header);
 
     /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them, stopping once past `max_bytes`; fixed-size rows are not visited, and the elements of
-    /// an `Array` are counted by its offsets. Nothing is kept per row. Only for a header `canCountRowBytes` accepts;
-    /// returns `size_t(-1)`, more than any room, if the chunks hold a column it does not accept.
+    /// without copying them and stopping once past `max_bytes`; the elements of an `Array` by their offsets.
+    /// `size_t(-1)`, more than any room, for a chunk column that cannot be counted so.
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,

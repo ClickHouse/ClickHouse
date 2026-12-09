@@ -240,20 +240,17 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
 
 namespace
 {
-    /// How the bytes of the rows of a column are counted.
+    /// How the bytes of the rows of a column are counted: by offsets, or by one `IColumn::byteSizeAt` per row of a
+    /// `LowCardinality`, `Sparse` or `Replicated` column. Never by `IColumn::byteSizeAt` of an `Array`: it visits
+    /// every element, and an empty `Tuple` takes no bytes, so no byte limit bounds that work.
     enum class Counting
     {
-        /// By offsets, without `IColumn::byteSizeAt` of anything but fixed-size values.
         ByOffsets,
-        /// The same, with one `IColumn::byteSizeAt` per row for a `LowCardinality`, `Sparse` or `Replicated` column,
-        /// which then holds no array.
         ByByteSizeAt,
-        /// Neither: a column of a kind the two do not cover, or an `Array` of elements counted neither way.
         NotAtAll,
     };
 
-    /// Whether the column is an `Array` or a `Map`, or holds one: then `IColumn::byteSizeAt` of its row visits the
-    /// elements of the array.
+    /// Whether `IColumn::byteSizeAt` of a row of the column visits the elements of an `Array`.
     bool holdsArray(const IColumn & column)
     {
         if (checkAndGetColumn<ColumnArray>(&column) || checkAndGetColumn<ColumnMap>(&column))
@@ -269,23 +266,18 @@ namespace
 
     Counting countingOf(const IColumn & column);
 
-    /// The counting of a `LowCardinality`, `Sparse` or `Replicated` column: the bytes of its row are what
-    /// `IColumn::byteSizeAt` finds through the column nested in it, as that is what its own `byteSizeAt` calls.
-    /// One call per row takes time per row only if the nested column holds no `Array`.
+    /// A `LowCardinality`, `Sparse` or `Replicated` column: one `IColumn::byteSizeAt` per row of the column nested in
+    /// it, which must then hold no `Array`.
     Counting countingOfWrapped(const IColumn & nested)
     {
         const Counting nested_counting = countingOf(nested);
-        if (nested_counting == Counting::NotAtAll)
-            return Counting::NotAtAll;
-        /// An `Array` in the nested column would be visited by every call.
-        if (nested_counting == Counting::ByOffsets && holdsArray(nested))
+        if (nested_counting == Counting::NotAtAll || (nested_counting == Counting::ByOffsets && holdsArray(nested)))
             return Counting::NotAtAll;
         return Counting::ByByteSizeAt;
     }
 
-    /// A column counted by offsets is made only of numbers, `Decimal`, `FixedString`, `String`, `Nullable`, `Tuple`,
-    /// `Array` and `Map` of those. `IColumn::byteSizeAt` of an `Array` visits every element, and takes time without
-    /// taking bytes for empty `Tuple`s: an `Array` of elements not counted by offsets is not counted at all.
+    /// Numbers, `Decimal`, `FixedString`, `String`, `Nullable`, `Tuple`, `Array` and `Map` of those are counted by
+    /// offsets; an `Array` only when its elements are.
     Counting countingOf(const IColumn & column)
     {
         if (column.isFixedAndContiguous() || checkAndGetColumn<ColumnString>(&column))
@@ -352,8 +344,7 @@ namespace
         if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
             return bytesOfRows(map->getNestedColumn(), begin, end);
 
-        /// Anything else: by `IColumn::byteSizeAt`, one call per row. A `LowCardinality`, `Sparse` or `Replicated`
-        /// column.
+        /// Anything else: one `IColumn::byteSizeAt` per row.
         size_t bytes = 0;
         for (size_t row = begin; row < end; ++row)
             bytes += column.byteSizeAt(row);
@@ -366,8 +357,7 @@ namespace
         return bytesOfRows(column, row, row + 1);
     }
 
-    /// The bytes of a row of the column when every row takes the same, or 0: numbers, `FixedString` and `Decimal`,
-    /// also under `Nullable`.
+    /// The bytes of a row if every row takes the same, else 0: numbers, `FixedString`, `Decimal`, `Nullable` of them.
     size_t bytesOfRowIfFixed(const IColumn & column)
     {
         if (column.isFixedAndContiguous())
@@ -396,9 +386,8 @@ size_t MergeSorter::byteSizeOfMergedRows(
     size_t rows,
     size_t max_bytes)
 {
-    /// The columns as the chunks hold them, not as the header shows them: a column read from a part comes `Sparse`
-    /// or `Replicated` where the header has it plain, or of a kind counted neither way. A column counted neither way
-    /// may hold an `Array`, and is not counted by `IColumn::byteSizeAt` here: such chunks are not counted at all.
+    /// The columns as the chunks hold them, not as the header shows them: a column read from a part may be `Sparse`
+    /// where the header has it plain. A column counted neither way is not counted at all.
     for (const auto & chunk : chunks)
         for (const auto & column : chunk.getColumns())
             if (countingOf(*column) == Counting::NotAtAll)

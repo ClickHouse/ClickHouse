@@ -68,27 +68,23 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
-    /// Whether the bytes of the rows a re-merge would keep can be found without visiting the elements of an array in
-    /// them (`MergeSorter::canCountRowBytes`); otherwise the threshold is not lowered.
+    /// Whether `MergeSorter::canCountRowBytes` accepted the header; otherwise the threshold is not lowered.
     bool row_bytes_countable = true;
     /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;
-    /// What the sort would hold without the lowering: the chunk its last re-merge kept, unshrunk, and the chunks
-    /// since. Left alone by a re-merge at the lowered threshold.
+    /// What the sort would hold without the lowering: the chunk kept by its last re-merge, unshrunk, and the rest.
     size_t full_threshold_kept_bytes = 0;
     size_t full_threshold_new_bytes = 0;
     /// The rows of the same window: a spill merges them in blocks of at most `max_merged_block_size` rows.
     size_t full_threshold_kept_rows = 0;
     size_t full_threshold_new_rows = 0;
-    /// The bytes of the rows a re-merge at the lowered threshold would keep, as far as they were measured at the
-    /// last lookup, without copying: all of them, or a lower bound while no result that pays off and fits could
-    /// hold them. Nothing is kept per row.
+    /// The bytes of the rows a lowered re-merge would keep, as far as measured at the last lookup; a lower bound
+    /// while no result that pays off and fits could hold them.
     size_t lowered_result_bytes = 0;
     bool lowered_result_understated = false;
     bool lowered_result_known = false;
-    /// The bytes of the chunks arrived since the last lookup; until the next one they are added to the bytes found,
-    /// which can only overstate them.
+    /// Chunk bytes since the last lookup: added to the bytes found, which can only overstate them.
     size_t lowered_bytes_since_lookup = 0;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
@@ -107,13 +103,12 @@ private:
     bool remerge_is_useful = true;
 
     /// Merges accumulated chunks and retains at most `limit` rows to release discarded rows' memory.
-    /// `at_full_threshold`: a re-merge the sort makes without the lowering; only that one is judged by the ratio.
+    /// `at_full_threshold`: a re-merge the sort makes without the lowering.
     void remerge(bool at_full_threshold);
 
     size_t remergeThreshold() const;
 
-    /// A re-merge at the lowered threshold holds its input and its result at once: made only when the result is
-    /// known to pay off and to fit.
+    /// A lowered re-merge holds its input and its result at once: only when the result is known to pay off and to fit.
     bool loweredThresholdRemergeDue(size_t bytes_for_remerge);
 
     /// What a spill without the lowering holds besides its chunks: the block it merges.
