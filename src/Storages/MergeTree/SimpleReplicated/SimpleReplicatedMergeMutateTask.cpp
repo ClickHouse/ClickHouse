@@ -121,7 +121,9 @@ bool SimpleReplicatedMergeMutateTask::executeStep()
 
         /// If the result differs from the result of another replica, the part will be fetched: it is not a failure of the mutation.
         /// It happens, for example, if a mutation was killed and the replicas have applied different sets of mutations to the part.
-        if (!isMerge() && code != ErrorCodes::ABORTED && code != ErrorCodes::CHECKSUM_DOESNT_MATCH)
+        /// An interruption is not a failure of the mutation either: the next attempt may succeed.
+        if (!isMerge() && code != ErrorCodes::ABORTED && code != ErrorCodes::PART_IS_TEMPORARILY_LOCKED
+            && code != ErrorCodes::CHECKSUM_DOESNT_MATCH)
         {
             Int64 from_version = task.source_parts.front()->info.getDataVersion();
             Int64 to_version = MergeTreePartInfo::fromPartName(task.part_name, storage.format_version).mutation;
