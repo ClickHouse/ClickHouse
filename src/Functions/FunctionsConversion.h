@@ -214,7 +214,9 @@ struct FunctionConvertSettings
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
               base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
-        , cast_fixed_string_to_string_strip_trailing_zeros(base.cast_fixed_string_to_string_strip_trailing_zeros)
+        /// The parser keeps every byte of a `FixedString` written as text, including the zero padding, so the
+        /// nested CAST keeps it too, whatever the mode of the user's own CAST.
+        , cast_fixed_string_to_string_strip_trailing_zeros(false)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
