@@ -2,6 +2,7 @@
 #include <Columns/IColumn.h>
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
+#include <Core/FormatFactorySettings.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -69,7 +70,7 @@ namespace ErrorCodes
     DECLARE(String, after_processing_tag_key, "", "Tag key to tag processed files in the storage", 0) \
     DECLARE(String, after_processing_tag_value, "", "Tag value to tag processed files in the storage", 0) \
     DECLARE(String, after_processing_move_access_key_id, "", "S3 Access Key ID accompanying after_processing_move_uri", 0) \
-    DECLARE(String, after_processing_move_secret_access_key, "", "S3 Secret Access Key accompanying after_processing_move_uri", 0) \
+    DECLARE(SecretString, after_processing_move_secret_access_key, "", "S3 Secret Access Key accompanying after_processing_move_uri", 0) \
     DECLARE(String, after_processing_move_connection_string, "", "Azure connection string to move processed files to. Setting it requires the `WRITE` grant on the `AZURE` source (not limited to a URL filter), and `ALTER` also requires `SELECT` on the table. The endpoint must be allowed by `remote_url_allow_hosts`", 0) \
     DECLARE(String, after_processing_move_container, "", "Azure container accompanying after_processing_move_connection_string. Setting it requires the `WRITE` grant on the `AZURE` source (not limited to a URL filter), and `ALTER` also requires `SELECT` on the table", 0) \
     DECLARE(Bool, use_hive_partitioning, false, "DEPRECATED: Use partitioning_mode='hive' instead. Whether path contains hive partitioning and this engine should process such files with a separate processed files tracking per partition.", 0) \
@@ -92,6 +93,34 @@ ObjectStorageQueueSettings::ObjectStorageQueueSettings(const ObjectStorageQueueS
 
 ObjectStorageQueueSettings::ObjectStorageQueueSettings(ObjectStorageQueueSettings && settings) noexcept = default;
 
+namespace
+{
+
+std::optional<std::string_view> adjustSettingName(std::string_view name)
+{
+    static constexpr std::string_view s3queue_prefix = "s3queue_";
+
+    bool modified = false;
+    if (name.starts_with(s3queue_prefix))
+    {
+        modified = true;
+        name = name.substr(s3queue_prefix.size());
+    }
+
+    if (name == "enable_logging_to_s3queue_log")
+    {
+        modified = true;
+        name = "enable_logging_to_queue_log";
+    }
+
+    if (modified)
+        return name;
+
+    return std::nullopt;
+}
+
+}
+
 void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
     MutableColumnsAndConstraints & params,
     const std::string & table_name,
@@ -101,18 +130,22 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
 {
     MutableColumns & res_columns = params.res_columns;
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    auto settings_changes_ast = metadata_snapshot->settings_changes;
+    auto settings_changes_ast = metadata_snapshot->getSettingsChanges();
     if (!settings_changes_ast)
         return;
 
     /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
     /// Therefore check if the setting was changed via table metadata.
+    /// The metadata keeps the names as written in `CREATE TABLE`, which can have the legacy `s3queue_` prefix.
     const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
     auto is_changed = [&](const std::string & setting_name) -> bool
     {
         return settings_changes.end() != std::find_if(
             settings_changes.begin(), settings_changes.end(),
-            [&](const SettingChange & change){ return change.name == setting_name; });
+            [&](const SettingChange & change)
+            {
+                return adjustSettingName(change.name).value_or(change.name) == setting_name;
+            });
     };
     auto is_changeable = [&](const std::string & setting_name) -> bool
     {
@@ -152,34 +185,6 @@ OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, IMPLEM
 void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
 {
     impl->applyChanges(changes);
-}
-
-namespace
-{
-
-std::optional<std::string_view> adjustSettingName(std::string_view name)
-{
-    static constexpr std::string_view s3queue_prefix = "s3queue_";
-
-    bool modified = false;
-    if (name.starts_with(s3queue_prefix))
-    {
-        modified = true;
-        name = name.substr(s3queue_prefix.size());
-    }
-
-    if (name == "enable_logging_to_s3queue_log")
-    {
-        modified = true;
-        name = "enable_logging_to_queue_log";
-    }
-
-    if (modified)
-        return name;
-
-    return std::nullopt;
-}
-
 }
 
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)

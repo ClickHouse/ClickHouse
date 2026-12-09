@@ -196,8 +196,8 @@ private:
 
 public:
     static constexpr bool DateTime64Supported = false;
-    /// The UInt8 lookup-table fast path merges interleaved states, changing multiplication order.
-    static constexpr bool can_use_lookup_table8 = false;
+    /// Not derived from `IAggregateFunctionDataHelperWithLookupTable8`: the UInt8 lookup-table fast path
+    /// merges interleaved states, which would change the order of multiplications.
 
     explicit AggregateFunctionProduct(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionProduct<T>>(

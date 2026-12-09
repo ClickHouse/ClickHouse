@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
@@ -485,7 +486,16 @@ void readArchivedCompletionTimes(
 
         RelativePathWithMetadata file(history_path + file_name);
         auto buf = createReadBuffer(file, object_storage, context, log, read_settings);
-        auto input = FormatFactory::instance().getInput("Parquet", *buf, header, context, DEFAULT_BLOCK_SIZE, format_settings);
+        auto input = FormatFactory::instance().getInput(
+            "Parquet",
+            *buf,
+            header,
+            context,
+            DEFAULT_BLOCK_SIZE,
+            format_settings,
+            /*parser_shared_resources=*/nullptr,
+            /*format_filter_info=*/nullptr,
+            object_storage->isRemote());
         QueryPipeline pipeline(std::move(input));
         PullingPipelineExecutor executor(pipeline);
         Block block;
@@ -632,6 +642,11 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
             /// Nothing under `.hoodie/` is a data file of the table.
             if (key.starts_with(table_path) && std::string_view(key).substr(table_path.size()).starts_with(".hoodie/"))
                 return false;
+            /// Hudi names the partition metafile `.hoodie_partition_metadata` (`hoodie` is Hudi's original name and is
+            /// still part of its on-disk names). With `hoodie.partition.metafile.use.base.format=true` it gets the base
+            /// file extension, but it holds no table rows.
+            if (object.getFileName().starts_with(".hoodie_partition_metadata"))
+                return false;
             return key.ends_with(data_file_suffix) || parseLogFileName(object.getFileName());
         });
 
@@ -656,11 +671,11 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
 
     for (const auto & key : keys)
     {
-        auto key_file = std::filesystem::path(key);
+        auto key_file = pathFromString(key);
         /// Hudi identifies a file group by the partition path relative to the table root and the file id.
         const String partition(directoryInTable(key, table_path));
 
-        const String file_name = key_file.filename();
+        const String file_name = pathToGenericString(key_file.filename());
         if (auto log_file = parseLogFileName(file_name))
         {
             const auto & [log_file_id, instant] = *log_file;
@@ -677,7 +692,7 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
         }
 
         Strings file_parts;
-        const String stem = key_file.stem();
+        const String stem = pathToGenericString(key_file.stem());
         splitInto<'_'>(file_parts, stem);
         if (file_parts.size() != 3)
             throw Exception(
