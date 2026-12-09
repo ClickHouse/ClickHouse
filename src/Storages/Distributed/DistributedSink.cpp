@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/Distributed/DistributedAsyncInsertDirectoryQueue.h>
@@ -25,7 +24,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
-#include <Interpreters/ProcessList.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/setThreadName.h>
@@ -43,6 +41,7 @@
 
 #include <base/range.h>
 
+#include <climits>
 #include <filesystem>
 #include <functional>
 
@@ -72,7 +71,7 @@ namespace Setting
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
     extern const SettingsUInt64 insert_shard_id;
-    extern const SettingsNonZeroUInt64 max_distributed_connections;
+    extern const SettingsUInt64 max_distributed_connections;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsUInt64 max_network_bandwidth;
     extern const SettingsUInt64 max_network_bytes;
@@ -81,6 +80,7 @@ namespace Setting
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsSkipUnavailableShardsMode skip_unavailable_shards_mode;
+    extern const SettingsBool use_compact_format_in_distributed_parts_names;
 }
 
 namespace DistributedSetting
@@ -91,6 +91,7 @@ namespace DistributedSetting
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int TIMEOUT_EXCEEDED;
@@ -224,17 +225,7 @@ void DistributedSink::consume(Chunk & chunk)
 {
     if (is_first_chunk)
     {
-        /// A write to a local shard runs this sink in a nested pipeline that a `KILL` of the query does not cancel.
-        auto query_status = context->getProcessListElementSafe();
-
-        /// A Buffer flush builds this context from the shared Buffer context, which has no process list element.
-        /// The flush runs on the thread of the INSERT that triggered it, so that thread's query context still sees the `KILL`.
-        /// Background flushes have no query context and keep waiting.
-        if (!query_status)
-            if (auto query_context = CurrentThread::tryGetQueryContext())
-                query_status = query_context->getProcessListElementSafe();
-
-        storage.delayInsertOrThrowIfNeeded([&] { return isCancelled() || (query_status && query_status->isKilled()); });
+        storage.delayInsertOrThrowIfNeeded();
         is_first_chunk = false;
     }
 
@@ -393,14 +384,17 @@ void DistributedSink::waitForJobs()
 }
 
 
-NamedJob
+ThreadPool::Job
 DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards)
 {
-    return attachedJob(ThreadName::DISTRIBUTED_SINK, [this, &job, &current_block, num_shards]()
+    auto thread_group = CurrentThread::getGroup();
+    return [this, thread_group, &job, &current_block, num_shards]()
     {
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
+
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -505,8 +499,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                     /// The RemoteSink constructor sends the query to the shard and reads its header,
                     /// so a missing table or any other "before processing" exception surfaces here.
                     job.pipeline = QueryPipeline(std::make_shared<RemoteSink>(
-                        *job.connection_entry, timeouts, query_string, settings, context->getClientInfo(),
-                        context->getProcessListElementSafe()));
+                        *job.connection_entry, timeouts, query_string, settings, context->getClientInfo()));
                     job.executor = std::make_unique<PushingPipelineExecutor>(job.pipeline);
                     job.executor->start();
                 }
@@ -569,7 +562,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
         job.blocks_written += 1;
         job.rows_written += rows;
-    });
+    };
 }
 
 
@@ -697,11 +690,12 @@ void DistributedSink::onFinish()
                 {
                     if (job.executor)
                     {
-                        pool->scheduleOrThrowOnError(attachedJob(ThreadName::DISTRIBUTED_SINK, [&job]()
+                        pool->scheduleOrThrowOnError([&job, thread_group = CurrentThread::getGroup()]()
                         {
+                            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
                             job.executor->finish();
-                        }));
+                        });
                     }
                 }
             }
@@ -768,7 +762,7 @@ DistributedSink::~DistributedSink()
 {
     /// A cancelled insert reaches neither `onFinish` nor, when the lock is contended, `onCancel`. Doing
     /// it here keeps every executor cancelled under `execution_mutex`, rather than leaving
-    /// `~PushingPipelineExecutor` to depend on an exception being in flight on the destroying thread
+    /// `~PushingPipelineExecutor` to depend on an exception being in flight on the destroying thread.
     std::lock_guard lock(execution_mutex);
     cancelExecutors();
 }
@@ -776,7 +770,6 @@ DistributedSink::~DistributedSink()
 
 IColumn::Selector DistributedSink::createSelector(const Block & source_block) const
 {
-    storage.checkShardingKeySetsAreBuilt();
     Block current_block_with_sharding_key_expr = source_block;
     storage.getShardingKeyExpr()->execute(current_block_with_sharding_key_expr);
 
@@ -836,7 +829,8 @@ void DistributedSink::writeAsyncImpl(const Block & block, size_t shard_id)
             writeToLocal(shard_info, block_to_send, shard_info.getLocalNodeCount());
         else
         {
-            const auto & path = shard_info.insertPathForInternalReplication();
+            const auto & path = shard_info.insertPathForInternalReplication(
+                settings[Setting::prefer_localhost_replica], settings[Setting::use_compact_format_in_distributed_parts_names]);
             if (path.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory name for async inserts is empty");
             writeToShard(shard_info, block_to_send, {path});
@@ -847,7 +841,11 @@ void DistributedSink::writeAsyncImpl(const Block & block, size_t shard_id)
         std::vector<std::string> dir_names;
         for (const auto & address : cluster->getShardsAddresses()[shard_id])
             if (!address.is_local || !settings[Setting::prefer_localhost_replica])
-                dir_names.push_back(address.toFullString());
+                dir_names.push_back(address.toFullString(settings[Setting::use_compact_format_in_distributed_parts_names]));
+
+        /// Reject before the local write below, otherwise a shard holding both this server and a
+        /// too long remote destination inserts locally and still reports the INSERT as failed.
+        checkDirectoryNameLengths(shard_info, dir_names);
 
         if (shard_info.isLocal() && settings[Setting::prefer_localhost_replica])
             writeToLocal(shard_info, block_to_send, shard_info.getLocalNodeCount());
@@ -893,10 +891,25 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
 }
 
 
+void DistributedSink::checkDirectoryNameLengths(const Cluster::ShardInfo & shard_info, const std::vector<std::string> & dir_names) const
+{
+    /// The name embeds `user:password@host:port`, hence it is not reported
+    /// (see `maskDataPath` in StorageSystemDistributionQueue.cpp).
+    for (const auto & dir_name : dir_names)
+        if (dir_name.size() > NAME_MAX)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                "The max length of a directory name for async distributed INSERT into table {} (cluster {}, shard {}) is {}, current length is {}",
+                storage.getStorageID().getFullNameNotQuoted(), storage.getClusterName(), shard_info.shard_num, NAME_MAX, dir_name.size());
+}
+
+
 void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const Block & block, const std::vector<std::string> & dir_names)
 {
     OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
     span.addAttribute("clickhouse.shard_num", shard_info.shard_num);
+
+    /// Every directory this function creates is named after an element of `dir_names`.
+    checkDirectoryNameLengths(shard_info, dir_names);
 
     const auto & settings = context->getSettingsRef();
     const auto & distributed_settings = storage.getDistributedSettingsRef();
@@ -952,8 +965,8 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
         const std::string path(disk_path + data_path + *it);
         const std::string tmp_path(path + "/tmp/");
 
-        fs::create_directory(pathFromString(path));
-        fs::create_directory(pathFromString(tmp_path));
+        fs::create_directory(path);
+        fs::create_directory(tmp_path);
 
         const std::string file_name(toString(storage.file_names_increment.get()) + ".bin");
 
@@ -1035,12 +1048,6 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
             writeStringBinary(context->getClientInfo().http_request_url, header_buf);
 
-            /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
-            /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same
-            /// layout-compatibility reason as `client_agent`.
-            writeStringBinary(context->getClientInfo().http_host, header_buf);
-            writeStringBinary(context->getClientInfo().tls_sni, header_buf);
-
             /// Add new fields here, for example:
             /// writeVarUInt(my_new_data, header_buf);
             /// And note that it is safe, because we have checksum and size for header.
@@ -1059,10 +1066,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
                 out.sync();
         }
 
-        file_size = fs::file_size(pathFromString(first_file_tmp_path));
+        file_size = fs::file_size(first_file_tmp_path);
 
         // Create hardlink here to reuse increment number
-        auto bin_file = pathToGenericString(pathFromString(path) / file_name);
+        auto bin_file = (fs::path(path) / file_name).string();
         auto directory_queue = storage.getDirectoryQueue(disk, *it);
         {
             createHardLink(first_file_tmp_path, bin_file);
@@ -1075,10 +1082,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
     /// Make hardlinks
     for (; it != dir_names.end(); ++it)
     {
-        const std::string path(pathToGenericString(pathFromString(disk_path) / pathFromString(data_path + *it)));
-        fs::create_directory(pathFromString(path));
+        const std::string path(fs::path(disk_path) / (data_path + *it));
+        fs::create_directory(path);
 
-        auto bin_file = pathToGenericString(pathFromString(path) / (toString(storage.file_names_increment.get()) + ".bin"));
+        auto bin_file = (fs::path(path) / (toString(storage.file_names_increment.get()) + ".bin")).string();
         auto directory_queue = storage.getDirectoryQueue(disk, *it);
         {
             createHardLink(first_file_tmp_path, bin_file);
@@ -1089,7 +1096,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
 
     /// remove the temporary file, enabling the OS to reclaim inode after all threads
     /// have removed their corresponding files
-    fs::remove(pathFromString(first_file_tmp_path));
+    fs::remove(first_file_tmp_path);
 }
 
 }
