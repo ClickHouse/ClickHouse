@@ -71,7 +71,6 @@ namespace Setting
     extern const SettingsUInt64 gpu_aggregation_batch_bytes;
     extern const SettingsUInt64 gpu_aggregation_readers;
     extern const SettingsBool gpu_aggregation_hash_table;
-    extern const SettingsBool gpu_aggregation_in_order;
     extern const SettingsBool serialize_query_plan;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 max_rows_to_read;
@@ -1004,8 +1003,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
     if (columns->keys.empty() && !params.empty_result_for_aggregation_by_empty_set)
         result_over_no_rows = resultOverNoRows(params);
 
-    const bool in_order = context->getSettingsRef()[Setting::gpu_aggregation_in_order]
-        && aggregatesInOrder(*reading, columns->keys, *parts);
+    const bool in_order = aggregatesInOrder(*reading, columns->keys, *parts);
 
     const auto add_node = [&](QueryPlanStepPtr step, QueryPlan::Node * child, const String & description)
     {

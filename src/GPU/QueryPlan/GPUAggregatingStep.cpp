@@ -35,6 +35,7 @@ namespace ProfileEvents
     extern const Event GPUAggregationHashTableBytes;
     extern const Event GPUAggregationHashTableGrowths;
     extern const Event GPUAggregationHashTableGrowthsThroughHost;
+    extern const Event GPUAggregationHashTableGrowthMicroseconds;
     extern const Event GPUMemoryPoolPeakBytes;
 }
 
@@ -179,6 +180,7 @@ protected:
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableBytes, memory.table_bytes);
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowths, memory.growths);
                 ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthsThroughHost, memory.growths_through_host);
+                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthMicroseconds, memory.growth_microseconds);
                 uint64_t peak = 0;
                 GPU::checkCuda(
                     cudaMemPoolGetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &peak),
