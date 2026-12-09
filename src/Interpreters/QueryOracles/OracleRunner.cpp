@@ -42,11 +42,11 @@ void raiseOracleMismatch(const std::string & message, const ContextPtr & context
     if (fixture)
         fixture->preserve();
 
-    Exception e(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH, "{}", message);
     const String changed = formatChangedSettings(context);
-    if (!changed.empty())
-        e.addMessage("Active non-default settings (for reproduction): {}", changed);
-    throw e; /// NOLINT(cert-err60-cpp)
+    if (changed.empty())
+        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH, "{}", message);
+    throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+        "{}\nActive non-default settings (for reproduction): {}", message, changed);
 }
 
 }
