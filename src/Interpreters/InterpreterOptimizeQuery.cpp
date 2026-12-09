@@ -96,6 +96,9 @@ BlockIO InterpreterOptimizeQuery::execute()
     /// saw rather than the one in storage now. The time travel settings are reset for the refresh: `OPTIMIZE` works
     /// on the current state of the table, and the storage refuses these settings itself with its own error, while
     /// a refresh to a snapshot that does not exist would fail before that check.
+    /// `OPTIMIZE TABLE ... MANIFEST` skips the refresh: `compactIcebergManifests` looks up the latest metadata
+    /// itself, ignoring the cached pointer, so a refresh here would only add a second listing of the metadata files.
+    if (!ast.manifest)
     {
         auto refresh_context = Context::createCopy(getContext());
         refresh_context->resetSettingsToDefaultValue({"iceberg_snapshot_id", "iceberg_timestamp_ms"});
