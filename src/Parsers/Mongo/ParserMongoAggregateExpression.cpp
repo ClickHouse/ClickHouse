@@ -357,13 +357,19 @@ ASTPtr makeRuntimeTypeName(const ASTPtr & value)
 }
 
 /** `value` as a `Dynamic` whose number, if it holds one, is of a single type for each value: an
-  * `Int64` for an integer that fits it, also for a float without a fractional part, a `Float64`
-  * for any other number that it holds exactly, and the number as it is otherwise - a `UInt64`
-  * above the range of `Int64` that `Float64` does not hold exactly. Mongo compares numbers by value whatever their types, while a `Dynamic`
-  * compares values of different types by the names of the types, so `has` and `arrayDistinct` do
-  * not find the `Int64` `7` a wire insert stores in a field that starts with `null` equal to the
-  * `UInt8` `7` of a literal. A value of any other type - a string, a boolean, a date, a decimal -
-  * is kept as it is.
+  * `Int64` for an integer that fits it, also for a float or a decimal without a fractional part, a
+  * `Float64` for any other number that it holds exactly, and the number as it is otherwise - a
+  * `UInt64` above the range of `Int64` that `Float64` does not hold exactly, or a decimal with more
+  * digits than a `Float64` has. Mongo compares numbers by value whatever their types, while a
+  * `Dynamic` compares values of different types by the names of the types, so `has` and
+  * `arrayDistinct` do not find the `Int64` `7` a wire insert stores in a field that starts with
+  * `null` equal to the `UInt8` `7` of a literal, or the `$numberDecimal` `7.0` equal to `7`. A value
+  * of any other type - a string, a boolean, a date - is kept as it is.
+  *
+  * A decimal is first converted to `Decimal(76, 38)`, which holds every `Decimal128` exactly - the
+  * type of a `$numberDecimal` - so that it is one type whatever its scale. It is an integer when it
+  * equals its truncation to `Int64`, and it is the `Float64` whose shortest text parses back to
+  * it, the same nearest `Float64` an ordinary comparison of a decimal with a float converts it to.
   */
 ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
 {
@@ -381,7 +387,36 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
         makeASTFunction("isNotNull", as_float->clone()),
         makeASTFunction("CAST", as_float->clone(), makeLiteral(Field(String("Dynamic")))),
         dynamic->clone());
-    return makeASTFunction("if", std::move(is_number), std::move(number), std::move(dynamic));
+
+    auto is_decimal = makeASTFunction(
+        "match", makeASTFunction("dynamicType", dynamic->clone()), makeLiteral(Field(String(R"(^Decimal(32|64|128|256)?\()"))));
+    auto wide_decimal = makeASTFunction("accurateCastOrNull", dynamic->clone(), makeLiteral(Field(String("Decimal(76, 38)"))));
+    /// The decimal is clamped to the range of `Int64` before its conversion, because
+    /// `accurateCastOrNull` of a decimal outside it throws instead of returning `NULL`
+    /// (https://github.com/ClickHouse/ClickHouse/issues/132251). A clamped value differs from the
+    /// decimal, so it is not taken for it.
+    auto decimal_as_integer = makeASTFunction(
+        "toInt64",
+        makeASTFunction(
+            "least",
+            makeASTFunction("greatest", wide_decimal->clone(), makeLiteral(Field(std::numeric_limits<Int64>::min()))),
+            makeLiteral(Field(std::numeric_limits<Int64>::max()))));
+    /// The text of the decimal is parsed rather than the decimal converted, because the parser rounds
+    /// to the nearest `Float64`, while the conversion of a `Decimal(76, 38)` makes `0.1` into
+    /// `0.09999999999999999`.
+    auto decimal_as_float = makeASTFunction("toFloat64OrNull", makeASTFunction("toString", wide_decimal->clone()));
+    auto float_text_as_decimal = makeASTFunction(
+        "toDecimal256OrNull", makeASTFunction("toString", decimal_as_float->clone()), makeLiteral(Field(UInt64(38))));
+    auto decimal = makeASTFunction(
+        "multiIf",
+        makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), decimal_as_integer->clone()), makeLiteral(Field(false))),
+        makeASTFunction("CAST", decimal_as_integer->clone(), makeLiteral(Field(String("Dynamic")))),
+        makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), float_text_as_decimal), makeLiteral(Field(false))),
+        makeASTFunction("CAST", decimal_as_float->clone(), makeLiteral(Field(String("Dynamic")))),
+        dynamic->clone());
+
+    return makeASTFunction(
+        "multiIf", std::move(is_number), std::move(number), std::move(is_decimal), std::move(decimal), std::move(dynamic));
 }
 
 /** `value` with its number in the form of `makeCanonicalDynamicNumber` when it is a `Dynamic`, and
