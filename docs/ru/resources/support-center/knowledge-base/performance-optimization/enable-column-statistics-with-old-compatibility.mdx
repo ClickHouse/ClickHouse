@@ -1,0 +1,164 @@
+---
+title: 'Как включить статистику столбцов для оптимизации JOIN, если в compatibility указана более старая версия'
+sidebarTitle: 'Статистика при старом compatibility'
+slug: /resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility
+description: 'Если в профиле по умолчанию настройка compatibility задана ниже 26.4, после обновления таблицы не получают статистику столбцов автоматически. Включите её для каждой таблицы и выполните дозагрузку статистики для существующих частей.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Troubleshooting']
+keywords: ['статистика столбцов', 'compatibility', 'auto_statistics_types', 'MATERIALIZE STATISTICS', 'allow_statistics', 'порядок JOIN', 'изменение порядка соединений']
+---
+
+Начиная с версии 26.4, таблицы `MergeTree` автоматически собирают статистику столбцов, а оптимизатор запросов использует её для оценки селективности фильтров и выбора порядка выполнения `JOIN`. Если в профиле по умолчанию для настройки [`compatibility`](/ru/reference/settings/session-settings/compatibility#compatibility) указана версия ниже 26.4, то после обновления сервер сохраняет прежнее поведение по умолчанию и не создаёт статистику. Тем не менее её можно включить отдельно для каждой таблицы: задайте для таблицы `auto_statistics_types` и материализуйте статистику для существующих частей. Оптимизатор начинает использовать статистику сразу после её появления.
+
+В ClickHouse Cloud значение `compatibility` на уровне сервиса фиксируется при его создании и не меняется при обновлениях; подробнее см. [compatibility версий](/ru/products/cloud/features/admin-features/upgrades#version-compatibility).
+
+## Почему у таблиц нет статистики {#why-the-tables-have-no-statistics}
+
+Настройка `compatibility` возвращает прежние значения всех параметров по умолчанию, изменённых после указанной версии. Ниже приведены соответствующие значения в версии 26.12:
+
+| Настройка                                         | По умолчанию     | `compatibility = '26.2'` | `compatibility = '25.11'` |
+| ------------------------------------------------- | ---------------- | ------------------------ | ------------------------- |
+| `auto_statistics_types` (настройка `MergeTree`)   | `basic, uniq_v2` | пусто                    | пусто                     |
+| `allow_statistics`                                | `1`              | `0`                      | `0`                       |
+| `use_statistics`                                  | `1`              | `1`                      | `1`                       |
+| `materialize_statistics_on_insert_max_table_size` | `26843545600`    | `0`                      | `0`                       |
+| `use_statistics_for_part_pruning`                 | `1`              | `0`                      | `0`                       |
+| `enable_join_transitive_predicates`               | `1`              | `0`                      | `0`                       |
+| `enable_join_runtime_filters`                     | `1`              | `1`                      | `0`                       |
+| `query_plan_optimize_join_order_limit`            | `10`             | `10`                     | `1`                       |
+
+Значение `auto_statistics_types` по умолчанию стало непустым в версии 26.4, а `allow_statistics` включена по умолчанию начиная с версии 26.3. Настройка `use_statistics` остаётся включённой при любом значении `compatibility`, поэтому статистика используется, как только она появляется.
+
+Серверные значения по умолчанию для настроек `MergeTree` вычисляются один раз на основе значения `compatibility` из профиля по умолчанию. Повышение `compatibility` для пользователя, сеанса или запроса на них не влияет, поэтому `auto_statistics_types` необходимо задавать для каждой таблицы отдельно.
+
+Чтобы узнать, какие значения использует ваш сервер, выполните:
+
+```sql
+SELECT name, value
+FROM system.merge_tree_settings
+WHERE name = 'auto_statistics_types';
+
+SELECT name, value
+FROM system.settings
+WHERE name IN ('compatibility', 'allow_statistics', 'use_statistics')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────┬─value─┐
+1. │ auto_statistics_types │       │
+   └───────────────────────┴───────┘
+   ┌─name─────────────┬─value─┐
+1. │ allow_statistics │ 0     │
+2. │ compatibility    │ 26.2  │
+3. │ use_statistics   │ 1     │
+   └──────────────────┴───────┘
+```
+
+## Включение статистики для таблицы {#enable-statistics-on-a-table}
+
+Приведённый ниже пример выполнялся на версии 26.12 с `compatibility = '26.2'`. В нём выполняется JOIN двух таблиц, причём в запросе меньшая таблица указана первой:
+
+```sql
+CREATE TABLE customers
+(
+    customer_id UInt32,
+    country LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO customers SELECT number, ['DE', 'FR', 'NL', 'ES'][number % 4 + 1] FROM numbers(10000);
+INSERT INTO orders SELECT number, number % 10000, number % 500 FROM numbers(1000000);
+
+SELECT trimLeft(explain) AS plan
+FROM
+(
+    EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT count()
+    FROM customers AS c
+    INNER JOIN orders AS o ON o.customer_id = c.customer_id
+    WHERE c.country = 'DE'
+)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+```
+
+```text
+   ┌─plan──────────────────────────────────────┐
+1. │ Join: c[no_stats~?] ⋈ o[no_stats~1000000] │
+2. │ ResultRows: unknown                       │
+   └───────────────────────────────────────────┘
+```
+
+Без статистики у оптимизатора нет оценки для отфильтрованной таблицы `customers`, поэтому он сохраняет порядок соединения, заданный в запросе, и хеш-таблица строится по одному миллиону строк из `orders`.
+
+Сначала объявите статистику. Это изменяет только метаданные таблицы и распространяется на все части, которые будут записаны с этого момента, — как при вставках, так и при слияниях:
+
+```sql
+ALTER TABLE customers MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+ALTER TABLE orders MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+```
+
+Для новой таблицы добавьте `SETTINGS auto_statistics_types = 'basic, uniq_v2'` в `CREATE TABLE`.
+
+Затем постройте статистику для уже существующих частей. Это мутация, которая читает столбцы каждой части и записывает их статистику. Для большой таблицы начните со столбцов, используемых в условиях `JOIN` и `WHERE`. Значение `compatibility` ниже 26.3 устанавливает `allow_statistics = 0`, поэтому оператору требуется `allow_statistics = 1`; без этой настройки он завершится ошибкой `Alter table with statistics is disabled. Turn on allow_statistics.`
+
+```sql
+ALTER TABLE customers MATERIALIZE STATISTICS ALL SETTINGS allow_statistics = 1, mutations_sync = 1;
+ALTER TABLE orders MATERIALIZE STATISTICS customer_id SETTINGS allow_statistics = 1, mutations_sync = 1;
+```
+
+`mutations_sync = 1` заставляет оператор дождаться завершения мутации; для больших таблиц эту настройку лучше не указывать, а ход выполнения отслеживать в `system.mutations`. Столбец `statistics` в `system.parts_columns` показывает, какая статистика есть в каждой части:
+
+```sql
+SELECT table, column, statistics, count() AS parts
+FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('customers', 'orders') AND active
+GROUP BY table, column, statistics
+ORDER BY table, column;
+```
+
+```text
+   ┌─table─────┬─column──────┬─statistics─────────┬─parts─┐
+1. │ customers │ country     │ ['Basic','UniqV2'] │     1 │
+2. │ customers │ customer_id │ ['Basic','UniqV2'] │     1 │
+3. │ orders    │ amount      │ []                 │     1 │
+4. │ orders    │ customer_id │ ['Basic','UniqV2'] │     1 │
+5. │ orders    │ order_id    │ []                 │     1 │
+   └───────────┴─────────────┴────────────────────┴───────┘
+```
+
+Тот же `EXPLAIN` теперь показывает оценки, а хеш-таблица строится по меньшей стороне соединения:
+
+```text
+   ┌─plan───────────────────────┐
+1. │ Join: o[1000000] ⋈ c[2000] │
+2. │ ResultRows: 201025         │
+   └────────────────────────────┘
+```
+
+## Что нужно знать {#things-to-know}
+
+* **Используйте релиз с исправлением зависающих мутаций статистики.** В более ранних релизах `MATERIALIZE STATISTICS` и `DROP STATISTICS`, запущенные с `allow_statistics = 1` в запросе, бесконечно завершались с ошибкой, если в профиле сервера было задано `allow_statistics = 0`, и блокировали все последующие мутации таблицы. Это исправлено в 26.10, а также в патч-релизах 26.7.31, 26.8.27 и 26.9.19.
+* **Выполните дозагрузку статистики для ключей JOIN.** Если статистика есть только у некоторых частей, оценки могут сильно расходиться с реальностью. В тесте, где статистика была только в одной недавно вставленной части из 1,000 строк и отсутствовала в существующей части из одного миллиона строк, оценка результата JOIN составила 1,001,000 строк, а после дозагрузки статистики для ключа JOIN — 201,226.
+* **Дозагрузку можно выполнять по одной партиции** с указанием списка столбцов: `ALTER TABLE orders MATERIALIZE STATISTICS customer_id IN PARTITION 202601`. `IN PARTITION` нельзя сочетать с `ALL`.
+* **Вставки строят статистику для таблиц любого размера.** При `compatibility` ниже 26.4 значение `materialize_statistics_on_insert_max_table_size` равно `0`, что снимает ограничение в 25 GiB, действующее в более новых версиях. Чтобы вернуть ограничение, задайте эту настройку для пользователей, выполняющих вставку: `ALTER USER etl_user MODIFY SETTING materialize_statistics_on_insert_max_table_size = 26843545600`.
+* **Прочие значения по умолчанию для оптимизатора также остаются прежними**, например `enable_join_transitive_predicates` и `use_statistics_for_part_pruning`. Включите нужные настройки для пользователя с помощью `ALTER USER ... MODIFY SETTING`: явно заданная настройка не изменяется под действием `compatibility`. Другой вариант — задать более новое значение `compatibility` для пользователя, роли или сеанса, как описано на странице [Совместимость версий](/ru/products/cloud/features/admin-features/upgrades#version-compatibility). При этом также применятся все остальные изменения поведения, появившиеся после закреплённой версии, поэтому сначала протестируйте свои запросы.
+* Чтобы проверить, использовал ли запрос статистику, посмотрите на `ProfileEvents['LoadedStatistics']` в `system.query_log`. Чтобы сравнить планы, выполните запрос с `SETTINGS use_statistics = 0`.
+
+## Связанные страницы {#related-pages}
+
+* [Статистика столбцов](/ru/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)
+* [`ALTER TABLE ... STATISTICS`](/ru/reference/statements/alter/statistics)
+* [Настройка `compatibility`](/ru/reference/settings/session-settings/compatibility#compatibility)
+* [`auto_statistics_types`](/ru/reference/settings/merge-tree-settings/other#auto_statistics_types)
