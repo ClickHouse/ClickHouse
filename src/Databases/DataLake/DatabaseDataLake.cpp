@@ -1710,6 +1710,10 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* is_table_function */!want_stateful,
         /* lazy_init */!want_stateful);
 
+    /// The initiator can turn parallel replicas off after it built the cluster storage above (e.g. for a scalar subquery),
+    /// so a replica also recognizes the initiator's cluster read of this table from the query, see `isReadOnReplicaForInitiator`.
+    result_storage->setHasClusterVariant();
+
     if (context_->hasQueryContext() && context_->getSettingsRef()[Setting::log_queries])
         context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, result_storage->getName());
 

@@ -2321,6 +2321,64 @@ def test_cluster_select(started_cluster):
     assert node2.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`", settings={"parallel_replicas_for_cluster_engines": 1, "enable_parallel_replicas": 2, "cluster_for_parallel_replicas": "cluster_simple"}) == 'pablo\n'
 
 
+def test_cluster_select_subquery_reads_once(started_cluster):
+    # A subquery that the initiator reads with parallel replicas turned off still shares the files between replicas.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_subquery_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_t"
+    set_table_name = f"{test_ref}_u"
+    table_ref = f"{CATALOG_NAME}.`{namespace}.{table_name}`"
+    set_table_ref = f"{CATALOG_NAME}.`{namespace}.{set_table_name}`"
+
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, table_name, "(id Int64)")
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, set_table_name, "(id Int64)")
+
+    insert_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+    # One data file per INSERT.
+    for i in range(4):
+        node1.query(f"INSERT INTO {table_ref} VALUES ({2 * i + 1}), ({2 * i + 2})", settings=insert_settings)
+    node1.query(f"INSERT INTO {set_table_ref} VALUES (1), (2), (3)", settings=insert_settings)
+
+    parallel_replicas = {
+        "enable_parallel_replicas": 1,
+        "max_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+        "parallel_replicas_for_cluster_engines": 1,
+    }
+    assert node1.query(f"SELECT sum(id) FROM {table_ref}", settings=parallel_replicas) == "36\n"
+    for query, expected in [
+        (f"SELECT (SELECT sum(id) FROM {table_ref})", "36"),
+        (f"SELECT (SELECT count() FROM {table_ref}) SETTINGS optimize_trivial_count_query = 0", "8"),
+        (f"SELECT (SELECT uniqExact(id) FROM (SELECT id FROM {table_ref} ORDER BY id LIMIT 4))", "4"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref}))", "6"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref} ORDER BY id LIMIT 2))", "3"),
+    ]:
+        assert node1.query(query, settings=parallel_replicas).strip() == expected, query
+
+    # Each replica gets the query once, and together they read every row once.
+    query_id = uuid.uuid4().hex
+    node1.query(f"SELECT (SELECT sum(id) FROM {table_ref})", settings=parallel_replicas, query_id=query_id)
+    for node in [node1, node2]:
+        node.query("SYSTEM FLUSH LOGS system.query_log")
+    reads = [
+        node.query(
+            f"SELECT count(), sum(read_rows) FROM system.query_log WHERE initial_query_id = '{query_id}'"
+            " AND NOT is_initial_query AND type = 'QueryFinish'"
+        ).split()
+        for node in [node1, node2]
+    ]
+    assert [int(r[0]) for r in reads] == [1, 1], reads
+    assert sum(int(r[1]) for r in reads) == 8, reads
+
+    drop_clickhouse_iceberg_table(node1, namespace, table_name)
+    drop_clickhouse_iceberg_table(node1, namespace, set_table_name)
+
+
 def test_cluster_insert(started_cluster):
     node1 = started_cluster.instances["node1"]
     node2 = started_cluster.instances["node2"]
