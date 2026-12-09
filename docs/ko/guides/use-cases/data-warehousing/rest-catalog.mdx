@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   REST 카탈로그와의 통합은 Iceberg 테이블에서만 작동합니다.
   이 통합은 AWS S3와 기타 클라우드 스토리지 제공업체를 모두 지원합니다.
@@ -27,7 +23,7 @@ REST 카탈로그는 Iceberg 카탈로그를 위한 표준화된 API 사양이�
 * **자체 호스팅** REST 카탈로그 구현
 
 <Note>
-  이 기능은 베타이므로, 다음을 사용해 활성화해야 합니다.
+  이 카탈로그는 26.12 버전부터 기본적으로 활성화되어 있습니다. 그 이전 버전이거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정된 경우에는 다음을 사용해 활성화하십시오.
   `SET allow_database_iceberg = 1;`
 
   이 기능이 실험적 단계였던 25.8 이전 버전에서는 대신 `SET allow_experimental_database_iceberg = 1;`을 사용하십시오. 이 가이드의 Docker 구성은 ClickHouse 25.5.6 버전으로 고정되어 있으므로 아래 SQL에서는 이 설정 이름을 사용합니다.
