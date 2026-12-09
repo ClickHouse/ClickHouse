@@ -717,12 +717,13 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
             /// it reads them anyway.
             PaddedPODArray<UInt32> diverged_records;
 
-            /// The walk writes `records` by index from its start, and only past the size that the previous
-            /// drain left does it grow it, by doubling, to at least 4096 records, which spares the smallest
-            /// steps. `push_back` of a `std::vector` would pass the record by reference to its out-of-line
-            /// slow path, which keeps the record pointer in memory for the whole walk, and a `clear` would
-            /// make every drain fill the grown size with zeros again. The flag of `any` is taken by value, so
-            /// the walk keeps it in a register instead of loading the member after every call.
+            /// The walk writes `records` by index from its start and grows it only past its size, by doubling,
+            /// to at least 4096 records, which spares the smallest steps. The records of this drain are its
+            /// first `places.size()` entries, and the size stays for the next drain, so a drain fills no zeros
+            /// where an earlier one has grown the buffer. `push_back` of a `std::vector` would pass the record
+            /// by reference to its out-of-line slow path, which keeps the record pointer in memory for the
+            /// whole walk. The flag of `any` is taken by value, so the walk keeps it in a register instead of
+            /// loading the member after every call.
             size_t records_end = 0;
 
             walk = walkStagedRecords<Key>(
@@ -771,7 +772,6 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                         }
                     }
                 });
-            records.resize(records_end);
 
             if (!places.empty())
                 executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
@@ -1073,9 +1073,9 @@ void Aggregator::executeStagedArgumentRecords(
     /// Only the records with a variable size carry variable-size arguments, after the key.
     if (!argument_layout.variable_fields.empty())
     {
-        StagedVariableArgumentsReader reader(argument_layout, records.size());
-        for (const char * record : records)
-            reader.read(format, record);
+        StagedVariableArgumentsReader reader(argument_layout, rows);
+        for (size_t i = 0; i < rows; ++i)
+            reader.read(format, records[i]);
         reader.releaseInto(arguments);
     }
 

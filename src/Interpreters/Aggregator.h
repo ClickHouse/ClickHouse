@@ -1510,8 +1510,10 @@ private:
 
     /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`)
     /// into dense columns and applies them to the places of their groups (see `executeStagedArguments`).
-    /// `diverged_records` lists, in ascending order, the records that carry slot fields: their slot fields go
-    /// to the slot aggregates first (see `executeStagedSlotArguments`).
+    /// The caller guarantees that the first `places.size()` entries of `records` are the records of `places`;
+    /// the entries after them are left over from earlier drains. `diverged_records` lists, in ascending order,
+    /// the records that carry slot fields: their slot fields go to the slot aggregates first (see
+    /// `executeStagedSlotArguments`).
     template <typename Record>
     void executeStagedArgumentRecords(
         const Record & format,
