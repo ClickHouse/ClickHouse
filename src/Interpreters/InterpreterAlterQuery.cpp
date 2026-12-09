@@ -3,7 +3,6 @@
 #include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Storages/StorageMaterializedView.h>
 
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -118,8 +117,8 @@ void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const Storag
 {
     auto select_context = Context::createCopy(context);
     select_context->setAllowCompoundTableIdentifierQualification(false);
-    /// A refreshable view resolves the unqualified names of its query in its own database.
-    if (const auto * materialized_view = view ? view->as<StorageMaterializedView>() : nullptr; materialized_view && materialized_view->isRefreshable())
+    /// The unqualified names of the new query are stored resolved in the database of the view.
+    if (view)
         select_context->setCurrentDatabase(view->getStorageID().getDatabaseName());
 
     (void)InterpreterSelectQueryAnalyzer::getSampleBlock(

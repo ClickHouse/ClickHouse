@@ -108,18 +108,20 @@ run "ON CLUSTER unqualified dictionary" "ALTER TABLE ${db}_other.dst ON CLUSTER 
 $CLICKHOUSE_CLIENT -q "SELECT database = '$db' || '_repl', default_expression FROM system.columns WHERE database IN ('${db}_repl', '${db}_other') AND name = 'z' ORDER BY ALL" | sed "s/$CLICKHOUSE_DATABASE/db/g"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC; DROP DATABASE ${db}_other SYNC;"
 
-# A refreshable view resolves the unqualified names of its query in its own database, so `MODIFY QUERY` is checked
-# against the tables of that database, not of the session.
+# The unqualified names of the query of `MODIFY QUERY` are stored resolved in the database of the view, so they are
+# checked against the tables of that database, not of the session.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE $db.rsrc (s String) ENGINE = MergeTree ORDER BY s;
     CREATE DATABASE ${db}_rv;
     CREATE TABLE ${db}_rv.rsrc (s String) ENGINE = MergeTree ORDER BY s;
     CREATE MATERIALIZED VIEW ${db}_rv.rmv REFRESH EVERY 1 HOUR ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.rsrc;
+    CREATE MATERIALIZED VIEW ${db}_rv.mv ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.rsrc;
     GRANT ALTER ON ${db}_rv.* TO $user;
     GRANT SET DEFINER ON default TO $user;
 "
 run "ON CLUSTER MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv ON CLUSTER test_shard_localhost MODIFY QUERY SELECT s FROM rsrc"
 run "Local MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv MODIFY QUERY SELECT s FROM rsrc"
+run "ON CLUSTER MODIFY QUERY of a view" "ALTER TABLE ${db}_rv.mv ON CLUSTER test_shard_localhost MODIFY QUERY SELECT s FROM rsrc"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_rv SYNC"
 
 # The dictionary names of the storage clauses of `CREATE` are qualified with the current database of the session too.
