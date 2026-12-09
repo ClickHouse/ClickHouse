@@ -182,6 +182,9 @@ void MergeTreeDeduplicationLog::load(bool throw_on_broken_log)
         /// would race the next leader's own deduplication log.
         assertMayWriteSharedState();
 
+        if (may_write_shared_state)
+            skipLogNumberOfFormerLeader();
+
         /// Start new log, drop previous
         rotateAndDropIfNeeded();
 
@@ -191,6 +194,34 @@ void MergeTreeDeduplicationLog::load(bool throw_on_broken_log)
         /// an empty `WriteMode::Append` buffer registers the blob in the metadata without uploading any
         /// object, and a subsequent load would fail to read it (e.g. with `NoSuchKey` on S3).
     }
+}
+
+void MergeTreeDeduplicationLog::skipLogNumberOfFormerLeader()
+{
+    /// A former leader may still have an upload of the log `current_log_number + 1` in flight: it finalizes a log
+    /// after its lease check, and the check cannot fence a request that has already started. Its log is not
+    /// visible yet, so without this, this node would write the log with the same number, and the delayed upload
+    /// would overwrite it, losing the records of the inserts this node has acknowledged. So that number is skipped.
+    ///
+    /// The log after it is published empty and synchronously, before this node writes anything. Then every log
+    /// of this node before the one it is writing is visible, and the next leader skips the only number this node
+    /// can have in flight. A failure propagates and aborts the takeover, which is retried on the next heartbeat.
+    const size_t reserved_log_number = current_log_number + 2;
+    MergeTreeDeduplicationLogNameDescription reserved_log_description{getLogPath(logs_dir, reserved_log_number), 0};
+    auto writer = disk->writeFile(reserved_log_description.path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite);
+    try
+    {
+        writer->finalize();
+        writer->sync();
+    }
+    catch (...)
+    {
+        writer->cancel();
+        throw;
+    }
+
+    existing_logs.emplace(reserved_log_number, reserved_log_description);
+    current_log_number = reserved_log_number;
 }
 
 size_t MergeTreeDeduplicationLog::loadSingleLog(const std::string & path)

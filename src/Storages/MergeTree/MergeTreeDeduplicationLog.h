@@ -266,6 +266,10 @@ private:
     /// Load single log from disk. In case of corruption throws exceptions
     size_t loadSingleLog(const std::string & path);
 
+    /// For a shared log, on `load`: skip the log number that a former leader may still be uploading,
+    /// and publish an empty log with the next number. See the comment in the implementation.
+    void skipLogNumberOfFormerLeader();
+
     /// Which mutation of the shared on-disk state the lease check in front of it guards. Only
     /// selects which test failpoints are armed — the lease check itself is the same everywhere.
     enum class WriteStage : uint8_t
