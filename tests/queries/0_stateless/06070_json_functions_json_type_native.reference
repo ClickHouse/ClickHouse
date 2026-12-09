@@ -5,10 +5,10 @@ has	3	1	0	0	0	1	1	0	0
 valid	1	1
 valid	2	1
 valid	3	1
-length	1	25	2	3	2	2	3	0
+length	1	27	2	3	2	2	3	0
 length	2	16	1	2	0	2	0	0
 length	3	13	0	0	0	2	0	0
-key	1		a	b		Kc	c	b	x
+key	1		a	b			c	b	x
 key	2		a	b		a		b	x
 key	3					t1		b	x
 type	1	Object	Object	Array	String	Double	Bool	Null	UInt64	Int64
@@ -26,7 +26,7 @@ uint float bool	3	0	0	0	0	0	0	0
 string	1	str	123	5	{"b":1,"c":"x"}	[1,2,3]		lc
 string	2	y		7	{"b":2}	["a",1]		
 string	3			0				
-keys	1	['Kc','a','arr','big','bo','dup','f','k','kc','neg','objs','s','t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	['b','c']	['k','x.y']	['a','b']	[]
+keys	1	['','Kc','a','arr','big','bo','dup','e','f','k','kc','neg','objs','s','t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	['b','c']	['k','x.y']	['a','b']	[]
 keys	2	['a','arr','s','t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	['b']	[]	['a','b']	[]
 keys	3	['t1','ta','tbig','td','tdec','tdyn','tj','tlc','tm','tn','ts','tt','tuuid']	[]	[]	['a','b']	[]
 kv	1	[('b','1'),('c','x')]	[('k',1),('x.y',2)]
@@ -35,7 +35,7 @@ kv	3	[]	[]
 raw	1	{"b":1,"c":"x"}	[1,2,3]	str	\N	\N	[1,2,3]	{"x":3}	{"x":2}
 raw	2	{"b":2}	['a',1]	y	\N	4	[]	{"x":4}	\N
 raw	3	\N	\N	\N	\N	\N	[]	{"x":0}	\N
-raw root	1	{"Kc":1,"a":{"b":1,"c":"x"},"arr":[1,2,3],"big":18446744073709551615,"bo":true,"dup":1,"dup":{"q":2},"f":1.5,"k":{"d":10},"kc":2,"neg":-5,"objs":[{"x":1},{"x":2}],"s":"str","t1":5,"ta":[1,2,3],"tbig":170141183460469231731687303715884105727,"td":"2020-01-01","tdec":1.23,"tdyn":{"x":1},"tj":{"x":3},"tlc":"lc","tm":{"k":1,"x.y":2},"tn":null,"ts":"123","tt":{"a":7,"b":"q"},"tuuid":"61f0c404-5cb3-11e7-907b-a6006ad3dba0"}
+raw root	1	{"":"empty","Kc":1,"a":{"b":1,"c":"x"},"arr":[1,2,3],"big":18446744073709551615,"bo":true,"dup":1,"dup":{"q":2},"e":{"":3},"f":1.5,"k":{"d":10},"kc":2,"neg":-5,"objs":[{"x":1},{"x":2}],"s":"str","t1":5,"ta":[1,2,3],"tbig":170141183460469231731687303715884105727,"td":"2020-01-01","tdec":1.23,"tdyn":{"x":1},"tj":{"x":3},"tlc":"lc","tm":{"k":1,"x.y":2},"tn":null,"ts":"123","tt":{"a":7,"b":"q"},"tuuid":"61f0c404-5cb3-11e7-907b-a6006ad3dba0"}
 raw root	2	{"a":{"b":2},"arr":["a",1],"s":"y","t1":7,"ta":[],"tbig":0,"td":"1970-01-01","tdec":0,"tdyn":5,"tj":{"x":4},"tlc":"","tm":{},"tn":4,"ts":"","tt":{"a":0,"b":""},"tuuid":"00000000-0000-0000-0000-000000000000"}
 raw root	3	{"t1":0,"ta":[],"tbig":0,"td":"1970-01-01","tdec":0,"tdyn":null,"tj":{"x":0},"tlc":"","tm":{},"tn":null,"ts":"","tt":{"a":0,"b":""},"tuuid":"00000000-0000-0000-0000-000000000000"}
 array raw	1	[1,2,3]	['{"x":1}','{"x":2}']	[1,2,3]	[]
@@ -109,6 +109,12 @@ keys	3	1	1	1
 value and sub-paths	1	1	2	0
 value and sub-paths	2	0	0	0
 value and sub-paths	3	0	0	0
+empty keys	1	empty	1	3	3	3
+empty keys	2		0	0	0	0
+empty keys	3		0	0	0	0
+empty keys	1	empty	1	3	3	3
+empty keys	2		0	0	0	0
+empty keys	3		0	0	0	0
 -- (g) json_type_escape_dots_in_keys
 escaped	1	2	1	['a.b','a']
 escaped	1	2	1	['a.b','a']
@@ -129,9 +135,9 @@ typed dynamic	1	1	1	1	Object	tdyn	{"x":1}
 typed dynamic	2	1	0	0	Int64	tdyn	5
 typed dynamic	3	1	0	0	Null	tdyn	\N
 -- shared data and the shared variant
-shared data	1	1	x	5	['a','arr','d','dup','s']	String	str	String	2020-01-01	2	0	[1,2,3]
+shared data	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
 shared data	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
-shared variant	1	1	x	5	['a','arr','d','dup','s']	String	str	String	2020-01-01	2	0	[1,2,3]
+shared variant	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
 shared variant	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
 -- Nullable(JSON)
 nullable	1	1	1	1	[1,2]	[1,2]	Object

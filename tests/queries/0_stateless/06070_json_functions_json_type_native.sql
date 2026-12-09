@@ -19,7 +19,7 @@ CREATE TABLE t_json_native
 ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO t_json_native VALUES
-(1, '{"tdyn":{"x":1},"t1":5,"ts":"123","tn":null,"ta":[1,2,3],"tj":{"x":3},"td":"2020-01-01","tdec":1.23,"tm":{"k":1,"x.y":2},"tt":{"a":7,"b":"q"},"tbig":"170141183460469231731687303715884105727","tuuid":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","tlc":"lc","a":{"b":1,"c":"x"},"arr":[1,2,3],"objs":[{"x":1},{"x":2}],"s":"str","f":1.5,"bo":true,"n":null,"k.d":10,"Kc":1,"kc":2,"big":18446744073709551615,"neg":-5,"dup":1,"dup.q":2}'),
+(1, '{"tdyn":{"x":1},"t1":5,"ts":"123","tn":null,"ta":[1,2,3],"tj":{"x":3},"td":"2020-01-01","tdec":1.23,"tm":{"k":1,"x.y":2},"tt":{"a":7,"b":"q"},"tbig":"170141183460469231731687303715884105727","tuuid":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","tlc":"lc","a":{"b":1,"c":"x"},"arr":[1,2,3],"objs":[{"x":1},{"x":2}],"s":"str","f":1.5,"bo":true,"n":null,"k.d":10,"Kc":1,"kc":2,"big":18446744073709551615,"neg":-5,"dup":1,"dup.q":2,"":"empty","e":{"":3}}'),
 (2, '{"tdyn":5,"t1":7,"tn":4,"tj":{"x":4},"a":{"b":2},"s":"y","arr":["a",1]}'),
 (3, '{}');
 
@@ -88,6 +88,9 @@ SELECT '-- (f) constant and non-constant keys';
 SELECT 'keys', id, JSONExtractInt(j, 'a', 'b') = JSONExtractInt(j, materialize('a'), materialize('b')), JSONExtractString(j, 'tt', 'b') = JSONExtractString(j, materialize('tt'), materialize('b')), JSONHas(j, 'tj', 'x') = JSONHas(j, materialize('tj'), materialize('x')) FROM t_json_native ORDER BY id;
 SELECT 'value and sub-paths', id, JSONExtractInt(j, 'dup'), JSONExtractInt(j, 'dup', 'q'), JSONExtractInt(j, materialize('dup'), materialize('q')) FROM t_json_native ORDER BY id;
 
+SELECT 'empty keys', id, JSONExtractString(j, ''), JSONHas(j, ''), JSONExtractInt(j, 'e', ''), JSONExtractInt(j, 'e.'), JSONExtractInt(j, materialize('e'), materialize('')) FROM t_json_native ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'empty keys', id, JSONExtractString(j, ''), JSONHas(j, ''), JSONExtractInt(j, 'e', ''), JSONExtractInt(j, 'e.'), JSONExtractInt(j, materialize('e'), materialize('')) FROM t_json_native ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
 SELECT '-- (g) json_type_escape_dots_in_keys';
 SET json_type_escape_dots_in_keys = 1;
 CREATE TABLE t_json_native_escaped (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id;
@@ -107,8 +110,8 @@ SELECT 'typed dynamic', id, JSONHas(j, 'tdyn'), JSONHas(j, 'tdyn', 'x'), JSONExt
 SELECT '-- shared data and the shared variant';
 CREATE TABLE t_json_native_shared_data (id UInt64, j JSON(max_dynamic_paths = 0)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE t_json_native_shared_variant (id UInt64, j JSON(max_dynamic_types = 1)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_json_native_shared_data VALUES (1, '{"a":{"b":1,"c":"x"},"arr":[1,2,3],"s":"str","d":"2020-01-01","dup":1,"dup.q":2}'), (2, '{"a":{"b":2},"s":5}');
-INSERT INTO t_json_native_shared_variant VALUES (1, '{"a":{"b":1,"c":"x"},"arr":[1,2,3],"s":"str","d":"2020-01-01","dup":1,"dup.q":2}'), (2, '{"a":{"b":2},"s":5}');
+INSERT INTO t_json_native_shared_data VALUES (1, '{"a":{"b":1,"c":"x"},"arr":[1,2,3],"s":"str","d":"2020-01-01","dup":1,"dup.q":2,"":"empty","e":{"":3}}'), (2, '{"a":{"b":2},"s":5}');
+INSERT INTO t_json_native_shared_variant VALUES (1, '{"a":{"b":1,"c":"x"},"arr":[1,2,3],"s":"str","d":"2020-01-01","dup":1,"dup.q":2,"":"empty","e":{"":3}}'), (2, '{"a":{"b":2},"s":5}');
 SELECT 'shared data', id, JSONExtractInt(j, 'a', 'b'), JSONExtractString(j, 'a', 'c'), JSONLength(j), JSONExtractKeys(j), JSONType(j, 's'), JSONExtractRaw(j, 's') AS r, dynamicType(r), JSONExtractString(j, 'd'), JSONExtractInt(j, 'dup', 'q'), JSONExtractInt(j, materialize('dup'), materialize('q')), JSONExtractArrayRaw(j, 'arr') FROM t_json_native_shared_data ORDER BY id;
 SELECT 'shared variant', id, JSONExtractInt(j, 'a', 'b'), JSONExtractString(j, 'a', 'c'), JSONLength(j), JSONExtractKeys(j), JSONType(j, 's'), JSONExtractRaw(j, 's') AS r, dynamicType(r), JSONExtractString(j, 'd'), JSONExtractInt(j, 'dup', 'q'), JSONExtractInt(j, materialize('dup'), materialize('q')), JSONExtractArrayRaw(j, 'arr') FROM t_json_native_shared_variant ORDER BY id;
 
