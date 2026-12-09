@@ -398,8 +398,13 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     const bool full_definition = create.attach && !create.attach_short_syntax && !is_metadata_replay;
     auto mode = getLoadingStrictnessLevel(create.attach, force_attach, has_force_restore_data_flag, /*secondary*/ false, full_definition, is_restore_from_backup);
 
+    /// `ATTACH DATABASE` with the definition of a database whose metadata does not exist makes a new database,
+    /// as `CREATE DATABASE` does: the settings which allow the experimental engines are for it too. A database
+    /// which exists is attached without them, also when the query has its definition.
+    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
+
     if (create.storage->engine->name == "MaterializedPostgreSQL"
-        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode))
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode) && need_write_metadata)
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedPostgreSQL is an experimental database engine. "
@@ -407,7 +412,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     }
 
     if ((create.storage->engine->name == "MaterializedMySQL" || create.storage->engine->name == "MaterializeMySQL")
-        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && isFreshDefinition(mode))
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && isFreshDefinition(mode) && need_write_metadata)
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedMySQL is an experimental database engine. "
@@ -415,7 +420,6 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
                         "(it is a setting of a query, of a session or of a user profile)");
     }
 
-    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
     bool need_lock_uuid = internal || need_write_metadata;
 
     /// Lock uuid, so we will known it's already in use.
