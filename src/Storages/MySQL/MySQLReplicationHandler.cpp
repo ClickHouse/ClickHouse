@@ -76,8 +76,27 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int CANNOT_CREATE_CHARSET_CONVERTER;
+    extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
+    extern const int CANNOT_PARSE_BOOL;
+    extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_DATETIME;
+    extern const int CANNOT_PARSE_ESCAPE_SEQUENCE;
+    extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
+    extern const int CANNOT_PARSE_IPV4;
+    extern const int CANNOT_PARSE_IPV6;
+    extern const int CANNOT_PARSE_NUMBER;
+    extern const int CANNOT_PARSE_TEXT;
+    extern const int CANNOT_PARSE_UUID;
+    extern const int DECIMAL_OVERFLOW;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int INCORRECT_DATA;
     extern const int MYSQL_REPLICATION_ERROR;
+    extern const int TOO_LARGE_STRING_SIZE;
+    extern const int TYPE_MISMATCH;
+    extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
+    extern const int VIOLATED_CONSTRAINT;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -104,6 +123,37 @@ namespace
 
 /// The versions of the rows are given out from a range which is saved before it is used.
 constexpr UInt64 version_reservation = 1 << 20;
+
+/// Whether the error of writing the rows to a table is in the rows themselves: their values cannot be converted to
+/// the types of the table (they can be changed by the overrides of the tables), or they do not fit its constraints.
+/// The same rows give the same error each time, so the replication of the table is stopped, and the other tables
+/// are replicated further. Other errors (a limit of memory, too many parts, a disk) are retried.
+bool isErrorOfRows(const Exception & e)
+{
+    const int codes[] =
+    {
+        ErrorCodes::CANNOT_CONVERT_TYPE,
+        ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
+        ErrorCodes::CANNOT_PARSE_BOOL,
+        ErrorCodes::CANNOT_PARSE_DATE,
+        ErrorCodes::CANNOT_PARSE_DATETIME,
+        ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE,
+        ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED,
+        ErrorCodes::CANNOT_PARSE_IPV4,
+        ErrorCodes::CANNOT_PARSE_IPV6,
+        ErrorCodes::CANNOT_PARSE_NUMBER,
+        ErrorCodes::CANNOT_PARSE_TEXT,
+        ErrorCodes::CANNOT_PARSE_UUID,
+        ErrorCodes::DECIMAL_OVERFLOW,
+        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+        ErrorCodes::INCORRECT_DATA,
+        ErrorCodes::TOO_LARGE_STRING_SIZE,
+        ErrorCodes::TYPE_MISMATCH,
+        ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+        ErrorCodes::VIOLATED_CONSTRAINT,
+    };
+    return std::ranges::find(codes, e.code()) != std::end(codes);
+}
 
 /// The size of a block which is written to a table when it is read from MySQL.
 constexpr size_t snapshot_block_rows = 65536;
@@ -1389,6 +1439,14 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         }
         catch (const Exception & e)
         {
+            /// The rows cannot be written to the table, and reading it again gives the same rows.
+            if (isErrorOfRows(e))
+            {
+                dropNestedTable(temporary_name);
+                markTableBroken(table, fmt::format("the rows of the table which are read from MySQL cannot be written to it: {}", e.message()));
+                continue;
+            }
+
             /// A type or a character set which cannot be converted.
             if (e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::SUPPORT_IS_DISABLED
                 && e.code() != ErrorCodes::CANNOT_CREATE_CHARSET_CONVERTER)
@@ -2181,9 +2239,18 @@ void MySQLReplicationHandler::flush()
             catch (...)
             {
                 /// The table was dropped by such a query after the check.
-                if (!isTableRemoved(table))
+                if (isTableRemoved(table))
+                {
+                    LOG_INFO(log, "The rows of the table {} are not written: the table is detached permanently", table);
+                    continue;
+                }
+
+                /// The same rows are read from the binary log again after a restart of the replication, and they give
+                /// the same error: only this table is stopped, the other tables go on.
+                const auto * exception = current_exception_cast<const Exception *>();
+                if (!exception || !isErrorOfRows(*exception))
                     throw;
-                LOG_INFO(log, "The rows of the table {} are not written: the table is detached permanently", table);
+                markTableBroken(table, fmt::format("the rows from the binary log cannot be written to the table: {}", exception->message()));
                 continue;
             }
             rows_written[table] += rows;
