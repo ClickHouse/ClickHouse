@@ -90,7 +90,9 @@ bool ParserTrinoQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     while (pos.isValid() && !(pos->type == TokenType::Semicolon && depth == 0))
     {
-        const Token & token = *pos;
+        /// A copy, not a reference: the lookahead after `FORMAT` below can lex a new token,
+        /// and that can reallocate the token storage that `*pos` refers to.
+        const Token token = *pos;
 
         if (token.type == TokenType::OpeningRoundBracket || token.type == TokenType::OpeningSquareBracket)
             ++depth;
