@@ -705,7 +705,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollect
     return ssl_params;
 }
 
-postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values)
+postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, ASTs * definition_args)
 {
     /// The TLS/SSL parameters may follow the positional arguments as `key = value` pairs. Only
     /// `sslmode` and the contents forms are accepted there: a certificate or key path is taken from
@@ -718,7 +718,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
     size_t num_positional_arguments = arguments.size();
     while (num_positional_arguments > 0)
     {
-        auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
+        const auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
         if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
             break;
 
@@ -744,12 +744,15 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
         if (!is_accepted_key)
             break;
 
-        auto & value_ast = function->arguments->children[1];
-        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(value_ast, context_);
+        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(function->arguments->children[1], context_);
         if (!values.emplace(key, checkAndGetLiteralArgument<String>(value, key)).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument `{}` is specified more than once", key);
-        if (store_values && shouldStoreEvaluatedArgument(value_ast, context_))
-            value_ast = value;
+        if (definition_args && shouldStoreEvaluatedArgument(function->arguments->children[1], context_))
+        {
+            auto stored = function->clone();
+            stored->as<ASTFunction &>().arguments->children[1] = value;
+            (*definition_args)[num_positional_arguments - 1] = std::move(stored);
+        }
 
         --num_positional_arguments;
     }
@@ -846,7 +849,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
         /// `engine_args` is a copy of the stored argument list, so removing the extracted trailing
         /// `key = value` arguments here keeps them in the stored query, where they are masked when
         /// it is formatted.
-        configuration.ssl = extractSSLParamsFromArguments(engine_args, context, /*store_values=*/ definition_args != nullptr);
+        configuration.ssl = extractSSLParamsFromArguments(engine_args, context, definition_args);
 
         if (engine_args.size() < 5 || engine_args.size() > 7)
         {
@@ -919,11 +922,14 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         /// that differ from the server's.
         PostgreSQLSettings postgresql_settings;
         bool is_new_definition = isNewTableDefinition(args);
+        ASTs definition_args = args.engine_args;
 
         auto configuration = StoragePostgreSQL::getConfiguration(
             args.engine_args, args.getLocalContext(), &postgresql_settings,
             globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings,
-            is_new_definition ? &args.engine_args : nullptr);
+            is_new_definition ? &definition_args : nullptr);
+        if (is_new_definition)
+            storeEngineArguments(args, definition_args);
 
         postgresql_settings.loadFromQuery(*args.storage_def);
 

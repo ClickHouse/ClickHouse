@@ -14,6 +14,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Common/Exception.h>
 #include <Common/SettingsChanges.h>
 #include <Common/Jemalloc.h>
@@ -75,6 +76,25 @@ bool isNewTableDefinition(const StorageFactory::Arguments & args)
 {
     return !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
         && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
+}
+
+
+void storeEngineArguments(const StorageFactory::Arguments & args, const ASTs & definition_args)
+{
+    if (definition_args.empty())
+        return;
+
+    /// The secrets of the values to store, so that a MongoDB URI without a password is stored.
+    auto stored_engine = args.storage_def->engine->clone();
+    stored_engine->as<ASTFunction &>().arguments->children = definition_args;
+    const auto secrets = findSecretArguments(stored_engine->as<ASTFunction &>());
+    for (size_t i = 0; i < args.engine_args.size(); ++i)
+    {
+        bool is_secret = secrets.masked_arguments.contains(i) || secrets.replaced_arguments.contains(i)
+            || (secrets.start <= i && i < secrets.start + secrets.count);
+        if (!is_secret)
+            args.engine_args[i] = definition_args[i];
+    }
 }
 
 

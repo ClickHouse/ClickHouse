@@ -1036,11 +1036,16 @@ void registerStorageMongoDB(StorageFactory & factory)
         /// (that used the previous Poco-based MongoDB implementation which allowed it).
         /// TODO: we can remove it after ClickHouse 27.5, it should be enough time for users to migrate.
         bool allow_excessive_path_in_host = !isFreshDefinition(args.mode);
+        bool is_new_definition = isNewTableDefinition(args);
+        ASTs definition_args = args.engine_args;
+        auto configuration = getConfigurationImpl(
+            &args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host,
+            is_new_definition ? &definition_args : nullptr);
+        if (is_new_definition)
+            storeEngineArguments(args, definition_args);
         return std::make_shared<StorageMongoDB>(
             args.table_id,
-            getConfigurationImpl(
-                &args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host,
-                isNewTableDefinition(args) ? &args.engine_args : nullptr),
+            std::move(configuration),
             args.columns,
             args.constraints,
             args.comment);
