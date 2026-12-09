@@ -113,7 +113,7 @@ def execute_query_in_prometheus(query, timestamp):
 # Executes a prometheus query in ClickHouse
 def execute_query_in_clickhouse(query, timestamp):
     return node.query(
-        f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"
+        f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"
     )
 
 
@@ -147,7 +147,7 @@ def test_handle_normal_scrape():
     assert re.match(pattern, result)
     chresult = execute_query_in_clickhouse(query, evaluation_time)
     print(f"chresult={chresult}")
-    chpattern = "\\[\\('__name__','up'\\),\\('instance','localhost:9090'\\),\\('job','prometheus'\\)]\t[^\t]*\t1\n"
+    chpattern = "\\{'__name__':'up','instance':'localhost:9090','job':'prometheus'}\t[^\t]*\t1\n"
     assert re.match(chpattern, chresult)
 
 

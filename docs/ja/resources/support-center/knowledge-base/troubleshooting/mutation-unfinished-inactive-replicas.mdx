@@ -1,0 +1,110 @@
+---
+title: 'エラー 341 UNFINISHED: 一部のレプリカが非アクティブなためミューテーションが完了していません'
+sidebarTitle: 'UNFINISHED: 一部のレプリカが非アクティブ'
+slug: /resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas
+description: 'レプリカが稼働していない場合に、同期実行の ALTER TABLE ... UPDATE または DELETE がエラー 341 UNFINISHED で終了する理由と、mutations_sync = 3 を使用してアクティブなレプリカのみを待機する方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Settings', 'Troubleshooting']
+keywords: ['UNFINISHED', 'error 341', 'mutations_sync', 'lightweight_deletes_sync', 'alter_sync', 'inactive replicas', 'mutation']
+---
+
+ミューテーション自体は受け付けられており、引き続き実行されています。打ち切られたのは同期的な待機だけです。`mutations_sync = 2` を指定すると、クエリはテーブルのすべてのレプリカでの完了を待機しますが、そのうちの 1 つがアクティブではありません。稼働中のレプリカのみを待機するには、`mutations_sync = 3` を使用してください。
+
+## エラー {#the-error}
+
+次のようなステートメントは
+
+```sql
+ALTER TABLE db.events UPDATE status = 'archived' WHERE event_date < '2026-01-01'
+SETTINGS mutations_sync = 2;
+```
+
+末尾は次のとおりです:
+
+```text
+Code: 341. DB::Exception: Mutation is not finished because some replicas are inactive right now: <replica names>. Mutation will be done asynchronously. (UNFINISHED)
+```
+
+このメッセージには、ClickHouse Keeper に登録されているものの、現在アクティブでないテーブルのレプリカが表示されます。`ReplicatedMergeTree` テーブルでは、最初の非アクティブなレプリカが見つかった時点で待機が終了するため、すべてのレプリカが表示されるとは限りません。
+
+## ミューテーションはどうなったか {#what-happened-to-the-mutation}
+
+サーバーはまずミューテーションを作成し、その後で完了を待機します。待機を完了できなかった場合でも、ミューテーションはキャンセルもロールバックもされません。アクティブなレプリカがミューテーションを適用し、非アクティブなレプリカは再びアクティブになった時点で適用します。
+
+このエラーが発生したからといって、ステートメントを再送信しないでください。再送信すると、2つ目のミューテーションが作成されてしまいます。代わりに、次のように進捗を確認してください：
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do, latest_fail_reason
+FROM system.mutations
+WHERE database = 'db' AND table = 'events'
+ORDER BY create_time DESC
+LIMIT 5;
+```
+
+## レプリカを待機するステートメント {#which-statements-wait-for-replicas}
+
+待機は 3 つの設定で制御され、ステートメントの種類ごとに 1 つずつ対応しています。
+
+| ステートメント                                                                 | 設定                                                                                                      | デフォルト                       |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `ALTER TABLE ... UPDATE`、`ALTER TABLE ... DELETE` およびその他のミューテーション | [`mutations_sync`](/ja/reference/settings/session-settings/mutations#mutations_sync)                       | `0`                         |
+| 軽量 `DELETE FROM`                                                  | [`lightweight_deletes_sync`](/ja/reference/settings/session-settings/lightweight#lightweight_deletes_sync) | `2` (ClickHouse Cloud: `1`) |
+| その他の `ALTER` クエリ、`OPTIMIZE`、`TRUNCATE`                            | [`alter_sync`](/ja/reference/settings/session-settings/alter#alter_sync)                                   | `1` (ClickHouse Cloud: `0`) |
+
+これらの設定が取る値は共通です。
+
+| 値   | 意味                                                    |
+| --- | ----------------------------------------------------- |
+| `0` | 待機しません。                                               |
+| `1` | クエリを実行するサーバーのみを待機します。                                 |
+| `2` | すべてのレプリカを待機します。                                       |
+| `3` | アクティブなレプリカのみを待機します。非アクティブなレプリカは、アクティブになった時点で変更を適用します。 |
+
+自己管理型 ClickHouse では `lightweight_deletes_sync` のデフォルトが `2` であるため、設定を一切変更していなくても、非アクティブなレプリカがあると、レプリケートテーブルに対する通常の `DELETE FROM` はこのエラーで失敗します。
+
+`alter_sync = 2` の場合、クエリはまず非アクティブなレプリカを [`replication_wait_for_inactive_replica_timeout`](/ja/reference/settings/session-settings/other#replication_wait_for_inactive_replica_timeout) 秒間 (デフォルトは 120 秒) 待機します。その後、同じエラーコードで失敗しますが、メッセージは異なり、`Timeout exceeded while waiting for replicas ... to process entry ... Probably some replicas are inactive` となります。
+
+## アクティブなレプリカのみを待機する {#wait-only-for-the-active-replicas}
+
+ステートメントに一致する設定に値 `3` を設定します：
+
+```sql
+ALTER TABLE db.events UPDATE status = 'archived' WHERE event_date < '2026-01-01'
+SETTINGS mutations_sync = 3;
+
+DELETE FROM db.events WHERE event_date < '2025-01-01'
+SETTINGS lightweight_deletes_sync = 3;
+
+ALTER TABLE db.events ADD COLUMN source String
+SETTINGS alter_sync = 3;
+```
+
+クエリは、アクティブなすべてのレプリカが変更を適用した時点で完了し、それ以外のレプリカが原因で失敗することはありません。この値は session 単位で設定することも、設定プロファイルで設定することもできます。接続先のサーバーで変更が適用されれば十分な場合は、`1` を使用してください。
+
+<Note>
+  `ReplicatedMergeTree` テーブルでは、ClickHouse 26.10 以降、値 `3` はアクティブなレプリカのみを待機します。26.9 では `2` と同じ動作で、それより前のバージョンではまったく待機しませんでした。
+</Note>
+
+## 非アクティブなレプリカを復旧または削除する {#bring-back-or-remove-the-inactive-replica}
+
+自己管理型 ClickHouse において非アクティブなレプリカとは、停止しているか ClickHouse Keeper に接続できないサーバー、デタッチされたテーブル、または登録を削除しないまま廃止されたレプリカを指します。[`system.replicas`](/ja/reference/system-tables/replicas) の `replica_is_active` カラムは、テーブルの各レプリカを `1` または `0` に対応付けます：
+
+```sql
+SELECT database, table, replica_is_active
+FROM system.replicas
+WHERE database = 'db' AND table = 'events';
+```
+
+レプリカを再起動してください。今後復帰する見込みがない場合は、[`SYSTEM DROP REPLICA`](/ja/reference/statements/system#drop-replica) を使用してそのレプリカの登録を削除してください。
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+上記の ClickHouse Cloud のデフォルト設定では、ステートメントがすべてのレプリカを待機するのは、クエリ、session、設定プロファイル、またはクライアントツールで値 `2` が設定されている場合のみです。
+
+ClickHouse Cloud のレプリカは常に稼働しているとは限りません。サービスは[アイドル化](/ja/products/cloud/features/autoscaling/idling)することがあり、また [warehouse](/ja/products/cloud/features/infrastructure/warehouses) では、それぞれ独自のレプリカを持つ複数のサービスが同じテーブルと同じ ClickHouse Keeper を共有します。ウェアハウスのページでは、関連するケースとして、アイドル状態または停止中のサービスによって `CREATE`、`RENAME`、`DROP DATABASE` クエリがブロックされる場合について説明しています。エラーメッセージに示されたレプリカがその時点で稼働していない場合は、値 `3` を使用してください。この値では、ステートメントは稼働中のレプリカのみを待機し、それ以外のレプリカは有効になった時点で変更を適用します。
+
+## 関連ページ {#related-pages}
+
+* [`ALTER` クエリの同期性](/ja/reference/statements/alter/index#synchronicity-of-alter-queries)
+* [`system.mutations`](/ja/reference/system-tables/mutations)
