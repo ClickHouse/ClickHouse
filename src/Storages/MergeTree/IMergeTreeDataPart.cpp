@@ -823,7 +823,7 @@ bool IMergeTreeDataPart::isIndexInMemory() const
 
     auto index_cache = storage.getPrimaryIndexCache();
     return index_cache
-        && index_cache->contains(PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart()));
+        && index_cache->contains(PrimaryIndexCache::hash(getPathForCacheKey()));
 }
 
 void IMergeTreeDataPart::setName(const String & new_name)
