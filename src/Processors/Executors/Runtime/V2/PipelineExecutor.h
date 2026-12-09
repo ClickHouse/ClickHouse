@@ -21,7 +21,7 @@ namespace Runtime::V2
 class PipelineExecutor : public IExecutor
 {
     void start(size_t num_threads, bool concurrency_control);
-    void finalize();
+    void finish();
 
 public:
     PipelineExecutor(std::shared_ptr<Processors> processors_, QueryStatusPtr elem);
@@ -34,7 +34,7 @@ public:
     void cancelReading() override;
 
     void setReadProgressCallback(ReadProgressCallbackPtr callback) override;
-    void setStepProfiler(StepProfilerPtr step_profiler_) override;
+    void setStepProfiler(StepProfilerPtr step_profiler) override;
     void setExceptionCallback(std::function<void()> callback) override;
 
     PoolMetrics getMetrics() const;
@@ -42,8 +42,6 @@ public:
 private:
     const std::shared_ptr<Processors> processors;
     const QueryStatusPtr process_list_element;
-    ReadProgressCallbackPtr read_progress_callback;
-    StepProfilerPtr step_profiler;
     ExecutionOptions options;
 
     /// Built by start, when the thread count is known; the mutex orders that against cancel from another thread

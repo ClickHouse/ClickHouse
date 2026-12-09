@@ -2,6 +2,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <QueryPipeline/ReadProgressCallback.h>
 
 namespace DB
 {

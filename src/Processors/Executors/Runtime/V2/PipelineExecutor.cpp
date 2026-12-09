@@ -72,7 +72,7 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
         pool->stop();
 }
 
-void PipelineExecutor::finalize()
+void PipelineExecutor::finish()
 {
     if (!checkTimeLimit(options))
         cancel(IProcessor::CancelReason::CancelledByTimeout);
@@ -92,8 +92,8 @@ void PipelineExecutor::finalize()
             return;
     }
 
-    if (read_progress_callback)
-        pipeline->reportReadProgress(*read_progress_callback);
+    if (options.read_progress_callback)
+        pipeline->reportReadProgress(*options.read_progress_callback);
 
     syncMemoryReservation(options);
     pipeline->finish();
@@ -115,7 +115,7 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
         pool->run();
         pool->join();
         pool->rethrowIfFailed();
-        finalize();
+        finish();
     }
     catch (...)
     {
@@ -136,7 +136,7 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
 
     pool->join();
     pool->rethrowIfFailed();
-    finalize();
+    finish();
     return false;
 }
 
@@ -144,7 +144,7 @@ void PipelineExecutor::cancel(IProcessor::CancelReason reason)
 {
     std::lock_guard lock(mutex);
 
-    if (!pipeline)
+    if (!pool)
     {
         if (!cancel_before_start || *cancel_before_start == IProcessor::CancelReason::PartialResult)
             cancel_before_start = reason;
@@ -152,15 +152,14 @@ void PipelineExecutor::cancel(IProcessor::CancelReason reason)
     }
 
     pipeline->cancel(reason);
-    if (pool)
-        pool->stop();
+    pool->stop();
 }
 
 void PipelineExecutor::cancelReading()
 {
     std::lock_guard lock(mutex);
 
-    if (!pipeline)
+    if (!pool)
     {
         if (!cancel_before_start)
             cancel_before_start = IProcessor::CancelReason::PartialResult;
@@ -172,14 +171,12 @@ void PipelineExecutor::cancelReading()
 
 void PipelineExecutor::setReadProgressCallback(ReadProgressCallbackPtr callback)
 {
-    read_progress_callback = std::move(callback);
-    options.read_progress_callback = read_progress_callback.get();
+    options.read_progress_callback = std::move(callback);
 }
 
-void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
+void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler)
 {
-    step_profiler = std::move(step_profiler_);
-    options.step_profiler = step_profiler.get();
+    options.step_profiler = std::move(step_profiler);
 }
 
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
