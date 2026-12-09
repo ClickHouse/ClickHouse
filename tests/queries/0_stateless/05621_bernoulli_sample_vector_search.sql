@@ -35,7 +35,10 @@ WHERE explain LIKE '%vector_similarity%';
 SET vector_search_filter_strategy = 'prefilter';
 
 SELECT 'sample, prefilter: same result with and without the index';
-SELECT id FROM t_bernoulli_vec SAMPLE 0.05 ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1;
-SELECT id FROM t_bernoulli_vec SAMPLE 0.05 ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS use_skip_indexes = 0;
+-- Which ids are sampled depends on the row order in the part (e.g. the randomized `force_primary_key_reverse_order`),
+-- so compare the two results instead of pinning the sampled id.
+SELECT
+    (SELECT id FROM t_bernoulli_vec SAMPLE 0.05 ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1)
+    = (SELECT id FROM t_bernoulli_vec SAMPLE 0.05 ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS use_skip_indexes = 0);
 
 DROP TABLE t_bernoulli_vec;
