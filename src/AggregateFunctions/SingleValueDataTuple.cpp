@@ -149,6 +149,8 @@ char * SingleValueDataTuple::extendStrings(size_t size, Arena * arena)
 void SingleValueDataTuple::setString(const Element & element, std::string_view value, size_t & strings_size)
 {
     chassert(strings_size + value.size() <= strings().capacity);
+    /// A row whose strings are all empty reserves nothing, so the buffer can be null, and `memcpy` must not
+    /// take a null pointer even for 0 bytes.
     if (!value.empty())
         memcpy(strings().data + strings_size, value.data(), value.size());
     strings_size += value.size();
@@ -295,6 +297,7 @@ void SingleValueDataTuple::insertElementInto(const Element & element, IColumn & 
             break;
     }
 
+    /// The value went into the nested column directly, so the null map gets its flag here.
     if (nullable_column)
         nullable_column->getNullMapData().push_back(false);
 }
@@ -310,6 +313,8 @@ void SingleValueDataTuple::insertResultInto(IColumn & to, const DataTypePtr & ty
     const auto & elements = layout->getElements();
     for (size_t i = 0; i < elements.size(); ++i)
         insertElementInto(elements[i], tuple_column.getColumn(i));
+    /// `ColumnTuple` keeps its own row count for tuples without elements, and the elements went into its
+    /// columns directly, so the row is counted here.
     tuple_column.addSize(1);
 }
 
@@ -327,8 +332,8 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
     switch (element.kind)
     {
         case Kind::Fixed:
-            /// The binary serialization of a fixed-size value is its bytes in little-endian order, and only a
-            /// little-endian host comes here (see `write`).
+            /// Only a little-endian host comes here, where every fixed-size type serializes as the bytes of
+            /// the value in memory (see `write`).
             buf.write(slot(element), element.size);
             break;
         case Kind::String:
@@ -348,9 +353,11 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
 
 void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & serialization) const
 {
-    /// The bytes are those of the replaced `SingleValueDataGeneric`. A `Fixed` element below writes its bytes
-    /// in memory, which are these bytes only on a little-endian host, so a big-endian host writes the state
-    /// through a `SingleValueDataGeneric` itself.
+    /// A `Fixed` element below writes the bytes of its slot, whatever its type. The replaced
+    /// `SingleValueDataGeneric` serializes every element by its type, and the byte order differs between
+    /// types: little-endian for numbers (`writeBinaryLittleEndian`), the order in memory for `IPv6`
+    /// (`writeBinary`). The two agree for every type only on a little-endian host, so a big-endian host
+    /// writes the state through a `SingleValueDataGeneric`.
     if constexpr (std::endian::native == std::endian::big)
     {
         SingleValueDataGeneric replaced;

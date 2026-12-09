@@ -23,28 +23,32 @@ class SingleValueTupleLayout
 public:
     enum class Kind : UInt8
     {
-        /// A value of a fixed size: the bytes that `IColumn::getDataAt` returns and
-        /// `IColumn::insertData` takes.
+        /// A value of a fixed size: the bytes that `IColumn::getDataAt` returns and `IColumn::insertData`
+        /// takes, so a copy is a `memcpy` without a call per type.
         Fixed,
         /// A `String`, whose bytes are in the strings buffer of the state (see `Strings`).
         String,
-        /// Any other type, as a `Field`.
+        /// Any other type, such as `Array`, `Map` or a nested `Tuple`, as a `Field`: these values nest other
+        /// values and are rare in `argMin` and `argMax`, so a slot of their own type would not pay off.
         Field,
     };
 
-    /// The bytes of all `String` values of the selected row, one after another, in one buffer in the arena.
-    /// A state writes a new row into the buffer when the row fits, and otherwise into a new buffer of exactly
-    /// the row's size. A replaced buffer stays in the arena until the arena is destroyed, and measurements
-    /// showed that spare capacity costs more memory than the replacements that it saves.
+    /// The bytes of all `String` values of the selected row, one after another, in one buffer in the arena,
+    /// so a new row takes at most one allocation however many strings it has. A state writes a new row into
+    /// the buffer when the row fits, and otherwise into a new buffer of exactly the row's size. A replaced
+    /// buffer stays in the arena until the arena is destroyed, and measurements showed that spare capacity
+    /// costs more memory than the replacements that it saves.
     struct Strings
     {
         char * data;
         size_t capacity;
     };
 
-    /// Where the value of a `String` element ends in `Strings`. It starts where the value of the previous
-    /// `String` element of the tuple ends, or at 0 for the first one, and a `NULL` ends where it starts.
-    /// The slot is read and written with `unalignedLoad` and `unalignedStore`, so it needs no alignment.
+    /// Where the value of a `String` element ends in `Strings`. The value starts where the value of the
+    /// previous `String` element ends, or at 0 for the first one, so one slot per string is enough, and a
+    /// `NULL` ends where it starts. The end has 64 bits, so the strings of a row can take more than 4 GiB
+    /// together, as a `Field` allows. The slot is read and written with `unalignedLoad` and
+    /// `unalignedStore`, so it needs no alignment.
     using StringEnd = UInt64;
 
     struct Element
@@ -83,7 +87,7 @@ public:
     /// The offset of the slot of the last `String` element, whose end is the size of all strings of a row.
     /// The caller guarantees that `hasStrings` is true.
     [[nodiscard]] size_t getLastStringOffset() const { return last_string_offset; }
-    /// Whether the block holds something that a state destroys.
+    /// Whether the block has `Field` slots, which a state destroys.
     [[nodiscard]] bool hasDestructor() const { return has_destructor; }
 
 private:
@@ -157,16 +161,17 @@ private:
     /// Initializes only `Strings` and the `Field` slots of the new block: every row that the state takes writes
     /// the other slots before they are read.
     void allocate(Arena * arena);
-    /// Makes `Strings` hold `size` bytes, the strings of the row that the state takes next (see `Strings`).
+    /// Makes `Strings` hold `size` bytes, the strings of the row that the state takes next. The callers
+    /// reserve the whole row before they copy it, so a row replaces the buffer at most once (see `Strings`).
     void reserveStrings(size_t size, Arena * arena);
     /// Appends `size` bytes to `Strings`, after the strings that it holds, and returns where they go. `read`
-    /// appends the strings of its row one by one: nothing else allocates in the arena meanwhile, so the buffer
-    /// stays the last allocation of the arena and grows in place (see `ArenaAllocator::realloc`).
+    /// learns the sizes of the strings one by one, so it cannot reserve the row first. Nothing else allocates
+    /// in the arena meanwhile, so the buffer stays the arena's last allocation and grows in place (see
+    /// `ArenaAllocator::realloc`).
     char * extendStrings(size_t size, Arena * arena);
-    /// Copies `value` to offset `strings_size` of `Strings`, advances `strings_size` and stores it as the end of
-    /// the `String` element. The caller guarantees that `Strings` has room for the value.
+    /// Appends `value` to the strings of the row and stores its end. The caller guarantees that `Strings` has
+    /// room for it (see `reserveStrings`).
     void setString(const Element & element, std::string_view value, size_t & strings_size);
-    /// The size of the values of the `String` elements of row `row_num`.
     [[nodiscard]] size_t rowStringsSize(const ColumnTuple & tuple_column, size_t row_num) const;
     void setElement(const Element & element, const IColumn & column, size_t row_num, size_t & strings_size);
     void setElement(const Element & element, const SingleValueDataTuple & source, size_t & strings_size);
@@ -175,7 +180,8 @@ private:
     void readElement(const Element & element, ReadBuffer & buf, size_t & strings_size, Arena * arena);
 
     const SingleValueTupleLayout * layout;
-    /// Null until the state takes its first row.
+    /// Null until the state takes its first row: `IAggregateFunction::create` gets no arena, so the block
+    /// comes with the first row, and `has` needs no flag of its own.
     char * block = nullptr;
 };
 

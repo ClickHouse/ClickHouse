@@ -42,7 +42,9 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    /// A numeric result has no layout that the states share.
+    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
+    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
+    /// constant for them.
     using ResultLayout = std::monostate;
     static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
 
