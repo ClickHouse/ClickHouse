@@ -1,6 +1,7 @@
 #include <Interpreters/QueryOracles/OracleFixture.h>
 
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Poco/String.h>
@@ -145,8 +146,22 @@ OracleExec::StatementOutcome OracleFixture::tryExecute(const std::string & sql, 
     /// The names are free (checked above), so whatever exists under them after this statement was
     /// created by it: arm the drops before running it, so that a CREATE that takes effect but then
     /// reports an error still gets its table dropped.
-    armDropsForCreate(sql);
-    return OracleExec::tryExecuteStatement(sql, base_context, overlay);
+    const std::vector<std::string> created_now = armDropsForCreate(sql);
+    auto outcome = OracleExec::tryExecuteStatement(sql, base_context, overlay);
+    if (outcome.error_code)
+        return outcome;
+    /// A row policy of the caller (on the table name or on the whole database) filters the reads of
+    /// a fixture table, so two fixture tables with the same data could show different rows, and the
+    /// oracle would take that for a bug of the feature it checks. Give up on such a fixture: the
+    /// tables are dropped as usual.
+    const String database = base_context->getCurrentDatabase();
+    for (const auto & name : created_now)
+    {
+        const auto filter = base_context->getRowPolicyFilter(database, name, RowPolicyFilterType::SELECT_FILTER);
+        if (filter && filter->expression)
+            return {.error_code = -1, .error_message = "a row policy filters the reads of fixture table " + name};
+    }
+    return outcome;
 }
 
 namespace
@@ -197,21 +212,24 @@ bool OracleFixture::canCreateTables(const std::string & sql) const
     return true;
 }
 
-void OracleFixture::armDropsForCreate(const std::string & sql)
+std::vector<std::string> OracleFixture::armDropsForCreate(const std::string & sql)
 {
+    std::vector<std::string> armed_now;
     /// Only a CREATE that names an allocated table makes this instance the owner of that table, and
     /// it runs only after `canCreateTables` found the name free. A bare allocation must not arm a
     /// DROP: after a server restart `fixture_sequence` starts over, so a name can collide with a
     /// table `preserve()` intentionally left behind for triage, which must survive that.
     if (!isCreateStatement(sql))
-        return;
+        return armed_now;
     for (const auto & name : allocated)
     {
         if (armed.contains(name) || !sqlNamesIdentifier(sql, name))
             continue;
         armed.insert(name);
         teardown.push_back("DROP TABLE IF EXISTS " + name + " SYNC");
+        armed_now.push_back(name);
     }
+    return armed_now;
 }
 
 bool OracleFixture::createAuxiliary(const std::string & create_sql, const std::string & drop_sql)
