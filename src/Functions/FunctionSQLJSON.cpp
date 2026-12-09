@@ -365,7 +365,7 @@ If the value exists in the JSON document, `1` will be returned.
 If the value does not exist, `0` will be returned.
 
 Since version 26.12, `json` can be a value of the [`JSON`](/reference/data-types/newjson) type, with a path of member accesses like `$.a.b`. The function then reads only the subcolumn of the path.
-It returns whether the path has a value or a non-empty object. A typed path counts as present even where its value is NULL, unless `type_json_skip_null_typed_paths` is enabled, as for `JSONHas`.
+It returns whether the path has a value or a non-empty object. A typed value (a typed path or a `Tuple` element) counts as present even where it is NULL, as for `JSONHas`; with `type_json_skip_null_typed_paths` enabled, a typed path holding NULL is absent.
         )";
         FunctionDocumentation::Syntax syntax = "JSON_EXISTS(json, path)";
         FunctionDocumentation::Arguments arguments = {

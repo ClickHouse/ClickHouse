@@ -1219,16 +1219,17 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
             return location;
         }
 
-        /// The typed paths that are proper prefixes of the path, shortest first. The first one whose value has the members
-        /// decides; the flattened paths below a value without them (a scalar, an array, a `Tuple` element) stay readable,
-        /// as for the accessors.
-        String prefix;
+        /// The typed paths that are proper prefixes of the path, longest first, as for the accessors. The first one whose value
+        /// has the members decides; the flattened paths below a value without them (a scalar, an array, a `Tuple` element)
+        /// stay readable.
+        Strings prefixes(components.size());
+        for (size_t prefix_size = 1; prefix_size < components.size(); ++prefix_size)
+            prefixes[prefix_size] = prefix_size == 1 ? components[0] : prefixes[prefix_size - 1] + "." + components[prefix_size - 1];
+
         bool next_level = false;
-        for (size_t prefix_size = 1; prefix_size < components.size() && !next_level; ++prefix_size)
+        for (size_t prefix_size = components.size() - 1; prefix_size >= 1 && !next_level; --prefix_size)
         {
-            if (prefix_size > 1)
-                prefix += '.';
-            prefix += components[prefix_size - 1];
+            const String & prefix = prefixes[prefix_size];
 
             auto typed_it = level_typed_paths.find(prefix);
             if (typed_it == level_typed_paths.end())

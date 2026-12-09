@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS t_sql_json_mt;
 DROP TABLE IF EXISTS t_sql_json_mem;
 DROP TABLE IF EXISTS t_sql_json_nullable;
 DROP TABLE IF EXISTS t_sql_json_skip_null;
+DROP TABLE IF EXISTS t_sql_json_overlap;
 DROP VIEW IF EXISTS v_sql_json;
 
 CREATE TABLE t_sql_json_src (id UInt64, j JSON(t Int64, ts String, tn Nullable(Int64), ta Array(Int64), tt Tuple(x Int64, y JSON, `d.e` Int64), tj JSON(x Int64), tnj Nullable(JSON(x Int64)), tnt Nullable(Tuple(x Int64)), tm Map(String, Int64), `p.q` Int64)) ENGINE = MergeTree ORDER BY id;
@@ -148,13 +149,21 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(nj, '$.a'), JSON_QUERY
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_EXISTS(nj, '$.o') FROM t_sql_json_nullable SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: nj,%';
 
 SELECT '-- (k) type_json_skip_null_typed_paths';
-CREATE TABLE t_sql_json_skip_null (id UInt64, j JSON(tn Nullable(Int64), `p.n` Nullable(Int64))) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_sql_json_skip_null VALUES (1, '{"tn":1, "p":{"n":2}}'), (2, '{}'), (3, '{"tn.x":3, "p":{"m":4}}');
-SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 0;
-SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 1;
-SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 0;
-SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 1;
+CREATE TABLE t_sql_json_skip_null (id UInt64, j JSON(tn Nullable(Int64), `p.n` Nullable(Int64), tu Tuple(x Nullable(Int64)))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sql_json_skip_null VALUES (1, '{"tn":1, "p":{"n":2}, "tu":{"x":1}}'), (2, '{}'), (3, '{"tn.x":3, "p":{"m":4}}');
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p'), JSON_EXISTS(j, '$.tu.x') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p'), JSON_EXISTS(j, '$.tu.x') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 1;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p'), JSON_EXISTS(j, '$.tu.x') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p'), JSON_EXISTS(j, '$.tu.x') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 1;
 DROP TABLE t_sql_json_skip_null;
+
+SELECT '-- (l) overlapping typed paths: the longest declared one, as for the accessors';
+CREATE TABLE t_sql_json_overlap (id UInt64, j JSON(a JSON, `a.b` JSON(x Int64), s JSON, SHARED `s.t` Tuple(x Int64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sql_json_overlap VALUES (1, '{"a":{"b":{"x":5, "y":6}}, "s":{"t":{"x":7}}}'), (2, '{}');
+SELECT id, JSON_VALUE(j, '$.a.b.x'), j.a.b.x, JSON_VALUE(j, '$.a.b.y'), j.a.b.y, JSON_EXISTS(j, '$.a.b.y'), JSON_VALUE(j, '$.s.t.x'), j.s.t.x FROM t_sql_json_overlap ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_VALUE(j, '$.a.b.x'), j.a.b.x, JSON_VALUE(j, '$.a.b.y'), j.a.b.y, JSON_EXISTS(j, '$.a.b.y'), JSON_VALUE(j, '$.s.t.x'), j.s.t.x FROM t_sql_json_overlap ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.a.b.y') FROM t_sql_json_overlap SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.a.b.y,%';
+DROP TABLE t_sql_json_overlap;
 
 SELECT '-- (j) String input is unchanged';
 SELECT JSON_VALUE(s, '$.a'), toTypeName(JSON_VALUE(s, '$.a')), JSON_QUERY(s, '$.a'), JSON_EXISTS(s, '$.a'), toTypeName(JSON_EXISTS(s, '$.a')) FROM (SELECT arrayJoin(['{"a":1}', NULL])::Nullable(String) AS s);

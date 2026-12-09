@@ -183,18 +183,24 @@ Dynamic	Nullable(JSON)	Nullable(UInt8)
 2
 1
 -- (k) type_json_skip_null_typed_paths
-1	1	1	1	1
-2	1	1	1	1
-3	1	1	1	1
-1	1	1	1	1
-2	1	1	1	1
-3	1	1	1	1
-1	1	1	1	1
-2	0	0	0	0
-3	1	1	1	1
-1	1	1	1	1
-2	0	0	0	0
-3	1	1	1	1
+1	1	1	1	1	1
+2	1	1	1	1	1
+3	1	1	1	1	1
+1	1	1	1	1	1
+2	1	1	1	1	1
+3	1	1	1	1	1
+1	1	1	1	1	1
+2	0	0	0	0	1
+3	1	1	1	1	1
+1	1	1	1	1	1
+2	0	0	0	0	1
+3	1	1	1	1	1
+-- (l) overlapping typed paths: the longest declared one, as for the accessors
+1	5	5	6	6	1	7	7
+2	0	0	\N	\N	0	0	0
+1	5	5	6	6	1	7	7
+2	0	0	\N	\N	0	0	0
+1
 -- (j) String input is unchanged
 1	Nullable(String)	[1]	1	Nullable(UInt8)
 \N	Nullable(String)	\N	\N	Nullable(UInt8)
