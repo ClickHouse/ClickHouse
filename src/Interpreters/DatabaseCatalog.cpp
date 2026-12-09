@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
 
@@ -69,9 +70,6 @@ namespace ServerSetting
 {
     extern const ServerSettingsUInt64 database_atomic_delay_before_drop_table_sec;
     extern const ServerSettingsUInt64 database_catalog_drop_error_cooldown_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_cleanup_period_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_hide_timeout_sec;
-    extern const ServerSettingsUInt64 database_catalog_unused_dir_rm_timeout_sec;
 }
 
 namespace ErrorCodes
@@ -258,13 +256,6 @@ void DatabaseCatalog::initializeAndLoadTemporaryDatabase()
 void DatabaseCatalog::createBackgroundTasks()
 {
     /// It has to be done before databases are loaded (to avoid a race condition on initialization)
-    if (Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER && getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_cleanup_period_sec])
-    {
-        auto cleanup_task_holder
-            = getContext()->getSchedulePool()->createTask(StorageID::createEmpty(), "DatabaseCatalogCleanupStoreDirectoryTask", [this]() { this->cleanupStoreDirectoryTask(); });
-        cleanup_task = std::make_unique<BackgroundSchedulePoolTaskHolder>(std::move(cleanup_task_holder));
-    }
-
     auto drop_task_holder = getContext()->getSchedulePool()->createTask(StorageID::createEmpty(), "DatabaseCatalogDropTableTask", [this](){ this->dropTableDataTask(); });
     drop_task = std::make_unique<BackgroundSchedulePoolTaskHolder>(std::move(drop_task_holder));
 
@@ -274,14 +265,6 @@ void DatabaseCatalog::createBackgroundTasks()
 
 void DatabaseCatalog::startupBackgroundTasks()
 {
-    /// And it has to be done after all databases are loaded, otherwise cleanup_task may remove something that should not be removed
-    if (cleanup_task)
-    {
-        (*cleanup_task)->activate();
-        /// Do not start task immediately on server startup, it's not urgent.
-        (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]) * 1000);
-    }
-
     (*drop_task)->activate();
     std::lock_guard lock{tables_marked_dropped_mutex};
     if (!tables_marked_dropped.empty())
@@ -292,9 +275,6 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
 {
     is_shutting_down = true;
     wait_table_finally_dropped.notify_all();
-
-    if (cleanup_task)
-        (*cleanup_task)->deactivate();
 
     if (drop_task)
         (*drop_task)->deactivate();
@@ -331,13 +311,35 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
         std::vector<StoragePtr> buffered_tables;
         for (const auto & database : current_databases)
         {
-            /// Only user databases: enumerating a predefined one can materialize a lazily created
-            /// system table during shutdown, and none of them holds a `Buffer` table anyway.
-            if (isPredefinedDatabase(database.first))
+            /// Neither a data lake catalog nor a `Remote` database: listing their tables is a request
+            /// to another server, which can be retried for minutes when that server is unreachable,
+            /// and their tables hold no buffered rows.
+            if (database.second->isDatalakeCatalog() || database.second->isRemoteDatabase())
+                continue;
+
+            /// Nor an `Overlay` database: it forwards the listing to its sources, which can be the databases
+            /// skipped above, and returns `StorageAlias` tables, which hold no buffered rows either.
+            /// Its sources are visited by this loop on their own.
+            if (!database.second->ownsTables())
                 continue;
 
             try
             {
+                /// Enumerating a predefined database can materialize its lazily created system tables during
+                /// shutdown, so take only the tables already attached to it, such as a user's `Buffer` table.
+                if (isPredefinedDatabase(database.first))
+                {
+                    if (const auto * own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.second.get()))
+                    {
+                        for (const auto & [_, table] : own_tables->getAttachedTables())
+                        {
+                            ++total_tables;
+                            buffered_tables.push_back(table);
+                        }
+                    }
+                    continue;
+                }
+
                 for (auto it = database.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
                 {
                     ++total_tables;
@@ -833,8 +835,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         {
             /// Old ClickHouse versions did not store database.sql files
             /// Remove metadata dir (if exists) to avoid recreation of .sql file on server startup
-            default_db_disk->removeDirectoryIfExists(getMetadataDirPath(database_name));
-            default_db_disk->removeFileIfExists(getMetadataFilePath(database_name));
+            default_db_disk->removeDirectoryIfExists(pathToGenericString(getMetadataDirPath(database_name)));
+            default_db_disk->removeFileIfExists(pathToGenericString(getMetadataFilePath(database_name)));
         }
 
         if (db_uuid != UUIDHelpers::Nil)
@@ -922,18 +924,18 @@ void DatabaseCatalog::updateMetadataFile(const String & database_name, const AST
 
     writeMetadataFile(
         default_db_disk,
-        /*file_path=*/metadata_tmp_file_path,
+        pathToGenericString(metadata_tmp_file_path),
         /*content=*/statement,
         getContext()->getSettingsRef()[Setting::fsync_metadata]);
 
     try
     {
         /// rename atomically replaces the old file with the new one.
-        default_db_disk->replaceFile(metadata_tmp_file_path, metadata_file_path);
+        default_db_disk->replaceFile(pathToGenericString(metadata_tmp_file_path), pathToGenericString(metadata_file_path));
     }
     catch (...)
     {
-        default_db_disk->removeFileIfExists(metadata_tmp_file_path);
+        default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file_path));
         throw;
     }
 }
@@ -1436,13 +1438,11 @@ DatabaseAndTable DatabaseCatalog::tryGetDatabaseAndTable(const StorageID & table
 
 void DatabaseCatalog::loadMarkedAsDroppedTables()
 {
-    chassert(!cleanup_task);
-
     auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::loadMarkedAsDroppedTables");
     // Because some DBs might have a `disk` setting defining the disk to store the table metadata files,
     // we need to check the dropped metadata on these disks, not just the default database disk.
     std::map<String, std::pair<StorageID, DiskPtr>> dropped_metadata;
-    String path = fs::path("metadata_dropped") / "";
+    String path = pathToGenericString(fs::path("metadata_dropped") / "");
 
     auto db_map = getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
     std::set<DiskPtr> metadata_disk_list;
@@ -1533,12 +1533,12 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
 
 String DatabaseCatalog::getPathForDroppedMetadata(const StorageID & table_id) const
 {
-    return fs::path("metadata_dropped")
+    return pathToGenericString(fs::path("metadata_dropped")
         / fmt::format(
                "{}.{}.{}.sql",
                escapeForFileName(table_id.getDatabaseName()),
                escapeForFileName(table_id.getTableName()),
-               toString(table_id.uuid));
+               toString(table_id.uuid)));
 }
 
 String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
@@ -1584,7 +1584,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
         if (create)
         {
-            String data_path = getStoreDirPath(table_id.uuid);
+            String data_path = pathToGenericString(getStoreDirPath(table_id.uuid));
             create->setDatabase(table_id.database_name);
             create->setTable(table_id.table_name);
             try
@@ -1658,7 +1658,9 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
         for (auto it = tables_marked_dropped.begin(); it != tables_marked_dropped.end(); ++it)
         {
             auto storage_ptr = it->table;
-            if (it->table_id.uuid == table_id.uuid)
+            if (it->table_id.uuid == table_id.uuid &&
+                it->table_id.database_name == table_id.database_name &&
+                it->table_id.table_name == table_id.table_name)
             {
                 it_dropped_table = it;
                 dropped_table = *it;
@@ -1680,11 +1682,6 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
-        /// A lookup by `UUID` ignores the database name, so the table may have been dropped from another database.
-        if (it_dropped_table->table_id.database_name != table_id.database_name)
-            throw Exception(ErrorCodes::UNKNOWN_TABLE,
-                "Table {} was dropped from database {}, UNDROP into a different database is not supported",
-                table_id.getNameForLogs(), backQuoteIfNeed(it_dropped_table->table_id.database_name));
         /// Check the limit before moving the metadata file: a table that cannot be attached must
         /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
@@ -1924,7 +1921,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
     auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
     {
-        bool is_disk_eligible = !disk->isReadOnly();
+        bool is_disk_eligible = !disk->isBroken() && !disk->isReadOnly();
 
         /// Disk is not actually used by MergeTree table
         if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
@@ -1939,7 +1936,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     /// Even if table is not loaded, try remove its data from disks.
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
-        String data_path = getStoreDirPath(table.table_id.uuid);
+        String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
         auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
         if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
             continue;
@@ -1949,7 +1946,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
-    db_disk->removeFileIfExists(fs::path(table.metadata_path));
+    db_disk->removeFileIfExists(pathToGenericString(fs::path(table.metadata_path)));
 
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
@@ -2307,128 +2304,6 @@ void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
 
     check(referential_dependencies);
     check(loading_dependencies);
-}
-
-void DatabaseCatalog::cleanupStoreDirectoryTask()
-{
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
-    {
-        if (!disk->supportsStat() || !disk->supportsChmod())
-            continue;
-
-        size_t affected_dirs = 0;
-        size_t checked_dirs = 0;
-        for (auto it = disk->iterateDirectory("store"); it->isValid(); it->next())
-        {
-            String prefix = it->name();
-            bool expected_prefix_dir = disk->existsDirectory(it->path()) && prefix.size() == 3 && isHexDigit(prefix[0]) && isHexDigit(prefix[1])
-                && isHexDigit(prefix[2]);
-
-            if (!expected_prefix_dir)
-            {
-                LOG_WARNING(log, "Found invalid directory {} on disk {}, will try to remove it", it->path(), disk_name);
-                checked_dirs += 1;
-                affected_dirs += maybeRemoveDirectory(disk_name, disk, it->path());
-                continue;
-            }
-
-            for (auto jt = disk->iterateDirectory(it->path()); jt->isValid(); jt->next())
-            {
-                String uuid_str = jt->name();
-                UUID uuid;
-                bool parsed = tryParse(uuid, uuid_str);
-
-                bool expected_dir = disk->existsDirectory(jt->path()) && parsed && uuid != UUIDHelpers::Nil && uuid_str.starts_with(prefix);
-
-                if (!expected_dir)
-                {
-                    LOG_WARNING(log, "Found invalid directory {} on disk {}, will try to remove it", jt->path(), disk_name);
-                    checked_dirs += 1;
-                    affected_dirs += maybeRemoveDirectory(disk_name, disk, jt->path());
-                    continue;
-                }
-
-                /// Order is important
-                if (!hasUUIDMapping(uuid))
-                {
-                    /// We load uuids even for detached and permanently detached tables,
-                    /// so it looks safe enough to remove directory if we don't have uuid mapping for it.
-                    /// No table or database using this directory should concurrently appear,
-                    /// because creation of new table would fail with "directory already exists".
-                    checked_dirs += 1;
-                    affected_dirs += maybeRemoveDirectory(disk_name, disk, jt->path());
-                }
-            }
-        }
-
-        if (affected_dirs)
-            LOG_INFO(log, "Cleaned up {} directories from store/ on disk {}", affected_dirs, disk_name);
-        if (checked_dirs == 0)
-            LOG_TEST(log, "Nothing to clean up from store/ on disk {}", disk_name);
-    }
-
-    (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_cleanup_period_sec]) * 1000);
-}
-
-bool DatabaseCatalog::maybeRemoveDirectory(const String & disk_name, const DiskPtr & disk, const String & unused_dir)
-{
-    /// "Safe" automatic removal of some directory.
-    /// At first we do not remove anything and only revoke all access right.
-    /// And remove only if nobody noticed it after, for example, one month.
-
-    try
-    {
-        struct stat st = disk->stat(unused_dir);
-
-        if (st.st_uid != geteuid())
-        {
-            /// Directory is not owned by clickhouse, it's weird, let's ignore it (chmod will likely fail anyway).
-            LOG_WARNING(log, "Found directory {} with unexpected owner (uid={}) on disk {}", unused_dir, st.st_uid, disk_name);
-            return false;
-        }
-
-        time_t max_modification_time = std::max({st.st_atime, st.st_mtime, st.st_ctime});
-        time_t current_time = time(nullptr);
-        if (st.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO))
-        {
-            if (current_time <= max_modification_time + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]))
-                return false;
-
-            LOG_INFO(log, "Removing access rights for unused directory {} from disk {} (will remove it when timeout exceed)", unused_dir, disk_name);
-
-            /// Explicitly update modification time just in case
-
-            disk->setLastModified(unused_dir, Poco::Timestamp::fromEpochTime(current_time));
-
-            /// Remove all access right
-            disk->chmod(unused_dir, 0);
-
-            return true;
-        }
-
-        auto unused_dir_rm_timeout_sec = static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_rm_timeout_sec]);
-
-        if (!unused_dir_rm_timeout_sec)
-            return false;
-
-        if (current_time <= max_modification_time + unused_dir_rm_timeout_sec)
-            return false;
-
-        LOG_INFO(log, "Removing unused directory {} from disk {}", unused_dir, disk_name);
-
-        /// We have to set these access rights to make recursive removal work
-        disk->chmod(unused_dir, S_IRWXU);
-
-        disk->removeRecursive(unused_dir);
-
-        return true;
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log, fmt::format("Failed to remove unused directory {} from disk {} ({})",
-                                                unused_dir, disk->getName(), disk->getPath()));
-        return false;
-    }
 }
 
 void DatabaseCatalog::reloadDisksTask()

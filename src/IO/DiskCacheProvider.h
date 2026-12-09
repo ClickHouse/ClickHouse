@@ -28,7 +28,8 @@ public:
         ByteRange range_in_file,
         size_t object_file_offset_,
         ThrottlerPtr local_throttler_,
-        ReaderAnchorCache * anchors_);
+        ReaderAnchorCache * anchors_,
+        bool counts_hits_ = true);
     ~DiskCacheReader() override;
 
     [[nodiscard]] ByteRange range() const override { return hit_range; }
@@ -46,6 +47,7 @@ private:
     ReaderAnchorCache * anchors = nullptr;
     /// Whether this reader served any bytes; the destructor then bumps the segment's cache priority.
     bool served = false;
+    bool counts_hits = true;
     LoggerPtr log = getLogger("DiskCacheReader");
 };
 
@@ -71,6 +73,9 @@ public:
 
 private:
     bool tryWriteToSegment(FileSegment & file_segment, char * data, size_t size, size_t offset);
+    /// Marks `range` (object-local) as read from the cache, except `own_fill`: filling the cache is not a read from it.
+    /// In the temporary-cache mode marks nothing in a temporary file segment, as `DiskCacheReader` does.
+    void markReadFromCache(ByteRange range);
 
     /// Our holder always carries exactly one segment (see the constructor); assert it on each access.
     [[nodiscard]] FileSegment & segment() const { chassert(segment_holder && segment_holder->size() == 1); return segment_holder->front(); }
@@ -81,6 +86,8 @@ private:
     FilesystemCacheSettings cache_settings;
     FileSegmentsHolderSharedPtr segment_holder;
     ByteRange aligned_range;
+    /// Object-local bytes of the last contiguous run this writer wrote. Used from one thread.
+    ByteRange own_fill;
     /// One state per writer: it owns a single append-only segment.
     FileCacheReserveAhead reserve_ahead;
     LoggerPtr log = getLogger("DiskCacheWriter");

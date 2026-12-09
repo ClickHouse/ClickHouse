@@ -121,8 +121,9 @@ struct AggregateFunctionSumData
 
     /// A row counts when `bool(condition)` differs from `add_if_zero`, as in the generic loop. Null maps may hold any
     /// nonzero byte for a NULL, so the byte must be converted to `bool` before the comparison.
+    /// The unsigned partial sums and the total wrap around on purpose.
     template <typename Value, bool conditional, bool add_if_zero>
-    static ALWAYS_INLINE NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
+    static ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
     {
         using Native = NativeType<Value>;
         /// Unsigned arithmetic wraps modulo 2^N without undefined behaviour.
@@ -304,7 +305,7 @@ struct AggregateFunctionSumData
             AccumulateResult local_sum{};
             for (size_t i = 0; i < count; ++i)
             {
-                uint8_t flag = (condition_map[i] != add_if_zero);
+                uint8_t flag = (static_cast<bool>(condition_map[i]) != add_if_zero);
 
                 AccumulateResult mask{};
                 std::memset(&mask, static_cast<int>(masks[flag]), sizeof(AccumulateResult));
@@ -567,7 +568,7 @@ enum AggregateFunctionSumType
 };
 /// Counts the sum of the numbers.
 template <typename T, typename TResult, typename Data, AggregateFunctionSumType Type>
-class AggregateFunctionSum final : public IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>
+class AggregateFunctionSum final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>
 {
 public:
     static constexpr bool DateTime64Supported = false;
@@ -586,17 +587,17 @@ public:
     }
 
     explicit AggregateFunctionSum(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
     {}
 
     AggregateFunctionSum(const IDataType & data_type, const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
     {}
 
     /// For result types that are backed by `TResult` but are not `TResult` itself, such as the
     /// `Interval` data types, which are backed by `Int64`.
     AggregateFunctionSum(const DataTypes & argument_types_, const DataTypePtr & result_type_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
     {}
 
     static DataTypePtr createResultType(UInt32 scale_)
