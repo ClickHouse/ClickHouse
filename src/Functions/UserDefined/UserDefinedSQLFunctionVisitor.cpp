@@ -40,6 +40,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 max_ast_depth;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool skip_redundant_aliases_in_udf;
 }
@@ -56,25 +57,33 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 
     /// The budget refers to the root, and the root is replaced if it is a call of a SQL function itself.
     ASTPtr root = ast;
-    ExpandedASTBudget budget(context_->getSettingsRef()[Setting::max_expanded_ast_elements].value, *root, "SQL user-defined functions");
-    visit(ast, context_, budget);
+    const auto & settings = context_->getSettingsRef();
+    ExpandedASTBudget budget(settings[Setting::max_expanded_ast_elements].value, *root, "SQL user-defined functions");
+
+    /// The depth was checked when the query was parsed, and a replacement makes the query deeper.
+    /// A query without a replacement is not checked: it can be a stored definition that was created with other settings.
+    const size_t max_depth = settings[Setting::max_ast_depth];
+    if (visit(ast, context_, budget) && max_depth)
+        ast->checkDepth(max_depth);
 }
 
-void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget)
+bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget)
 {
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
 
+    bool has_replacement = false;
+
     for (auto & child : ast->children)
     {
         if (!child)
-            return;
+            return has_replacement;
 
         if (ttl_element && child == ttl_element->recompression_codec)
             continue;
 
         auto * old_ptr = child.get();
-        visit(child, context_, budget);
+        has_replacement |= visit(child, context_, budget);
         auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
@@ -88,8 +97,13 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
         auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget);
         if (replace_result)
+        {
             ast = replace_result;
+            has_replacement = true;
+        }
     }
+
+    return has_replacement;
 }
 
 namespace

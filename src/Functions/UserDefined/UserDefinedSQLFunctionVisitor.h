@@ -28,13 +28,15 @@ public:
     /// Throws `TOO_BIG_AST` when the elements of `ast` and the copies of the bodies and of the arguments
     /// exceed `max_expanded_ast_elements`. A copy stays counted when a later replacement drops it, so the limit
     /// bounds the work as well: functions that ignore their arguments do exponential work for a small result.
+    /// Throws `TOO_DEEP_AST` when `ast` is deeper than `max_ast_depth` after a replacement.
     static void visit(ASTPtr & ast, ContextPtr context_);
 
 private:
     /// What the names of the parameters of a SQL function mean in a part of its body.
     struct Scope;
 
-    static void visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget);
+    /// Returns whether a call was replaced.
+    static bool visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget);
 
     /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
     static ASTPtr tryToReplaceFunction(
