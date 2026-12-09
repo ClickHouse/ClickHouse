@@ -75,18 +75,6 @@ public:
         const Coordination::EventPtr & zk_changed_event = nullptr,
         bool is_config_changed = true);
 
-    static void processIncludes(
-        XMLDocumentPtr & config,
-        const Substitutions & substitutions,
-        const std::string & include_from_path,
-        bool throw_on_bad_incl,
-        Poco::XML::DOMParser & dom_parser,
-        const LoggerPtr & log,
-        std::unordered_set<std::string> * contributing_zk_paths = {},
-        std::vector<std::string> * contributing_files = {},
-        zkutil::ZooKeeperNodeCache * zk_node_cache = {},
-        const Coordination::EventPtr & zk_changed_event = {});
-
     static XMLDocumentPtr parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser);
 
     /// These configurations will be used if there is no configuration file.
@@ -189,6 +177,18 @@ private:
     /// If config root node name is not 'clickhouse' and merging config's root node names doesn't match, bypasses merging and returns false.
     /// For compatibility root node 'yandex' considered equal to 'clickhouse'.
     bool merge(XMLDocumentPtr config, XMLDocumentPtr with);
+
+    static void processIncludes(
+        XMLDocumentPtr & config,
+        const Substitutions & substitutions,
+        const std::string & include_from_path,
+        bool throw_on_bad_incl,
+        Poco::XML::DOMParser & dom_parser,
+        const LoggerPtr & log,
+        std::unordered_set<std::string> * contributing_zk_paths,
+        std::vector<std::string> * contributing_files,
+        zkutil::ZooKeeperNodeCache * zk_node_cache,
+        const Coordination::EventPtr & zk_changed_event);
 
     static void doIncludesRecursive(
             XMLDocumentPtr config,
