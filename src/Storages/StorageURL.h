@@ -485,7 +485,8 @@ public:
     /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
     /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
     /// Returns number of arguments excluding `headers(...)`.
-    /// If `store_values`, a `headers(...)` value selected by `shouldStoreEvaluatedArgument` is replaced by its literal.
+    /// If `store_values`, a `headers(...)` value selected by `shouldStoreEvaluatedArgument` that does not call `getMacro` or
+    /// `getServerSetting` is replaced by its literal.
     static size_t evalArgsAndCollectHeaders(
         ASTs & url_function_args,
         HTTPHeaderEntries & header_entries,

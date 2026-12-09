@@ -188,6 +188,14 @@ namespace
             "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
             "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
     }
+
+    /// Whether `ast` calls `getMacro` or `getServerSetting`, which can read a secret from the server configuration.
+    bool readsServerConfiguration(const ASTPtr & ast)
+    {
+        if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
+            return true;
+        return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsServerConfiguration(child); });
+    }
 }
 
 
@@ -2665,7 +2673,8 @@ size_t StorageURL::evalArgsAndCollectHeaders(
                 if (arg_value.getType() != Field::Types::Which::String)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as header value");
 
-                if (store_values && shouldStoreEvaluatedArgument(header_args[1], context))
+                /// Any header can carry a credential, so a value read from the server configuration stays as written.
+                if (store_values && shouldStoreEvaluatedArgument(header_args[1], context) && !readsServerConfiguration(header_args[1]))
                     header_args[1] = ast_literal;
 
                 header_entries.emplace_back(arg_name, arg_value.safeGet<String>());

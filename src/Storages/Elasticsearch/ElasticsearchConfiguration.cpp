@@ -228,7 +228,8 @@ ElasticsearchConfiguration::fromArguments(ASTs & args, ContextPtr context, const
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch argument '{}' must be a string literal", key);
                 if (!provided.emplace(it->first).second)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch argument '{}' is specified more than once", key);
-                if (store_values)
+                /// A secret stays as written, so that the metadata file and backups do not hold it in plain text.
+                if (store_values && !std::holds_alternative<SecretString ElasticsearchConfiguration::*>(it->second))
                 {
                     auto & value_ast = arg->as<ASTFunction &>().arguments->children[1];
                     if (shouldStoreEvaluatedArgument(value_ast, context))
