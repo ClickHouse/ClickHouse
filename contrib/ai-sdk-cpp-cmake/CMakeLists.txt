@@ -246,6 +246,13 @@ if (TARGET ch_contrib::aws_s3)
 
     add_library(_ai-sdk-cpp-bedrock ${AI_SDK_BEDROCK_SOURCES})
 
+    # `AWS_BEARER_TOKEN_BEDROCK`, the API key of Amazon Bedrock: the provider has no parameter for it and
+    # reads it here itself. The file also reads `AWS_REGION` and `AWS_DEFAULT_REGION`, which are not
+    # needed: the client always passes the region. The API keys of the other providers
+    # (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`) are read by
+    # `AIClientFactory` and passed to the library, so its other files see no variables.
+    clickhouse_allow_getenv("${AI_SDK_SOURCE_DIR}/src/providers/bedrock/bedrock_credentials.cpp")
+
     target_include_directories(_ai-sdk-cpp-bedrock SYSTEM
         PUBLIC
             "${AI_SDK_SOURCE_DIR}/include"
