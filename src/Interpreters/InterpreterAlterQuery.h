@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
+#include <Core/Names.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 
@@ -49,13 +50,16 @@ public:
 
     /// Adds `SELECT` on the columns of `database`.`table` that `expressions` read. `storage` may be null
     /// (an `ON CLUSTER` query for a table this host does not have), then subcolumns are not mapped to their columns.
+    /// `columns_added_by_statement` are the columns added by the earlier commands of the same `ALTER`, which are not
+    /// checked.
     static void addRequiredSelectAccessForExpressions(
         AccessRightsElements & required_access,
         const ASTs & expressions,
         const String & database,
         const String & table,
         const StoragePtr & storage,
-        const ContextPtr & context_);
+        const ContextPtr & context_,
+        const NameSet & columns_added_by_statement = {});
 
     /// The expressions of an `UPDATE` (`ALTER TABLE ... UPDATE` or `UPDATE ... SET`) that read table data: the
     /// right-hand sides of the assignments and the predicate. Only the predicate for the lightweight-delete form.
@@ -88,7 +92,8 @@ private:
         AccessRightsElements & required_access,
         const ASTAlterCommand & command,
         const StoragePtr & storage,
-        RowExistsColumnKind row_exists_column_kind) const;
+        RowExistsColumnKind row_exists_column_kind,
+        NameSet & columns_added_by_statement) const;
 
     BlockIO executeToTable(const ASTAlterQuery & alter);
 

@@ -1,0 +1,12 @@
+-- allowed: commands that do nothing
+-- allowed: columns added by earlier commands of the statement
+PUBLIC_1	PUBLIC_1!	public_1
+-- denied: the commands that read secret
+id		
+public		
+secret		
+c	ALIAS	secret
+a	ALIAS	upper(public)
+b	ALIAS	concat(a, \'!\')
+tup	DEFAULT	tuple(public)
+tx	ALIAS	tup.x
