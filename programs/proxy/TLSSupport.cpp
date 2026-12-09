@@ -68,6 +68,14 @@ Poco::Net::Context::Ptr makeServerTLSContext(const Poco::Util::AbstractConfigura
     Context::Params params;
     params.privateKeyFile = config.getString(prefix + SSLManager::CFG_PRIV_KEY_FILE, "");
     params.certificateFile = config.getString(prefix + SSLManager::CFG_CERTIFICATE_FILE, params.privateKeyFile);
+    /// Without a private key, the context would hold only the certificate (and `CertificateReloader` would only log
+    /// that the pair is incomplete): the proxy would start, but every TLS handshake would fail.
+    /// A combined PEM is given as `privateKeyFile` alone, from which `certificateFile` is defaulted above.
+    if (params.privateKeyFile.empty())
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "The proxy accepts TLS connections, but '{}' is not set: specify the private key (and '{}' for the certificate, "
+            "unless the key file also contains it)",
+            prefix + SSLManager::CFG_PRIV_KEY_FILE, prefix + SSLManager::CFG_CERTIFICATE_FILE);
     params.caLocation = config.getString(prefix + SSLManager::CFG_CA_LOCATION, "");
 
     params.verificationMode = Context::VERIFY_NONE;
@@ -112,6 +120,14 @@ Poco::Net::Context::Ptr makeClientTLSContext(const Poco::Util::AbstractConfigura
     Context::Params params;
     params.privateKeyFile = config.getString(prefix + SSLManager::CFG_PRIV_KEY_FILE, "");
     params.certificateFile = config.getString(prefix + SSLManager::CFG_CERTIFICATE_FILE, params.privateKeyFile);
+    /// Without a private key, the context would hold only the certificate (and `CertificateReloader` would only log
+    /// that the pair is incomplete): the proxy would start, but every TLS handshake would fail.
+    /// A combined PEM is given as `privateKeyFile` alone, from which `certificateFile` is defaulted above.
+    if (params.privateKeyFile.empty())
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "The proxy accepts TLS connections, but '{}' is not set: specify the private key (and '{}' for the certificate, "
+            "unless the key file also contains it)",
+            prefix + SSLManager::CFG_PRIV_KEY_FILE, prefix + SSLManager::CFG_CERTIFICATE_FILE);
     params.caLocation = config.getString(prefix + SSLManager::CFG_CA_LOCATION, "");
 
     /// The proxy trusts backends it was configured with; certificate verification of the backend leg
@@ -178,7 +194,10 @@ std::optional<String> peekTLSClientHelloSNI(RecordingReader & reader)
         if (!reader.ensure(5) || reader.peekByte() != 0x16)     /// Not a handshake record.
             return false;
         reader.skip(3);
-        const size_t record_length = (static_cast<size_t>(reader.readByte()) << 8) | reader.readByte();
+        /// Two statements: the operands of `|` are unsequenced, so the bytes could be read in either order.
+        const size_t record_length_high = reader.readByte();
+        const size_t record_length_low = reader.readByte();
+        const size_t record_length = (record_length_high << 8) | record_length_low;
         if (record_length == 0 || body.size() + record_length > max_handshake_bytes || !reader.ensure(record_length))
             return false;
         body += reader.readFixed(record_length);
