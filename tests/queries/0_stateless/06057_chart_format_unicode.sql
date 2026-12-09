@@ -60,3 +60,13 @@ SELECT number AS x, pow(number - 30, 2) AS y FROM numbers(61) FORMAT Chart SETTI
 SELECT '-- an explicit size, colors';
 SELECT number AS x, number AS up, 10 - number AS down FROM numbers(11) FORMAT Chart SETTINGS chart_width = 30, chart_height = 8, output_format_pretty_color = 1;
 SELECT ['a', 'b'][number + 1] AS name, number + 1 AS value FROM numbers(2) FORMAT Chart SETTINGS chart_width = 30, output_format_pretty_color = 1;
+
+SELECT '-- the ticks of the horizontal axis are at equal distances from each other, at every width';
+SELECT number AS x, number % 7 AS y FROM numbers(61) FORMAT Chart SETTINGS chart_width = 62, chart_height = 6;
+SELECT number AS x, number % 7 AS y FROM numbers(61) FORMAT Chart SETTINGS chart_width = 67, chart_height = 6;
+SELECT number AS x, number % 7 AS y FROM numbers(61) FORMAT Chart SETTINGS chart_width = 71, chart_height = 6;
+
+SELECT '-- also for years, which are almost equal, and for bars with ticks between them; but not for months, which are not equal';
+SELECT toDate('1990-01-01') + INTERVAL number YEAR AS year, number % 4 AS value FROM numbers(30) FORMAT Chart SETTINGS chart_height = 6;
+SELECT arrayJoin([0, 10, 20]) AS x, x + 5 AS y FORMAT Chart SETTINGS chart_type = 'bar', chart_width = 61, chart_height = 6;
+SELECT toDate('2026-01-01') + number AS day, number % 5 AS value FROM numbers(150) FORMAT Chart SETTINGS chart_width = 70, chart_height = 6;

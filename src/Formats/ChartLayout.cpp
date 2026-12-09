@@ -35,6 +35,12 @@ constexpr Float64 BAR_GROUP_SHARE = 0.8;
 
 constexpr Float64 SECONDS_PER_DAY = 86400;
 
+/// A whole number of cells is not exact after the calculations, so it is compared with this tolerance.
+constexpr Float64 EPSILON = 1e-6;
+/// The ticks are considered to be at the same distance from each other if every one of them is
+/// that close to its place among the evenly spaced ones, as a share of the distance.
+constexpr Float64 MAX_DEVIATION_OF_UNIFORM_TICKS = 0.01;
+
 size_t widthInCharacters(const String & text)
 {
     return UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
@@ -62,6 +68,25 @@ Float64 shareOfRange(Float64 value, Float64 min, Float64 max)
     if (!(share > 0))
         return 0;
     return std::min(share, 1.0);
+}
+
+/// The distance between the adjacent ticks if they are at the same distance from each other, and zero otherwise.
+/// The ticks at the boundaries of years are: a leap day is a quarter of a percent of a year, and it is not visible.
+/// The ticks at the boundaries of months are not: February is shorter than January by a tenth.
+Float64 uniformStep(const VectorWithMemoryTracking<ChartTick> & ticks)
+{
+    if (ticks.size() < 2)
+        return 0;
+
+    Float64 first = ticks.front().value;
+    Float64 step = (ticks.back().value - first) / static_cast<Float64>(ticks.size() - 1);
+    if (!(step > 0))
+        return 0;
+
+    for (size_t i = 1; i + 1 < ticks.size(); ++i)
+        if (std::abs(ticks[i].value - first - step * static_cast<Float64>(i)) > step * MAX_DEVIATION_OF_UNIFORM_TICKS)
+            return 0;
+    return step;
 }
 
 /// Leaves at most four points for every unit of the width: the first, the lowest, the highest and the last one.
@@ -462,6 +487,8 @@ private:
         Float64 x_domain_min = 0;
         Float64 x_domain_max = 0;
         Float64 y_spacing = 0;
+        /// The number of cells for every value of X of a bar chart, or zero.
+        Float64 bar_slot_width = 0;
         ChartLinearScale y_scale;
         VectorWithMemoryTracking<ChartTick> y_ticks;
         VectorWithMemoryTracking<ChartTick> x_ticks;
@@ -476,9 +503,9 @@ private:
                 /// Every value of X takes a whole number of cells, so that the bars are of the same width
                 /// and at the same distance from each other.
                 Float64 num_slots = (x_max - x_min) / slot;
-                Float64 slot_width = num_slots >= 1 ? std::floor((plot_right - plot_left) / num_slots) : 0;
-                if (slot_width >= 1)
-                    plot_right = plot_left + std::ceil(slot_width * num_slots);
+                bar_slot_width = num_slots >= 1 ? std::floor((plot_right - plot_left) / num_slots) : 0;
+                if (bar_slot_width >= 1)
+                    plot_right = plot_left + std::ceil(bar_slot_width * num_slots);
             }
 
             Float64 below = m.axis_thickness + m.tick_length + m.axis_label_gap
@@ -546,13 +573,62 @@ private:
             x_label_lines = std::max(x_label_lines, needed_x_label_lines);
         }
 
-        const Float64 plot_width = plot_right - plot_left;
         const Float64 x_inset = centered ? 0.25 : 0;
+
+        /// In a grid of cells, the distance between the ticks of the horizontal axis is a whole number of cells.
+        /// Otherwise the ticks would be at different distances from each other: of eight cells here and of nine cells there.
+        /// For that, the plot becomes narrower: by less than a cell for every tick.
+        /// It is the same as what is done above for the vertical axis and for the bars.
+        /// The checks below are also false for NaN and for the infinity: if the ticks are not at the same distance
+        /// from each other, or the range is lost in the precision of its values.
+        Float64 tick_distance = 0;
+        /// The width of the place of the range of X, if it is less than the width that is available for it.
+        Float64 snapped_span = 0;
+        if (m.cells)
+        {
+            Float64 step = uniformStep(x_ticks);
+            if (bars)
+            {
+                /// A value of X takes a whole number of cells already. But the ticks can be closer to each other than the bars:
+                /// with two ticks for every bar, the bar has to take an even number of cells.
+                Float64 num_slots = (x_max - x_min) / slot;
+                Float64 steps_in_slot = slot / step;
+                bool whole_slots = std::abs(num_slots - std::round(num_slots)) < EPSILON;
+                for (auto cells = static_cast<Int64>(bar_slot_width); whole_slots && cells >= 1; --cells)
+                {
+                    auto slot_width = static_cast<Float64>(cells);
+                    Float64 distance = slot_width / steps_in_slot;
+                    if (distance >= 1 && std::abs(distance - std::round(distance)) < EPSILON)
+                    {
+                        tick_distance = std::round(distance);
+                        plot_right = plot_left + slot_width * std::round(num_slots);
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                Float64 available = plot_right - plot_left - 2 * x_inset;
+                Float64 steps_in_range = (x_domain_max - x_domain_min) / step;
+                Float64 distance = std::floor(available / steps_in_range + EPSILON);
+                Float64 span = steps_in_range * distance;
+                if (distance >= 1 && span <= available + EPSILON)
+                {
+                    tick_distance = distance;
+                    snapped_span = span;
+                    /// The plot ends with the cell of the last value.
+                    plot_right = plot_left + std::floor(x_inset + span + EPSILON) + 1;
+                }
+            }
+        }
+
+        const Float64 plot_width = plot_right - plot_left;
+        const Float64 x_span = snapped_span > 0 ? snapped_span : plot_width - 2 * x_inset;
         const Float64 y_base = plot_bottom - (centered ? 0.5 : 0);
 
         auto map_x = [&](Float64 x)
         {
-            return plot_left + x_inset + shareOfRange(x, x_domain_min, x_domain_max) * (plot_width - 2 * x_inset);
+            return plot_left + x_inset + shareOfRange(x, x_domain_min, x_domain_max) * x_span;
         };
         auto map_y = [&](Float64 y)
         {
@@ -577,9 +653,14 @@ private:
         Float64 leftmost = m.padding;
         Float64 rightmost = std::max(m.width, plot_right) - m.padding;
         Float64 previous_right = -std::numeric_limits<Float64>::infinity();
-        for (const auto & tick : x_ticks)
+        for (size_t i = 0; i < x_ticks.size(); ++i)
         {
-            Float64 x = map_x(tick.value);
+            const auto & tick = x_ticks[i];
+            /// The ticks that are at the same distance from each other are at the same number of cells from each other,
+            /// whatever the rounding of their positions is.
+            Float64 x = tick_distance > 0
+                ? map_x(x_ticks.front().value) + tick_distance * static_cast<Float64>(i)
+                : map_x(tick.value);
             Float64 width = std::max(textWidth(tick.label), textWidth(tick.sublabel));
 
             /// The place of the label is reserved by its widest line.
