@@ -102,6 +102,9 @@ class Job:
 
         enable_gh_auth: bool = False
 
+        # Job-level `concurrency.group`: jobs of any workflow with the same group run one at a time.
+        concurrency_group: str = ""
+
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written
         # into the local git config (`http.<server>/.extraheader`). Set it for
