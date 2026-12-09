@@ -104,19 +104,22 @@ bool isDecimalLikeType(const IDataType & type)
 }
 
 /// A `Decimal`, `DateTime64` or `Time64` value as a `Float64`, or as its whole part, which `convertFieldToType` converts to a
-/// type other than these.
+/// type other than these. With `no_truncation`, Null instead of the whole part of a value with a fractional part.
 template <typename DecimalType>
-Field decimalToNumber(const Field & value, bool to_float)
+Field decimalToNumber(const Field & value, bool to_float, bool no_truncation)
 {
     const auto & decimal = value.safeGet<DecimalField<DecimalType>>();
     if (to_float)
         return DecimalUtils::convertTo<Float64>(decimal.getValue(), decimal.getScale());
+    if (no_truncation && DecimalUtils::getFractionalPart(decimal.getValue(), decimal.getScale()) != 0)
+        return {};
     return Field(DecimalUtils::getWholePart(decimal.getValue(), decimal.getScale()));
 }
 
 /// The stored value of a `ColumnJSONParser` element converted to `to_type`, Null if the conversion does not apply or the value
 /// is out of range. A stored type that is not a number nor a string converts only to the same type, or `IPv4` to `IPv6`.
-Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type)
+/// With `no_truncation`, a value with a fractional part does not convert to an integer type.
+Field convertStoredValue(const IColumn & column, size_t row, const IDataType & type, const IDataType & to_type, bool no_truncation = false)
 {
     WhichDataType which(type);
     WhichDataType which_to(to_type);
@@ -134,13 +137,15 @@ Field convertStoredValue(const IColumn & column, size_t row, const IDataType & t
         bool to_float = which_to.isFloat();
         switch (value.getType())
         {
-            case Field::Types::Decimal32: value = decimalToNumber<Decimal32>(value, to_float); break;
-            case Field::Types::Decimal64: value = decimalToNumber<Decimal64>(value, to_float); break;
-            case Field::Types::Decimal128: value = decimalToNumber<Decimal128>(value, to_float); break;
-            case Field::Types::Decimal256: value = decimalToNumber<Decimal256>(value, to_float); break;
-            case Field::Types::Decimal512: value = decimalToNumber<Decimal512>(value, to_float); break;
+            case Field::Types::Decimal32: value = decimalToNumber<Decimal32>(value, to_float, no_truncation); break;
+            case Field::Types::Decimal64: value = decimalToNumber<Decimal64>(value, to_float, no_truncation); break;
+            case Field::Types::Decimal128: value = decimalToNumber<Decimal128>(value, to_float, no_truncation); break;
+            case Field::Types::Decimal256: value = decimalToNumber<Decimal256>(value, to_float, no_truncation); break;
+            case Field::Types::Decimal512: value = decimalToNumber<Decimal512>(value, to_float, no_truncation); break;
             default: return {};
         }
+        if (value.isNull())
+            return {};
         /// The whole part of a `DateTime64` or a `Time64` is the value of a `DateTime` or a `Time`.
         if (to_float)
             value_type = nullptr;
@@ -3258,6 +3263,7 @@ public:
         , value_type(removeNullable(removeLowCardinality(type_)))
         , is_low_cardinality(type_->lowCardinality())
         , is_string(isStringOrFixedString(value_type))
+        , is_bool(isBool(value_type))
     {
     }
 
@@ -3284,7 +3290,11 @@ public:
             return true;
         }
 
-        Field converted = convertStoredValue(*stored_column, stored_row, *stored_type, *value_type);
+        /// The strict pass of `Variant` gives `Bool` only a bool.
+        if (is_bool && insert_settings.no_number_to_bool_conversion)
+            return nested->insertResultToColumn(column, element, insert_settings, format_settings, error);
+
+        Field converted = convertStoredValue(*stored_column, stored_row, *stored_type, *value_type, insert_settings.no_int_truncation_from_double);
         if (converted.isNull())
         {
             error = fmt::format("cannot convert a value of type {} to {}", stored_type->getName(), type->getName());
@@ -3300,6 +3310,7 @@ private:
     DataTypePtr value_type;
     bool is_low_cardinality;
     bool is_string;
+    bool is_bool;
 };
 
 /// The types whose nodes dispatch an element to the nodes of other types.
