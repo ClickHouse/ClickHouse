@@ -13,9 +13,23 @@ FROM (SELECT number % 4 AS k, number AS x, intHash64(number) AS v FROM numbers(1
 GROUP BY k
 ORDER BY k;
 
--- Every row is longer than the strings buffer of its state, so each row takes a new buffer.
+-- The rows keep getting longer, so the state replaces its strings buffer: the first buffer has the row's exact size,
+-- the later ones are rounded up to a power of two.
 SELECT length(t.1), length(t.2)
 FROM (SELECT argMax((repeat('a', number), repeat('b', number * 3)), number) AS t FROM numbers(50));
+
+-- A state whose strings keep getting longer replaces its buffer only when their size doubles, so the replaced buffers
+-- that stay in the arena take at most as much as the last one: 64 groups whose strings grow one byte at a time up to
+-- 3124 bytes fit into a small memory limit. The `sum` makes every row reach the states.
+SELECT max(length(t.1)), sum(n)
+FROM
+(
+    SELECT number % 64 AS k, argMax(tuple(repeat('a', intDiv(number, 64))), number) AS t, sum(number) AS n
+    FROM numbers(200000)
+    GROUP BY k
+)
+SETTINGS max_threads = 1, max_block_size = 1024, max_memory_usage = '64Mi', enable_adaptive_aggregator = 0,
+    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
 -- The state has the format that other versions write and read: a flag, then the binary value of every element. A
 -- tuple with a `Variant` writes its elements as columns, so an `AggregateFunction` state has no size prefix there.
