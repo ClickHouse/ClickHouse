@@ -57,6 +57,10 @@ struct BuildQueryPipelineSettings
     std::optional<IASTHash> partial_aggregate_cache_query_hash;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
+
+    /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload
+    /// memory reservation, and it has temporary storage.
+    [[nodiscard]] bool isSchedulerSpillingEnabled() const;
 };
 
 }

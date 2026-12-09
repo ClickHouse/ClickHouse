@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 namespace DB
@@ -47,6 +48,11 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     partial_aggregate_cache_allow_parallel_aggregation_streams = settings[Setting::partial_aggregate_cache_allow_parallel_aggregation_streams];
 
     block_marshalling_callback = from->getBlockMarshallingCallback();
+}
+
+bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
+{
+    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservation();
 }
 
 }
