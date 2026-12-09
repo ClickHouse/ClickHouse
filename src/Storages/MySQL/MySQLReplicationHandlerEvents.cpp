@@ -636,11 +636,12 @@ bool isExactDefaultLiteral(const ColumnDefinition & column, const ColumnDefaultV
         return is_digits(fraction) && fraction.size() <= type.scale;
     };
 
+    const bool is_ascii = std::ranges::all_of(value, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+
     /// The text is in UTF-8 here. A character which the character set of the column does not have is replaced
     /// by MySQL, and so is what does not fit into the column.
     auto is_text_of_column = [&]
     {
-        const bool is_ascii = std::ranges::all_of(value, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
         if (!is_ascii && !column.charset.starts_with("utf8"))
             return false;
         return type.kind == Kind::Text ? value.size() <= type.length : UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(value.data()), value.size()) <= type.length;
@@ -668,17 +669,21 @@ bool isExactDefaultLiteral(const ColumnDefinition & column, const ColumnDefaultV
                 && integer_digits <= type.precision - type.scale;
         case Kind::Float:
         case Kind::Double:
-            return is_decimal(value, integer_digits, fraction_digits);
+            /// With `(M, D)` the value is rounded to `D` digits after the point and is limited as a `DECIMAL(M, D)` is.
+            return is_decimal(value, integer_digits, fraction_digits)
+                && (type.precision == 0 || (fraction_digits <= type.scale && integer_digits <= type.precision - type.scale));
         case Kind::Char:
             return !value.ends_with(' ') && is_text_of_column();
         case Kind::VarChar:
         case Kind::Text:
             return is_text_of_column();
+        /// The bytes of the value are the ones which the client has sent, in its character set, while the text of
+        /// the statement here is converted to UTF-8: they are the same only for ASCII.
         case Kind::Binary:
-            return value.size() == type.length;
+            return is_ascii && value.size() == type.length;
         case Kind::VarBinary:
         case Kind::Blob:
-            return value.size() <= type.length;
+            return is_ascii && value.size() <= type.length;
         case Kind::Enum:
             return std::ranges::find(type.values, value) != type.values.end();
         case Kind::Set:
