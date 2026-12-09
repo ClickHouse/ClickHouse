@@ -116,3 +116,26 @@ FROM system.query_log
 WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment = 'q9_small_${RUN}'"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE t2"
+
+# A column named like an expression over another column. The query does not read it, so the condition on the
+# expression must not merge or use its statistics.
+$CLICKHOUSE_CLIENT -m --query "
+DROP TABLE IF EXISTS t3;
+CREATE TABLE t3 (d String, \`lower(d)\` String, z UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = 'basic, uniq_v2';
+"
+$CLICKHOUSE_CLIENT --materialize_statistics_on_insert 1 --max_insert_threads 1 --query "
+INSERT INTO t3 SELECT 'x', 'q', number % 2 FROM numbers(1000)"
+
+run q10_expression_named_like_column "SELECT d, z FROM t3 WHERE lower(d) = 'x' AND z = 1"
+
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
+
+echo "--- q10: merged columns per loaded part"
+$CLICKHOUSE_CLIENT --query "
+SELECT ProfileEvents['SelectivityEstimatorMergedStatistics'] / ProfileEvents['LoadedStatistics']
+FROM system.query_log
+WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase()
+    AND log_comment = 'q10_expression_named_like_column_${RUN}'"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t3"

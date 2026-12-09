@@ -377,7 +377,11 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
     {
         const auto columns = ConditionSelectivityEstimator::getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
-        statistics_columns.assign(columns.begin(), columns.end());
+        /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
+        const NameSet read_columns(queried_columns.begin(), queried_columns.end());
+        for (const auto & column : columns)
+            if (read_columns.contains(column) || read_columns.contains(column + ".null"))
+                statistics_columns.push_back(column);
     }
 
     /// Candidate parallel-replica plans have not applied filters yet. Keep their existing

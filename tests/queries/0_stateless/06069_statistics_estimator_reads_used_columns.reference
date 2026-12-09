@@ -29,3 +29,8 @@ q7_no_reorder	0	0	0	0
 1
 --- q9: no statistics loaded from disk
 1
+--- q10_expression_named_like_column
+Condition group (Condition(exp:equals(lower(d), 'x'_String) -> 10
+Condition group (Condition(exp:equals(z, 1_UInt8) -> 500
+--- q10: merged columns per loaded part
+1
