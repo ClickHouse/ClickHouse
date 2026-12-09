@@ -256,10 +256,10 @@ String qTypeToClickHouseType(QType type)
         case QType::Float: return "Float64";
         case QType::Char: return "String";
         case QType::Symbol: return "String";
-        case QType::Timestamp: return "DateTime64(9)";
+        case QType::Timestamp: return "DateTime64(9, 'UTC')";
         case QType::Month: return "Date32";
         case QType::Date: return "Date32";
-        case QType::Datetime: return "DateTime64(3)";
+        case QType::Datetime: return "DateTime64(3, 'UTC')";
         case QType::Timespan: return "Time64(9)";
         case QType::Minute: return "Time";
         case QType::Second: return "Time";
@@ -474,7 +474,11 @@ ASTPtr atomToAST(QType type, const QAtom & atom, size_t offset)
             Int64 clock = 0;
             splitDays(atom.value.safeGet<Int64>(), is_timestamp ? nanoseconds_in_day : milliseconds_in_day, days, clock);
             String text = formatDate(days) + " " + formatClock(clock, digits);
-            return makeASTFunction("toDateTime64", makeLiteral(Field(text)), makeLiteral(Field(static_cast<UInt64>(digits))));
+            /// A temporal value of q is a count of units without a time zone, so it is read in UTC: in the time zone of the
+            /// session, two timestamps on the opposite sides of a change of the daylight saving time would have different
+            /// offsets, and their difference, or the count of nanoseconds since 2000.01.01, would change by the shift.
+            return makeASTFunction("toDateTime64", makeLiteral(Field(text)), makeLiteral(Field(static_cast<UInt64>(digits))),
+                makeLiteral(Field(String("UTC"))));
         }
         case QType::Timespan:
             return makeASTFunction("toTime64", makeLiteral(Field(formatClock(atom.value.safeGet<Int64>(), 9))), makeLiteral(Field(static_cast<UInt64>(9))));
@@ -510,10 +514,14 @@ QValue columnValue(const NameAndTypePair & column, const QTypes & qtypes)
         value.qtype = it->second;
     else
         value.qtype = dataTypeToQType(column.type);
+    /// A `String` column holds symbols, unless the table knows that it holds strings (lists of chars): a symbol is
+    /// one atom, whatever the length of its name.
+    if (value.qtype == QType::Symbol)
+        value.is_string = false;
     return value;
 }
 
-/// The q types that the types of the columns do not tell: a month and a minute.
+/// The q types that the types of the columns do not tell: a month, a minute, and a string (a `String` is a symbol otherwise).
 QTypes untoldQTypes(const NamesAndTypesList & columns, const QTypes & qtypes)
 {
     QTypes result;
@@ -523,7 +531,8 @@ QTypes untoldQTypes(const NamesAndTypesList & columns, const QTypes & qtypes)
         if (it == qtypes.end())
             continue;
         auto told = dataTypeToQType(column.type);
-        if ((told == QType::Date && it->second == QType::Month) || (told == QType::Second && it->second == QType::Minute))
+        if ((told == QType::Date && it->second == QType::Month) || (told == QType::Second && it->second == QType::Minute)
+            || (told == QType::Symbol && it->second == QType::Char))
             result.emplace(column.name, it->second);
     }
     return result;
@@ -879,8 +888,8 @@ QValue QCompiler::toScalar(const QValue & value, size_t offset)
         bool is_string = false;
         size_t depth = arrayDepth(column.type, is_string);
         QValue result = scalar(make_intrusive<ASTSubquery>(builder.build()), depth + 1);
-        result.is_string = depth == 0 && is_string;
         result.qtype = columnValue(column, value.table->qtypes).qtype;
+        result.is_string = depth == 0 && is_string && result.qtype != QType::Symbol;
         return result;
     }
     throwQError(ErrorCodes::TYPE_MISMATCH, offset, "A function cannot be used as a value here");
@@ -1552,7 +1561,19 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
 
     if (target.kind == QValueKind::Dictionary)
     {
-        const auto & [keys, values] = *target.dictionary;
+        QValue keys = target.dictionary->first;
+        QValue values = target.dictionary->second;
+        /// The keys and the values are captured in the lookup, not passed to `atomic`, so their aggregates are taken
+        /// into account here: they are broadcast for an index that is a column, and they make the result aggregated
+        /// otherwise, like `(1 2!(sum x;sum x)) 1`.
+        const bool index_is_column = index.kind == QValueKind::Column;
+        if (index_is_column)
+        {
+            if (keys.kind == QValueKind::Scalar && keys.aggregated)
+                keys = broadcast(keys, scope);
+            if (values.kind == QValueKind::Scalar && values.aggregated)
+                values = broadcast(values, scope);
+        }
         QValue result = atomic("@", {index},
             [&](const ASTs & asts) -> ASTPtr
             {
@@ -1567,6 +1588,10 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                     missingItem(values), element);
             },
             scope);
+        if (index_is_column)
+            result.windowed |= keys.windowed || values.windowed;
+        else
+            result.aggregated |= keys.aggregated || values.aggregated;
         result.depth += values.depth - 1;
         result.is_string = values.is_string;
         result.qtype = values.qtype;
@@ -1595,6 +1620,13 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
     if ((target.kind == QValueKind::Scalar || target.kind == QValueKind::Column) && target.depth > 0)
     {
         QValue list = target;
+        /// The list is captured in the lookup, not passed to `atomic`: an aggregated list is broadcast for an index
+        /// that is a column.
+        if (index.kind == QValueKind::Column && list.kind == QValueKind::Scalar && list.aggregated)
+            list = broadcast(list, scope);
+        /// And so is an aggregated index of a column of lists.
+        if (list.kind == QValueKind::Column && index.kind == QValueKind::Scalar && index.aggregated)
+            index = broadcast(index, scope);
         QValue result = atomic("@", {index},
             [&](const ASTs & asts) -> ASTPtr
             {
@@ -1611,12 +1643,13 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), missingItem(list));
             },
             scope);
-        if (target.kind == QValueKind::Column)
+        if (list.kind == QValueKind::Column)
         {
             result.kind = QValueKind::Column;
-            result.windowed |= target.windowed;
+            result.windowed |= list.windowed;
         }
-        result.aggregated |= target.aggregated;
+        if (result.kind == QValueKind::Scalar)
+            result.aggregated |= list.aggregated;
         result.depth += target.depth - 1;
         result.is_string = target.is_string;
         result.qtype = target.qtype;
@@ -2170,6 +2203,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 step.ast = widened(step.ast);
             QValue result = scalar(makeASTFunction("arrayFold", makeLambda({accumulator, item}, step.ast), items, initial), step.depth);
             result.qtype = step.qtype;
+            result.is_string = step.is_string;
             return finish(std::move(result));
         }
 
@@ -2188,6 +2222,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             result_ast = makeASTFunction("arraySlice", result_ast, makeLiteral(Field(static_cast<UInt64>(1))), makeASTFunction("length", list.ast));
         QValue result = scalar(result_ast, step.depth + 1);
         result.qtype = step.qtype;
+        result.is_string = step.is_string;
         return finish(std::move(result));
     }
 

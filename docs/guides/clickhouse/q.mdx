@@ -77,7 +77,7 @@ and a lone `\` outside of a block comment ends the script: the rest of the text 
 | symbol, string | `String` |
 | boolean, byte, short, int, long, real, float | `Bool`, `UInt8`, `Int16`, `Int32`, `Int64`, `Float32`, `Float64` |
 | date, month | `Date32` |
-| timestamp, datetime | `DateTime64(9)`, `DateTime64(3)` |
+| timestamp, datetime | `DateTime64(9, 'UTC')`, `DateTime64(3, 'UTC')` |
 | timespan, time, second, minute | `Time64(9)`, `Time64(3)`, `Time`, `Time` |
 | null | `NULL` |
 
@@ -102,6 +102,14 @@ is a `Time`. Inside of a program, the columns of the tables that the program mak
 of months is cast and added to as months. A column of a ClickHouse table has the q type that its type tells: a `Date32`
 is a date, a `Time` is a second, a `DateTime64` with up to three digits of the fraction is a datetime, and with more
 digits it is a timestamp.
+
+A temporal value of q is a count of units without a time zone, so the timestamps and datetimes of a program are in
+UTC, whatever the setting `session_timezone` is: `2024.03.31D03:30:00-2024.03.31D01:30:00` is two hours, and
+`` `long$2024.07.01D00:00:00 `` is the count of nanoseconds since 2000.01.01 in UTC. A column of a ClickHouse table keeps
+its time zone; its values are compared and subtracted as points in time.
+
+A `String` column of a ClickHouse table holds symbols: `count each` of it gives ones, not the lengths of the strings.
+Only the string columns of the tables that the program makes (`([] s:("abc";"de"))`) are lists of chars.
 
 ## Differences from q {#differences-from-q}
 

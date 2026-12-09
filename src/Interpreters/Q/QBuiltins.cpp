@@ -338,8 +338,10 @@ QValue comparison(Call & call, const String & function)
 }
 
 /// An aggregate: a column folds into a scalar per group, a list into an atom, an atom stays as is.
+/// `fold_atom`: an atom is folded as a list of one item, for the aggregates that are not the identity on one value,
+/// such as the variance, which is zero for one value.
 QValue aggregate(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column, const std::function<ASTPtr(ASTPtr)> & over_list,
-    bool atom_is_one = false, std::optional<QType> qtype = std::nullopt)
+    bool atom_is_one = false, std::optional<QType> qtype = std::nullopt, bool fold_atom = false)
 {
     call.expectArgs(1);
     QValue value = call.scalarArg(0);
@@ -363,6 +365,11 @@ QValue aggregate(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column,
         result = QCompiler::scalar(value.is_string ? fn("length", value.ast) : one());
         result.aggregated = value.aggregated;
     }
+    else if (fold_atom)
+    {
+        result = QCompiler::scalar(over_list(fn("array", value.ast)));
+        result.aggregated = value.aggregated;
+    }
     else
         result = value;
     result.qtype = qtype ? qtype : value.qtype;
@@ -373,12 +380,12 @@ QValue aggregate(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column,
 
 /// An aggregate function of ClickHouse over a column, and the same function over a list (`arrayReduce`),
 /// so that both skip the nulls: the array functions like `arraySum` do not take nullable items at all.
-QValue simpleAggregate(Call & call, const String & function, std::optional<QType> qtype = std::nullopt)
+QValue simpleAggregate(Call & call, const String & function, std::optional<QType> qtype = std::nullopt, bool fold_atom = false)
 {
     return aggregate(call,
         [&](ASTPtr column) { return fn(function, std::move(column)); },
         [&](ASTPtr list) { return fn("arrayReduce", lit(Field(function)), std::move(list)); },
-        false, qtype);
+        false, qtype, fold_atom);
 }
 
 /// The identity of `min` (positive infinity) or `max` (negative infinity) of q: the result for nothing but nulls, which
@@ -616,9 +623,9 @@ std::optional<String> castTypeName(const String & name)
         case 'e': return "Float32";
         case 'f': return "Float64";
         case 'c': case 's': return "String";
-        case 'p': return "DateTime64(9)";
+        case 'p': return "DateTime64(9, 'UTC')";
         case 'm': case 'd': return "Date32";
-        case 'z': return "DateTime64(3)";
+        case 'z': return "DateTime64(3, 'UTC')";
         case 'n': return "Time64(9)";
         case 'u': case 'v': return "Time";
         case 't': return "Time64(3)";
@@ -694,11 +701,17 @@ bool isTemporalType(QType type)
     }
 }
 
-/// The origin of the temporal types of q: 2000.01.01. It is written as a literal, like the temporal literals of q,
-/// so both are read in the time zone of the session.
+/// The time zone of the timestamps of q: a temporal value of q is a count of units without a time zone, so the literals,
+/// the origin, and the conversions are in UTC, where every day has the same length.
+ASTPtr utc()
+{
+    return lit(Field(String("UTC")));
+}
+
+/// The origin of the temporal types of q: 2000.01.01.
 ASTPtr epochDateTime(UInt64 scale)
 {
-    return fn("toDateTime64", lit(Field(String("2000-01-01 00:00:00"))), lit(Field(scale)));
+    return fn("toDateTime64", lit(Field(String("2000-01-01 00:00:00"))), lit(Field(scale)), utc());
 }
 
 ASTPtr epochDate()
@@ -753,11 +766,11 @@ ASTPtr temporalToNumber(ASTPtr value, QType type, const Call & call)
     switch (type)
     {
         case QType::Timestamp:
-            return fn("minus", fn("toUnixTimestamp64Nano", fn("toDateTime64", std::move(value), scale())),
+            return fn("minus", fn("toUnixTimestamp64Nano", fn("toDateTime64", std::move(value), scale(), utc())),
                 fn("toUnixTimestamp64Nano", epochDateTime(9)));
         case QType::Datetime:
             return ratio(
-                fn("minus", fn("toUnixTimestamp64Milli", fn("toDateTime64", std::move(value), lit(Field(static_cast<UInt64>(3))))),
+                fn("minus", fn("toUnixTimestamp64Milli", fn("toDateTime64", std::move(value), lit(Field(static_cast<UInt64>(3))), utc())),
                     fn("toUnixTimestamp64Milli", epochDateTime(3))),
                 lit(Field(static_cast<UInt64>(86'400'000))));
         case QType::Date:
@@ -783,10 +796,10 @@ ASTPtr temporalToNumber(ASTPtr value, QType type, const Call & call)
 ASTPtr castKeepingNulls(ASTPtr value, const String & target)
 {
     auto scaled = [&](const char * function, UInt64 scale) { return fn(function, std::move(value), lit(Field(scale))); };
-    if (target == "DateTime64(9)")
-        return scaled("toDateTime64", 9);
-    if (target == "DateTime64(3)")
-        return scaled("toDateTime64", 3);
+    if (target == "DateTime64(9, 'UTC')")
+        return fn("toDateTime64", std::move(value), lit(Field(static_cast<UInt64>(9))), utc());
+    if (target == "DateTime64(3, 'UTC')")
+        return fn("toDateTime64", std::move(value), lit(Field(static_cast<UInt64>(3))), utc());
     if (target == "Time64(9)")
         return scaled("toTime64", 9);
     if (target == "Time64(3)")
@@ -836,8 +849,8 @@ QValue castValue(Call & call, const String & type_name, QValue value)
             case 'e': parse = [](ASTPtr x) { return fn("toFloat32OrNull", x); }; break;
             case 'f': parse = [](ASTPtr x) { return fn("toFloat64OrNull", x); }; break;
             case 'd': parse = [=](ASTPtr x) { return fn("toDate32OrNull", fn("trimBoth", q_date(x))); }; break;
-            case 'p': parse = [=](ASTPtr x) { return fn("toDateTime64OrNull", fn("trimBoth", q_date(x)), lit(Field(static_cast<UInt64>(9)))); }; break;
-            case 'z': parse = [=](ASTPtr x) { return fn("toDateTime64OrNull", fn("trimBoth", q_date(x)), lit(Field(static_cast<UInt64>(3)))); }; break;
+            case 'p': parse = [=](ASTPtr x) { return fn("toDateTime64OrNull", fn("trimBoth", q_date(x)), lit(Field(static_cast<UInt64>(9))), utc()); }; break;
+            case 'z': parse = [=](ASTPtr x) { return fn("toDateTime64OrNull", fn("trimBoth", q_date(x)), lit(Field(static_cast<UInt64>(3))), utc()); }; break;
             case 'n': parse = [](ASTPtr x) { return fn("toTime64OrNull", fn("replaceRegexpOne", x, lit(Field(String("^0D"))), lit(Field(String("")))), lit(Field(static_cast<UInt64>(9)))); }; break;
             case 't': parse = [](ASTPtr x) { return fn("toTime64OrNull", x, lit(Field(static_cast<UInt64>(3)))); }; break;
             case 'u': case 'v': parse = [](ASTPtr x) { return fn("toTimeOrNull", x); }; break;
@@ -1283,6 +1296,9 @@ QValue metaTable(Call & call, const QTable & table)
         char code = qtype ? qTypeChar(*qtype) : ' ';
         if (is_string && depth == 0 && qtype == QType::Symbol)
             code = 's';
+        /// A string is a list of chars.
+        if (is_string && depth == 0 && qtype == QType::Char)
+            code = 'C';
         if (depth == 1)
             code = static_cast<char>(toupper(code));
         types.push_back(lit(Field(String(1, code))));
@@ -1650,7 +1666,7 @@ QValue castOrCond(Call & call)
         for (size_t i = 0; i < call.args.size(); ++i)
             values.push_back(call.scalarArg(i));
         /// A condition is true when it is not zero, as in q: `$[1+0;a;b]` is `a`. A null is not zero.
-        return call.compiler.atomic(call.name, values,
+        QValue result = call.compiler.atomic(call.name, values,
             [](const ASTs & items)
             {
                 ASTs arguments = items;
@@ -1659,6 +1675,31 @@ QValue castOrCond(Call & call)
                 return fn("multiIf", arguments);
             },
             call.scope);
+
+        /// The result has the q type of the branches when they all have the same one: a month stays a month, and a minute
+        /// stays a minute, which their types in ClickHouse (a `Date32` and a `Time`) do not tell.
+        std::vector<const QValue *> branches;
+        for (size_t i = 1; i < values.size(); i += 2)
+            branches.push_back(&values[i]);
+        if (values.size() % 2 == 1)
+            branches.push_back(&values.back());
+        bool same_qtype = true;
+        bool all_exact = true;
+        bool all_strings = true;
+        for (const auto * branch : branches)
+        {
+            same_qtype &= branch->qtype.has_value() && branch->qtype == branches.front()->qtype;
+            all_exact &= branch->qtype_is_exact;
+            all_strings &= branch->is_string && branch->depth == 0;
+        }
+        if (same_qtype)
+        {
+            result.qtype = branches.front()->qtype;
+            result.qtype_is_exact = all_exact;
+        }
+        if (all_strings && result.depth == 0)
+            result.is_string = true;
+        return result;
     }
 
     call.expectArgs(2);
@@ -2438,10 +2479,10 @@ const std::unordered_map<String, Handler> & handlers()
                 [](ASTPtr list) { return fn("arrayReduce", lit(Field(String("quantileExactInclusive(0.5)"))), std::move(list)); },
                 false, QType::Float);
         };
-        h["dev"] = [](Call & c) { return simpleAggregate(c, "stddevPop", QType::Float); };
-        h["sdev"] = [](Call & c) { return simpleAggregate(c, "stddevSamp", QType::Float); };
-        h["var"] = [](Call & c) { return simpleAggregate(c, "varPop", QType::Float); };
-        h["svar"] = [](Call & c) { return simpleAggregate(c, "varSamp", QType::Float); };
+        h["dev"] = [](Call & c) { return simpleAggregate(c, "stddevPop", QType::Float, /* fold_atom = */ true); };
+        h["sdev"] = [](Call & c) { return simpleAggregate(c, "stddevSamp", QType::Float, /* fold_atom = */ true); };
+        h["var"] = [](Call & c) { return simpleAggregate(c, "varPop", QType::Float, /* fold_atom = */ true); };
+        h["svar"] = [](Call & c) { return simpleAggregate(c, "varSamp", QType::Float, /* fold_atom = */ true); };
         h["prd"] = [](Call & c)
         {
             return aggregate(c, [](ASTPtr column) { return fn("arrayProduct", fn("groupArray", column)); },
