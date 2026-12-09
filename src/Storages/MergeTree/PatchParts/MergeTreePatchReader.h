@@ -31,7 +31,7 @@ public:
     const PatchPartInfoForReader & getPatchPart() const { return patch_part; }
     Block getHeader() const { return range_reader.getSampleBlock(); }
     IMergeTreeReader * getReader() const { return reader.get(); }
-    bool extractsSubcolumn(const String & name) const { return subcolumns_to_extract.contains(name); }
+    std::optional<NameAndTypePair> tryGetSubcolumnToExtract(const String & name) const { return subcolumns_to_extract.tryGetByName(name); }
 
 protected:
     ReadResult readPatchRanges(MarkRanges ranges);

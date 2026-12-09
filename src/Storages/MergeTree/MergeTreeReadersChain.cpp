@@ -583,7 +583,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+    auto columns_for_patches = getColumnsForPatches(result_header, read_columns, previous_step_columns);
 
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
@@ -878,7 +878,8 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
+    const Block & header, const Columns & columns, const NameSet & previous_step_columns) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
@@ -909,9 +910,14 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             if (sorting_key_columns.contains(column_name_in_patch))
                 continue;
 
-            if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch)
-                && !patch_reader->extractsSubcolumn(column.name))
-                continue;
+            if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
+            {
+                /// A subcolumn extracted from the patch's column, unless the part's read takes it from its column produced by
+                /// an earlier step, which has the patch applied.
+                auto subcolumn = patch_reader->tryGetSubcolumnToExtract(column.name);
+                if (!subcolumn || (!column.column && previous_step_columns.contains(subcolumn->getNameInStorage())))
+                    continue;
+            }
 
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.
@@ -957,7 +963,7 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     }
 
     const auto & result_header = current_reader.getSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
+    auto columns_for_patches = getColumnsForPatches(result_header, result.columns, /*previous_step_columns=*/ {});
 
     using enum ColumnForPatch::Order;
     std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};

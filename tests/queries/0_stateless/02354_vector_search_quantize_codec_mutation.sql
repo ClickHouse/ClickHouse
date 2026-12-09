@@ -160,6 +160,10 @@ SELECT 'lwu wide',
     (SELECT sum(cityHash64(id, v_int8.quantized)) FROM t_lwu_wide) = (SELECT sum(cityHash64(id, v_int8.quantized)) FROM t_lwu_ref),
     (SELECT sum(cityHash64(id, v_prefix_int8.quantized)) FROM t_lwu_wide) = (SELECT sum(cityHash64(id, v_prefix_int8.quantized)) FROM t_lwu_ref),
     (SELECT sum(cityHash64(id, v_prefix_bf16.quantized)) FROM t_lwu_wide) = (SELECT sum(cityHash64(id, v_prefix_bf16.quantized)) FROM t_lwu_ref);
+-- The vectors are read by the PREWHERE step and the codes by the next one.
+SELECT 'lwu prewhere',
+    (SELECT sum(cityHash64(id, v_rabitq, v_rabitq.quantized)) FROM t_lwu_compact PREWHERE v_rabitq[1] > -100)
+    = (SELECT sum(cityHash64(id, v_rabitq, v_rabitq.quantized)) FROM t_lwu_ref);
 
 SELECT countIf(explain ILIKE '%quantized shortlist%') > 0
 FROM (EXPLAIN actions = 1 SELECT id FROM t_lwu_compact ORDER BY cosineDistance(v_rabitq, [1, 1, 1, 1, 1, 1, 1, 1]::Array(Float32)) LIMIT 1

@@ -19,6 +19,7 @@ lwu	t_lwu_compact	Compact
 lwu	t_lwu_wide	Wide
 lwu compact	1	1	1	1	1
 lwu wide	1	1	1	1	1
+lwu prewhere	1
 1
 lwu compact	50
 lwu wide	50
