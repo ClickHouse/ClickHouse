@@ -1876,7 +1876,13 @@ ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDA
 /// The other parts of a name identify the computation (inputs are columns of the table, and a
 /// function is determined by its name and the types of its arguments), so the alternative form is
 /// used only if no constant of the filter has the spelling of a constant of the alternative form
-/// with another type. `LowCardinality` is only a representation of the same values.
+/// with another type. `LowCardinality` is only a representation of the same values. Types are
+/// compared by their names, because `equals` ignores parameters that change the computation, such as
+/// the timezone of `DateTime` (`toString(toDateTime(0, 'UTC'))` and `toString(toDateTime(0, 'Europe/Berlin'))`
+/// both name the constant `0`).
+/// The constants of a lambda are inside its function (`FunctionCapture` or a constant `ColumnFunction`),
+/// not nodes of the DAG, but the name of the lambda includes their spellings. They cannot be checked here,
+/// so the alternative form is not used if it contains a lambda.
 static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionActions & alternative_key_expr, const ActionsDAG & filter_dag)
 {
     auto is_constant = [](const ActionsDAG::Node & node)
@@ -1886,8 +1892,12 @@ static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionAc
 
     std::unordered_map<String, DataTypes> types_of_constants;
     for (const auto & node : alternative_key_expr.getActionsDAG().getNodes())
+    {
+        if (node.result_type && WhichDataType(node.result_type).isFunction())
+            return false;
         if (is_constant(node))
             types_of_constants[node.result_name].push_back(removeLowCardinality(node.result_type));
+    }
 
     for (const auto & node : filter_dag.getNodes())
     {
@@ -1898,7 +1908,7 @@ static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionAc
             continue;
         const auto filter_type = removeLowCardinality(node.result_type);
         for (const auto & type : it->second)
-            if (!type->equals(*filter_type))
+            if (!type->equals(*filter_type) || type->getName() != filter_type->getName())
                 return false;
     }
     return true;
