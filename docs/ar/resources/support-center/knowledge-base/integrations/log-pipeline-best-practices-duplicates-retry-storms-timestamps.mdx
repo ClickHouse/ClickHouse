@@ -1,0 +1,203 @@
+---
+title: 'كيفية التعامل مع التكرارات وعواصف إعادة المحاولة والطوابع الزمنية غير الصالحة الصادرة عن أدوات شحن السجلات مثل Vector أو Cribl'
+sidebarTitle: 'مسارات معالجة السجلات: التكرارات وإعادة المحاولة والطوابع الزمنية'
+slug: /resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps
+description: 'تتسبب مسارات معالجة السجلات التي تُسلِّم البيانات مرة واحدة على الأقل في ظهور صفوف مكررة وعواصف إعادة المحاولة ورفض دفعات كاملة. تعرّف على كيفية رصد كلٍّ منها في ClickHouse وما ينبغي تغييره في المسار.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Best Practices', 'Troubleshooting']
+keywords: ['logs', 'Vector', 'Cribl', 'duplicates', 'retry', 'TOO_MANY_SIMULTANEOUS_QUERIES', 'async_insert', 'DateTime64', 'at-least-once']
+---
+
+إن مسار معالجة السجلات الذي يخزّن الأحداث في ذاكرة مؤقتة ويعيد إرسالها عند فشل الطلب أو انتهاء مهلته (كوكلاء Vector التي تغذّي معالجًا مركزيًا مثل Cribl مثلًا) يُسلِّم كل حدث مرة واحدة على الأقل.
+وهذا سلوك صحيح، لكنه يُفضي إلى ثلاثة أعراض تبدو وكأنها مشكلات في ClickHouse:
+
+| العَرَض                                                         | الإصلاح في المسار                                              | ما يمكن أن يفعله ClickHouse                                                 |
+| --------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| صفوف مكررة                                                      | إرسال الإقرار إلى المصدر الأصلي انطلاقًا من قائمة انتظار دائمة | إزالة التكرارات الناتجة عن عمليات إعادة المحاولة المتطابقة، و`ReplacingMergeTree` |
+| عاصفة إعادة محاولة تنتهي بالخطأ `TOO_MANY_SIMULTANEOUS_QUERIES` | تقييد التزامن، والتراجع الأسّي بين المحاولات                   | تقييد الاستعلامات المتزامنة للمستخدم الذي ينفّذ الإدراج                     |
+| رفض دفعات كاملة بسبب عدد قليل من الطوابع الزمنية غير الصالحة    | تطبيع الطوابع الزمنية، واستخدام مُخرَج dead-letter             | تخطي الصفوف غير القابلة للتحليل، وتخفيف حد التقسيمات                        |
+
+الإصلاحات من جهة المسار هي وحدها التي تعالج السبب الجذري. وتختلف أسماؤها من منتج لآخر، لذا ابحث عن إعدادات إعادة المحاولة والتزامن والدفعة والذاكرة المؤقتة في أداة الشحن التي تستخدمها.
+
+## الصفوف المكررة {#duplicate-rows}
+
+قد تُنشئ كل مرحلة تضمن التسليم مرة واحدة على الأقل نسخًا مكررة. ولا يزيل ClickHouse إلا النسخ التي يستطيع التعرّف عليها، أي إعادة المحاولة لعملية `INSERT` نفسها بالبيانات نفسها. أما النسخة التي أعادت مرحلةٌ سابقة إرسالها، فتصل ضمن دفعة مختلفة فيُعاد إدراجها:
+
+```sql
+CREATE TABLE app_logs
+(
+    timestamp DateTime64(3, 'UTC'),
+    event_id String,
+    service LowCardinality(String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp)
+SETTINGS non_replicated_deduplication_window = 1000;
+
+-- First attempt
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- Retry of the same request: recognized as a duplicate and not inserted
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- The same event re-sent by an earlier hop arrives in a different batch: inserted again
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished'),
+    ('2025-12-01 10:00:03.000', 'evt-003', 'api', 'cache miss');
+```
+
+إذا كانت الأحداث تحمل معرّفًا فريدًا، فاحسب عدد النسخ في كل فاصل زمني. ولأن نسخ الحدث الواحد تشترك في وقت الحدث نفسه، فإنها تقع ضمن الفاصل الزمني نفسه:
+
+```sql
+SELECT
+    toStartOfInterval(timestamp, INTERVAL 15 MINUTE) AS t,
+    count() AS events,
+    events - uniqExact(event_id) AS duplicates,
+    round(100 * duplicates / events, 2) AS duplicate_pct
+FROM app_logs
+GROUP BY t
+ORDER BY t;
+```
+
+```text
+   ┌───────────────────────t─┬─events─┬─duplicates─┬─duplicate_pct─┐
+1. │ 2025-12-01 10:00:00.000 │      4 │          1 │            25 │
+   └─────────────────────────┴────────┴────────────┴───────────────┘
+```
+
+ما الذي يساعد:
+
+* **حدِّد المرحلة التي تُنشئ النسخ.** إذا كانت كل مرحلة تضيف بياناتها الوصفية الخاصة إلى الحدث (مثل وقت المعالجة أو معرّف العامل)، فقارن بين نسخ المعرّف الواحد. فالنسخ التي تختلف في البيانات الوصفية للمرحلة الأخيرة أُنشئت قبلها، أما النسخ المتطابقة في جميع الأعمدة فقد أعادت المرحلة الأخيرة إرسالها.
+* **أرسِل الإقرار إلى المرحلة السابقة مبكرًا.** عندما لا يؤكد المعالج المركزي استلام الدفعة لأداة الشحن على الحافة إلا بعد اكتمال الإدراج في ClickHouse، فإن كل إدراج بطيء يدفع الحافة إلى إعادة الإرسال. ويُزيل وجود قائمة انتظار دائمة عند مدخل المعالج هذه التبعية.
+* **اجعل عمليات إعادة المحاولة متطابقة.** تعمل [إزالة التكرار عند الإدراج](/ar/concepts/features/operations/insert/deduplicating-inserts-on-retries) مع الجداول التي تحتفظ بسجل لإزالة التكرار: فجداول `Replicated*MergeTree` تفعل ذلك افتراضيًا، بينما يحتاج جدول `MergeTree` العادي إلى الإعداد [`non_replicated_deduplication_window`](/ar/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window) كما في المثال. ومنذ الإصدار ClickHouse 26.2 أصبحت تشمل أيضًا عمليات الإدراج غير المتزامنة افتراضيًا. لكنها لا تفيد إلا إذا أعادت أداة الشحن إرسال الصفوف نفسها في الطلب نفسه.
+* **أزِل التكرارات حسب المعرّف.** للحصول على نتائج دقيقة، خزّن الأحداث في جدول [`ReplacingMergeTree`](/ar/reference/engines/table-engines/mergetree-family/replacingmergetree) يتضمن مفتاح الفرز فيه المعرّف، وهو هنا `ORDER BY (service, timestamp, event_id)`، واقرأه باستخدام `FINAL` أو بعد تعيين الإعداد [`final`](/ar/reference/settings/session-settings/other#final) إلى `1`. تزيل عمليات الدمج النسخ في الخلفية في وقت غير محدد، كما أن `FINAL` يزيد من تكلفة عمليات القراءة، لذا قرّر ما إذا كانت لوحات المعلومات لديك تحتاج إليه.
+
+## عواصف إعادة المحاولة {#retry-storms}
+
+تبدأ عاصفة إعادة المحاولة عندما تتباطأ عمليات الإدراج، كأن يعاني الخادم من نقص في الذاكرة أو ينشغل بعمليات الدمج:
+
+1. تنتهي مهلة الطلبات في أداة الشحن (shipper)، فتعيد إرسالها بينما لا تزال المحاولات الأولى قيد التنفيذ.
+2. تشغل كل عملية إدراج جارية خانة تنفيذ واحدة من حد الخادم [`max_concurrent_queries`](/ar/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). ويبلغ هذا الحد في ClickHouse Cloud [1000 استعلام متزامن لكل نسخة متماثلة](/ar/products/cloud/guides/cloud-compatibility#max_concurrent_queries-1000).
+3. عندما تُشغَل جميع خانات التنفيذ، تفشل الاستعلامات الجديدة بالخطأ `TOO_MANY_SIMULTANEOUS_QUERIES` (الرمز 202، `Too many simultaneous queries. Maximum: 1000`). وتعيد أداة الشحن محاولة هذه الاستعلامات أيضًا، فيتزايد الحمل دون أن يكتمل شيء. كما تُرفض استعلامات لوحات المعلومات واستعلامات التشخيص التي تنفذها بنفسك.
+
+ونادرًا ما يجدي رفع الحد، لأن خانات التنفيذ محجوزة لعمليات إدراج يتعذر إكمالها، والخانات الإضافية ستمتلئ بالطريقة نفسها. ولا تنتهي العاصفة إلا عندما يُكمل الخادم عمليات الإدراج بوتيرة أسرع من إعادة إرسالها. ولتجنب تكرار العاصفة:
+
+* في أداة الشحن، قيّد عدد الطلبات المتزامنة المرسلة إلى ClickHouse، وأعد المحاولة باستخدام التراجع الأُسّي، لا سيما بعد الخطأين `TOO_MANY_SIMULTANEOUS_QUERIES` (202) و`MEMORY_LIMIT_EXCEEDED` (241).
+* في ClickHouse، نفّذ عمليات الإدراج بمستخدم مخصص، واضبط له الإعداد [`max_concurrent_queries_for_user`](/ar/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_user) على قيمة أقل بكثير من حد الخادم. وبذلك لا تستطيع أداة الشحن وحدها الاستحواذ على جميع خانات التنفيذ:
+
+```sql
+CREATE SETTINGS PROFILE log_ingest SETTINGS
+    max_concurrent_queries_for_user = 100,
+    async_insert = 1,
+    wait_for_async_insert = 1,
+    async_insert_busy_timeout_min_ms = 1000,
+    async_insert_busy_timeout_max_ms = 2000;
+
+CREATE USER log_shipper IDENTIFIED BY 'Str0ng_password_here'
+SETTINGS PROFILE 'log_ingest';
+
+GRANT INSERT ON default.app_logs TO log_shipper;
+```
+
+لرصد العاصفة من جهة ClickHouse، احسب عمليات الإدراج مصنّفةً حسب نتيجتها. ففي أثناء العاصفة، تفوق حالات الفشل حالات النجاح عددًا:
+
+```sql
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS t,
+    user,
+    countIf(type = 'QueryFinish') AS succeeded,
+    countIf(type != 'QueryFinish') AS failed,
+    topKIf(3)(errorCodeToName(exception_code), exception_code != 0) AS top_errors,
+    round(median(query_duration_ms)) AS median_ms
+FROM system.query_log
+WHERE query_kind = 'Insert'
+    AND type != 'QueryStart'
+    AND event_time >= now() - INTERVAL 6 HOUR
+GROUP BY t, user
+ORDER BY t, user;
+```
+
+في ClickHouse Cloud، استعلم من `clusterAllReplicas(default, system.query_log)` بدلاً من `system.query_log` [لعرض بيانات جميع النسخ المتماثلة](/ar/products/cloud/features/monitoring/system-tables#querying-across-nodes).
+
+## الطوابع الزمنية غير الصالحة {#bad-timestamps}
+
+يكفي صف واحد يتعذّر تحليله أو تخزينه لإفشال عملية الإدراج. فالدفعة بالحجم المعتاد لدى أداة الشحن تُشكّل كتلة واحدة، والكتلة إما أن تُكتب كاملةً أو لا تُكتب إطلاقًا، ولذلك تُرفض الدفعة بأكملها. ثم تعيد أداة الشحن محاولة إرسال دفعة لن تنجح أبدًا، فتتزايد نسبة الطلبات الفاشلة. أما عملية الإدراج الكبيرة التي تُقسَّم إلى عدة كتل أو عدة تقسيمات، فقد تفشل بعد أن تكون كتل سابقة قد خُزِّنت بالفعل (راجع [شروط الإدراج الذري](/ar/concepts/features/operations/insert/transactions))؛ وعند إعادة محاولة طلب كهذا تُدرَج تلك الصفوف مجددًا ما لم تُزَل تكراراتها. وثمة خطآن ينشآن عن الطوابع الزمنية للأحداث:
+
+```sql
+CREATE TABLE raw_logs
+(
+    timestamp DateTime64(9, 'UTC'),
+    message String
+)
+ENGINE = MergeTree
+PARTITION BY toDate(timestamp)
+ORDER BY timestamp;
+
+-- Accepted: epoch seconds and ISO 8601
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583200, "message": "epoch seconds"}
+{"timestamp": "2025-12-01T10:00:01.5Z", "message": "ISO 8601"}
+
+-- Rejected: epoch milliseconds
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583202, "message": "good row"}
+{"timestamp": 1764583203000, "message": "epoch milliseconds"}
+```
+
+```text
+Code: 407. DB::Exception: Numeric value is out of range for DateTime64: (while reading the value of key timestamp): While executing ParallelParsingBlockInputFormat. (DECIMAL_OVERFLOW)
+```
+
+منذ ClickHouse 26.8، يُعامَل الرقم غير المحاط بعلامات اقتباس في صيغة JSON على أنه طابع زمني لـ Unix بالثواني، وينطبق ذلك على `DateTime64` أيضًا، ولذلك تقع قيم الميلي ثانية والنانو ثانية خارج النطاق. أما قبل الإصدار 26.8، فكان هذا الرقم يُقرأ على أنه عدد وحدات tick الخاصة بالعمود (النانو ثانية في حالة `DateTime64(9)`)؛ ويمكن استعادة هذا السلوك عبر الإعداد [`input_format_read_datetime_number_as_raw_value`](/ar/reference/settings/formats/input-format#input_format_read_datetime_number_as_raw_value).
+
+أما الخطأ الثاني فمصدره أحداث مؤرخة بعام 1970 أو بتواريخ تعود إلى أشهر مضت، إذ تتوزع الدفعة الواحدة بسببها على تقسيمات عديدة:
+
+```sql
+INSERT INTO raw_logs
+SELECT
+    toDateTime64('2025-12-01 10:00:00', 9, 'UTC') - toIntervalDay(number),
+    'old event'
+FROM numbers(150);
+```
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. [...] (TOO_MANY_PARTS)
+```
+
+على الرغم من رمز الخطأ، فهذه ليست حالة [&quot;too many parts&quot;](/ar/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts) التي تصيب الجداول. وللتمييز بين الحالتين، اقرأ نص الاستثناء الموجود في العمود `exception` من `system.query_log`.
+
+يكمن الحل في مسار معالجة البيانات: حوِّل الطابع الزمني إلى صيغة ISO 8601 أو إلى عدد الثواني منذ نقطة بدء الزمن، واحذف القيم الواقعة خارج نافذة معقولة حول الوقت الحالي أو اقصرها على حدود هذه النافذة، ثم وجِّه ما يتبقى منها إلى مخرج dead-letter يمكنك الاطلاع عليه فيه. وإلى أن يتم ذلك، يمكن الاستعانة مؤقتًا بإعدادات المستخدم الذي يُجري الإدراج:
+
+* يتجاهل الإعدادان [`input_format_allow_errors_num`](/ar/reference/settings/formats/input-format#input_format_allow_errors_num) و[`input_format_allow_errors_ratio`](/ar/reference/settings/formats/input-format#input_format_allow_errors_ratio) صفوف تنسيقات النص التي يتعذر تحليلها، مثل `"timestamp": "yesterday"`. لكنهما لا يتجاهلان الأرقام الخارجة عن النطاق (`DECIMAL_OVERFLOW`)، كما أن الصفوف المتجاهَلة تُفقد نهائيًا.
+* يؤدي ضبط [`throw_on_max_partitions_per_insert_block`](/ar/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) على `0` إلى كتابة الدفعة وتسجيل تحذير بدلًا من إطلاق الاستثناء. وعندئذٍ تتحول الصفوف الـ 150 المذكورة أعلاه إلى 150 جزء بيانات موزعة على 150 تقسيمًا، لذا أزِل هذا الإعداد فور إصلاح مسار معالجة البيانات.
+
+## تجميع الطلبات الصغيرة في دفعات على الخادم {#batch-small-requests-on-the-server}
+
+ترسل أدوات الشحن عددًا كبيرًا من الطلبات الصغيرة. ومع [عمليات الإدراج غير المتزامنة](/ar/concepts/features/operations/insert/asyncinserts) (المفعّلة افتراضيًا منذ ClickHouse 26.2)، يجمع الخادم هذه الطلبات في ذاكرة مؤقتة ويكتب محتواها عند بلوغ أول حد من الحدود التالية:
+
+| الإعداد                                                                                                                  | القيمة الافتراضية | في ClickHouse Cloud |
+| ------------------------------------------------------------------------------------------------------------------------ | ----------------- | ------------------- |
+| [`async_insert_busy_timeout_max_ms`](/ar/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms) | `200`             | `1000`              |
+| [`async_insert_max_data_size`](/ar/reference/settings/session-settings/async-insert#async_insert_max_data_size)             | `10485760`        | `104857600`         |
+| [`async_insert_max_query_number`](/ar/reference/settings/session-settings/async-insert#async_insert_max_query_number)       | `450`             |                     |
+
+مهلة الانتظار تكيفية، إذ ترفعها عمليات الإدراج المتكررة تدريجيًا من `async_insert_busy_timeout_min_ms` (القيمة الافتراضية `50`) حتى القيمة القصوى. وتكتب كل عملية تفريغ جزء بيانات واحدًا على الأقل لكل قسم، لذا فإن دفقًا ثابتًا من البيانات مع المهل الزمنية الافتراضية ينشئ عدة أجزاء صغيرة في الثانية. أما رفع المهل الزمنية في ملف تعريف المستخدم الذي يُجري الإدراج، كما في `log_ingest` أعلاه، فيُنتج أجزاء بيانات أقل عددًا وأكبر حجمًا. ومع `wait_for_async_insert = 1` لا يتلقى العميل الرد إلا بعد التفريغ، لذا اضبط مهلة الطلب في أداة الشحن على قيمة تتجاوز `async_insert_busy_timeout_max_ms` بفارق كبير.
+
+للتحقق من عدد مرات تفريغ المخازن المؤقتة ومهلة الانتظار المستخدمة:
+
+```sql
+SELECT
+    toStartOfMinute(flush_time) AS minute,
+    table,
+    uniqExact(flush_query_id) AS flushes,
+    count() AS insert_queries,
+    max(timeout_milliseconds) AS max_timeout_ms
+FROM system.asynchronous_insert_log
+WHERE event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute, table
+ORDER BY minute, table;
+```
