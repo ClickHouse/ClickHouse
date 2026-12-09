@@ -132,12 +132,12 @@ void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
         if (!added->getQueryPlanStep())
             added->inheritQueryPlanStepFromParent(processor, processor.getQueryPlanStepGroup());
 
-    auto updated = pipeline.update(picked, update.to_add);
+    auto added_processors = pipeline.addProcessors(picked, update.to_add);
     if (!update.to_remove.empty())
         pipeline.submitForRemoval(update.to_remove);
 
-    for (auto * updated_executing : updated)
-        notifyOwner(*updated_executing);
+    for (auto * added_processor : added_processors)
+        notifyOwner(*added_processor);
 }
 
 template <class PortT>

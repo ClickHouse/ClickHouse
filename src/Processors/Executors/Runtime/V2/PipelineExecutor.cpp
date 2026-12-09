@@ -172,24 +172,18 @@ void PipelineExecutor::cancelReading()
 
 void PipelineExecutor::setReadProgressCallback(ReadProgressCallbackPtr callback)
 {
-    std::lock_guard lock(mutex);
-
     read_progress_callback = std::move(callback);
     options.read_progress_callback = read_progress_callback.get();
 }
 
 void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
 {
-    std::lock_guard lock(mutex);
-
     step_profiler = std::move(step_profiler_);
     options.step_profiler = step_profiler.get();
 }
 
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
 {
-    std::lock_guard lock(mutex);
-
     options.exception_callback = std::move(callback);
 }
 

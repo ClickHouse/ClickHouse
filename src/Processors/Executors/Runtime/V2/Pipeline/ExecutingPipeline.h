@@ -24,7 +24,7 @@ public:
     explicit ExecutingPipeline(std::shared_ptr<Processors> processors_);
 
     VectorWithMemoryTracking<ExecutingProcessor *> sinks();
-    VectorWithMemoryTracking<ExecutingProcessor *> update(ExecutingProcessor & requester, const Processors & to_add);
+    VectorWithMemoryTracking<ExecutingProcessor *> addProcessors(ExecutingProcessor & requester, const Processors & to_add);
 
     void submitForRemoval(const Processors & group);
     void recordAsFinished(const VectorWithMemoryTracking<IProcessor *> & finished);

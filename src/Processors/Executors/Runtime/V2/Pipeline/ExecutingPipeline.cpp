@@ -25,31 +25,26 @@ namespace
 
 using Records = UnorderedMapWithMemoryTracking<const IProcessor *, ExecutingProcessor>;
 
-String describeProcessor(const IProcessor * processor)
-{
-    return processor->getUniqID();
-}
-
 void checkNeighbourIsKnown(const Records & records, const ExecutingProcessor & executing, const Port & connected_port, const char * found_as)
 {
     const IProcessor * to = &connected_port.getProcessor();
     if (!records.contains(to))
         Wyrd::abort(
             "Processor {} was found as {} for processor {}, but not found in list of processors",
-            describeProcessor(to),
+            to->getUniqID(),
             found_as,
-            describeProcessor(executing.processor));
+            executing.processor->getUniqID());
 }
 
 void checkNeighboursHaveChannels(ExecutingProcessor & executing)
 {
     for (auto & input : executing.processor->getInputs())
         if (input.isConnected() && !input.getOutputPort().getRoundUpdatesChannel().isConnected())
-            Wyrd::abort("Processor {} got a connected output port from a pipeline update of another processor", describeProcessor(&input.getOutputPort().getProcessor()));
+            Wyrd::abort("Processor {} got a connected output port from a pipeline update of another processor", input.getOutputPort().getProcessor().getUniqID());
 
     for (auto & output : executing.processor->getOutputs())
         if (output.isConnected() && !output.getInputPort().getRoundUpdatesChannel().isConnected())
-            Wyrd::abort("Processor {} got a connected input port from a pipeline update of another processor", describeProcessor(&output.getInputPort().getProcessor()));
+            Wyrd::abort("Processor {} got a connected input port from a pipeline update of another processor", output.getInputPort().getProcessor().getUniqID());
 }
 
 void checkConnectedOnlyInsideGroup(const Processors & group)
@@ -167,13 +162,13 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
     return result;
 }
 
-VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::update(ExecutingProcessor & requester, const Processors & to_add)
+VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::addProcessors(ExecutingProcessor & requester, const Processors & to_add)
 {
     std::lock_guard lock(mutex);
 
-    VectorWithMemoryTracking<ExecutingProcessor *> updated;
+    VectorWithMemoryTracking<ExecutingProcessor *> added;
     for (const auto & processor : to_add)
-        updated.push_back(&addRecord(records, processor.get()));
+        added.push_back(&addRecord(records, processor.get()));
 
     processors->insert(processors->end(), to_add.begin(), to_add.end());
     countSiblings(*processors, to_add, records);
@@ -184,14 +179,14 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::update(Executi
             processor->cancel(reason);
 
     connectPorts(records, requester);
-    for (auto * executing : updated)
+    for (auto * executing : added)
         connectPorts(records, *executing);
 
     checkNeighboursHaveChannels(requester);
-    for (auto * executing : updated)
+    for (auto * executing : added)
         checkNeighboursHaveChannels(*executing);
 
-    return updated;
+    return added;
 }
 
 void ExecutingPipeline::submitForRemoval(const Processors & group)
