@@ -25,6 +25,7 @@
 #include <Storages/IStorage.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/JSONPath/Parsers/ParserJSONPath.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -47,6 +48,7 @@
 #include <Planner/PlannerJoinTree.h>
 
 #include <Common/SipHash.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -62,9 +64,12 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
     extern const SettingsBool optimize_functions_to_subcolumns;
 }
 
@@ -421,6 +426,9 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
 void optimizeJSONArrayElementChain(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx,
     std::vector<FunctionNode *> & intermediate_functions);
+
+/// `JSON_VALUE`, `JSON_QUERY` and `JSON_EXISTS` over a `JSON` or `Nullable(JSON)` column (other columns are left as they are).
+void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx);
 
 /// Thin wrapper for the single-level registration in node_transformers.
 /// Delegates to the chained transformer with empty intermediates.
@@ -919,6 +927,24 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     {
         {TypeIndex::Object, "arrayElement"}, optimizeFunctionArrayElementForJSON,
     },
+    {
+        {TypeIndex::Object, "JSON_VALUE"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
+    {
+        {TypeIndex::Object, "JSON_QUERY"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
+    {
+        {TypeIndex::Object, "JSON_EXISTS"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
+    {
+        {TypeIndex::Nullable, "JSON_VALUE"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
+    {
+        {TypeIndex::Nullable, "JSON_QUERY"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
+    {
+        {TypeIndex::Nullable, "JSON_EXISTS"}, optimizeSQLJSONFunctionToSubcolumn,
+    },
 };
 
 /// Transformers that can be safely applied even when the column is used in
@@ -1099,6 +1125,16 @@ void optimizeJSONArrayElement(
     function_node.resolveAsFunction(rewritten_function.getFunctionOrThrow());
 }
 
+/// `<prefix>`k1`.k2...kn`: the sub-object (`^`) or combined (`@`) subcolumn of the path `k1.k2...kn`, as the analyzer writes
+/// `j.^a.b` and the chain below writes `j['a']['b']`.
+String buildJSONPrefixedSubcolumnName(char prefix, const std::vector<String> & keys)
+{
+    String name = String(1, prefix) + backQuote(keys[0]);
+    for (size_t i = 1; i < keys.size(); ++i)
+        name += "." + keys[i];
+    return name;
+}
+
 /// Optimizes:
 ///   arrayElement(... arrayElement(arrayElement(ColumnNode(Object), 'key1'), 'key2') ..., 'keyN')
 /// to:
@@ -1158,9 +1194,7 @@ void optimizeJSONArrayElementChain(
     /// subsequent elements are plain dot-separated path components.
     const auto & data_type_object = assert_cast<const DataTypeObject &>(*ctx.column.type);
 
-    String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(keys[0]);
-    for (size_t i = 1; i < keys.size(); ++i)
-        subcolumn_name += "." + keys[i];
+    String subcolumn_name = buildJSONPrefixedSubcolumnName(DataTypeObject::COMBINED_SUBCOLUMN_PREFIX, keys);
 
     String full_name = ctx.column.name + "." + subcolumn_name;
 
@@ -1185,6 +1219,194 @@ void optimizeJSONArrayElementChain(
     /// Cast back to the original type if it changed.
     if (!original_result_type->equals(*node->getResultType()))
         node = buildCastFunction(node, original_result_type, ctx.context);
+}
+
+/// Rewrites a SQL/JSON function with a constant JSONPath of member accesses to the subcolumn it reads in execution
+/// (`FunctionSQLJSONForObject`, the same `DataTypeObject::locateJSONPath`): `JSON_VALUE(j, '$.a.b')` to `j.a.b`,
+/// `JSON_QUERY(j, '$.a.b')` to ``j.^`a`.b``, `JSON_EXISTS(j, '$.a.b')` to ``isNotNull(j.@`a`.b)``, a typed value to its
+/// subcolumn, and the results the type decides to constants.
+void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    using Kind = DataTypeObject::JSONPathLocation::Kind;
+
+    auto & arguments = function_node.getArguments().getNodes();
+    if (arguments.size() != 2)
+        return;
+
+    const auto & column_type = ctx.column.type;
+    const bool nullable_column = column_type->isNullable();
+    auto object_type = removeNullable(column_type);
+    const auto * data_type_object = typeid_cast<const DataTypeObject *>(object_type.get());
+    if (!data_type_object)
+        return;
+
+    const auto & function_name = function_node.getFunctionName();
+    const bool is_value = function_name == "JSON_VALUE";
+    const bool is_query = function_name == "JSON_QUERY";
+    const auto original_result_type = function_node.getResultType();
+    auto make_constant = [&](Field value) { node = std::make_shared<ConstantNode>(ConstantValue(value, original_result_type), node); };
+
+    const auto * path_constant = arguments[1]->as<ConstantNode>();
+    if (!path_constant)
+        return;
+    if (path_constant->isNull())
+    {
+        if (isString(removeLowCardinalityAndNullable(path_constant->getResultType())) && canContainNull(*original_result_type))
+            make_constant(Field());
+        return;
+    }
+
+    auto path = tryGetJSONPathElement(arguments[1], /*allow_nullable_or_low_cardinality=*/ true);
+    if (!path)
+        return;
+
+    const auto & settings = ctx.context->getSettingsRef();
+    auto keys = tryParseJSONPathMemberNames(*path, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+    if (!keys)
+        return;
+    auto location = data_type_object->locateJSONPath(*keys, settings[Setting::json_type_escape_dots_in_keys]);
+
+    /// The results the type decides. The `UInt8` and `JSON` ones depend on the rows where a `Nullable` value is NULL.
+    const bool can_be_null_on_the_way = nullable_column || location.crossesNullable();
+    if (location.kind == Kind::Root || location.kind == Kind::Absent)
+    {
+        if (is_value)
+            make_constant(Field());
+        else if (can_be_null_on_the_way || (is_query && location.kind == Kind::Root))
+            return;
+        else if (is_query)
+            make_constant(Object());
+        else
+            make_constant(static_cast<UInt64>(location.kind == Kind::Root));
+        return;
+    }
+    if (location.kind == Kind::Inside)
+        return;
+
+    const bool value_is_object = location.kind == Kind::Value && isObject(removeNullable(location.value_type));
+    if (location.kind == Kind::Value && !is_value && !is_query)
+    {
+        if (!can_be_null_on_the_way)
+            make_constant(static_cast<UInt64>(1));
+        return;
+    }
+    if (location.kind == Kind::Value && is_query && !value_is_object)
+    {
+        auto value_type = removeLowCardinalityAndNullable(location.value_type);
+        if (isTuple(value_type) || isMap(value_type) || isVariant(value_type) || isDynamic(value_type))
+            return;
+        if (location.steps.back().is_tuple_element)
+        {
+            if (!can_be_null_on_the_way)
+                make_constant(Object());
+            return;
+        }
+        /// The sub-object of a typed value without members: on a `Nullable(JSON)` column it would need the null map.
+        if (nullable_column)
+            return;
+    }
+
+    /// The subcolumn of the location, and the substreams that identify it: `DataTypeObject` can also read its name as a
+    /// subcolumn of a typed value (`tn.null` is the null map of a typed path `tn`).
+    struct ExpectedSubstream
+    {
+        ISerialization::Substream::Type type;
+        String name;
+    };
+    std::vector<ExpectedSubstream> expected_substreams;
+    if (nullable_column)
+        expected_substreams.push_back({ISerialization::Substream::NullableElements, {}});
+
+    const bool query_typed_value_sub_object = is_query && location.kind == Kind::Value && !value_is_object;
+    const size_t steps_in_name = location.steps.size() - (query_typed_value_sub_object ? 1 : 0);
+    String subcolumn_name;
+    for (size_t i = 0; i != steps_in_name; ++i)
+    {
+        const auto & step = location.steps[i];
+        subcolumn_name += (subcolumn_name.empty() ? "" : ".") + step.name;
+        expected_substreams.push_back({step.is_tuple_element ? ISerialization::Substream::TupleElement : ISerialization::Substream::ObjectTypedPath, step.name});
+        if (step.nullable)
+            expected_substreams.push_back({ISerialization::Substream::NullableElements, {}});
+    }
+
+    auto append_to_name = [&](const String & name) { subcolumn_name += (subcolumn_name.empty() ? "" : ".") + name; };
+    if (location.kind == Kind::Path && is_value)
+    {
+        append_to_name(location.path);
+        expected_substreams.push_back({ISerialization::Substream::ObjectDynamicPath, location.path});
+    }
+    else if (location.kind == Kind::Path || query_typed_value_sub_object)
+    {
+        const char prefix = is_query ? DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX : DataTypeObject::COMBINED_SUBCOLUMN_PREFIX;
+        append_to_name(buildJSONPrefixedSubcolumnName(prefix, location.path_components));
+        expected_substreams.push_back({is_query ? ISerialization::Substream::ObjectSubObject : ISerialization::Substream::ObjectCombinedPath, {}});
+    }
+
+    /// `JSON_EXISTS` of a path needs the null map of a `Nullable(JSON)` column, which has no subcolumn of its own: `nj.null` is the path `null`.
+    if (location.kind == Kind::Path && !is_value && !is_query && nullable_column)
+        return;
+    /// Below a `Nullable` value the storage fills the rows where it is NULL with defaults, unless the type can be `Nullable`.
+    if (location.kind == Kind::Value && is_value && can_be_null_on_the_way && !location.value_type->canBeInsideNullable())
+        return;
+    /// The `_CAST` to `Dynamic` would infer the types of strings, the cast of execution does not.
+    if (location.kind == Kind::Value && is_value && settings[Setting::cast_string_to_dynamic_use_inference]
+        && isStringOrFixedString(removeNullable(removeLowCardinality(location.value_type))))
+        return;
+
+    auto subcolumn_type = column_type->tryGetSubcolumnType(subcolumn_name);
+    if (!subcolumn_type)
+        return;
+
+    String full_name = ctx.column.name + "." + subcolumn_name;
+    auto is_expected_subcolumn = [&](const ISerialization::SubstreamPath & substreams)
+    {
+        if (substreams.size() < expected_substreams.size())
+            return false;
+        const size_t offset = substreams.size() - expected_substreams.size();
+        for (size_t i = 0; i != expected_substreams.size(); ++i)
+        {
+            const auto & substream = substreams[offset + i];
+            const auto & expected = expected_substreams[i];
+            switch (expected.type)
+            {
+                case ISerialization::Substream::ObjectTypedPath:
+                    if ((substream.type != ISerialization::Substream::ObjectTypedPath && substream.type != ISerialization::Substream::ObjectTypedSharedDataPath)
+                        || substream.object_path_name != expected.name)
+                        return false;
+                    break;
+                case ISerialization::Substream::ObjectDynamicPath:
+                    if (substream.type != expected.type || substream.object_path_name != expected.name)
+                        return false;
+                    break;
+                case ISerialization::Substream::TupleElement:
+                    if (substream.type != expected.type || substream.name_of_substream != expected.name)
+                        return false;
+                    break;
+                default:
+                    if (substream.type != expected.type)
+                        return false;
+                    break;
+            }
+        }
+        return true;
+    };
+    if (sourceHasColumn(ctx.column_source, full_name) || !canOptimizeToExpectedSubcolumn(ctx, full_name, is_expected_subcolumn, subcolumn_type))
+        return;
+
+    auto column_node = std::make_shared<ColumnNode>(NameAndTypePair{full_name, subcolumn_type}, ctx.column_source);
+    if (location.kind == Kind::Path && !is_value && !is_query)
+    {
+        arguments = {std::move(column_node)};
+        resolveOrdinaryFunctionNodeByName(function_node, "isNotNull", ctx.context);
+    }
+    else if (location.kind == Kind::Value && is_value && !subcolumn_type->equals(*original_result_type))
+    {
+        node = buildCastFunction(column_node, original_result_type, ctx.context);
+    }
+    else
+    {
+        node = std::move(column_node);
+    }
 }
 
 [[clang::no_destroy]] std::map<std::pair<TypeIndex, String>, ChainedNodeToSubcolumnTransformer> chained_node_transformers =

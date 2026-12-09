@@ -6571,6 +6571,7 @@ These functions can be transformed:
 - [has](/reference/functions/regular-functions/array-functions#has) and [notHas](/reference/functions/regular-functions/array-functions#notHas) for `Map` to read the [keys](/reference/data-types/map#reading-subcolumns-of-map) subcolumn.
 - [mapContainsKeyLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike) to read the [keys](/reference/data-types/map#reading-subcolumns-of-map) subcolumn.
 - [mapContainsValueLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike) to read the [values](/reference/data-types/map#reading-subcolumns-of-map) subcolumn.
+- `JSON_VALUE`, `JSON_QUERY` and `JSON_EXISTS` over a [`JSON`](/reference/data-types/newjson) column with a JSONPath of member accesses like `$.a.b`, to read the subcolumn of the path (since version 26.12).
 
 Possible values:
 

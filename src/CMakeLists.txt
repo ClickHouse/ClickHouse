@@ -239,6 +239,10 @@ add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
 add_headers_and_sources(dbms Common/Scheduler/Workload)
+# The JSONPath parser is used by `FunctionToSubcolumnsPass` (dbms) as well as by the SQL/JSON functions.
+add_headers_and_sources(dbms Functions/JSONPath/Parsers)
+add_headers_only(dbms Functions/JSONPath/ASTs)
+add_headers_only(dbms Functions/JSONPath/Generator)
 
 
 add_headers_and_sources(dbms Core/YTsaurus)

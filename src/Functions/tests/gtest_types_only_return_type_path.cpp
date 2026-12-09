@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionSQLJSON.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
@@ -43,6 +44,10 @@ DataTypes makeTypes(const std::vector<String> & argument_types)
 
 const FunctionToOverloadResolverAdaptor & getAdaptor(const FunctionOverloadResolverPtr & resolver)
 {
+    /// The `JSON_*` functions on a `String` argument.
+    if (const auto * sql_json_resolver = dynamic_cast<const SQLJSONOverloadResolverBase *>(resolver.get()))
+        return sql_json_resolver->getStringFunctionResolver();
+
     const auto * adaptor = dynamic_cast<const FunctionToOverloadResolverAdaptor *>(resolver.get());
     if (!adaptor)
         throw std::runtime_error("function is not registered through FunctionToOverloadResolverAdaptor");

@@ -4,6 +4,8 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
@@ -70,6 +72,11 @@ namespace ErrorCodes
 String DataTypeObject::getCombinedSubcolumnName(const String & key)
 {
     return String(1, COMBINED_SUBCOLUMN_PREFIX) + backQuote(key);
+}
+
+String DataTypeObject::getSubObjectSubcolumnName(const String & path)
+{
+    return String(1, SUB_OBJECT_SUBCOLUMN_PREFIX) + backQuote(path);
 }
 
 DataTypeObject::DataTypeObject(
@@ -1106,6 +1113,211 @@ ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const Co
         object_column, path, prefix, sub_object_type,
         dynamic_result_type, max_dynamic_types,
         skip_null_typed_paths, literal_type);
+}
+
+ColumnPtr DataTypeObject::extractPathLiteralColumn(const String & path, const ColumnPtr & column) const
+{
+    return extractLiteralColumn(assert_cast<const ColumnObject &>(*column), path, max_dynamic_types);
+}
+
+bool DataTypeObject::JSONPathLocation::crossesNullable() const
+{
+    return std::ranges::any_of(steps, [](const Step & step) { return step.nullable; });
+}
+
+namespace
+{
+
+/// What an access to the member `member` finds in a value of the type.
+enum class MemberAccess : uint8_t
+{
+    Object,
+    TupleElement,
+    /// The value has no members (a scalar, an array), or the `Tuple` has no such element.
+    NoMember,
+    /// The members can only be found per row.
+    Inside,
+};
+
+/// The second element is true when the value is `Nullable` of an object or of a `Tuple`.
+std::pair<MemberAccess, bool> getMemberAccess(const DataTypePtr & type, const String & member)
+{
+    const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get());
+    const DataTypePtr & nested_type = nullable_type ? nullable_type->getNestedType() : type;
+    const bool nullable = nullable_type != nullptr;
+
+    auto holds_members_per_row = [](const DataTypePtr & value_type) { return isMap(value_type) || isVariant(value_type) || isDynamic(value_type); };
+
+    if (isObject(nested_type))
+        return {MemberAccess::Object, nullable};
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
+    {
+        if (!tuple_type->hasExplicitNames())
+            return {MemberAccess::Inside, nullable};
+        if (tuple_type->tryGetPositionByName(member))
+            return {MemberAccess::TupleElement, nullable};
+        return {MemberAccess::NoMember, nullable};
+    }
+
+    if (holds_members_per_row(nested_type))
+        return {MemberAccess::Inside, nullable};
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(nested_type.get()))
+    {
+        auto dictionary_type = removeNullable(low_cardinality_type->getDictionaryType());
+        if (isObject(dictionary_type) || isTuple(dictionary_type) || holds_members_per_row(dictionary_type))
+            return {MemberAccess::Inside, nullable};
+    }
+
+    return {MemberAccess::NoMember, nullable};
+}
+
+}
+
+DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & keys, bool escape_dots_in_keys) const
+{
+    using Kind = JSONPathLocation::Kind;
+
+    JSONPathLocation location;
+    location.object_type = shared_from_this();
+    if (keys.empty())
+        return location;
+
+    Strings level_keys = keys;
+    while (true)
+    {
+        const auto & level_typed_paths = assert_cast<const DataTypeObject &>(*location.object_type).getTypedPaths();
+
+        /// The components of the keys, each with the key it comes from and its position in that key.
+        Strings components;
+        std::vector<std::pair<size_t, size_t>> component_positions;
+        for (size_t key_index = 0; key_index != level_keys.size(); ++key_index)
+        {
+            Strings key_components;
+            if (escape_dots_in_keys)
+                key_components.push_back(escapeDotInJSONKey(level_keys[key_index]));
+            else
+                boost::split(key_components, level_keys[key_index], boost::is_any_of("."));
+
+            for (size_t position = 0; position != key_components.size(); ++position)
+            {
+                components.push_back(std::move(key_components[position]));
+                component_positions.emplace_back(key_index, position);
+            }
+        }
+
+        String path = boost::join(components, ".");
+        if (auto it = level_typed_paths.find(path); it != level_typed_paths.end())
+        {
+            location.kind = Kind::Value;
+            location.steps.push_back({.name = path});
+            location.path = std::move(path);
+            location.path_components = std::move(components);
+            location.value_type = it->second;
+            return location;
+        }
+
+        /// The typed paths that are proper prefixes of the path, shortest first. The first one whose value can have the
+        /// members decides; the flattened paths below a typed value without members stay readable, as for the accessors.
+        String prefix;
+        bool next_level = false;
+        for (size_t prefix_size = 1; prefix_size < components.size() && !next_level; ++prefix_size)
+        {
+            if (prefix_size > 1)
+                prefix += '.';
+            prefix += components[prefix_size - 1];
+
+            auto typed_it = level_typed_paths.find(prefix);
+            if (typed_it == level_typed_paths.end())
+                continue;
+
+            /// The keys after the prefix: the rest of the key in which it ends, as one key, then the following keys.
+            const auto [key_index, position_in_key] = component_positions[prefix_size];
+            Strings keys_after;
+            if (position_in_key)
+            {
+                String rest_of_key;
+                for (size_t i = prefix_size; i < components.size() && component_positions[i].first == key_index; ++i)
+                    rest_of_key += (i == prefix_size ? "" : ".") + components[i];
+                keys_after.push_back(std::move(rest_of_key));
+                keys_after.insert(keys_after.end(), level_keys.begin() + key_index + 1, level_keys.end());
+            }
+            else
+            {
+                keys_after.assign(level_keys.begin() + key_index, level_keys.end());
+            }
+
+            auto [access, nullable] = getMemberAccess(typed_it->second, keys_after.front());
+            if (access == MemberAccess::NoMember)
+                continue;
+
+            location.steps.push_back({.name = prefix, .nullable = nullable});
+            if (access == MemberAccess::Inside)
+            {
+                location.kind = Kind::Inside;
+                location.value_type = typed_it->second;
+                return location;
+            }
+
+            if (access == MemberAccess::Object)
+            {
+                location.object_type = removeNullable(typed_it->second);
+                level_keys = std::move(keys_after);
+                next_level = true;
+                break;
+            }
+
+            /// The elements of named tuples, one key each.
+            DataTypePtr tuple_type = removeNullable(typed_it->second);
+            while (true)
+            {
+                const auto & tuple = assert_cast<const DataTypeTuple &>(*tuple_type);
+                const size_t position = *tuple.tryGetPositionByName(keys_after.front());
+                const DataTypePtr & element_type = tuple.getElement(position);
+                location.steps.push_back({.name = keys_after.front(), .is_tuple_element = true, .tuple_position = position});
+                keys_after.erase(keys_after.begin());
+
+                if (keys_after.empty())
+                {
+                    location.kind = Kind::Value;
+                    location.value_type = element_type;
+                    return location;
+                }
+
+                auto [element_access, element_nullable] = getMemberAccess(element_type, keys_after.front());
+                if (element_access == MemberAccess::NoMember)
+                {
+                    location.kind = Kind::Absent;
+                    return location;
+                }
+                if (element_access == MemberAccess::Inside)
+                {
+                    location.kind = Kind::Inside;
+                    location.value_type = element_type;
+                    return location;
+                }
+
+                location.steps.back().nullable = element_nullable;
+                if (element_access == MemberAccess::Object)
+                {
+                    location.object_type = removeNullable(element_type);
+                    level_keys = std::move(keys_after);
+                    next_level = true;
+                    break;
+                }
+                tuple_type = removeNullable(element_type);
+            }
+        }
+
+        if (next_level)
+            continue;
+
+        location.kind = Kind::Path;
+        location.path = std::move(path);
+        location.path_components = std::move(components);
+        return location;
+    }
 }
 
 UnorderedMapWithMemoryTracking<String, SerializationPtr> DataTypeObject::getTypedPathSerializations() const

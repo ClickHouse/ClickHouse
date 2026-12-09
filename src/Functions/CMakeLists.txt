@@ -184,9 +184,6 @@ if (TARGET ch_contrib::datasketches)
     list (APPEND OBJECT_LIBS $<TARGET_OBJECTS:clickhouse_functions_uniqtheta>)
 endif()
 
-add_subdirectory(JSONPath)
-list (APPEND PRIVATE_LIBS clickhouse_functions_jsonpath)
-
 # TODO: at v3 these wrapper TUs regress because the SLP vectorizer / SIMD-aware codegen
 # fires inside the per-row dispatch (YMM scratch zero-init in `stringJaccardIndex`,
 # YMM `ColumnString` prologue forcing `vzeroupper` around `randomString`'s `getUInt`,

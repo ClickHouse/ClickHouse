@@ -32,6 +32,49 @@ public:
     /// Build the combined subcolumn name for a given key, e.g. "mykey" -> "@`mykey`".
     /// The key is back-quoted to handle special characters (dots, backticks, etc.).
     static String getCombinedSubcolumnName(const String & key);
+    /// The sub-object subcolumn name of a path, e.g. "a.b" -> "^`a.b`".
+    static String getSubObjectSubcolumnName(const String & path);
+
+    /// Where a sequence of member names (the members of a JSONPath like `$.a.b`) leads in a value of this type.
+    struct JSONPathLocation
+    {
+        enum class Kind : uint8_t
+        {
+            Root,   /// No member: the value itself.
+            Value,  /// The value of a typed path or of a `Tuple` element: `value_type`.
+            Path,   /// The path `path` of the object `object_type`: a dynamic path, a path in the shared data, or no path.
+            Absent, /// A member of a value that has no such member inside a `Tuple` element.
+            Inside, /// A member inside a typed value whose members can only be found per row (`value_type`: `Map`, `Variant`, ...).
+        };
+
+        struct Step
+        {
+            /// A typed path of an object, or the name of a `Tuple` element.
+            String name;
+            bool is_tuple_element = false;
+            size_t tuple_position = 0;
+            /// The value is `Nullable(JSON)` or `Nullable(Tuple)`, and the location continues in the nested value.
+            bool nullable = false;
+        };
+
+        Kind kind = Kind::Root;
+        std::vector<Step> steps;
+        /// The innermost object on the way, the one that `path` belongs to.
+        DataTypePtr object_type;
+        /// `Path`: the path in `object_type` and its components. `Value` of a typed path: that typed path.
+        String path;
+        Strings path_components;
+        DataTypePtr value_type;
+
+        bool crossesNullable() const;
+    };
+
+    /// The keys are split into path components at `.`, or have their dots escaped when `escape_dots_in_keys`, at the
+    /// levels of objects only: below a typed path the rest of a key is one key, and a `Tuple` element is matched by one key.
+    JSONPathLocation locateJSONPath(const Strings & keys, bool escape_dots_in_keys) const;
+
+    /// The literal value of the path in the column of this type, without the parsing of a subcolumn name.
+    ColumnPtr extractPathLiteralColumn(const String & path, const ColumnPtr & column) const;
 
     /// The typed paths by name; the hasher takes a string_view, so a prefix of a name is looked up without a copy.
     using TypedPathsMap = std::unordered_map<String, DataTypePtr, StringHashForHeterogeneousLookup, std::equal_to<>>;

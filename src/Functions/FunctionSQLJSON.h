@@ -19,6 +19,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/JSONPath/Generator/GeneratorJSONPath.h>
 #include <Functions/JSONPath/Parsers/ParserJSONPath.h>
 #include <Common/JSONParsers/SimdJSONParser.h>
@@ -573,19 +574,29 @@ private:
     const bool function_json_value_return_type_allow_nullable;
 };
 
+enum class SQLJSONFunctionKind : uint8_t
+{
+    Exists,
+    Value,
+    Query,
+};
+
 struct NameJSONExists
 {
     static constexpr auto name{"JSON_EXISTS"};
+    static constexpr auto kind = SQLJSONFunctionKind::Exists;
 };
 
 struct NameJSONValue
 {
     static constexpr auto name{"JSON_VALUE"};
+    static constexpr auto kind = SQLJSONFunctionKind::Value;
 };
 
 struct NameJSONQuery
 {
     static constexpr auto name{"JSON_QUERY"};
+    static constexpr auto kind = SQLJSONFunctionKind::Query;
 };
 
 template <typename JSONParser, typename JSONStringSerializer>
@@ -866,6 +877,92 @@ public:
 
         return FunctionSQLJSONHelpers::Executor<NameJSONQuery, JSONQueryImpl, JSONParser>::run(
             arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+    }
+};
+
+/// The SQL/JSON functions on a `JSON` or `Nullable(JSON)` first argument. A JSONPath of member accesses (`$.a.b`)
+/// reads the subcolumns of the path: `JSON_VALUE` returns its value as `Dynamic` (`json.a.b`), `JSON_QUERY` the
+/// object at the path as `JSON` (`json.^a.b`), `JSON_EXISTS` whether it has a value or a non-empty object.
+class FunctionSQLJSONForObjectBase : public IFunction
+{
+public:
+    FunctionSQLJSONForObjectBase(ContextPtr context, SQLJSONFunctionKind kind_);
+
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    void updateHash(SipHash & hash) const override;
+
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+
+private:
+    const SQLJSONFunctionKind kind;
+    const UInt64 max_parser_depth;
+    const UInt64 max_parser_backtracks;
+    const bool escape_dots_in_keys;
+};
+
+template <typename Name>
+class FunctionSQLJSONForObject final : public FunctionSQLJSONForObjectBase
+{
+public:
+    explicit FunctionSQLJSONForObject(ContextPtr context) : FunctionSQLJSONForObjectBase(std::move(context), Name::kind) { }
+    String getName() const override { return Name::name; }
+};
+
+/// Chooses `FunctionSQLJSONForObject` for a `JSON` or `Nullable(JSON)` first argument, `FunctionSQLJSON` otherwise. The
+/// default implementations are left to the chosen function, so a `Dynamic` or `Variant` argument is handled by `FunctionSQLJSON`.
+class SQLJSONOverloadResolverBase : public IFunctionOverloadResolver
+{
+public:
+    String getName() const override { return string_resolver->getName(); }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    String getSignatureString() const override { return string_resolver->getSignatureString(); }
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic(const DataTypes & arguments) const override
+    {
+        return string_resolver->getReturnTypeForDefaultImplementationForDynamic(arguments);
+    }
+
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+
+    const FunctionToOverloadResolverAdaptor & getStringFunctionResolver() const { return *string_resolver; }
+
+protected:
+    SQLJSONOverloadResolverBase(FunctionPtr string_function, FunctionPtr object_function);
+
+    FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override;
+
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForNothing() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool useDefaultImplementationForDynamic() const override { return false; }
+    bool useDefaultImplementationForVariant() const override { return false; }
+
+private:
+    const FunctionToOverloadResolverAdaptor & chooseResolver(const DataTypePtr & first_argument_type) const;
+
+    std::shared_ptr<FunctionToOverloadResolverAdaptor> string_resolver;
+    std::shared_ptr<FunctionToOverloadResolverAdaptor> object_resolver;
+};
+
+template <typename Name, template <typename, typename> typename Impl>
+class SQLJSONOverloadResolver final : public SQLJSONOverloadResolverBase
+{
+public:
+    static constexpr auto name = Name::name;
+    static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<SQLJSONOverloadResolver>(context); }
+
+    explicit SQLJSONOverloadResolver(ContextPtr context)
+        : SQLJSONOverloadResolverBase(FunctionSQLJSON<Name, Impl>::create(context), std::make_shared<FunctionSQLJSONForObject<Name>>(context))
+    {
     }
 };
 

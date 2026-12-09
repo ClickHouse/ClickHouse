@@ -1,0 +1,188 @@
+-- (a) values, objects and presence
+$	1	\N	None	{"A":"upper","a":1,"arr":[1,2],"bool":true,"o":{"b":2,"c":"x"},"objs":[{"k":1}],"p":{"q":8},"select":5,"t":5,"ta":[1,2],"tj":{"x":1,"z":2},"tm":{"k":1},"tn":7,"tnj":{"o":{"q":1},"x":5},"tnt":{"x":6},"ts":"s","tt":{"x":3,"y":{"k":4},"d.e":9}}	1
+$	2	\N	None	{"a":"str","o":3,"p":{"q":0},"t":0,"ta":[],"tj":{"x":0},"tm":{},"tn":null,"tnj":null,"tnt":null,"ts":"","tt":{"x":0,"y":{},"d.e":0}}	1
+$	3	\N	None	{"o":{"b":"dotted"},"p":{"q":0},"t":5,"t":{"b":7},"ta":[],"tj":{"x":0},"tm":{},"tn":null,"tn":{"null":11},"tnj":null,"tnt":null,"ts":"","tt":{"x":0,"y":{},"d.e":0},"tt":{"nope":3}}	1
+$."o.b"	1	2	Int64	{}	1
+$."o.b"	2	\N	None	{}	0
+$."o.b"	3	dotted	String	{}	1
+$.A	1	upper	String	{}	1
+$.A	2	\N	None	{}	0
+$.A	3	\N	None	{}	0
+$.a	1	1	Int64	{}	1
+$.a	2	str	String	{}	1
+$.a	3	\N	None	{}	0
+$.arr	1	[1,2]	Array(Nullable(Int64))	{}	1
+$.arr	2	\N	None	{}	0
+$.arr	3	\N	None	{}	0
+$.bool	1	true	Bool	{}	1
+$.bool	2	\N	None	{}	0
+$.bool	3	\N	None	{}	0
+$.missing	1	\N	None	{}	0
+$.missing	2	\N	None	{}	0
+$.missing	3	\N	None	{}	0
+$.nul	1	\N	None	{}	0
+$.nul	2	\N	None	{}	0
+$.nul	3	\N	None	{}	0
+$.o	1	\N	None	{"b":2,"c":"x"}	1
+$.o	2	3	Int64	{}	1
+$.o	3	\N	None	{"b":"dotted"}	1
+$.o.b	1	2	Int64	{}	1
+$.o.b	2	\N	None	{}	0
+$.o.b	3	dotted	String	{}	1
+$.objs	1	['{"k":1}']	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))	{}	1
+$.objs	2	\N	None	{}	0
+$.objs	3	\N	None	{}	0
+$.p	1	\N	None	{"q":8}	1
+$.p	2	\N	None	{"q":0}	1
+$.p	3	\N	None	{"q":0}	1
+$.p.q	1	8	Int64	{}	1
+$.p.q	2	0	Int64	{}	1
+$.p.q	3	0	Int64	{}	1
+$.select	1	5	Int64	{}	1
+$.select	2	\N	None	{}	0
+$.select	3	\N	None	{}	0
+$.t	1	5	Int64	{}	1
+$.t	2	0	Int64	{}	1
+$.t	3	5	Int64	{"b":7}	1
+$.t.b	1	\N	None	{}	0
+$.t.b	2	\N	None	{}	0
+$.t.b	3	7	Int64	{}	1
+$.ta	1	[1,2]	Array(Int64)	{}	1
+$.ta	2	[]	Array(Int64)	{}	1
+$.ta	3	[]	Array(Int64)	{}	1
+$.tj	1	{"x":1,"z":2}	JSON(x Int64)	{"x":1,"z":2}	1
+$.tj	2	{"x":0}	JSON(x Int64)	{"x":0}	1
+$.tj	3	{"x":0}	JSON(x Int64)	{"x":0}	1
+$.tj.x	1	1	Int64	{}	1
+$.tj.x	2	0	Int64	{}	1
+$.tj.x	3	0	Int64	{}	1
+$.tj.z	1	2	Int64	{}	1
+$.tj.z	2	\N	None	{}	0
+$.tj.z	3	\N	None	{}	0
+$.tm	1	{'k':1}	Map(String, Int64)	-	1
+$.tm	2	{}	Map(String, Int64)	-	1
+$.tm	3	{}	Map(String, Int64)	-	1
+$.tn	1	7	Int64	{}	1
+$.tn	2	\N	None	{}	1
+$.tn	3	\N	None	{"null":11}	1
+$.tn.null	1	\N	None	{}	0
+$.tn.null	2	\N	None	{}	0
+$.tn.null	3	11	Int64	{}	1
+$.tnj	1	{"o":{"q":1},"x":5}	JSON(x Int64)	{"o":{"q":1},"x":5}	1
+$.tnj	2	\N	None	\N	1
+$.tnj	3	\N	None	\N	1
+$.tnj.o	1	\N	None	{"q":1}	1
+$.tnj.o	2	\N	None	\N	0
+$.tnj.o	3	\N	None	\N	0
+$.tnj.x	1	5	Int64	{}	1
+$.tnj.x	2	\N	None	\N	0
+$.tnj.x	3	\N	None	\N	0
+$.tnj.z	1	\N	None	{}	0
+$.tnj.z	2	\N	None	\N	0
+$.tnj.z	3	\N	None	\N	0
+$.tnt	1	(6)	Tuple(x Int64)	-	1
+$.tnt	2	\N	None	-	1
+$.tnt	3	\N	None	-	1
+$.tnt.x	1	6	Int64	{}	1
+$.tnt.x	2	\N	None	\N	0
+$.tnt.x	3	\N	None	\N	0
+$.ts	1	s	String	{}	1
+$.ts	2		String	{}	1
+$.ts	3		String	{}	1
+$.tt	1	(3,'{"k":4}',9)	Tuple(x Int64, y JSON, `d.e` Int64)	-	1
+$.tt	2	(0,'{}',0)	Tuple(x Int64, y JSON, `d.e` Int64)	-	1
+$.tt	3	(0,'{}',0)	Tuple(x Int64, y JSON, `d.e` Int64)	-	1
+$.tt."d.e"	1	9	Int64	{}	1
+$.tt."d.e"	2	0	Int64	{}	1
+$.tt."d.e"	3	0	Int64	{}	1
+$.tt.d.e	1	\N	None	{}	0
+$.tt.d.e	2	\N	None	{}	0
+$.tt.d.e	3	\N	None	{}	0
+$.tt.nope	1	\N	None	{}	0
+$.tt.nope	2	\N	None	{}	0
+$.tt.nope	3	3	Int64	{}	1
+$.tt.x	1	3	Int64	{}	1
+$.tt.x	2	0	Int64	{}	1
+$.tt.x	3	0	Int64	{}	1
+$.tt.x.y	1	\N	None	{}	0
+$.tt.x.y	2	\N	None	{}	0
+$.tt.x.y	3	\N	None	{}	0
+$.tt.y.k	1	4	Int64	{}	1
+$.tt.y.k	2	\N	None	{}	0
+$.tt.y.k	3	\N	None	{}	0
+$[\'o\'][\'b\']	1	2	Int64	{}	1
+$[\'o\'][\'b\']	2	\N	None	{}	0
+$[\'o\'][\'b\']	3	dotted	String	{}	1
+-- (e) the same rows without the rewrite, from MergeTree and Memory
+MergeTree	0	7390058561069048110
+MergeTree	1	7390058561069048110
+Memory	0	7390058561069048110
+Memory	1	7390058561069048110
+remote	1	2	{"b":2,"c":"x"}	1	5	5
+remote	1	2	{"b":2,"c":"x"}	1	5	5
+remote	2	\N	{}	1	\N	0
+remote	2	\N	{}	1	\N	0
+remote	3	dotted	{"b":"dotted"}	1	\N	5
+remote	3	dotted	{"b":"dotted"}	1	\N	5
+remote	1	2	{"b":2,"c":"x"}	1	5	5
+remote	1	2	{"b":2,"c":"x"}	1	5	5
+remote	2	\N	{}	1	\N	0
+remote	2	\N	{}	1	\N	0
+remote	3	dotted	{"b":"dotted"}	1	\N	5
+remote	3	dotted	{"b":"dotted"}	1	\N	5
+-- (c) the same values as the accessors
+1	2	2	{"b":2,"c":"x"}	{"b":2,"c":"x"}	1	1	1	1
+2	\N	\N	{}	{}	1	1	0	0
+3	dotted	dotted	{"b":"dotted"}	{"b":"dotted"}	1	1	0	0
+-- (b) not supported yet
+-- (d) only the subcolumn of the path is read
+1
+1
+1
+1
+1
+1
+2
+2
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+0
+1
+1
+-- shared data, shared variant, SHARED and LowCardinality typed paths
+1	x	{"b":"x"}	1	1	Int64	1	u	LowCardinality(String)
+2	2	{"b":2}	1	s	String	2	v	LowCardinality(String)
+1	x	{"b":"x"}	1	1	Int64	1	u	LowCardinality(String)
+2	2	{"b":2}	1	s	String	2	v	LowCardinality(String)
+2
+-- (f) json_type_escape_dots_in_keys = 1
+1	2	1
+1	2	1
+-- (g) allow_simdjson = 0
+2	{"b":2,"c":"x"}	1
+-- (h) a JSON value inside Dynamic is not supported yet
+Nullable(String)
+1	Nullable(String)
+-- (i) Nullable(JSON)
+1	2	1	{"b":3}	1	1	{"a":2,"o":{"b":3},"t":1}	2	1	{"b":3}
+2	\N	\N	\N	\N	\N	\N	\N	\N	\N
+1	2	1	{"b":3}	1	1	{"a":2,"o":{"b":3},"t":1}	2	1	{"b":3}
+2	\N	\N	\N	\N	\N	\N	\N	\N	\N
+Dynamic	Nullable(JSON)	Nullable(UInt8)
+2
+1
+-- (j) String input is unchanged
+1	Nullable(String)	[1]	1	Nullable(UInt8)
+\N	Nullable(String)	\N	\N	Nullable(UInt8)
+1	LowCardinality(String)
+1	Nullable(String)
+\N	\N
