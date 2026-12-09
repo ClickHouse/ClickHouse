@@ -13,6 +13,7 @@
 #include <Common/quoteString.h>
 
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -27,6 +28,8 @@
 #include <Functions/FunctionsMiscellaneous.h>
 
 #include <Interpreters/Context.h>
+
+#include <functional>
 
 #include <IO/WriteHelpers.h>
 
@@ -123,6 +126,30 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
     }
 
     return nullptr;
+}
+
+NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
+{
+    NameSet names;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> depends;
+    std::function<bool(const ActionsDAG::Node &)> visit = [&](const ActionsDAG::Node & node)
+    {
+        if (auto it = depends.find(&node); it != depends.end())
+            return it->second;
+
+        bool result = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->dependsOnArgumentNames();
+        for (const auto * child : node.children)
+            result |= visit(*child);
+
+        depends.emplace(&node, result);
+        if (result)
+            names.insert(node.result_name);
+        return result;
+    };
+
+    for (const auto & node : dag.getNodes())
+        visit(node);
+    return names;
 }
 
 String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type)

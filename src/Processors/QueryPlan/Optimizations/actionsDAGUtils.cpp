@@ -386,8 +386,10 @@ static MatchedTrees::Matches matchTreesImpl(
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
                             /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// The same structure does not give the same value for a function that reads the names of its arguments.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
-                                && parent->result_type->equals(*frame.node->result_type))
+                                && parent->result_type->equals(*frame.node->result_type)
+                                && !frame.node->function_base->dependsOnArgumentNames() && !parent->function_base->dependsOnArgumentNames())
                             {
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)

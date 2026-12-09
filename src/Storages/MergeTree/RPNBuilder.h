@@ -25,6 +25,13 @@ class RPNBuilderFunctionTreeNode;
   */
 String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type);
 
+/** The names of the nodes of `dag` that compute a function which depends on the names of its arguments
+  * (see `IFunctionBase::dependsOnArgumentNames`), or that have such a node in their arguments.
+  * Index analysis must not match them by name: the same name does not give the same value,
+  * e.g. `formatRow('TabSeparatedWithNames', x, toUInt8(1))` and `formatRow('TabSeparatedWithNames', x, 1)`.
+  */
+NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
+
 /** RPNBuilderTreeNode is wrapper around an ActionsDAG node.
   * It defines unified interface for index analysis.
   */

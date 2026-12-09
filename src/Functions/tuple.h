@@ -34,6 +34,9 @@ public:
 
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
+    /// With `enable_named_columns_in_function_tuple` the names of the arguments become the names of the tuple elements.
+    [[nodiscard]] bool dependsOnArgumentNames() const override { return enable_named_columns; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

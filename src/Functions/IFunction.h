@@ -367,6 +367,13 @@ public:
       */
     virtual bool isServerConstant() const { return false; }
 
+    /** The result depends on the names of the argument columns, not only on their values and types.
+      * Example: `formatRow('JSONEachRow', x)` writes the name of the column `x`.
+      * The names of the same expression can differ, e.g. between a query and a table key, so expressions
+      * with such a function must not be matched by name or by structure (index analysis, projections).
+      */
+    virtual bool dependsOnArgumentNames() const { return false; }
+
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
       * And allows to use the index not only when it is written, for example `date >= const`, but also, for example, `toMonth(date) >= 11`.
@@ -799,6 +806,8 @@ public:
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
+    /// See `IFunctionBase::dependsOnArgumentNames`.
+    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }

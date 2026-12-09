@@ -1892,9 +1892,17 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    /// The same name of such a key expression does not give the same value, so no condition can use it.
+    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
+    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
+    {
+        key_columns.erase(name);
+        key_subexpr_names.erase(name);
+    }
+
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
+        .key_subexpr_names = std::move(key_subexpr_names),
         .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_};
 

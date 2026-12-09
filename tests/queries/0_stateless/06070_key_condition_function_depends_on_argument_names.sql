@@ -1,0 +1,75 @@
+-- Index analysis must not match an expression with a function whose result depends on the names of its arguments.
+-- `formatRow` writes the names of the argument columns for some formats, and these names are not the same
+-- for the same expression in a query and in a table key (e.g. `toUInt8(1)` and `1`). Each query must return
+-- the same result as without the index.
+
+SET use_query_condition_cache = 0;
+
+DROP TABLE IF EXISTS t_pk;
+DROP TABLE IF EXISTS t_skip;
+DROP TABLE IF EXISTS t_proj;
+
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(formatRowNoNewline('TabSeparatedWithNames', x, toUInt128(1))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk TabSeparatedWithNames, spelling', count() FROM t_pk
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt128('1')) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt128('1')) FROM t_pk WHERE x = 1);
+SELECT 'pk TabSeparatedWithNames, same expression', count() FROM t_pk
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt128(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt128(1)) FROM t_pk WHERE x = 1);
+DROP TABLE t_pk;
+
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(formatRowNoNewline('TabSeparatedWithNames', x, 1)) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk TabSeparatedWithNames, same type', count() FROM t_pk
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) FROM t_pk WHERE x = 1);
+DROP TABLE t_pk;
+
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(formatRowNoNewline('RowBinary', x, toNullable(1))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk RowBinary, Nullable', count() FROM t_pk
+WHERE formatRowNoNewline('RowBinary', x, 1) = (SELECT formatRowNoNewline('RowBinary', x, 1) FROM t_pk WHERE x = 1);
+SELECT 'pk RowBinary, Nullable, IN', count() FROM t_pk
+WHERE formatRowNoNewline('RowBinary', x, 1) IN (SELECT formatRowNoNewline('RowBinary', x, 1) FROM t_pk WHERE x = 1);
+DROP TABLE t_pk;
+
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY formatRowNoNewline('TabSeparatedWithNames', x, 1) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk key column', count() FROM t_pk
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) FROM t_pk WHERE x = 1);
+DROP TABLE t_pk;
+
+CREATE TABLE t_skip
+(
+    x UInt64,
+    INDEX i_set formatRowNoNewline('TabSeparatedWithNames', x, 1) TYPE set(0) GRANULARITY 1,
+    INDEX i_minmax formatRowNoNewline('TabSeparatedWithNames', x, 1) TYPE minmax GRANULARITY 1,
+    INDEX i_bloom formatRowNoNewline('TabSeparatedWithNames', x, 1) TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_skip SELECT number FROM numbers(1000);
+
+SELECT 'set', count() FROM t_skip
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) FROM t_skip WHERE x = 1)
+SETTINGS ignore_data_skipping_indices = 'i_minmax,i_bloom';
+SELECT 'minmax', count() FROM t_skip
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) FROM t_skip WHERE x = 1)
+SETTINGS ignore_data_skipping_indices = 'i_set,i_bloom';
+SELECT 'bloom_filter', count() FROM t_skip
+WHERE formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) = (SELECT formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) FROM t_skip WHERE x = 1)
+SETTINGS ignore_data_skipping_indices = 'i_set,i_minmax';
+DROP TABLE t_skip;
+
+-- An aggregate projection must not be used for an expression that only has the same structure.
+CREATE TABLE t_proj
+(
+    x UInt64,
+    PROJECTION p (SELECT formatRowNoNewline('TabSeparatedWithNames', x, 1), count() GROUP BY formatRowNoNewline('TabSeparatedWithNames', x, 1))
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_proj SELECT number FROM numbers(10);
+SELECT 'projection', formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) AS f, count() FROM t_proj
+GROUP BY f ORDER BY f LIMIT 1 SETTINGS optimize_use_projections = 1;
+DROP TABLE t_proj;
