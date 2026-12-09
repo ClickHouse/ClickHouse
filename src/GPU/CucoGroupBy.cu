@@ -26,6 +26,7 @@
 
 #include <cuda/atomic>
 #include <cuda/std/bit>
+#include <cuda/std/chrono>
 #include <cuda/std/inplace_vector>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
@@ -457,8 +458,14 @@ __global__ void rehashFromHostKernel(
 /// The memory of the device that a large allocation from its memory pool may take: what the driver has free once the pool
 /// gives back what it keeps unused. The pool keeps the memory of the old tables in pieces, of which a table twice as large
 /// does not fit: counting them as free, a growth of TPC-H A17 over SF1000 ran out of the device.
+///
+/// The device first does what is queued on it: memory freed in the order of a stream is the pool's until the stream gets
+/// there, and the pool cannot give it back. The batches of the readers are freed so, each once its lane is done with it:
+/// 4-5 GB of them, not freed yet, at times left a growth of TPC-H A17 over SF1000 no room for both tables, so that it grew
+/// through the host, or for the new one, so that the query failed. The wait is of a growth, a few in a query.
 size_t availableDeviceMemory(size_t & total)
 {
+    checkCuda(cudaDeviceSynchronize(), "Cannot wait for the device");
     int device = 0;
     checkCuda(cudaGetDevice(&device), "Cannot get the current device");
     cudaMemPool_t pool = nullptr;
@@ -655,11 +662,6 @@ struct CucoGroupBy::Impl
 
     ~Impl()
     {
-        for (const auto & [start, end] : growth_events)
-        {
-            cudaEventDestroy(start);
-            cudaEventDestroy(end);
-        }
         /// Of a batch whose `addBatch` threw.
         for (const auto & last_pass : last_passes)
             if (last_pass)
@@ -769,14 +771,10 @@ struct CucoGroupBy::Impl
     GroupByMemory memory() const
     {
         GroupByMemory memory = memory_of_groups;
-        double milliseconds = 0;
+        cuda::std::chrono::nanoseconds elapsed{0};
         for (const auto & [start, end] : growth_events)
-        {
-            float elapsed = 0;
-            checkCuda(cudaEventElapsedTime(&elapsed, start, end), "Cannot get how long a growth of the hash table of a `GROUP BY` took");
-            milliseconds += elapsed;
-        }
-        memory.growth_microseconds = static_cast<size_t>(milliseconds * 1000);
+            elapsed += end - start;
+        memory.growth_microseconds = static_cast<size_t>(cuda::std::chrono::duration_cast<cuda::std::chrono::microseconds>(elapsed).count());
         return memory;
     }
 
@@ -987,17 +985,14 @@ private:
         const double load = needed > room_with_old && !through_host ? max_dense_load : max_load;
         const size_t requested = through_host ? wanted : std::min(wanted, room_with_old);
 
-        auto & [growth_start, growth_end] = growth_events.emplace_back(nullptr, nullptr);
-        checkCuda(cudaEventCreate(&growth_start), "Cannot create a CUDA event");
-        checkCuda(cudaEventCreate(&growth_end), "Cannot create a CUDA event");
-
+        std::optional<cuda::timed_event> growth_start;
         if (through_host)
         {
             for (const auto & last_pass : last_passes)
                 if (last_pass)
                     stream.wait(*last_pass);
             /// From where every lane is done with the old table, to where the new one takes batches.
-            checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
+            growth_start.emplace(stream.record_timed_event());
             try
             {
                 growThroughHost(requested);
@@ -1018,7 +1013,7 @@ private:
                 if (last_pass)
                     stream.wait(*last_pass);
             /// The merge, while the lanes add their passes to the new table.
-            checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
+            growth_start.emplace(stream.record_timed_event());
             mergeTableKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
                 bigger->ref(), bigger->states(), size.data(), table->ref(), table->states(), device_state_merges.data(), statesPerSlot());
             checkLaunch("Cannot launch the kernel that merges the old hash table of a `GROUP BY` into the new one");
@@ -1026,7 +1021,7 @@ private:
             table = std::move(bigger);
         }
         ++generation;
-        checkCuda(cudaEventRecord(growth_end, stream.get()), "Cannot record a CUDA event");
+        growth_events.emplace_back(std::move(*growth_start), stream.record_timed_event());
         if (through_host)
             grown.record(stream);
         ++memory_of_groups.growths;
@@ -1227,7 +1222,7 @@ private:
 
     GroupByMemory memory_of_groups;
     /// Of each growth, on `stream`.
-    std::vector<std::pair<cudaEvent_t, cudaEvent_t>> growth_events;
+    std::vector<std::pair<cuda::timed_event, cuda::timed_event>> growth_events;
 
     bool finalized = false;
     size_t num_groups = 0;
