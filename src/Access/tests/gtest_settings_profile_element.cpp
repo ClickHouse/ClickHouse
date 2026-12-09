@@ -1,5 +1,6 @@
 #include <Access/SettingsProfileElement.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <gtest/gtest.h>
 
 using namespace DB;
@@ -24,5 +25,5 @@ TEST(SettingsProfileElement, DisallowedValuesFromASTAreCast)
 
     SettingsProfileElement element{*ast};
     EXPECT_FALSE(element.value.has_value());
-    EXPECT_TRUE(element.disallowed_values == std::vector<Field>{Field(UInt64(6000000000))});
+    EXPECT_TRUE(element.disallowed_values == VectorWithMemoryTracking<Field>{Field(UInt64(6000000000))});
 }

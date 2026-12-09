@@ -18,6 +18,7 @@ namespace DB
     class ActionsDAG;
     class Pipe;
     struct FormatSettings;
+    struct SelectQueryInfo;
 
     struct ReadFromFormatInfo
     {
@@ -102,6 +103,12 @@ namespace DB
 
     bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings);
 
+    /// Whether the reader of `format_name` drops the rows beyond the threshold of `ORDER BY ... LIMIT` on a column of
+    /// `sort_column_type` (`FormatFilterInfo::top_k_filter`). The sort stops filtering by its own threshold once the
+    /// reader does. The Vortex scan does it for these types with the filter pushdown, see
+    /// `VortexExpressionConverter::tryConvertTopKThreshold`.
+    bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings);
+
     /// Eagerly materialise IN-subquery sets that a format-level KeyCondition can consume.
     void prepareEagerKeyConditionSets(
         const std::shared_ptr<const ActionsDAG> & filter_actions_dag,
@@ -163,6 +170,9 @@ namespace DB
     /// *Cluster read steps and drives pipes.reserve()/pipe.resize(); unbounded it can overflow the pipe
     /// vector (std::length_error) or exhaust memory.
     size_t clampClusterFunctionNumStreams(UInt64 num_streams);
+
+    /// True if nothing reads the values of the columns of this read: a cached row count can then be returned as one chunk.
+    bool readsOnlyRowCount(const SelectQueryInfo & query_info, const ReadFromFormatInfo & info);
 
     /// Spreads the output of a read whose streams take whole files over `resize_to` threads: fewer streams are resized;
     /// otherwise, unless `keep_streams` (a read that may be in order or only counts rows), a stream that has run out of files
