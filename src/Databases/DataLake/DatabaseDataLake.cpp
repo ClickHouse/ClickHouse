@@ -715,8 +715,6 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavai
     }
 }
 
-static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type);
-
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
     DatabaseDataLakeStorageType type,
     DataLakeStorageSettingsPtr storage_settings,
