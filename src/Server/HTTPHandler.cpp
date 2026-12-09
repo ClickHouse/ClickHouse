@@ -44,6 +44,7 @@
 #include <Common/logger_useful.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SettingsChanges.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
@@ -89,6 +90,7 @@ namespace Setting
     extern const SettingsUInt64 http_max_request_param_data_size;
     extern const SettingsBool http_native_compression_disable_checksumming_on_decompress;
     extern const SettingsUInt64 http_response_buffer_size;
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool http_wait_end_of_query;
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
@@ -1273,8 +1275,14 @@ void HTTPHandler::processQuery(
         /// should be true for read-only queries.
         auto client_connected = [&request] { return request.checkPeerConnected(); };
         context->setClientConnectedCallback(client_connected);
-        append_callback([&context, client_connected](const Progress &)
+        /// The progress callback runs for every block read, on every reading thread, and checking the peer
+        /// costs a syscall. Check at most once per `interactive_delay`, like `TCPHandler` checks for a cancel packet.
+        auto last_peer_check = std::make_shared<AtomicStopwatch>();
+        const double peer_check_interval_seconds = static_cast<double>(settings[Setting::interactive_delay]) / 1'000'000;
+        append_callback([&context, client_connected, last_peer_check, peer_check_interval_seconds](const Progress &)
         {
+            if (!last_peer_check->compareAndRestart(peer_check_interval_seconds))
+                return;
             if (!client_connected())
                 context->killCurrentQuery();
         });
