@@ -570,9 +570,7 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
     if (document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", document_size);
 
-    auto & key_serialization = map_key_serializations[key_data_type];
-    if (!key_serialization)
-        key_serialization = key_data_type->getDefaultSerialization();
+    SerializationPtr * key_serialization = nullptr;
 
     auto read_map = [&]()
     {
@@ -580,8 +578,14 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
             auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
+            if (!key_serialization)
+            {
+                key_serialization = &map_key_serializations[key_data_type];
+                if (!*key_serialization)
+                    *key_serialization = key_data_type->getDefaultSerialization();
+            }
             ReadBufferFromMemory buf(name);
-            key_serialization->deserializeWholeText(key_column, buf, format_settings);
+            (*key_serialization)->deserializeWholeText(key_column, buf, format_settings);
             readField(value_column, value_data_type, nested_bson_type);
         }
 

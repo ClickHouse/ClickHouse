@@ -292,13 +292,16 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             WriteBufferFromOwnString buf;
             size_t document_index = nested_document_sizes.size();
             nested_document_sizes.push_back(0);
-            const auto & key_serialization = getMapKeySerialization(key_type);
-            for (size_t i = 0; i < map_size; ++i)
+            if (map_size)
             {
-                key_serialization.serializeText(*key_column, offset + i, buf, settings);
-                auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
-                document_size += s;
-                buf.restart();
+                const auto & key_serialization = getMapKeySerialization(key_type);
+                for (size_t i = 0; i < map_size; ++i)
+                {
+                    key_serialization.serializeText(*key_column, offset + i, buf, settings);
+                    auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
+                    document_size += s;
+                    buf.restart();
+                }
             }
 
             document_size += sizeof(BSON_DOCUMENT_END); // Add final \0
@@ -537,12 +540,15 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONSize(nested_document_sizes[next_nested_document++], out);
 
             WriteBufferFromOwnString buf;
-            const auto & key_serialization = getMapKeySerialization(key_type);
-            for (size_t i = 0; i < map_size; ++i)
+            if (map_size)
             {
-                key_serialization.serializeText(*key_column, offset + i, buf, settings);
-                serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
-                buf.restart();
+                const auto & key_serialization = getMapKeySerialization(key_type);
+                for (size_t i = 0; i < map_size; ++i)
+                {
+                    key_serialization.serializeText(*key_column, offset + i, buf, settings);
+                    serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
+                    buf.restart();
+                }
             }
 
             writeChar(BSON_DOCUMENT_END, out);
