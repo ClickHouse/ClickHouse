@@ -6,6 +6,7 @@ namespace DB
 {
 
 /// How the endpoint of an object storage is checked against remote_url_allow_hosts.
+/// Anything but `None` also means the disk comes from user SQL, which Azure uses to restrict the server's identity.
 enum class RemoteHostFilterCheck : uint8_t
 {
     /// Endpoint from the server config: not checked.
@@ -30,9 +31,10 @@ public:
 
     static ObjectStorageFactory & instance();
 
-    void registerObjectStorageType(const std::string & type, Creator creator);
+    /// `storage_type` is what `creator` builds, known before it runs.
+    void registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator);
 
-    ObjectStoragePtr create(
+    [[nodiscard]] ObjectStoragePtr create(
         const std::string & name,
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,
@@ -44,7 +46,13 @@ public:
     void clearRegistry();
 
 private:
-    using Registry = std::unordered_map<String, Creator>;
+    struct RegisteredType
+    {
+        ObjectStorageType storage_type;
+        Creator creator;
+    };
+
+    using Registry = std::unordered_map<String, RegisteredType>;
     Registry registry;
 };
 

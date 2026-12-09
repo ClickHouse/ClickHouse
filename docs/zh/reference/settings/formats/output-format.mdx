@@ -53,6 +53,18 @@ Arrow 输出格式的压缩方法。支持的编解码器：lz4&#95;frame、zstd
 
 启用将输出中的 LowCardinality 类型表示为 Dictionary Arrow 类型
 
+## output_format_arrow_max_record_batch_size_bytes {#output_format_arrow_max_record_batch_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="2147483646" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2147483646"},{"label": "新增设置，用于限制 `Arrow` 和 `ArrowStream` 输出中单个记录批次的大小。默认值即 Arrow 自身的寻址上限，因此不会改变现有行为。"}]}]} />
+
+`Arrow` 和 `ArrowStream` 输出格式中单个记录批次的 `Utf8`、`Binary` 和 `List` 缓冲区的上界，同样适用于 `Vortex` 输出格式写入时所依据的 Arrow 记录批次。如果某个块中的字符串、二进制值或列表元素超过该值，该块将被拆分为多个记录批次写入。
+
+[output&#95;format&#95;arrow&#95;record&#95;batch&#95;size&#95;bytes](/zh/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes) 是用于合并小块的目标值，而此设置则是用于拆分大块的上限。默认值是 Arrow 能够寻址的最大值，因为 Arrow 使用 32 位整数表示这些缓冲区的偏移量；设置更大的值不会产生任何效果。
+
+只有上述缓冲区会受到限制：定宽类型的列不存在偏移量溢出的问题，因此始终保留在同一个批次中。单行数据同样不会被拆分，因此超过该限制的行仍会生成一个超出限制的批次。
+
 ## output_format_arrow_record_batch_size {#output_format_arrow_record_batch_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
@@ -141,9 +153,28 @@ Arrow 输出格式的压缩方法。支持的编解码器：lz4&#95;frame、zstd
 
 在 Arrow 格式中对字典索引使用有符号整数
 
+## output_format_arrow_uuid_as_fixed_byte_array {#output_format_arrow_uuid_as_fixed_byte_array}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于将 UUID 写为普通的 FixedSizeBinary(16)，不附带 `arrow.uuid` 扩展类型。"}]}]} />
+
+将 `UUID` 值写为普通的 Arrow `FixedSizeBinary(16)`，字段元数据中不附带 `arrow.uuid` 扩展类型。
+适用于不支持 `arrow.uuid` 扩展类型的 Arrow 读取器。
+
+## output_format_arrow_variant_as_json_string {#output_format_arrow_variant_as_json_string}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置：将 Variant 以其 JSON 表示形式作为字符串写入 Utf8 列，而不是写入 Arrow 紧凑联合类型。"}]}]} />
+
+将 `Variant` 值写为可为空的 Arrow `Utf8` 列，该列保存每个值的 JSON 表示 (与 `JSONEachRow`
+格式一致，例如 `String` 值会用引号括起) ，而不是写为 Arrow 紧凑联合类型。适用于不支持联合类型的 Arrow 读取器。
+`NULL` 值会写为 Arrow null，但 `Map` 键除外：由于 Arrow 不允许 Map 键为 null，此时会写为 JSON `null`。
+
 ## output_format_avro_codec {#output_format_avro_codec}
 
-用于输出的压缩编解码器。可选值：&#39;null&#39;、&#39;deflate&#39;、&#39;snappy&#39;、&#39;zstd&#39;。
+用于输出的压缩编解码器。可选值：&#39;null&#39;、&#39;deflate&#39;、&#39;snappy&#39;、&#39;zstd&#39;、&#39;bzip2&#39;、&#39;xz&#39;。
 
 ## output_format_avro_confluent_subject {#output_format_avro_confluent_subject}
 
@@ -195,9 +226,11 @@ Arrow 输出格式的压缩方法。支持的编解码器：lz4&#95;frame、zstd
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "允许在查询输出中调整压缩级别"}]}]} />
 
-查询输出被压缩时使用的默认压缩级别。该设置会在 `SELECT` 查询使用 `INTO OUTFILE` 时，或将数据写入表函数 `file`、`url`、`hdfs`、`s3` 或 `azureBlobStorage` 时生效。
+查询输出被压缩时使用的默认压缩级别。该设置会在 `SELECT` 查询使用 `INTO OUTFILE` 时，或将数据写入表函数 `file`、`url`、`hdfs`、`s3` 或 `azureBlobStorage` 时生效。在 HTTP 接口中，如果响应体是通过 [compression](/zh/reference/settings/session-settings/other#compression) 设置或 URL 路径中的文件扩展名进行压缩的，也会应用该设置。
 
-可能的取值：从 `1` 到 `22`
+该设置不适用于响应的 HTTP 压缩 (即由 `Accept-Encoding` 请求头选定的 `Content-Encoding`，参见 [enable&#95;http&#95;compression](/zh/reference/settings/session-settings/enable#enable_http_compression)) ：`gzip` 和 `deflate` 的压缩级别由 [http&#95;zlib&#95;compression&#95;level](/zh/reference/settings/session-settings/http#http_zlib_compression_level) 设置。
+
+可选值：从 `1` 到 `22`
 
 ## output_format_compression_zstd_window_log {#output_format_compression_zstd_window_log}
 
@@ -731,8 +764,8 @@ Parquet 布隆过滤器中每个不同值大致使用的位数。估计的误报
 用于指定在 Parquet 文件中的何处放置布隆过滤器。布隆过滤器将按大致该大小分组写入。具体来说：
 
 * 如果为 0，则每个行组的布隆过滤器会在该行组之后立即写入，
-  * 如果该值大于所有布隆过滤器的总大小，则所有行组的布隆过滤器会先在内存中累积，然后在接近文件末尾处一起写入，
-  * 否则，布隆过滤器会先在内存中累积，并在其总大小超过该值时写出。
+* 如果该值大于所有布隆过滤器的总大小，则所有行组的布隆过滤器会先在内存中累积，然后在接近文件末尾处一起写入，
+* 否则，布隆过滤器会先在内存中累积，并在其总大小超过该值时写出。
 
 ## output_format_parquet_compression_method {#output_format_parquet_compression_method}
 
@@ -741,6 +774,14 @@ Parquet 布隆过滤器中每个不同值大致使用的位数。估计的误报
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.3"},{"label": "zstd"},{"label": "Parquet\/ORC\/Arrow 支持多种压缩方法，包括 lz4 和 zstd。ClickHouse 支持所有这些压缩方法。某些功能较弱的工具（例如 'duckdb'）不支持速度更快的 `lz4` 压缩方法，因此我们默认将其设置为 zstd。"}]}, {"id": "row-2","items": [{"label": "23.3"},{"label": "lz4"},{"label": "默认在 Parquet 输出格式中使用 lz4 压缩"}]}]} />
 
 Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、brotli、zstd、gzip、none (未压缩)
+
+## output_format_parquet_data_page_row_limit {#output_format_parquet_data_page_row_limit}
+
+<SettingsInfoBlock type="UInt64" default_value="20000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "20000"},{"label": "新增设置：与 parquet-mr 和 Arrow 的做法一致，Parquet 数据页在达到 20000 行后即结束，从而使页面索引能够跳过压缩效果较好的列中的部分数据。"}]}]} />
+
+单个数据页中的最大行数，每处理 [output&#95;format&#95;parquet&#95;batch&#95;size](/zh/reference/settings/formats/output-format#output_format_parquet_batch_size) 个值检查一次；数据页大小达到 [output&#95;format&#95;parquet&#95;data&#95;page&#95;size](/zh/reference/settings/formats/output-format#output_format_parquet_data_page_size) 时也会结束。如果没有此限制，压缩效果较好的列 (例如已排序的列) 会将整个行组写入同一个页中，导致页面索引无法跳过其中任何部分。0 表示不限制。
 
 ## output_format_parquet_data_page_size {#output_format_parquet_data_page_size}
 
@@ -788,6 +829,14 @@ Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、bro
 
 用于在 Parquet 元数据中写入 Geo 列信息，并将列编码为 WKB 格式。
 
+## output_format_parquet_geometry_logical_type {#output_format_parquet_geometry_logical_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting"}]}]} />
+
+为以 WKB 形式写入的 Geo 列 (参见 `output_format_parquet_geometadata`) 添加 Parquet `GEOMETRY` 逻辑类型注解，并为这些列写入 `GeospatialStatistics` (包围盒和几何类型) ，以取代 min/max 统计信息。支持该逻辑类型的读取器即使没有 GeoParquet `geo` 元数据，也能将此类列识别为几何对象。若 `output_format_parquet_geometadata` 已禁用，则此设置无效。`Geometry` 列也会在 GeoParquet `geo` 元数据中加以描述，其几何类型列表为空。禁用此设置时，这些列将以 `BYTE_ARRAY` 形式写入，不带地理空间注解，并使用 min/max 统计信息，且 `Geometry` 列不会在 `geo` 元数据中描述。此设置默认禁用，因为不识别该逻辑类型的读取器 (例如 Arrow C++ 以及 20 版本之前的 `pyarrow`) 将无法打开整个文件。
+
 ## output_format_parquet_max_dictionary_size {#output_format_parquet_max_dictionary_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -822,6 +871,22 @@ Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、bro
 
 对 String 列使用 Parquet String 类型，而非 Binary。
 
+## output_format_parquet_use_alp_encoding {#output_format_parquet_use_alp_encoding}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+使用 `ALP` (Adaptive Lossless floating-Point，自适应无损浮点) 编码对 `Float32` 和 `Float64` 列 (即 Parquet 中的 `FLOAT` 和 `DOUBLE`) 进行编码。`ALP` 是一种无损编码，对于类十进制的浮点数据 (如价格、测量值、坐标) ，其压缩效果远优于 `PLAIN`。此类列在写入时不使用字典；如果某个页面采用 `ALP` 编码后反而比 `PLAIN` 更大，则该页面改用 `PLAIN` 写入。该编码是最近才加入 Parquet 格式的，因此并非所有 Parquet 读取器都已支持：仅当读取这些文件的读取器支持该编码时，才应启用此设置。
+
+## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+以 `DataPageV2` 而非 `DataPage` (V1) 格式写入 Parquet 数据页。`DataPageV2` 以未压缩形式存储重复级别和定义级别，因此读取器无需解压缩值即可获取空值和 array 大小；此外，它会在页头中记录行数和空值数量，并确保每个数据页都从行边界开始。部分 Parquet 读取器不支持 `DataPageV2`。
+
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -845,6 +910,16 @@ Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、bro
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "1"},{"label": "新设置。"}]}]} />
 
 在 Parquet 页头中写入 crc32 校验和。
+
+## output_format_parquet_write_file_logical_type {#output_format_parquet_write_file_logical_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于将字段为 Parquet `FILE` 逻辑类型字段的命名 `Tuple` 写为带有 `FILE` 注解的 group。"}]}]} />
+
+如果命名 `Tuple` 的元素名称全部是 Parquet `FILE` 逻辑类型的字段 (`uri`、`offset`、`size`、`content_type`、`checksum`、`inline`；可以是任意非空子集，顺序不限) ，则将其写为带有 `FILE` 逻辑类型注解的 group。该 group 表示对某一字节范围的引用，这些字节可以内联存储，也可以存储在外部文件中。`offset` 和 `size` 元素必须为整数 (写为 `INT64`) ，其他元素必须为 `String` 或 `FixedString` (`inline` 写为不带注解的 `BYTE_ARRAY`，其余写为 `STRING`) 。按照规范要求，所有字段均写为 `OPTIONAL`。值按原样写入，不会校验其是否构成有效引用。
+
+读取时，带有 `FILE` 注解的 group 始终会被读取为上述由 `Nullable` 元素组成的 `Tuple`。
 
 ## output_format_parquet_write_page_index {#output_format_parquet_write_page_index}
 
@@ -1113,6 +1188,39 @@ Pretty 格式 中显示值的最大宽度。若超过该宽度，则会被截断
 
 使用 Google wrapper 对 Nullable 列进行序列化时，会将默认值序列化为空 wrapper。若关闭此设置，则默认值和 NULL 值都不会被序列化
 
+## output_format_puffin_blob_type {#output_format_puffin_blob_type}
+
+<SettingsInfoBlock type="String" default_value="deletion-vector-v1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "deletion-vector-v1"},{"label": "`Puffin` 输出格式的新增设置：所写入二进制大对象的类型。"}]}]} />
+
+`Puffin` 输出格式所写入二进制大对象的类型。可选值：
+
+* `deletion-vector-v1` - 输入包含两列：所引用的数据文件和已删除行的位置；每个被引用的数据文件对应写入一个删除向量二进制大对象。
+* `apache-datasketches-theta-v1` - 每个输入列基于其非 NULL 值生成一个 Apache DataSketches Theta sketch 二进制大对象，并将 `ndv` 属性设置为不同值数量的估计值，与 Iceberg 写入列统计信息的方式一致。
+
+## output_format_puffin_field_ids {#output_format_puffin_field_ids}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "`Puffin` 输出格式的新增设置：Theta sketch 二进制大对象所对应列的 Iceberg 字段 ID。"}]}]} />
+
+输入列的 Iceberg 字段 ID 列表，以逗号分隔，由 `Puffin` 输出格式写入 `apache-datasketches-theta-v1` 二进制大对象的 `fields` 中。写入 Theta sketch 时必须设置此项。
+
+## output_format_puffin_sequence_number {#output_format_puffin_sequence_number}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "`Puffin` 输出格式的新增设置：Theta sketch 二进制大对象的序列号。"}]}]} />
+
+`Puffin` 输出格式写入 `apache-datasketches-theta-v1` 二进制大对象的 Iceberg 序列号，即计算统计信息所依据的快照的序列号。写入 Theta sketch 时必须指定此设置。
+
+## output_format_puffin_snapshot_id {#output_format_puffin_snapshot_id}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "`Puffin` 输出格式的新增设置：Theta sketch 二进制大对象的快照 ID。"}]}]} />
+
+`Puffin` 输出格式写入 `apache-datasketches-theta-v1` 二进制大对象的 Iceberg 快照 ID，即计算统计信息所基于的快照。写入 Theta sketch 时必须设置此项。
+
 ## output_format_schema {#output_format_schema}
 
 自动生成的 schema 在 [Cap&#39;n Proto](/zh/reference/formats/CapnProto) 或 [Protobuf](/zh/reference/formats/Protobuf/Protobuf) 格式下将保存到的文件路径。
@@ -1177,6 +1285,14 @@ SQLite 输出中使用的表名
 
 如果为 true，则将 &#39; 转义为 &#39;&#39;；否则使用 \&#39; 进行转义
 
+## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置，用于将 `Vortex` 格式的 `String` 列写为 `Utf8`，与 `Binary` 相比，Vortex 对 `Utf8` 的压缩效果更好。"}]}]} />
+
+将 `Vortex` 格式的 `String` 列写为 `Utf8`，而非 `Binary`。Vortex 对 `Utf8` 的压缩效果更好。`Utf8` 值必须是有效的 UTF-8，但 Vortex 写入器不会对此进行校验，因此 ClickHouse 会检查每个值，一旦发现无效的 UTF-8 值即抛出异常；如需将此类数据写为 `Binary`，请禁用此设置。`FixedString` 列始终写为 `Binary`。这两种类型读回时均为 `String`。
+
 ## output_format_write_statistics {#output_format_write_statistics}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1184,5 +1300,21 @@ SQLite 输出中使用的表名
 在适用的输出格式中写入有关已读取行数、字节数和耗时的统计信息。
 
 默认启用
+
+## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
+
+<SettingsInfoBlock type="String" default_value="Sheet1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "`XLSX` 输出格式的新增设置：工作表名称。"}]}]} />
+
+`XLSX` 输出中的工作表名称。如果输出的行数超出单个工作表的容量，后续工作表将以 ` (2)` 这样的后缀命名。
+
+## output_format_xlsx_write_header {#output_format_xlsx_write_header}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`XLSX` 输出格式的新增设置：写入列名。"}]}]} />
+
+在 `XLSX` 输出中，于每个工作表的第一行写入列名。
 
 {/*AUTOGENERATED_END*/}

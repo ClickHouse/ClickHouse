@@ -3,24 +3,26 @@ title: 'セルフマネージドでのインストール'
 sidebarTitle: '概要'
 description: 'ご自身で管理するインフラストラクチャに ClickHouse をインストールします。'
 doc_type: 'landing-page'
-keywords: ['インストール', 'セルフマネージド', 'linux', 'macos', 'windows', 'docker']
+keywords: ['インストール', 'セルフマネージド', 'linux', 'macos', 'windows', 'docker', 'kubernetes']
 ---
 
 ご自身で運用するプラットフォームに ClickHouse をインストールします。
 
-<div id="local-development">
-  ## ローカル開発
-</div>
+<Note>
+  `amd64` および `aarch64` 向けの Linux バイナリは、`musl` C ライブラリと静的リンクされています。ホスト名の解決には、`/etc/hosts` と、`/etc/resolv.conf` に記載された DNS サーバーのみが使用されます。Name Service Switch (`/etc/nsswitch.conf`) は使用されないため、`sss`、`mdns`、`ldap` などの NSS モジュールでのみ提供されるホスト名は解決できません。
+</Note>
+
+## ローカル開発 {#local-development}
 
 自分のマシンで ClickHouse を実行して、開発、テスト、検証を行います。
 
 <CardGroup cols={2}>
   <Card title="クイックインストール" href="/ja/get-started/setup/self-managed/quick-install" icon="bolt">
-    単一の ClickHouse バイナリをダウンロードする、1 行の `curl` スクリプトです。
+    単一の ClickHouse バイナリをダウンロードし、`clickhousectl` をインストールする、1 行の `curl` スクリプトです。
   </Card>
 
   <Card title="clickhousectl (CLI)" href="/ja/get-started/setup/self-managed/clickhousectl" icon="terminal">
-    ClickHouse CLI を使用して、ローカルの ClickHouse バージョンとサーバーをインストールおよび管理します。
+    ClickHouse CLI を使用して、各バージョンの ClickHouse をインストールし、ローカルで ClickHouse サーバーや Postgres サーバーを実行します。
   </Card>
 
   <Card title="Docker" href="/ja/get-started/setup/self-managed/docker" icon="docker">
@@ -32,9 +34,7 @@ keywords: ['インストール', 'セルフマネージド', 'linux', 'macos', '
   </Card>
 </CardGroup>
 
-<div id="production-server">
-  ## 本番サーバー
-</div>
+## 本番サーバー {#production-server}
 
 長期間稼働させる環境向けに、パッケージまたはバイナリから ClickHouse Server をインストールします。
 
@@ -53,5 +53,27 @@ keywords: ['インストール', 'セルフマネージド', 'linux', 'macos', '
 
   <Card title="Other Linux" href="/ja/get-started/setup/self-managed/other-linux" icon="linux">
     tarball を使用して、その他の Linux ディストリビューションにインストールします。
+  </Card>
+</CardGroup>
+
+## Kubernetes {#kubernetes}
+
+公式の ClickHouse Operator を使用して、Kubernetes 上で ClickHouse および ClickHouse Keeper クラスターを実行します。
+
+<CardGroup cols={2}>
+  <Card title="ClickHouse Operator" href="/ja/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
+    オペレーターの役割と、`ClickHouseCluster` および `KeeperCluster` リソースの管理方法について説明します。
+  </Card>
+
+  <Card title="Helm" href="/ja/products/kubernetes-operator/install/helm" icon="box-archive">
+    公式の Helm チャートを使用してオペレーターをインストールします。
+  </Card>
+
+  <Card title="kubectl" href="/ja/products/kubernetes-operator/install/kubectl" icon="terminal">
+    リリース用のマニフェストを使用してオペレーターをインストールします。
+  </Card>
+
+  <Card title="OLM" href="/ja/products/kubernetes-operator/install/olm" icon="layer-group">
+    Operator Lifecycle Manager を使用してオペレーターをインストールします。
   </Card>
 </CardGroup>
