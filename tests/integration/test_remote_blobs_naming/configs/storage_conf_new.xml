@@ -61,5 +61,9 @@
         <storage_policy>s3</storage_policy>
         <serialization_info_version>basic</serialization_info_version>
         <string_serialization_version>single_stream</string_serialization_version>
+        <!-- The old node cannot read parts in packed storage, and the test looks up separate files of a part:
+             on object storage the parts smaller than 1 GiB are in packed storage by default
+             (`min_bytes_for_full_part_storage_on_object_storage`). -->
+        <min_bytes_for_full_part_storage>0</min_bytes_for_full_part_storage>
     </merge_tree>
 </clickhouse>
