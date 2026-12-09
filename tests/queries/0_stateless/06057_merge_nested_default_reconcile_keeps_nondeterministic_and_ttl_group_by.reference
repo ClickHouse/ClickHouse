@@ -1,0 +1,9 @@
+A merge keeps a stored sample drawn by arrayReduce
+1	1
+2	1
+A mutation that rewrites the whole part keeps a stored sample drawn by arrayReduce
+1	1
+2	1
+A merge keeps a value aggregated by TTL GROUP BY
+before	1	2	[10,20,30]
+after	1	2	[10,20,30]	['','','']
