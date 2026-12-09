@@ -653,7 +653,7 @@ ORDER BY tuple();
 
   * `none` - 포스팅 리스트는 추가 압축 없이 저장됩니다.
   * `bitpacking` - [차분(델타) 코딩](https://en.wikipedia.org/wiki/Delta_encoding)을 적용한 다음 [비트 패킹](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70)을 적용합니다(각 고정 크기 블록 내에서 수행). SELECT 쿼리 속도가 느려지므로 현재로서는 권장하지 않습니다.
-  * `pfor` - 차분(델타) 코딩을 적용한 다음 PFor 비트 패킹을 적용합니다(각 고정 크기 블록 내에서 수행). `bitpacking`과 유사하지만, 블록별 비트 폭이 전체 크기를 최소화하도록 선택되고 여기에 맞지 않는 값은 패치된 예외로 별도 저장되므로, 큰 간격 하나 때문에 블록 전체가 넓어지지 않습니다. 델타가 모두 동일한 블록은 상수로 축약됩니다.
+  * `pfor` (대소문자를 구분하지 않으므로 `PFOR` 또는 `PFor`도 사용 가능) - 차분(델타) 코딩을 적용한 다음 PFor 비트 패킹을 적용합니다(각 고정 크기 블록 내에서 수행). `bitpacking`과 유사하지만, 블록별 비트 폭이 전체 크기를 최소화하도록 선택되고 여기에 맞지 않는 값은 패치된 예외로 별도 저장되므로, 큰 간격 하나 때문에 블록 전체가 넓어지지 않습니다. 델타가 모두 동일한 블록은 상수로 축약됩니다.
 
   위의 고급 매개변수는 해당 MergeTree 설정을 통해 테이블 수준에서도 설정할 수 있습니다: [`text_index_dictionary_block_size`](/ko/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/ko/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/ko/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size), [`text_index_posting_list_codec`](/ko/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   이 설정은 매개변수를 명시적으로 지정하지 않은 테이블의 모든 텍스트 인덱스에 적용됩니다.

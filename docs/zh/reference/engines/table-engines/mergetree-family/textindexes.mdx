@@ -652,7 +652,7 @@ ORDER BY tuple();
 
   * `none` - 倒排列表存储时不使用额外压缩。
   * `bitpacking` - 先应用[差分 (delta) 编码](https://en.wikipedia.org/wiki/Delta_encoding)，再进行[位打包](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (二者都在固定大小的块内进行) 。会降低 SELECT 查询速度，目前不建议使用。
-  * `pfor` - 先应用差分 (delta) 编码，再进行 PFor 位打包 (二者都在固定大小的块内进行) 。与 `bitpacking` 类似，但每个块的位宽会按照总体大小最小化的原则选取，无法容纳的值则作为补丁异常单独存储，因此单个较大的间隔不会再撑大整个块。差分值全部相等的块会被折叠为一个常量。
+  * `pfor` (不区分大小写，因此也可写作 `PFOR` 或 `PFor`) - 先应用差分 (delta) 编码，再进行 PFor 位打包 (二者都在固定大小的块内进行) 。与 `bitpacking` 类似，但每个块的位宽会按照总体大小最小化的原则选取，无法容纳的值则作为补丁异常单独存储，因此单个较大的间隔不会再撑大整个块。差分值全部相等的块会被折叠为一个常量。
 
   上述高级参数也可以通过对应的 MergeTree 设置在表级别进行设置：[`text_index_dictionary_block_size`](/zh/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size)、[`text_index_dictionary_block_frontcoding_compression`](/zh/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression)、[`text_index_posting_list_block_size`](/zh/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size) 和 [`text_index_posting_list_codec`](/zh/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec)。
   它们适用于该表中所有未显式指定该参数的文本索引。

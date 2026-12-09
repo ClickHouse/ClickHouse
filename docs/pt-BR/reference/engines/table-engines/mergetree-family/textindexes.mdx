@@ -653,7 +653,7 @@ O parâmetro exige `support_phrase_search = 1`. Uma frase nunca abrange dois ele
 
   * `none` - as posting lists são armazenadas sem compressão adicional.
   * `bitpacking` - aplica [codificação diferencial (delta)](https://en.wikipedia.org/wiki/Delta_encoding), seguida de [bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (cada um em blocos de tamanho fixo). Deixa as consultas SELECT mais lentas e, no momento, não é recomendado.
-  * `pfor` - aplica codificação diferencial (delta), seguida de bit-packing PFor (cada um em blocos de tamanho fixo). Semelhante ao `bitpacking`, mas a largura em bits de cada bloco é escolhida para minimizar o tamanho total, e os valores que não cabem são armazenados separadamente como exceções corrigidas (patched exceptions), de modo que um único intervalo grande deixa de ampliar o bloco inteiro. Blocos cujos deltas são todos iguais são reduzidos a uma constante.
+  * `pfor` (não diferencia maiúsculas de minúsculas, portanto também aceita `PFOR` ou `PFor`) - aplica codificação diferencial (delta), seguida de bit-packing PFor (cada um em blocos de tamanho fixo). Semelhante ao `bitpacking`, mas a largura em bits de cada bloco é escolhida para minimizar o tamanho total, e os valores que não cabem são armazenados separadamente como exceções corrigidas (patched exceptions), de modo que um único intervalo grande deixa de ampliar o bloco inteiro. Blocos cujos deltas são todos iguais são reduzidos a uma constante.
 
   Os parâmetros avançados acima também podem ser definidos no nível da tabela por meio das configurações correspondentes do MergeTree: [`text_index_dictionary_block_size`](/pt-BR/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/pt-BR/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/pt-BR/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size) e [`text_index_posting_list_codec`](/pt-BR/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   Eles se aplicam a cada índice de texto da tabela que não especifica explicitamente o parâmetro.
@@ -666,9 +666,9 @@ O parâmetro exige `support_phrase_search = 1`. Uma frase nunca abrange dois ele
   ```sql
   CREATE TABLE table(
       s String,
-      -- Este índice usa 'bitpacking', substituindo o padrão no nível da tabela abaixo:
+      -- This index uses 'bitpacking', overriding the table-level default below:
       INDEX idx_a s TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'bitpacking'),
-      -- Este índice herda 'none' da configuração da tabela:
+      -- This index inherits 'none' from the table setting:
       INDEX idx_b lower(s) TYPE text(tokenizer = 'splitByNonAlpha'))
   ENGINE = MergeTree()
   ORDER BY tuple()

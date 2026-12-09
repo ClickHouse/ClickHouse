@@ -653,12 +653,12 @@ Ce paramètre nécessite `support_phrase_search = 1`. Une expression ne s’éte
 
   * `none` - les listes de postings sont stockées sans compression supplémentaire.
   * `bitpacking` - applique le [codage différentiel (delta)](https://en.wikipedia.org/wiki/Delta_encoding), suivi du [bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (chacun dans des blocs de taille fixe). Cela ralentit les requêtes SELECT et n&#39;est pas recommandé pour le moment.
-  * `pfor` - applique le codage différentiel (delta), suivi du bit-packing PFor (chacun dans des blocs de taille fixe). Semblable à `bitpacking`, mais la largeur en bits de chaque bloc est choisie de façon à minimiser la taille totale, et les valeurs qui n&#39;y tiennent pas sont stockées séparément comme exceptions corrigées (patched exceptions) : ainsi, un seul grand écart n&#39;élargit plus l&#39;ensemble du bloc. Les blocs dont tous les deltas sont égaux se réduisent à une constante.
+  * `pfor` (insensible à la casse : `PFOR` ou `PFor` sont donc également acceptés) - applique le codage différentiel (delta), suivi du bit-packing PFor (chacun dans des blocs de taille fixe). Semblable à `bitpacking`, mais la largeur en bits de chaque bloc est choisie de façon à minimiser la taille totale, et les valeurs qui n&#39;y tiennent pas sont stockées séparément comme exceptions corrigées (patched exceptions) : ainsi, un seul grand écart n&#39;élargit plus l&#39;ensemble du bloc. Les blocs dont tous les deltas sont égaux se réduisent à une constante.
 
   Les paramètres avancés ci-dessus peuvent également être définis au niveau de la table via les paramètres MergeTree correspondants : [`text_index_dictionary_block_size`](/fr/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/fr/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/fr/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size) et [`text_index_posting_list_codec`](/fr/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
-  Ils s&#39;appliquent à chaque index de texte de la table qui ne spécifie pas explicitement le paramètre.
+  Ils s&#39;appliquent à chaque index textuel de la table qui ne spécifie pas explicitement le paramètre.
 
-  Le principal cas d&#39;usage des paramètres au niveau de la table est de modifier les paramètres d&#39;index d&#39;une table existante sans supprimer puis recréer l&#39;index de texte sur toutes les parts de la table.
+  Le principal cas d&#39;usage des paramètres au niveau de la table est de modifier les paramètres d&#39;index d&#39;une table existante sans supprimer puis recréer l&#39;index textuel sur toutes les parts de la table.
   La modification d&#39;un paramètre au niveau de la table applique les nouveaux paramètres uniquement aux index textuels construits pour les nouvelles parts ; les parts existantes conservent leur layout actuel.
 
   Un argument donné dans la définition de l&#39;index prévaut sur le paramètre de table, par exemple :
@@ -679,7 +679,7 @@ Ce paramètre nécessite `support_phrase_search = 1`. Une expression ne s’éte
 *Granularité de l&#39;index.*
 Les index textuels sont implémentés dans ClickHouse comme un type d’[index de saut](/fr/reference/engines/table-engines/mergetree-family/mergetree#skip-index-types).
 Cependant, contrairement aux autres index de saut, les index textuels utilisent une granularité infinie (100 millions).
-Cela est visible dans la définition de table d&#39;un index de texte.
+Cela est visible dans la définition de table d&#39;un index textuel.
 
 Exemple :
 
@@ -708,7 +708,7 @@ SHOW CREATE TABLE table;
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-Cette granularité d&#39;index énorme garantit que l&#39;index de texte est créé pour la part entière.
+Cette granularité d&#39;index énorme garantit que l&#39;index textuel est créé pour la part entière.
 Une granularité d&#39;index spécifiée explicitement est ignorée.
 
 ## Utiliser un index de texte {#using-a-text-index}
