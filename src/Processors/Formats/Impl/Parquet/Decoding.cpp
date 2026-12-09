@@ -2131,10 +2131,19 @@ void Dictionary::appendIndexes(const UInt32 * indexes, size_t n, IColumn & out, 
                 accountStringValueFilterRows(n, values_replaced, bytes_skipped);
                 break;
             }
-            size_t total_bytes = 0;
+            /// `n` is not bounded by a page. When a PLAIN page follows dictionary pages, `Reader::readRowsInPage`
+            /// gathers all indexes of the row subgroup at once, so the total size can wrap, and `appendStrings`
+            /// would then write past the allocated chars.
+            const size_t old_bytes = c.getChars().size();
+            size_t new_bytes = old_bytes;
             for (size_t i = 0; i < n; ++i)
-                total_bytes += offsets[indexes[i]] - offsets[ssize_t(indexes[i]) - 1] - 4;
-            appendStrings(c, n, total_bytes, data.data() + data.size(), [&](size_t i)
+            {
+                UInt32 idx = indexes[i];
+                size_t len = offsets[idx] - offsets[ssize_t(idx) - 1] - 4;
+                if (common::addOverflow(new_bytes, len, new_bytes))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Overflow in total size of dictionary-encoded strings");
+            }
+            appendStrings(c, n, new_bytes - old_bytes, data.data() + data.size(), [&](size_t i)
             {
                 UInt32 idx = indexes[i];
                 size_t start = offsets[ssize_t(idx) - 1] + 4; // offsets[-1] is ok because of padding
@@ -2155,6 +2164,30 @@ static void fillImpl(const char * src, std::span<char> to, size_t n)
     for (size_t i = 0; i < n; ++i)
         memcpy(to.data() + i * value_size, src, value_size);
 }
+
+#if defined(__aarch64__)
+/// Writes n copies of the len-byte value at src to dst through a block of up to 4 KiB of copies on the stack, so
+/// that the copies to dst read from L1. Not inlined, so that the block does not enlarge the caller's stack frame.
+static NO_INLINE void fillThroughBlock(UInt8 * dst, const char * src, size_t len, size_t n)
+{
+    alignas(64) char block[4096];
+    chassert(len <= sizeof(block));
+    const size_t block_size = std::min(n, sizeof(block) / len) * len;
+    memcpy(block, src, len);
+    for (size_t filled = len; filled < block_size;)
+    {
+        const size_t chunk = std::min(filled, block_size - filled);
+        memcpy(block + filled, block, chunk);
+        filled += chunk;
+    }
+    const size_t total = len * n;
+    size_t copied = 0;
+    for (; copied + block_size <= total; copied += block_size)
+        memcpy(dst + copied, block, block_size);
+    if (copied < total)
+        memcpy(dst + copied, block, total - copied);
+}
+#endif
 
 void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
 {
@@ -2199,8 +2232,49 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
                 accountStringValueFilterRows(n, 0, 0);
             }
             c.reserve(c.size() + n);
+            if (len == 0)
+            {
+                c.insertManyDefaults(n);
+                break;
+            }
+            auto & col_offsets = c.getOffsets();
+            auto & chars = c.getChars();
+            const size_t old_rows = col_offsets.size();
+            const size_t old_size = chars.size();
+            /// Offsets are reserved above, so a failed chars allocation leaves the column unchanged.
+            chars.resize(old_size + len * n);
+            const char * src = data.data() + start;
+            auto * dst = chars.data() + old_size;
+#if defined(__aarch64__)
+            /// On Graviton the lines just written to dst are mostly not in L1, so values longer than 32 bytes are not
+            /// doubled in place: they go through a block on the stack, or row by row when the run is short.
+            if (n >= 16 && len > 32 && len <= 2048 && len * n >= 2048)
+                fillThroughBlock(dst, src, len, n);
+            else if (n < 16 || len > 32)
+#else
+            if (n < 16)
+#endif
+            {
+                for (size_t i = 0; i < n; ++i)
+                    memcpy(dst + i * len, src, len);
+            }
+            else
+            {
+                /// Each memcpy copies the written prefix onto its end. Chunks are capped at ~4 KiB (a multiple
+                /// of len, so they start at a string boundary) to keep the source in L1.
+                memcpy(dst, src, len);
+                const size_t total = len * n;
+                const size_t max_chunk = std::max(len, 4096 / len * len);
+                for (size_t copied = len; copied < total;)
+                {
+                    size_t chunk = std::min({copied, max_chunk, total - copied});
+                    memcpy(dst + copied, dst, chunk);
+                    copied += chunk;
+                }
+            }
+            col_offsets.resize_assume_reserved(old_rows + n);
             for (size_t i = 0; i < n; ++i)
-                c.insertData(data.data() + start, len);
+                col_offsets[old_rows + i] = old_size + (i + 1) * len;
             break;
         }
         case Mode::Column:
