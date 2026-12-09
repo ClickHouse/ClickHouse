@@ -127,32 +127,38 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
-const ConditionSelectivityEstimator::ColumnEstimator * ConditionSelectivityEstimator::findColumnEstimator(
-    const String & column_name, const StorageMetadataPtr & metadata) const
-{
-    if (looked_up_columns)
-        looked_up_columns->insert(column_name);
-
-    auto it = column_estimators.find(column_name);
-    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
-        return nullptr;
-    return &it->second;
-}
-
 NameSet ConditionSelectivityEstimator::getColumnsUsedByEstimate(
     const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, ContextPtr query_context)
 {
+    /// `finalize` reads the statistics of the columns of the atoms, and `IN` those of its left-hand column only if its set
+    /// is built. The set is not read here.
+    const ConditionSelectivityEstimator estimator(query_context);
     NameSet columns;
-    ConditionSelectivityEstimator estimator(query_context);
-    estimator.looked_up_columns = &columns;
+    auto extract_atom = [&](const RPNBuilderTreeNode & node, RPNElement & out)
+    {
+        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
+            && functionIsInOperator(func->getFunctionName()) && atom_map.contains(func->getFunctionName()))
+        {
+            const auto rhs = func->getArgumentAt(1);
+            const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
+            const auto lhs_name = func->getArgumentAt(0).getColumnName();
+            if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
+                columns.insert(lhs_name);
+            return false;
+        }
+        return estimator.extractAtomFromTree(metadata, node, out);
+    };
 
-    /// One by one: in a conjunction, an operand that is always false drops the other unestimated.
-    std::vector<RPNBuilderTreeNode> conjuncts;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
-    collectConjuncts(RPNBuilderTreeNode(&predicate, query_context), conjuncts, expanded);
-    for (const auto & conjunct : conjuncts)
-        std::ignore = estimator.estimateRelationProfile(metadata, conjunct);
-
+    const std::vector<RPNElement> rpn = RPNBuilder<RPNElement>(RPNBuilderTreeNode(&predicate, query_context), extract_atom).extractRPN();
+    for (const auto & element : rpn)
+    {
+        for (const auto & [column, _] : element.column_ranges)
+            columns.insert(column);
+        for (const auto & [column, _] : element.column_not_ranges)
+            columns.insert(column);
+        columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
+        columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
+    }
     return columns;
 }
 
@@ -223,8 +229,8 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                     rpn_stack.push(&element);
                 else
                 {
-                    left_element->finalize(*this, metadata);
-                    right_element->finalize(*this, metadata);
+                    left_element->finalize(column_estimators, metadata);
+                    right_element->finalize(column_estimators, metadata);
                     /// P(c1 and c2) = P(c1) * P(c2)
                     if (element.function == RPNElement::FUNCTION_AND)
                         element.selectivity = left_element->selectivity.applyAnd(right_element->selectivity);
@@ -247,7 +253,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 /// to report the selectivity of the un-negated predicate. Finalize both first, so the
                 /// negation applies to a plain selectivity.
                 if (!last_element->finalized && (last_element->hasAbsorbed() || last_element->isConstantFactor()))
-                    last_element->finalize(*this, metadata);
+                    last_element->finalize(column_estimators, metadata);
                 if (last_element->finalized)
                     last_element->selectivity = last_element->selectivity.applyNot();
                 else
@@ -272,7 +278,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         }
     }
     auto * final_element = rpn_stack.top();
-    final_element->finalize(*this, metadata);
+    final_element->finalize(column_estimators, metadata);
     RelationProfile result;
     Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
     /// Clamp to [0, total_rows] and handle NaN/Inf to avoid undefined behavior
@@ -450,17 +456,6 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             /// comparison takes the branches below, which read the constant of the other argument directly.
             if (is_in_operator)
             {
-                if (looked_up_columns)
-                {
-                    /// An `IN` reads at most the statistics of its left-hand column, and only if its set is built.
-                    const auto & rhs = func.getArgumentAt(1);
-                    const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
-                    const auto lhs_name = func.getArgumentAt(0).getColumnName();
-                    if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
-                        looked_up_columns->insert(lhs_name);
-                    return false;
-                }
-
                 const auto & rhs = func.getArgumentAt(1);
                 if (!rhs.isConstant())
                     return false;
@@ -859,8 +854,8 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     /// set's exact number of distinct values, directly comparable with the column's estimated cardinality.
     const size_t set_size = set_elements.size();
 
-    const auto * column_estimator = findColumnEstimator(column_name, metadata);
-    if (!column_estimator)
+    auto it = column_estimators.find(column_name);
+    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
     {
         /// No statistics: match what `finalize` assumes for a list of point ranges on an unknown column.
         const Selectivity selectivity{std::min(static_cast<Float64>(set_size) * getEqualFactor(set_type), 1.0), 0};
@@ -875,7 +870,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     Field max_value;
     set_elements.getExtremes(min_value, max_value, 0, set_size);
     if (!min_value.isNull() && !max_value.isNull())
-        selectivity = column_estimator->estimateRanges(PlainRanges(Range(min_value, true, max_value, true)));
+        selectivity = it->second.estimateRanges(PlainRanges(Range(min_value, true, max_value, true)));
 
     /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
     /// estimator assumes every distinct value carries the same share of rows, so at most
@@ -883,8 +878,8 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
     /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
     /// evidence.
-    const UInt64 cardinality = column_estimator->estimateCardinality();
-    if (cardinality && column_estimator->stats->hasCardinality())
+    const UInt64 cardinality = it->second.estimateCardinality();
+    if (cardinality && it->second.stats->hasCardinality())
         selectivity.true_sel
             = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
 
@@ -1071,7 +1066,7 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
 }
 
 /// finalization of a expression means we would calculate the seletivity and no longer analyze ranges further.
-void ConditionSelectivityEstimator::RPNElement::finalize(const ConditionSelectivityEstimator & estimator, const StorageMetadataPtr & metadata)
+void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators & column_estimators_, const StorageMetadataPtr & metadata)
 {
     if (finalized)
         return;
@@ -1122,7 +1117,13 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ConditionSelectiv
         return Selectivity{std::min(equal_selectivity, 1.0), 0};
     };
 
-    auto get_estimator = [&](const String & column_name) { return estimator.findColumnEstimator(column_name, metadata); };
+    auto get_estimator = [&](const String & column_name) -> const ColumnEstimator *
+    {
+        auto it = column_estimators_.find(column_name);
+        if (it == column_estimators_.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
+            return nullptr;
+        return &it->second;
+    };
 
     /// Per-column accumulator. The map enforces independence across columns: each column
     /// contributes a single `Selectivity` to the final AND/OR product, with intra-column
