@@ -25,6 +25,8 @@ namespace DiskFromAST
     void ensureStoragePolicyIsAllowed(const std::string & storage_policy_name, ContextPtr context, bool check_remote_hosts);
     /// The grant on the source each backend of a custom disk stores data in. A disk from the server config needs none.
     void checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context);
+    /// Requires `READ` and `WRITE` on the source of an object storage, unless the object storage is created inside
+    /// `createTransientDisk`, whose caller has already checked what the query reads (see `createTransientDisk`).
     void checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context);
     /// Whether the subtree defines a disk in a `disk` setting, or names a custom disk or its policy in a `disk` or
     /// `storage_policy` setting or as the policy of `Distributed`.
@@ -38,6 +40,9 @@ namespace DiskFromAST
     /// lives only as long as the returned pointer, so it does not grow the global disk map. The same
     /// validation as `createCustomDisk` is applied. Used by queries that need a disk only for their
     /// own lifetime, such as the `mergeTreeParts` table function.
+    /// The disk must be read-only, and the caller must have checked the `READ` grant on the source the disk
+    /// reads from before calling this: the object storages of the disk do not check `READ` and `WRITE` on
+    /// their source as for a custom disk, so a filtered `READ` grant checked by the caller is enough.
     DiskPtr createTransientDisk(const ASTPtr & disk_function, ContextPtr context);
 
     /// Run the validation of `createTransientDisk` without creating the disk, for queries that only

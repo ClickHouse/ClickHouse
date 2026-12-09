@@ -6,6 +6,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/ReadOnlyDiskWrapper.h>
+#include <base/scope_guard.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
@@ -717,6 +718,9 @@ void DiskFromAST::validateTransientDisk(const ASTPtr & disk_function_ast, Contex
     getValidatedTransientDiskConfig(disk_function_ast, context, serialization);
 }
 
+/// Set while `createTransientDisk` creates a disk on this thread.
+static thread_local bool creating_transient_disk = false;
+
 DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, ContextPtr context)
 {
     std::string serialization;
@@ -731,8 +735,18 @@ DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, Conte
     /// cannot grow the global disk map. Creating the disk starts it, which can create directories;
     /// with `custom_disk` and without `attach` the disk creators check every local path against
     /// `custom_local_disks_base_directory` before anything is created.
-    auto disk = DiskFactory::instance().create(
-        disk_name, *config, /* config_path */"", context, context->getDisksMap(), /* attach */false, /* custom_disk */true);
+    ///
+    /// The object storages of a custom disk check unfiltered `READ` and `WRITE` on their source, because a
+    /// custom disk stores data there. A query-local disk is read-only and its caller has already checked
+    /// `READ` on the source, possibly filtered by the location the disk reads from, so that check is skipped.
+    DiskPtr disk;
+    {
+        chassert(!creating_transient_disk);
+        creating_transient_disk = true;
+        SCOPE_EXIT({ creating_transient_disk = false; });
+        disk = DiskFactory::instance().create(
+            disk_name, *config, /* config_path */"", context, context->getDisksMap(), /* attach */false, /* custom_disk */true);
+    }
     disk->markDiskAsCustom(disk_settings_hash, validated.uses_server_credentials);
 
     return disk;
@@ -817,6 +831,10 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
 
 void DiskFromAST::checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context)
 {
+    /// See `createTransientDisk`: the object storage is created on this thread, inside the factory call.
+    if (creating_transient_disk)
+        return;
+
     if (const auto source = getSourceOfObjectStorage(type))
         context->checkAccess(AccessType::READ | AccessType::WRITE, AccessTypeObjects::toStringSource(*source));
 }
