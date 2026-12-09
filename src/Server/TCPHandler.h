@@ -149,6 +149,9 @@ struct QueryState
     bool at_packet_boundary = true;
     bool query_duration_already_logged = false;
     bool run_query_in_background = false;
+    /// The secondary query of an incremental refresh from a `Distributed` table reports the cursor of its streaming read
+    /// (`report_streaming_cursor` in the settings received from the initiator). Decided once, before the query is executed.
+    bool report_streaming_cursor = false;
 
     ProfileEvents::ThreadIdToCountersSnapshot last_sent_snapshots;
 

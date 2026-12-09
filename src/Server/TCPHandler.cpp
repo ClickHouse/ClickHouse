@@ -1006,8 +1006,9 @@ void TCPHandler::runImpl()
 
             /// The initiator of an incremental refresh from a `Distributed` table needs the cursor that the bounded streaming
             /// read of this shard advances to, see `report_streaming_cursor`.
-            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor])
+            query_state->report_streaming_cursor = query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor];
+            if (query_state->report_streaming_cursor)
             {
                 if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_STREAMING_CURSOR)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -1023,10 +1024,16 @@ void TCPHandler::runImpl()
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
 
+            /// The `SETTINGS` of the query itself are applied by `executeQuery`. The reporting of the cursor needs its
+            /// holder and the checks above, so it can be neither enabled nor disabled by them.
+            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor] != query_state->report_streaming_cursor)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The setting `report_streaming_cursor` is internal and cannot be changed by the `SETTINGS` of a query");
+
             /// The holder of the cursor starts from the cursor that the read of this shard resumes from, as the holder of
             /// the refresh does on the initiator (see `StreamingCursor::seed`). The query is not executed yet.
-            if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-                && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor])
+            if (query_state->report_streaming_cursor)
                 seedStreamingCursorFromQuery(query_state->parsed_query, *query_state->query_context->getStreamingCursor());
 
             after_check_cancelled.restart();
@@ -2160,7 +2167,7 @@ void TCPHandler::sendInsertProfileEvents(QueryState & state, bool final_report)
 
 void TCPHandler::sendStreamingCursor(QueryState & state)
 {
-    if (query_kind != ClientInfo::QueryKind::SECONDARY_QUERY || !state.query_context->getSettingsRef()[Setting::report_streaming_cursor])
+    if (!state.report_streaming_cursor)
         return;
 
     auto cursor = state.query_context->getStreamingCursor();
