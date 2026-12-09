@@ -77,8 +77,8 @@ ${CLICKHOUSE_CLIENT} -q "CREATE USER ${CHAIN_USER} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} -q "GRANT SYSTEM MERGES ON ${CLICKHOUSE_DATABASE}.* TO ${CHAIN_USER}"
 
 echo "chain of 17 aliases, all but the last target"
-${CLICKHOUSE_CLIENT} --user "${CHAIN_USER}" -q "SYSTEM STOP MERGES ${CLICKHOUSE_DATABASE}.c0" 2>&1 | grep -o -m1 "POSTGRESQL_CONNECTION_FAILURE" || echo "OK"
-${CLICKHOUSE_CLIENT} --user "${CHAIN_USER}" -q "SYSTEM START MERGES ${CLICKHOUSE_DATABASE}.c0" 2>&1 | grep -o -m1 "POSTGRESQL_CONNECTION_FAILURE" || echo "OK"
+${CLICKHOUSE_CLIENT} --user "${CHAIN_USER}" -q "SYSTEM STOP MERGES ${CLICKHOUSE_DATABASE}.c0" && echo "OK"
+${CLICKHOUSE_CLIENT} --user "${CHAIN_USER}" -q "SYSTEM START MERGES ${CLICKHOUSE_DATABASE}.c0" && echo "OK"
 # The control: with the grant on the last target too, the whole chain is followed and the lookup reaches the external database.
 ${CLICKHOUSE_CLIENT} -q "GRANT SYSTEM MERGES ON ${TARGET_DB}.t TO ${CHAIN_USER}"
 echo "chain of 17 aliases, all targets"
