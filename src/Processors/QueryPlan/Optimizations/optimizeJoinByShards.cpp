@@ -777,10 +777,6 @@ static ReadFromMergeTree * findReadingForJoinByPartitions(const QueryPlan::Node 
         if (const auto & analysis = reading->getAnalyzedResult(); analysis && !analysis->split_parts.layers.empty())
             return nullptr;
 
-        /// A streaming read groups the parts itself, and the parts it reads later would not be in any layer.
-        if (reading->getQueryInfo().isStream())
-            return nullptr;
-
         /// A masking policy rewrites the values of a column inside the reader, so a join key which is a
         /// column of the read may differ from the value the partition of its row was computed from.
         if (reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext()))
