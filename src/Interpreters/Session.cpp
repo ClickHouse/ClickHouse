@@ -11,6 +11,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/Crypto/X509Certificate.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
@@ -652,6 +653,12 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     bool new_named_session_created = false;
     std::tie(new_named_session, new_named_session_created)
         = NamedSessionsStorage::instance().acquireSession(global_context, *user_id, session_name_, timeout_, session_check_);
+
+    /// `acquireSession` unschedules the expiry of the session and only `release` schedules it again.
+    SCOPE_EXIT_SAFE({
+        if (!named_session)
+            new_named_session->release();
+    });
 
     auto new_session_context = new_named_session->context;
     new_session_context->makeSessionContext();

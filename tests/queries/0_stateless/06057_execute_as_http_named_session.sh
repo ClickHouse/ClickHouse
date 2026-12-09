@@ -16,6 +16,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gw="gw_${CLICKHOUSE_DATABASE}"
 target="t_${CLICKHOUSE_DATABASE}"
 target2="t2_${CLICKHOUSE_DATABASE}"
+target3="t3_${CLICKHOUSE_DATABASE}"
 session="session_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
@@ -23,15 +24,15 @@ function cleanup()
     $CLICKHOUSE_CLIENT -m -q "
         DROP ROW POLICY IF EXISTS p_u ON ${CLICKHOUSE_DATABASE}.u;
         DROP ROW POLICY IF EXISTS p_x_target, p_x_gw ON ${CLICKHOUSE_DATABASE}.x;
-        DROP USER IF EXISTS ${gw}, ${target}, ${target2};
+        DROP USER IF EXISTS ${gw}, ${target}, ${target2}, ${target3};
     "
 }
 
-# Runs the query $1 over HTTP as the user $2, in the named session $3 if it is given.
+# Runs the query $1 over HTTP as the user $2, in the named session $3 if it is given, with the URL parameters $4.
 function http()
 {
-    local query=$1 user=$2 session_id=${3:-}
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}${session_id:+&session_id=$session_id}" -d "$query"
+    local query=$1 user=$2 session_id=${3:-} params=${4:-}
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}${session_id:+&session_id=$session_id}${params}" -d "$query"
 }
 
 cleanup
@@ -42,6 +43,8 @@ $CLICKHOUSE_CLIENT -m -q "
     GRANT IMPERSONATE ON ${target} TO ${gw};
     CREATE USER ${target2} IDENTIFIED WITH no_password;
     GRANT IMPERSONATE ON ${target2} TO ${gw};
+    CREATE USER ${target3} IDENTIFIED WITH no_password;
+    GRANT IMPERSONATE ON ${target3} TO ${gw};
 
     CREATE TABLE u (owner String) ENGINE = MergeTree ORDER BY owner;
     INSERT INTO u VALUES ('${gw}'), ('${target}');
@@ -82,6 +85,17 @@ http "EXECUTE AS ${target2}" "${gw}" "${session}_dropped"
 http "SELECT currentUser() = '${target2}'" "${gw}" "${session}_dropped"
 $CLICKHOUSE_CLIENT -q "DROP USER ${target2}"
 http "SELECT currentUser()" "${gw}" "${session}_dropped" | grep -c 'ACCESS_ENTITY_NOT_FOUND'
+
+echo "-- a named session whose EXECUTE AS target is dropped still expires"
+http "EXECUTE AS ${target3}" "${gw}" "${session}_expires" "&session_timeout=3"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "DROP USER ${target3}"
+http "SELECT currentUser()" "${gw}" "${session}_expires" | grep -c 'ACCESS_ENTITY_NOT_FOUND'
+# Every request in a live session restarts its timeout, so check less often than it expires.
+for _ in {1..10}; do
+    sleep 5
+    http "SELECT 1" "${gw}" "${session}_expires" "&session_check=1" | grep -q 'SESSION_NOT_FOUND' && break
+done
+http "SELECT currentUser() = '${gw}'" "${gw}" "${session}_expires"
 
 echo "-- background queries after EXECUTE AS"
 bg_select="currentUser(), groupArray(v) FROM (SELECT v FROM x ORDER BY v)"
