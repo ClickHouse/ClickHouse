@@ -743,6 +743,25 @@ std::optional<UInt64> StorageObjectStorage::totalRowsInSnapshot(const StorageSna
     return configuration->totalRows(query_context, state);
 }
 
+std::optional<MinMaxCountStatistics>
+StorageObjectStorage::getMinMaxCountStatistics(
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration() || distributed_processing)
+        return std::nullopt;
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    if (is_table_function || state)
+        configuration->lazyInitializeIfNeeded(object_storage, query_context);
+    else
+        configuration->update(object_storage, query_context);
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
+}
+
 std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context) const
 {
     if (!configuration->supportsTotalBytes(query_context, object_storage->getType()))
@@ -1150,8 +1169,11 @@ SinkToStoragePtr StorageObjectStorage::createSink(
         /* fail_if_exists */ settings.create_new_file_on_insert && !settings.truncate_on_insert);
 }
 
-void StorageObjectStorage::checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name)
+void StorageObjectStorage::checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name)
 {
+    if (partition)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Partition cannot be specified when optimizing table of type {}", engine_name);
+
     if (deduplicate)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DEDUPLICATE cannot be specified when optimizing table of type {}", engine_name);
 
@@ -1162,14 +1184,14 @@ void StorageObjectStorage::checkOptimizeModifiers(bool deduplicate, bool cleanup
 bool StorageObjectStorage::optimize(
     const ASTPtr & /*query*/,
     [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
     bool deduplicate,
     const Names & /* deduplicate_by_columns */,
     bool cleanup,
     [[maybe_unused]] ContextPtr context)
 {
-    checkOptimizeModifiers(deduplicate, cleanup, getName());
+    checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     checkSessionMayUseServerIdentity(*object_storage, context);
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
