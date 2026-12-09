@@ -193,7 +193,9 @@ TEST(ColumnLowCardinality, InsertionsIntoCloneEmptyPreserveSingleDictionary)
     EXPECT_EQ(insert_range_from_low_cardinality.getUInt(0), 10);
 }
 
-TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
+/// Only an empty column adopts the shared source dictionary: after leading defaults it would retain the source values
+/// of the rows that were not copied (the blanks of `JoinCommon::filterWithBlanks` for unmatched rows).
+TEST(ColumnLowCardinality, InsertionsAfterDefaultsDoNotAdoptDictionary)
 {
     for (bool is_nullable : {false, true})
     {
@@ -239,9 +241,10 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
                 insert_rows(*destination);
 
                 ASSERT_EQ(destination->size(), default_rows + source_rows.size());
-                EXPECT_EQ(low_cardinality.getDictionaryPtr().get(), dictionary.get());
-                EXPECT_TRUE(low_cardinality.isSharedDictionary());
-                EXPECT_TRUE(low_cardinality.hasSingleDictionaryForPart());
+                const bool expect_adopted = default_rows == 0;
+                EXPECT_EQ(low_cardinality.getDictionaryPtr().get() == dictionary.get(), expect_adopted);
+                EXPECT_EQ(low_cardinality.isSharedDictionary(), expect_adopted);
+                EXPECT_EQ(low_cardinality.hasSingleDictionaryForPart(), expect_adopted);
                 for (size_t row = 0; row < default_rows; ++row)
                 {
                     EXPECT_EQ(low_cardinality.getIndexes().getUInt(row), 0);
@@ -250,7 +253,8 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
                 size_t destination_row = default_rows;
                 for (size_t source_row : source_rows)
                 {
-                    EXPECT_EQ(low_cardinality.getIndexes().getUInt(destination_row), source->getIndexes().getUInt(source_row));
+                    if (expect_adopted)
+                        EXPECT_EQ(low_cardinality.getIndexes().getUInt(destination_row), source->getIndexes().getUInt(source_row));
                     EXPECT_EQ((*destination)[destination_row], (*source)[source_row]);
                     ++destination_row;
                 }
@@ -274,19 +278,18 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
         Float64 source_default = 0;
         bool destination_is_nullable = false;
         Float64 destination_value = 0;
-        bool expect_shared = false;
     };
 
     const Case cases[] =
     {
         {.name = "private source", .source_is_shared = false, .source_has_proof = false},
-        {.name = "unverified source", .source_has_proof = false, .expect_shared = true},
+        {.name = "unverified source", .source_has_proof = false},
         {.name = "nondefault destination", .destination_value = 99},
         {.name = "nullable promotion", .destination_is_nullable = true},
         {.name = "different default encoding", .source_default = -0.0},
     };
 
-    auto check_insertion = [&](const char * name, bool adopts_dictionary, auto insert_row)
+    auto check_insertion = [&](const char * name, auto insert_row)
     {
         SCOPED_TRACE(name);
         for (const auto & test_case : cases)
@@ -315,9 +318,8 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
 
             const auto & low_cardinality = assert_cast<const ColumnLowCardinality &>(*destination);
             ASSERT_EQ(destination->size(), 2);
-            const bool expect_shared = adopts_dictionary && test_case.expect_shared;
-            EXPECT_EQ(low_cardinality.getDictionaryPtr().get() == dictionary.get(), expect_shared);
-            EXPECT_EQ(low_cardinality.isSharedDictionary(), expect_shared);
+            EXPECT_NE(low_cardinality.getDictionaryPtr().get(), dictionary.get());
+            EXPECT_FALSE(low_cardinality.isSharedDictionary());
             EXPECT_FALSE(low_cardinality.hasSingleDictionaryForPart());
             EXPECT_EQ(low_cardinality.isNullAt(0), test_case.destination_is_nullable);
             if (!test_case.destination_is_nullable)
@@ -330,12 +332,12 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
         }
     };
 
-    /// `insertManyFrom` never adopts the source dictionary.
-    check_insertion("insertManyFrom", /* adopts_dictionary = */ false, [](IColumn & destination, const IColumn & source)
+    /// `insertManyFrom` never adopts the source dictionary, and `insertRangeFrom` adopts it only into an empty column.
+    check_insertion("insertManyFrom", [](IColumn & destination, const IColumn & source)
     {
         destination.insertManyFrom(source, 0, 1);
     });
-    check_insertion("insertRangeFrom", /* adopts_dictionary = */ true, [](IColumn & destination, const IColumn & source)
+    check_insertion("insertRangeFrom", [](IColumn & destination, const IColumn & source)
     {
         destination.insertRangeFrom(source, 0, 1);
     });

@@ -249,10 +249,11 @@ void ColumnLowCardinality::tryAdoptSharedDictionary(const ColumnLowCardinality &
     if (!source.isSharedDictionary() || (isSharedDictionary() && &current_dictionary == &source_dictionary))
         return;
 
-    const bool was_empty = empty();
-    /// With only reserved entries, every existing index addresses the default or nullable nested default.
-    /// Check the dictionary size instead of scanning indexes on each insertion after leading defaults.
-    if (!was_empty && current_dictionary.size() != current_dictionary.getNestedTypeDefaultValueIndex() + 1)
+    /// Adopt only into an empty column. A column holding only defaults could also take the source dictionary
+    /// without renumbering its indexes, but then it would retain the source values of rows that were not
+    /// copied: in `JoinCommon::filterWithBlanks`, the blanks for unmatched rows precede the matched range,
+    /// and functions evaluated over the dictionary of the right key would see the unmatched left keys.
+    if (!empty())
         return;
 
     /// A private source can still be mutated in place. A shared source must also be structurally compatible,
@@ -261,17 +262,6 @@ void ColumnLowCardinality::tryAdoptSharedDictionary(const ColumnLowCardinality &
         || !current_dictionary.structureEquals(source_dictionary))
         return;
 
-    if (!was_empty)
-    {
-        /// Retain existing encodings, including floating-point signed zeros, when replacing the reserved prefix.
-        const auto & current_keys = *current_dictionary.getNestedNotNullableColumn();
-        const auto & source_keys = *source_dictionary.getNestedNotNullableColumn();
-        for (size_t index = 0; index < current_dictionary.size(); ++index)
-            if (current_keys.getDataAt(index) != source_keys.getDataAt(index))
-                return;
-    }
-
-    /// Existing indexes remain valid under the immutable source dictionary, so its proof applies to them too.
     dictionary.setShared(source.getDictionaryPtr());
     has_single_dictionary_for_part = source.hasSingleDictionaryForPart();
 }
