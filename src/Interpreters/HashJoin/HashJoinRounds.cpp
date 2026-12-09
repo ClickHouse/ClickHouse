@@ -82,10 +82,20 @@ size_t maxSavedKeyBytes(size_t waiting_bytes, size_t key_copy_bytes)
     return room > kept ? (room - kept) / 2 : 0;
 }
 
-/// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits.
-bool tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t bytes_to_keep_free, size_t smallest)
+enum class SpillAcquireResult : uint8_t
 {
-    return smallest <= getQueryHardRoom() && budget.tryAcquire(bytes, bytes_to_keep_free);
+    Acquired,
+    /// `smallest` does not fit within the query and workload hard memory limits.
+    NoMemoryRoom,
+    NoBudgetRoom,
+};
+
+/// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits.
+SpillAcquireResult tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t bytes_to_keep_free, size_t smallest)
+{
+    if (smallest > getQueryHardRoom())
+        return SpillAcquireResult::NoMemoryRoom;
+    return budget.tryAcquire(bytes, bytes_to_keep_free) ? SpillAcquireResult::Acquired : SpillAcquireResult::NoBudgetRoom;
 }
 
 /// Charges the tables of `round` to the workload before they are allocated. Without the charge, two queries that both find
@@ -765,17 +775,28 @@ bool HashJoin::tryAddWaitingBlock(
     if (checks_budget)
     {
         const size_t next_round_min = state.estimated_min_next_round_bytes.load(std::memory_order_relaxed);
-        if (!tryAcquireForSpill(*spill_budget, block_bytes, next_round_min, next_round_min))
+        if (const auto acquired = tryAcquireForSpill(*spill_budget, block_bytes, next_round_min, next_round_min);
+            acquired != SpillAcquireResult::Acquired)
         {
-            LOG_TRACE(
-                log,
-                "{}The spill budget has no room for a block of {} rows: {} bytes and {} for the next round, {} used of {}",
-                instance_log_id,
-                rows,
-                block_bytes,
-                next_round_min,
-                spill_budget->getUsed(),
-                spill_budget->getLimit());
+            if (acquired == SpillAcquireResult::NoMemoryRoom)
+                LOG_TRACE(
+                    log,
+                    "{}The hard memory limit has no room for the next round after a block of {} rows: {} bytes for the next round, "
+                    "{} left",
+                    instance_log_id,
+                    rows,
+                    next_round_min,
+                    getQueryHardRoom());
+            else
+                LOG_TRACE(
+                    log,
+                    "{}The spill budget has no room for a block of {} rows: {} bytes and {} for the next round, {} used of {}",
+                    instance_log_id,
+                    rows,
+                    block_bytes,
+                    next_round_min,
+                    spill_budget->getUsed(),
+                    spill_budget->getLimit());
             if (state.can_drop_blocks)
             {
                 /// An early round inserts the waiting blocks and frees those whose keys the table has. After it, this block may
@@ -1039,7 +1060,8 @@ bool HashJoin::tryReserveCellFlags(SpillCheck spill_check)
     {
         if (spill_check == SpillCheck::CountOnly || state.spill_budget_unlimited)
             spill_budget->acquireUnchecked(flags_increase);
-        else if (!tryAcquireForSpill(*spill_budget, flags_increase, /*bytes_to_keep_free=*/0, flags_increase))
+        else if (
+            tryAcquireForSpill(*spill_budget, flags_increase, /*bytes_to_keep_free=*/0, flags_increase) != SpillAcquireResult::Acquired)
             return false;
         state.cell_flags_reserved_bytes = total_cell_flags_bytes;
         state.maps_acquired_bytes.fetch_add(flags_increase, std::memory_order_relaxed);
@@ -1322,7 +1344,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
         auto acquire = [&](const RoundPlan & candidate, size_t bytes_to_keep_free = 0)
         {
             const size_t bytes = candidate.bytes();
-            if (!tryAcquireForSpill(*spill_budget, bytes, bytes_to_keep_free, JoinSpillBudget::add(bytes, bytes_to_keep_free)))
+            if (tryAcquireForSpill(*spill_budget, bytes, bytes_to_keep_free, JoinSpillBudget::add(bytes, bytes_to_keep_free))
+                != SpillAcquireResult::Acquired)
                 return false;
             bool reserved = false;
             SCOPE_EXIT({
