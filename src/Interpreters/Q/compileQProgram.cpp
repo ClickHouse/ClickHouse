@@ -548,8 +548,16 @@ void windowizeImpl(ASTPtr & ast, const ASTs & partition, bool ordered)
     auto * function = ast->as<ASTFunction>();
     if (!function)
         return;
-    if (function->isWindowFunction() || isASTLambdaFunction(*function))
+    if (function->isWindowFunction())
         return;
+    /// The body of a lambda can capture an aggregate of the columns: `1 2+sum x` is
+    /// `arrayMap(__qx1 -> plus(__qx1, sum(x)), [1, 2])`. Its parameters are not touched.
+    if (isASTLambdaFunction(*function))
+    {
+        if (function->arguments && function->arguments->children.size() == 2)
+            windowizeImpl(function->arguments->children[1], partition, ordered);
+        return;
+    }
 
     if (isAggregateFunctionName(function->name))
     {
@@ -1324,7 +1332,8 @@ QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope 
             throwQError(ErrorCodes::NOT_IMPLEMENTED, node->offset, "General lists of functions or tables are not supported");
         has_column |= item.kind == QValueKind::Column;
         depth = std::max(depth, item.depth);
-        all_strings &= item.is_string && item.depth == 0;
+        /// The items are strings, or lists of strings, like `(("abc";"de");("f";"gh"))`.
+        all_strings &= item.is_string;
     }
 
     /// A list of columns, like `(a;b)`, is a column of arrays (q would have a list of the columns).
@@ -1569,8 +1578,14 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
         QValue result = atomic("@", {index},
             [&](const ASTs & asts)
             {
-                return makeASTFunction("substring", target.ast, makeASTFunction("plus", asts[0], makeLiteral(Field(static_cast<UInt64>(1)))),
-                    makeLiteral(Field(static_cast<UInt64>(1))));
+                /// An index that is out of the bounds of the string, a negative one included, gives the missing character,
+                /// an empty string; `substring` would count a negative index from the end.
+                ASTPtr in_bounds = makeASTFunction("and",
+                    makeASTFunction("greaterOrEquals", asts[0], makeLiteral(Field(static_cast<UInt64>(0)))),
+                    makeASTFunction("less", asts[0], makeASTFunction("length", target.ast)));
+                ASTPtr character = makeASTFunction("substring", target.ast,
+                    makeASTFunction("plus", asts[0], makeLiteral(Field(static_cast<UInt64>(1)))), makeLiteral(Field(static_cast<UInt64>(1))));
+                return makeASTFunction("if", in_bounds, character, makeLiteral(Field(String())));
             },
             scope);
         result.is_string = true;
@@ -2012,7 +2027,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         QValue result = scalar(call, body.depth + 1);
         result.aggregated = aggregated || body.aggregated;
         result.qtype = body.qtype;
-        result.is_string = false;
+        /// A function that returns strings gives a list of strings: `{x} each ("abc";"de")`.
+        result.is_string = body.is_string;
         return result;
     }
 

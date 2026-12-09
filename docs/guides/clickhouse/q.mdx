@@ -160,7 +160,7 @@ digits it is a timestamp.
   the item says.
 - An index out of the bounds of a list, a negative one included, and a key that is not in a dictionary give a null:
   `(10 20 30)[-1]` and `` (`a`b!1 2)`c `` are `0N`. An item that is itself a list cannot be a null in ClickHouse, so it
-  is an empty list then.
+  is an empty list then. A character out of the bounds of a string is an empty string: `"abc"[3]` and `"abc"[-1]`.
 - `ij` keeps every row of the left table that matches a key of the right one, also when the key repeats in the left table.
 - The equal items keep their order in a grade (`iasc`, `idesc`), as in q.
 - A list in a select phrase without aggregates is the column of the result: `select y:10 20 from t` returns two rows,
@@ -186,6 +186,8 @@ digits it is a timestamp.
 - `distinct` and `union` keep a null as an item: `distinct 0N 1 0N` is `0N 1`.
 - `wsum` is a floating point sum, as `wavg`, so it does not overflow for large integers.
 - `deltas` of dates and of months are the differences of their counts of days and of months, as `-` of two of them.
+  `deltas` of timestamps are timespans, and the first one is the timespan since 2000.01.01, the origin of q.
+- `not` and `~` of a null are false, as a null is not zero in q: `not 0N` is `0b`.
 - Each-left (`\:`) and each-right (`/:`) of two columns take the other column as a whole: `x +\: y` is the column
   `y` added to every item of `x`.
 - A null is the minimum of its window in `mmin`, so `2 mmin 1 0N 3` is `1 0N 0N`; `mmax` skips the nulls, like `max`.

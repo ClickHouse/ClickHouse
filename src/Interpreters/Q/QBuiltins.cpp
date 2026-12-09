@@ -263,6 +263,18 @@ QType promoteNumbers(QType left, QType right)
 }
 
 /// An atomic function of two arguments.
+/// `not` and the unary `~`: a null is not zero in q, so its negation is false, while `not` of ClickHouse gives a `NULL`.
+QValue negation(Call & call)
+{
+    call.expectArgs(1);
+    QValue result = call.compiler.atomic(call.name, {call.scalarArg(0)},
+        [&](const ASTs & asts) { return fn("ifNull", fn("not", asts[0]), lit(Field(static_cast<UInt64>(0)))); }, call.scope);
+    result.qtype = QType::Boolean;
+    result.qtype_is_exact = true;
+    result.is_string = false;
+    return result;
+}
+
 QValue binary(Call & call, const std::function<ASTPtr(ASTPtr, ASTPtr)> & make, std::optional<QType> qtype = std::nullopt)
 {
     call.expectArgs(2);
@@ -1738,39 +1750,50 @@ QValue xbar(Call & call)
             temporal_type);
     }
 
+    /// `xbar` is atomic: a list is rounded item by item.
     if (temporal)
     {
-        ASTPtr interval;
-        if (step.qtype == QType::Timespan || step.qtype == QType::Minute || step.qtype == QType::Second || step.qtype == QType::Time)
-            interval = fn("toIntervalNanosecond", fn("toInt64", fn("multiply", fn("toFloat64", step.ast), lit(Field(static_cast<UInt64>(1'000'000'000))))));
-        else if (value.qtype == QType::Month)
-            interval = fn("toIntervalMonth", step.ast);
-        else if (value.qtype == QType::Date)
-            interval = fn("toIntervalDay", step.ast);
-        else
-            interval = fn("toIntervalNanosecond", step.ast);
-        QValue result = value;
-        result.ast = fn("toStartOfInterval", value.ast, interval);
-        result.aggregated |= step.aggregated;
-        return result;
+        QType temporal_type = *value.qtype;
+        return binary(call,
+            [&](ASTPtr width, ASTPtr x)
+            {
+                ASTPtr interval;
+                if (step_is_clock)
+                    interval = fn("toIntervalNanosecond",
+                        fn("toInt64", fn("multiply", fn("toFloat64", std::move(width)), lit(Field(static_cast<UInt64>(1'000'000'000))))));
+                else if (temporal_type == QType::Month)
+                    interval = fn("toIntervalMonth", std::move(width));
+                else if (temporal_type == QType::Date)
+                    interval = fn("toIntervalDay", std::move(width));
+                else
+                    interval = fn("toIntervalNanosecond", std::move(width));
+                return fn("toStartOfInterval", std::move(x), std::move(interval));
+            },
+            temporal_type);
     }
 
     if (clock)
     {
-        /// Times of day are compiled into `Time` and `Time64`: round the seconds.
-        Int64 unit_seconds_numerator = value.qtype == QType::Minute ? 60 : 1;
-        Int64 unit_seconds_divisor = value.qtype == QType::Time ? 1000 : (value.qtype == QType::Timespan ? 1'000'000'000 : 1);
-        ASTPtr step_seconds;
-        if (step.qtype == QType::Timespan || step.qtype == QType::Minute || step.qtype == QType::Second || step.qtype == QType::Time)
-            step_seconds = fn("toFloat64", step.ast);
-        else
-            step_seconds = ratio(fn("multiply", step.ast, lit(Field(unit_seconds_numerator))), lit(Field(unit_seconds_divisor)));
-        ASTPtr seconds = fn("toFloat64", value.ast);
-        ASTPtr rounded = fn("multiply", fn("floor", fn("divide", seconds, step_seconds)), step_seconds);
-        QValue result = value;
-        String type = value.qtype == QType::Time ? "Time64(3)" : (value.qtype == QType::Timespan ? "Time64(9)" : "Time");
-        result.ast = fn("CAST", rounded, lit(Field(type)));
-        return result;
+        /// Times of day are compiled into `Time` and `Time64`: round the seconds. The conversion keeps a null.
+        QType clock_type = *value.qtype;
+        Int64 unit_seconds_numerator = clock_type == QType::Minute ? 60 : 1;
+        Int64 unit_seconds_divisor = clock_type == QType::Time ? 1000 : (clock_type == QType::Timespan ? 1'000'000'000 : 1);
+        String type = clock_type == QType::Time ? "Time64(3)" : (clock_type == QType::Timespan ? "Time64(9)" : "Time");
+        return binary(call,
+            [&](ASTPtr width, ASTPtr x)
+            {
+                ASTPtr step_seconds;
+                if (step_is_clock)
+                    step_seconds = fn("toFloat64", std::move(width));
+                else
+                    step_seconds = ratio(fn("multiply", std::move(width), lit(Field(unit_seconds_numerator))), lit(Field(unit_seconds_divisor)));
+                ASTPtr seconds = fn("toFloat64", std::move(x));
+                ASTPtr rounded = fn("multiply", fn("floor", fn("divide", seconds, step_seconds)), step_seconds->clone());
+                if (type == "Time")
+                    rounded = fn("toInt64", std::move(rounded));
+                return castKeepingNulls(std::move(rounded), type);
+            },
+            clock_type);
     }
 
     return binary(call, [](ASTPtr n, ASTPtr x) { return fn("minus", x, fn("positiveModulo", x, n)); });
@@ -2050,7 +2073,7 @@ const std::unordered_map<String, Handler> & handlers()
         h["~"] = [](Call & c)
         {
             if (c.args.size() == 1)
-                return unary(c, "not", QType::Boolean);
+                return negation(c);
             c.expectArgs(2);
             QValue a = c.scalarArg(0);
             QValue b = c.scalarArg(1);
@@ -2192,7 +2215,7 @@ const std::unordered_map<String, Handler> & handlers()
         }
 
         h["neg"] = [](Call & c) { return unary(c, "negate", std::nullopt, true); };
-        h["not"] = [](Call & c) { return unary(c, "not", QType::Boolean); };
+        h["not"] = [](Call & c) { return negation(c); };
         h["abs"] = [](Call & c) { return unary(c, "abs", std::nullopt, true); };
         h["sqrt"] = [](Call & c) { return unary(c, "sqrt", QType::Float); };
         h["exp"] = [](Call & c) { return unary(c, "exp", QType::Float); };
@@ -2752,14 +2775,20 @@ const std::unordered_map<String, Handler> & handlers()
             auto zero = [] { return lit(Field(static_cast<UInt64>(0))); };
             /// `minus` of ClickHouse does not take two dates, and a month is a date there: the differences of dates and
             /// of months are the differences of their counts of days and months, as for `-` of two of them.
+            /// The differences of timestamps are timespans: the first one is the timespan since 2000.01.01, the origin of q.
             std::optional<QType> qtype = c.scalarArg(0).qtype;
-            bool counts = qtype == QType::Date || qtype == QType::Month;
+            bool timestamps = qtype == QType::Timestamp;
+            bool counts = qtype == QType::Date || qtype == QType::Month || timestamps;
             auto number = [&](ASTPtr value) { return counts ? temporalToNumber(std::move(value), *qtype, c) : value; };
+            auto difference = [&](ASTPtr difference_of_numbers)
+            {
+                return timestamps ? numberToTemporal(std::move(difference_of_numbers), QType::Timespan, c) : difference_of_numbers;
+            };
             QValue result = uniform(c,
                 [&](ASTPtr column)
                 {
                     ASTPtr count = number(column);
-                    return fn("minus", count, predecessor(c, count, zero()));
+                    return difference(fn("minus", count, predecessor(c, count, zero())));
                 },
                 [&](ASTPtr list)
                 {
@@ -2769,10 +2798,10 @@ const std::unordered_map<String, Handler> & handlers()
                         list = fn("arrayMap", makeLambda({item}, number(ident(item))), list);
                     }
                     return mapWithIndex(c.compiler, list,
-                        [&](ASTPtr item, ASTPtr index) { return fn("minus", item, previousItem(list, index, zero())); });
+                        [&](ASTPtr item, ASTPtr index) { return difference(fn("minus", item, previousItem(list, index, zero()))); });
                 });
             if (counts && (result.kind == QValueKind::Column || result.depth > 0))
-                result.qtype = QType::Int;
+                result.qtype = timestamps ? QType::Timespan : QType::Int;
             return result;
         };
         /// `__qprior[first; x]`: the predecessors of the items of `x`, with `first` (an atom) as the predecessor of the first
