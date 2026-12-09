@@ -103,8 +103,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     struct LastBlock
     {
         size_t offset_in_file = 0;
-        UInt8 method = 0;
-        String payload;
+        String data;
         size_t decompressed_bytes = 0;
     };
     std::optional<LastBlock> last_block;
@@ -113,7 +112,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
 
     static size_t bytesInFile(const CompressedReadBufferBase::CompressedBlock & block)
     {
-        return sizeof(CityHash_v1_0_2::uint128) + ICompressionCodec::getHeaderSize() + block.payload.size();
+        return sizeof(CityHash_v1_0_2::uint128) + block.data.size();
     }
 
     /// Of the bytes of strings, the rows they make were every row as long as the average one.
@@ -249,8 +248,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         if (replay_last_block)
         {
             replay_last_block = false;
-            block = CompressedReadBufferBase::CompressedBlock{
-                .method = last_block->method, .payload = last_block->payload, .decompressed_bytes = last_block->decompressed_bytes};
+            block = CompressedReadBufferBase::CompressedBlock{.data = last_block->data, .decompressed_bytes = last_block->decompressed_bytes};
         }
         else
         {
@@ -304,11 +302,8 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         if (done && skipped + kept < block->decompressed_bytes)
         {
             last_block = LastBlock{
-                .offset_in_file = block_offset,
-                .method = block->method,
-                .payload = String(block->payload),
-                .decompressed_bytes = block->decompressed_bytes};
-            block->payload = last_block->payload;
+                .offset_in_file = block_offset, .data = String(block->data), .decompressed_bytes = block->decompressed_bytes};
+            block->data = last_block->data;
         }
 
         std::optional<ColumnBlock> result;

@@ -113,7 +113,7 @@ private:
 
     void stage(const Reader::ColumnBlock & block)
     {
-        ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
+        ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload().size());
         batches.add(block);
         bytes_staged += block.kept;
     }
