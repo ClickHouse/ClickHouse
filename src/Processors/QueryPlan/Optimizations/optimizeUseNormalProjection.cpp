@@ -252,19 +252,13 @@ static bool doesQueryFilterImplyProjectionWhere(
     if (containsNonDeterministicFunctions(projection_where, context))
         return false;
 
-    /// Safety guard 3: reject if the projection has a non-empty WITH clause,
-    /// or if its SELECT list defines aliases. An identifier in projection WHERE
-    /// could resolve to an alias rather than a table column, in which case textual
-    /// conjunct matching against the query's WHERE (where the same identifier refers
-    /// to a table column) would produce false-positive implications.
+    /// Safety guard 3: reject if the projection has a non-empty WITH clause.
+    /// An alias of the SELECT list is safe: the projection WHERE is the resolved one.
     if (projection_query_ast)
     {
         if (const auto * projection_select = projection_query_ast->as<ASTSelectQuery>())
         {
             if (projection_select->with())
-                return false;
-
-            if (projection_select->select() && containsAliases(projection_select->select()))
                 return false;
         }
     }
@@ -500,6 +494,11 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (parent_reading_select_result->parts_with_ranges.empty())
             return reject_all("the read selects no parts");
     }
+
+    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
+    const auto & parts_to_read = parent_reading_select_result->parts_with_ranges;
+    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, parts_to_read, required_columns))
+        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
 
     PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
 
@@ -815,6 +814,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                 .query_info = query_info,
                 .context = context,
                 .indexes = indexes_for_skip_pass,
+                .index_read_tasks = {},
                 .top_k_filter_info = no_top_k,
                 .reader_settings = reader_settings,
                 .log = logger,
@@ -1074,6 +1074,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     {
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));
+        expr_or_filter_node.step->setStepDescription(query.description, optimization_settings.max_step_description_length);
         expr_or_filter_node.children.push_back(&projection_reading_node);
         next_node = &expr_or_filter_node;
     }

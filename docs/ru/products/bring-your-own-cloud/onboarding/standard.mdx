@@ -8,7 +8,7 @@ doc_type: 'reference'
 ---
 
 <div id="what-is-standard-onboarding">
-  ## Что такое стандартный онбординг?
+  ## Что такое стандартный онбординг? {#what-is-standard-onboarding}
 </div>
 
 **Стандартный онбординг** — это управляемый процесс развертывания ClickHouse в вашем собственном облачном аккаунте по модели BYOC. В этом случае ClickHouse Cloud создает в вашем аккаунте AWS, проекте GCP или подписке Azure все основные облачные ресурсы, необходимые для развертывания, — такие как VPC/VNet, подсети, группы безопасности, кластер Kubernetes (EKS/GKE/AKS) и вспомогательные роли IAM/сервисные учетные записи/сервисные субъекты. Это обеспечивает единообразную и безопасную конфигурацию, а также сводит к минимуму объем ручных действий со стороны вашей команды.
@@ -24,13 +24,13 @@ doc_type: 'reference'
 </Note>
 
 <div id="request-access">
-  ## Запросите доступ
+  ## Запросите доступ {#request-access}
 </div>
 
 Чтобы начать процесс онбординга, [свяжитесь с нами](https://clickhouse.com/cloud/bring-your-own-cloud). Наша команда поможет вам разобраться с требованиями BYOC, выбрать наиболее подходящие варианты развертывания и добавить вашу учетную запись в список разрешенных.
 
 <div id="onboarding-process">
-  ## Онбординг
+  ## Онбординг {#onboarding-process}
 </div>
 
 ### Подготовьте аккаунт AWS/проект GCP/подписку Azure {#prepare-an-aws-account}
@@ -40,59 +40,54 @@ doc_type: 'reference'
 <Steps>
   <Step title="Выберите облачного провайдера" id="choose-cloud-provider">
     <div className="ch-image-lg ch-image-background-black">
-
-    <Frame>
-
-    ![Выбор CSP для BYOC](/images/cloud/reference/byoc-onboarding-1.webp)
-
-    </Frame>
-
+      <Frame>
+        ![Выбор CSP для BYOC](/images/cloud/reference/byoc-onboarding-1.webp)
+      </Frame>
     </div>
   </Step>
 
   <Step title="Настройка аккаунта/проекта/подписки" id="account-setup">
-    Первоначальную настройку BYOC можно выполнить с помощью [шаблона CloudFormation (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), [модуля Terraform (GCP)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp) или [модуля Terraform (Azure)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure). При этом создается высокопривилегированное удостоверение (роль IAM/сервисный аккаунт/сервисный субъект), которое позволяет контроллерам BYOC из ClickHouse Cloud управлять вашей инфраструктурой.
+    Первоначальную настройку BYOC можно выполнить с помощью [шаблона CloudFormation (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), [модуля Terraform (GCP)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) или [модуля Terraform (Azure)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm). При этом создается высокопривилегированное удостоверение (роль IAM/сервисный аккаунт/сервисный субъект), которое позволяет контроллерам BYOC из ClickHouse Cloud управлять вашей инфраструктурой.
 
     <Warning>
       **Применяйте артефакты онбординга строго в предоставленном виде.** Не изменяйте ничего в шаблоне CloudFormation или модуле Terraform — включая переименование ресурсов или добавление таких параметров, как `PermissionsBoundary`, — без явного одобрения ClickHouse. Автоматизация ClickHouse зависит от точного набора ресурсов, создаваемых этими артефактами; поддерживаемые настройки доступны в виде параметров. В частности, в AWS роль IAM должна сохранять имя по умолчанию `ClickHouseManagementRole` — без префикса или суффикса, — если ClickHouse заранее явно не согласовал другое имя. Технически модуль Terraform предоставляет входной параметр `role_name`, однако для этого необходимо соответствующим образом настроить автоматизацию ClickHouse. Поэтому его изменение без согласования (или переименование роли в шаблоне CloudFormation, где такого параметра нет) приводит к успешному применению стека, но сбою при подготовке инфраструктуры, поскольку ClickHouse не может принять ожидаемую роль.
     </Warning>
 
     <div className="ch-image-lg ch-image-background-black">
-
-    <Frame>
-
-    ![Инициализация аккаунта BYOC](/images/cloud/reference/byoc-onboarding-2.webp)
-
-    </Frame>
-
+      <Frame>
+        ![Инициализация аккаунта BYOC](/images/cloud/reference/byoc-onboarding-2.webp)
+      </Frame>
     </div>
 
     <Note>
       Бакеты хранилища, VPC/VNet, кластер Kubernetes и вычислительные ресурсы, необходимые для запуска ClickHouse, не входят в первоначальную настройку. Они будут подготовлены на следующем шаге.
     </Note>
 
-<a id="terraform-module-aws" />
-#### Модуль Terraform для AWS
+    <Note>
+      До `v3.0.0` модули Terraform для всех облаков публиковались из одного репозитория, [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding), в виде `modules/aws`, `modules/gcp` и `modules/azure`. Теперь у каждого облака есть собственный модуль в Terraform Registry — [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws), [`ClickHouse/byoc-onboarding/google`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) и [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm), — при этом `v3.0.0` создаёт те же ресурсы, что и `v2.5.1`. Чтобы перейти на новые модули, замените `source` в существующем блоке модуля на адрес в registry, добавьте аргумент `version` и выполните `terraform init`. Не меняйте имя блока модуля, чтобы адреса ресурсов в состоянии Terraform остались прежними. Если Terraform Registry недоступен, в README каждого модуля описано, как подключить его напрямую из GitHub.
+    </Note>
 
-    Если для развертываний в AWS вы предпочитаете Terraform вместо CloudFormation, используйте модуль [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+#### Модуль Terraform для AWS {#terraform-module-aws}
+
+    Если для развертываний в AWS вы предпочитаете Terraform вместо CloudFormation, используйте модуль [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_onboarding" {
-      source      = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source      = "ClickHouse/byoc-onboarding/aws"
+      version     = "<version>"
       external_id = "<external-id-provided-by-clickhouse>"
     }
     ```
 
-    Замените `<version>` на последний тег со [страницы релизов](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) модуля — всегда используйте самый свежий релиз.
+    Замените `<version>` на последнюю версию из [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) или со [страницы релизов](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) модуля — всегда используйте самый свежий релиз.
 
     Модуль выводит `clickhouse_management_role_arn`. В стандартном сценарии никаких действий с ним не требуется: онбординг продолжается в консоли ClickHouse Cloud. Однако сохраните его: ClickHouse запросит его, если ваша конфигурация отличается от стандартной (например, если требуется согласовать пользовательское имя роли).
 
     <Note>
-      Ранее модуль распространялся в виде архива tarball по адресу `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Этот URL по-прежнему доступен, но устарел — используйте указанный выше модуль на GitHub.
+      Ранее модуль распространялся в виде архива tarball по адресу `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Этот URL по-прежнему доступен, но устарел — используйте указанный выше модуль из Terraform Registry.
     </Note>
 
-<a id="aws-external-id" />
-#### Внешний ID AWS
+#### Внешний ID AWS {#aws-external-id}
 
     В AWS роль IAM, созданная при настройке, доверяет ClickHouse Cloud, используя [внешний ID](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html) (`sts:ExternalId`) для защиты от атак типа «confused deputy». При запуске онбординга консоль ClickHouse Cloud генерирует внешний ID для вашего аккаунта AWS и предварительно заполняет его в ссылке CloudFormation. Если вы используете Terraform, передайте то же значение в параметре `external_id`. Все инфраструктуры BYOC в рамках одного аккаунта AWS используют один и тот же внешний ID.
 
@@ -117,17 +112,12 @@ doc_type: 'reference'
     * **Зоны доступности**: Если вы планируете использовать пиринг VPC, согласование зон доступности между исходным аккаунтом и аккаунтом BYOC может помочь снизить затраты на межзональный трафик. Например, в AWS суффиксы зон доступности (`a`, `b`, `c`) могут соответствовать разным идентификаторам физических зон в разных аккаунтах. Подробнее см. в [руководстве AWS](https://docs.aws.amazon.com/prescriptive-guidance/latest/patterns/use-consistent-availability-zones-in-vpcs-across-different-aws-accounts.html).
 
     <div className="ch-image-lg ch-image-background-black">
-
-    <Frame>
-
-    ![Настройте инфраструктуру BYOC](/images/cloud/reference/byoc-onboarding-3.webp)
-
-    </Frame>
-
+      <Frame>
+        ![Настройте инфраструктуру BYOC](/images/cloud/reference/byoc-onboarding-3.webp)
+      </Frame>
     </div>
 
-<a id="preflight-validation" />
-#### Предварительная проверка
+#### Предварительная проверка {#preflight-validation}
 
     Когда вы нажимаете **Set up Infrastructure**, ClickHouse Cloud выполняет в вашем аккаунте набор предварительных проверок **только для чтения**, прежде чем создавать какие-либо ресурсы. Если все проверки пройдены, подготовка инфраструктуры продолжается. Если проверка не пройдена, настройка приостанавливается, и консоль показывает, в чём именно проблема, чтобы вы могли устранить её до создания каких-либо ресурсов.
 
@@ -142,13 +132,9 @@ doc_type: 'reference'
     Если проверки не пройдены, для каждой из них указывается соответствующее действие и причина сбоя (например, `iam:CreateRole · explicitDeny`). Разверните **Show passed checks**, чтобы просмотреть все успешно пройденные проверки.
 
     <div className="ch-image-lg ch-image-background-black">
-
-    <Frame>
-
-    ![Предварительная проверка BYOC сообщает о неудачных проверках настройки Cloud](/images/cloud/reference/byoc-onboarding-preflight-failed.png)
-
-    </Frame>
-
+      <Frame>
+        ![Предварительная проверка BYOC сообщает о неудачных проверках настройки Cloud](/images/cloud/reference/byoc-onboarding-preflight-failed.png)
+      </Frame>
     </div>
 
     Чтобы устранить сбои, повторно примените последнюю версию стека ClickHouse CloudFormation или Terraform — либо выдайте указанные действия управляющему удостоверению (роль IAM / сервисный аккаунт / сервисный субъект) — а затем выберите один из вариантов:
@@ -171,24 +157,19 @@ doc_type: 'reference'
   </Step>
 </Steps>
 
-<a id="create-clickhouse-service" />
-### Создайте свой первый BYOC-сервис ClickHouse
+### Создайте свой первый BYOC-сервис ClickHouse {#create-clickhouse-service}
 
 После того как ваша BYOC-инфраструктура будет подготовлена, можно запускать первый сервис ClickHouse. Откройте консоль ClickHouse Cloud, выберите свою BYOC-среду и следуйте подсказкам, чтобы создать новый сервис.
 
 <div className="ch-image-md">
-
-<Frame>
-
-![BYOC создание нового сервиса](/images/cloud/reference/byoc-new-service-1.webp)
-
-</Frame>
-
+  <Frame>
+    ![BYOC создание нового сервиса](/images/cloud/reference/byoc-new-service-1.webp)
+  </Frame>
 </div>
 
 При создании сервиса вы настроите следующие параметры:
 
 * **Service name**: Введите понятное и информативное имя для вашего сервиса ClickHouse.
-* **BYOC infrastructure**: Выберите BYOC-среду, включая облачную учетную запись и регион, в которых будет работать сервис.
+* **BYOC infrastructure**: Выберите BYOC-среду, включая учётную запись облачного провайдера и регион, в которых будет работать сервис.
 * **Resource configuration**: Выберите объем CPU и памяти, выделяемых для реплик ClickHouse.
 * **Replica count**: Укажите количество реплик для повышения отказоустойчивости и Высокой доступности.
