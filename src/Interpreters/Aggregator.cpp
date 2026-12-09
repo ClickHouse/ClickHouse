@@ -3130,9 +3130,13 @@ bool Aggregator::executeOnBlock(Columns columns,
             overflow_row_ptr, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
     }
 
-    /// Under the table's own tracker, before the sizes and the memory below are read and the staged records may spill.
+    /// Before the sizes and the memory below are read and the staged records may spill.
     if (adaptive && adaptive->isFrozen() && params.adaptive_aggregator_admit_hot_keys)
-        admitAdaptiveHotKeys(result, *adaptive);
+    {
+        std::optional<MemoryTrackerSwitcher> scope;
+        aggregator_scope(scope, /*table_may_freeze=*/false);
+        admitAdaptiveHotKeys(result, *adaptive, aggregator_tracker ? result.memory_tracker.get() : nullptr);
+    }
 
     size_t result_size = result.sizeWithoutOverflowRow();
 

@@ -13,6 +13,7 @@
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/ProfileEvents.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -910,7 +911,8 @@ size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
     std::type_identity<SharedMethod>,
     Arena * pool,
     const AdaptiveAggregationProducer & adaptive,
-    std::span<const size_t> hot_partitions) const
+    std::span<const size_t> hot_partitions,
+    MemoryTracker * local_memory_tracker) const
 {
     auto & table = local_method.data;
     using Table = std::decay_t<decltype(table)>;
@@ -926,8 +928,13 @@ size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
                 records.push_back({format.hash(table, record), record});
         }
         sortByHash(records);
+        const auto candidates = repeatedStagedKeys(format, records);
 
-        for (const auto & candidate : repeatedStagedKeys(format, records))
+        /// The spill decisions read the table's tracker, which must not see the scan.
+        std::optional<MemoryTrackerSwitcher> local_scope;
+        if (local_memory_tracker)
+            local_scope.emplace(local_memory_tracker);
+        for (const auto & candidate : candidates)
         {
             if (table.size() >= adaptive.admission_cap_keys
                 || (adaptive.admission_cap_bytes && table.getBufferSizeInBytes() >= adaptive.admission_cap_bytes))
@@ -958,7 +965,8 @@ size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
     return admitted;
 }
 
-void Aggregator::admitAdaptiveHotKeys(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive) const
+void Aggregator::admitAdaptiveHotKeys(
+    AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, MemoryTracker * local_memory_tracker) const
 {
     const size_t num_partitions = adaptive.session->layout.numPartitions();
     chassert(adaptive.records_at_check.size() == num_partitions);
@@ -996,7 +1004,8 @@ void Aggregator::admitAdaptiveHotKeys(AggregatedDataVariants & result, AdaptiveA
             std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, \
             result.aggregates_pool, \
             adaptive, \
-            hot_partitions);
+            hot_partitions, \
+            local_memory_tracker);
 
     if (false) {} // NOLINT
     APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)

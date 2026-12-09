@@ -793,8 +793,7 @@ struct AdaptiveAggregationProducer
     size_t admission_cap_bytes = 0;
     VectorWithMemoryTracking<UInt64> records_at_check;
     size_t staged_at_check = 0;
-    /// Sized by the freeze: a tracked allocation in a check would flush untracked memory into the table's tracker,
-    /// which the spill decisions read.
+    /// Sized by the freeze.
     VectorWithMemoryTracking<UInt64> admission_growth;
     VectorWithMemoryTracking<size_t> admission_hot_partitions;
 };
