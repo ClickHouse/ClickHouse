@@ -1828,9 +1828,21 @@ namespace ErrorCodes
     )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
     Enable persisting column _block_number for each row.
+
+    The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+    The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+    Before disabling them, apply the lightweight updates that are not materialized yet with `ALTER TABLE ... APPLY PATCHES`.
+    Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
     )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
     Persists virtual column `_block_number` on merges.
+
+    The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+    The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+    Before disabling them, apply the lightweight updates that are not materialized yet with `ALTER TABLE ... APPLY PATCHES`.
+    Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
     )", 0) \
     DECLARE(Bool, add_minmax_index_for_numeric_columns, false, R"(
     When enabled, min-max (skipping) indices are added for all numeric columns
