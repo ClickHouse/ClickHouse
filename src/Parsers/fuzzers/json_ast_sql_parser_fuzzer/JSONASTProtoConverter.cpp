@@ -1,6 +1,8 @@
 #include <Parsers/fuzzers/json_ast_sql_parser_fuzzer/JSONASTProtoConverter.h>
 
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Poco/Dynamic/Var.h>
 #include <Poco/Exception.h>
@@ -12,8 +14,6 @@
 
 #include <charconv>
 #include <cmath>
-#include <unordered_map>
-#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -40,11 +40,11 @@ std::string_view enumJSONText(const google::protobuf::EnumDescriptor * descripto
 
 /// Reverse lookup table `json text -> enum value`, built once from the descriptor.
 template <typename Enum>
-const std::unordered_map<std::string_view, Enum> & textToEnumTable(const google::protobuf::EnumDescriptor * descriptor)
+const UnorderedMapWithMemoryTracking<std::string_view, Enum> & textToEnumTable(const google::protobuf::EnumDescriptor * descriptor)
 {
-    static const std::unordered_map<std::string_view, Enum> table = [descriptor]
+    static const UnorderedMapWithMemoryTracking<std::string_view, Enum> table = [descriptor]
     {
-        std::unordered_map<std::string_view, Enum> result;
+        UnorderedMapWithMemoryTracking<std::string_view, Enum> result;
         for (int i = 0; i < descriptor->value_count(); ++i)
         {
             const auto * value_descriptor = descriptor->value(i);
@@ -210,7 +210,7 @@ private:
     /// Writes the properties of a node or of a plain object. Duplicate keys are dropped (the first
     /// occurrence wins) so that the rendered document stays a well-formed JSON object; `reserved`
     /// holds the keys the caller emits itself (`type`, `children`).
-    void writeProperties(const google::protobuf::RepeatedPtrField<Property> & props, std::vector<std::string_view> reserved, size_t depth, bool & first)
+    void writeProperties(const google::protobuf::RepeatedPtrField<Property> & props, VectorWithMemoryTracking<std::string_view> reserved, size_t depth, bool & first)
     {
         for (const auto & prop : props)
         {
