@@ -4,6 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Analysis of deep query trees locks mutexes many times, and the thread fuzzer makes the test too slow.
+unset "${!THREAD_FUZZER_@}"
+
 # A comma join of many tables becomes a long chain of JOINs.
 # It must work or fail with `TOO_DEEP_RECURSION`, depending on the build. A small stack makes a short chain enough.
 

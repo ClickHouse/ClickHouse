@@ -4,6 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Analysis of deep query trees locks mutexes many times, and the thread fuzzer makes the test too slow.
+unset "${!THREAD_FUZZER_@}"
+
 # Deep query trees must be processed or rejected with `TOO_DEEP_RECURSION`, depending on the build.
 # A small stack makes a short chain enough. The query is the value of the Python expression in the first argument.
 
