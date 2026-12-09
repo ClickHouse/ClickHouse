@@ -227,7 +227,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         else if (sorted_streams)
             scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce_rows=*/ 0);
         else
-            scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilter::Window{.rows = group_limit_end}, coalesced_chunk_rows);
+            scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilterWindow{.rows = group_limit_end}, coalesced_chunk_rows);
     }
 
     /// The hash transform keeps a count per group, which can spill to disk once query memory reaches the

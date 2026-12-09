@@ -4,6 +4,7 @@
 #include <Interpreters/castColumn.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>
@@ -49,6 +50,8 @@ ScatterByPartitionTransform::ScatterByPartitionTransform(SharedHeader header, si
         hash_input_types.push_back(header->getByPosition(column_number).type);
 }
 
+ScatterByPartitionTransform::~ScatterByPartitionTransform() = default;
+
 std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::createRoundRobin(SharedHeader header, size_t output_size_, size_t start_bucket)
 {
     auto transform = std::make_shared<ScatterByPartitionTransform>(std::move(header), output_size_, ColumnNumbers{});
@@ -64,7 +67,7 @@ std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::create
 }
 
 std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::createForGroupLimit(
-    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilter::Window> & window, UInt64 coalesce_rows_)
+    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilterWindow> & window, UInt64 coalesce_rows_)
 {
     auto transform = std::make_shared<ScatterByPartitionTransform>(header, output_size_, key_columns_);
     if (window && RecentKeysFilter::supports(*header, key_columns_, *window))

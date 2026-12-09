@@ -5,14 +5,15 @@
 #include <Core/OrderValueMapping.h>
 #include <Core/SortDescription.h>
 #include <Core/Types.h>
-#include <Interpreters/AggregationCommon.h>
 #include <Processors/Transforms/RecentKeysFilterGate.h>
+#include <Processors/Transforms/RecentKeysFilterWindow.h>
 #include <base/defines.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace DB
 {
@@ -51,13 +52,7 @@ class Block;
 class RecentKeysFilter
 {
 public:
-    /// The rows of every key that the consumer keeps: the first `rows` rows in the order of arrival, or in
-    /// the sort order `order` when it is not empty.
-    struct Window
-    {
-        UInt64 rows = 1;
-        SortDescription order = {};
-    };
+    using Window = RecentKeysFilterWindow;
 
     /// Whether the filter supports the key columns of `header` at `key_columns` and `window`. It supports
     /// keys of every type, so a window in the order of arrival is supported whenever it has rows and there
@@ -100,7 +95,7 @@ private:
 
         Kind kind = Kind::Serialized;
         /// The sizes of the values of the fixed-size keys, as `HashMethodKeysFixed` takes them.
-        Sizes sizes = {};
+        std::vector<size_t> sizes = {};
         /// Whether some fixed-size keys are `Nullable`.
         bool nullable = false;
     };

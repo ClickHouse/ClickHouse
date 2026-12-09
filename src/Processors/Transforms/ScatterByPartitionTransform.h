@@ -6,7 +6,7 @@
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Transforms/ChunkCoalescer.h>
-#include <Processors/Transforms/RecentKeysFilter.h>
+#include <Processors/Transforms/RecentKeysFilterWindow.h>
 #include <Common/PODArray.h>
 
 #include <memory>
@@ -16,11 +16,14 @@
 namespace DB
 {
 
+class RecentKeysFilter;
+
 struct ScatterByPartitionTransform : IProcessor
 {
     /// `hash_cast_types` (one entry per key, optional) selects a type to cast each key to
     /// before hashing. Casting is internal to routing; output rows are unchanged.
     ScatterByPartitionTransform(SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_ = {});
+    ~ScatterByPartitionTransform() override;
 
     /// Round-robin mode: each input chunk goes whole to the next output in turn, starting
     /// at `start_bucket`. For distribution without a placement requirement.
@@ -38,7 +41,7 @@ struct ScatterByPartitionTransform : IProcessor
     /// chunks smaller, so the outputs would otherwise receive many small pieces, each with its own cost in
     /// the consumer: a sort merges one sorted run per piece.
     static std::shared_ptr<ScatterByPartitionTransform> createForGroupLimit(
-        SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilter::Window> & window, UInt64 coalesce_rows_);
+        SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilterWindow> & window, UInt64 coalesce_rows_);
 
     String getName() const override { return "ScatterByPartitionTransform"; }
 

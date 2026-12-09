@@ -2,6 +2,7 @@
 
 #include <Processors/Port.h>
 #include <Processors/ResizeProcessor.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -126,7 +127,7 @@ void scatterByPartitionForGroupLimit(
     QueryPipelineBuilder & pipeline,
     size_t num_partitions,
     const ColumnNumbers & key_columns,
-    const std::optional<RecentKeysFilter::Window> & window,
+    const std::optional<RecentKeysFilterWindow> & window,
     UInt64 coalesce_rows)
 {
     auto stream_header = pipeline.getSharedHeader();
@@ -140,7 +141,7 @@ void scatterByPartitionForGroupLimit(
 void scatterForGroupLimit(
     QueryPipelineBuilder & pipeline,
     const ColumnNumbers & key_columns,
-    const std::optional<RecentKeysFilter::Window> & window,
+    const std::optional<RecentKeysFilterWindow> & window,
     UInt64 coalesce_rows)
 {
     chassert(canScatterForGroupLimit(pipeline, key_columns));

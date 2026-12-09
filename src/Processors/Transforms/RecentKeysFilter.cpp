@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/AggregationCommon.h>
 #include <base/defines.h>
 #include <Common/Arena.h>
 #include <Common/ColumnsHashing.h>

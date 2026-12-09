@@ -2,7 +2,7 @@
 
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType_fwd.h>
-#include <Processors/Transforms/RecentKeysFilter.h>
+#include <Processors/Transforms/RecentKeysFilterWindow.h>
 #include <QueryPipeline/Pipe.h>
 
 namespace DB
@@ -38,7 +38,7 @@ void scatterByPartitionForGroupLimit(
     QueryPipelineBuilder & pipeline,
     size_t num_partitions,
     const ColumnNumbers & key_columns,
-    const std::optional<RecentKeysFilter::Window> & window,
+    const std::optional<RecentKeysFilterWindow> & window,
     UInt64 coalesce_rows);
 
 /// Hash-partitions the streams by the group keys at `key_columns` with `scatterByPartitionForGroupLimit`, so
@@ -49,7 +49,7 @@ void scatterByPartitionForGroupLimit(
 void scatterForGroupLimit(
     QueryPipelineBuilder & pipeline,
     const ColumnNumbers & key_columns,
-    const std::optional<RecentKeysFilter::Window> & window,
+    const std::optional<RecentKeysFilterWindow> & window,
     UInt64 coalesce_rows);
 
 /// Spreads whole chunks round-robin over num_partitions streams: stream i carries the chunks of
