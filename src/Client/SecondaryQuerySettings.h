@@ -67,10 +67,10 @@ bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, cons
 void markParallelReplicasFollowerSettingsChanged(Settings & settings);
 
 /// The receiving side of `markParallelReplicasFollowerSettingsChanged`, for the server of a secondary query whose initiator
-/// coordinates a parallel replicas read. Returns the names of the settings in which `settings`, the settings of the query after
-/// the server applied its settings constraints, differ from `initiator_settings`: `enable_parallel_replicas` (compared as
-/// enabled or not), `max_parallel_replicas` (compared as more than one or not), `parallel_replicas_mode`,
-/// `parallel_replicas_prefer_local_replica`, `parallel_replicas_for_non_replicated_merge_tree`,
+/// coordinates a parallel replicas read. Returns the names of the settings that the initiator passed in `initiator_settings`
+/// and that differ in `settings`, the settings of the query after the server applied its settings constraints:
+/// `enable_parallel_replicas` (compared as enabled or not), `max_parallel_replicas` (compared as more than one or not),
+/// `parallel_replicas_mode`, `parallel_replicas_prefer_local_replica`, `parallel_replicas_for_non_replicated_merge_tree`,
 /// `parallel_replicas_for_queries_with_multiple_tables`, `parallel_replicas_allow_view_over_mergetree`,
 /// `parallel_replicas_allow_materialized_views`, `parallel_replicas_allow_in_with_subquery`, `parallel_replicas_local_plan`,
 /// `parallel_replicas_support_projection`, `parallel_replicas_index_analysis_only_on_coordinator`. Empty when they agree.

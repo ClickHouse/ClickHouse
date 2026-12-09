@@ -18,6 +18,7 @@ USERS = {
     "max1_user": "SETTINGS max_parallel_replicas = 1",
     "lp_user": "SETTINGS parallel_replicas_local_plan = 1 CONST",
     "inq_user": "SETTINGS parallel_replicas_allow_in_with_subquery = 0 CONST",
+    "prof_user": "SETTINGS enable_parallel_replicas = 1, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0",
 }
 
 PARALLEL_REPLICAS = {
@@ -141,6 +142,14 @@ def test_plain_replica_user(plan_based):
         query_id = str(uuid.uuid4())
         assert run(query, "rw_pr", query_id=query_id, parallel_replicas_plan_based=plan_based) == result
         assert followers(query_id) in (1, 2)
+
+
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_replica_user_profile_with_initiator_values(plan_based):
+    # The initiator does not send a value equal to one that the replica sent in its Hello.
+    query_id = str(uuid.uuid4())
+    assert run(COUNT_AND_SUM, "prof_pr", query_id=query_id, parallel_replicas_plan_based=plan_based) == "1000\t499500\n"
+    assert followers(query_id) in (1, 2)
 
 
 def test_readonly_replica_user_without_parallel_replicas():

@@ -6,6 +6,12 @@
                 <replica><host>127.0.0.3</host><port>9000</port><user>rw_user</user></replica>
             </shard>
         </rw_pr>
+        <prof_pr>
+            <shard>
+                <replica><host>127.0.0.2</host><port>9000</port><user>prof_user</user></replica>
+                <replica><host>127.0.0.3</host><port>9000</port><user>prof_user</user></replica>
+            </shard>
+        </prof_pr>
         <ro_pr>
             <shard>
                 <replica><host>127.0.0.2</host><port>9000</port><user>ro_user</user></replica>

@@ -43,7 +43,6 @@ struct ParallelReplicasFollowerSetting
 };
 
 /// The settings with which a follower plans its part of a task-based parallel replicas read.
-/// A replica compares all of them, also the ones the initiator did not pass, so changing the list needs a new protocol revision.
 constexpr std::array<ParallelReplicasFollowerSetting, 12> parallel_replicas_follower_settings{{
     {"enable_parallel_replicas", FollowerSettingComparison::ENABLED},
     {"max_parallel_replicas", FollowerSettingComparison::MORE_THAN_ONE},
@@ -105,8 +104,10 @@ void markParallelReplicasFollowerSettingsChanged(Settings & settings)
 std::vector<std::string_view> lostParallelReplicasFollowerSettings(const Settings & initiator_settings, const Settings & settings)
 {
     std::vector<std::string_view> lost;
+    /// The initiator passes all of them except a value equal to one this server sent in its Hello (`Connection::sendQuery`).
     for (const auto & [name, comparison] : parallel_replicas_follower_settings)
-        if (comparedFollowerSettingValue(comparison, initiator_settings.get(name)) != comparedFollowerSettingValue(comparison, settings.get(name)))
+        if (initiator_settings.isChanged(name)
+            && comparedFollowerSettingValue(comparison, initiator_settings.get(name)) != comparedFollowerSettingValue(comparison, settings.get(name)))
             lost.push_back(name);
     return lost;
 }
