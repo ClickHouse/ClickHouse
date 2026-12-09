@@ -2279,6 +2279,7 @@ SELECT JSONExtractKeysAndValues('{"x": {"a": 5, "b": 7, "c": 11}}', 'x', 'Int8')
     {
         FunctionDocumentation::Description description = R"(
 Returns a part of JSON as unparsed string.
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the value as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
@@ -2309,6 +2310,7 @@ SELECT JSONExtractRaw('{"a": "hello", "b": [-100, 200.0, 300]}', 'b') AS res;
     {
         FunctionDocumentation::Description description = R"(
 Returns an array with elements of JSON array, each represented as unparsed string.
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the elements as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
@@ -2339,6 +2341,7 @@ SELECT JSONExtractArrayRaw('{"a": "hello", "b": [-100, 200.0, "hello"]}', 'b') A
     {
         FunctionDocumentation::Description description = R"(
 Returns an array of tuples with keys and values from a JSON object. All values are represented as unparsed strings.
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the values as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
@@ -2565,6 +2568,7 @@ Parses key-value pairs from JSON using case-insensitive key matching. This funct
     {
         FunctionDocumentation::Description description = R"(
 Returns part of the JSON as an unparsed string using case-insensitive key matching. This function is similar to [`JSONExtractRaw`](#JSONExtractRaw).
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the value as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
@@ -2589,6 +2593,7 @@ Returns part of the JSON as an unparsed string using case-insensitive key matchi
     {
         FunctionDocumentation::Description description = R"(
 Returns an array with elements of JSON array, each represented as unparsed string, using case-insensitive key matching. This function is similar to [`JSONExtractArrayRaw`](#JSONExtractArrayRaw).
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the elements as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
@@ -2613,6 +2618,7 @@ Returns an array with elements of JSON array, each represented as unparsed strin
     {
         FunctionDocumentation::Description description = R"(
 Extracts raw key-value pairs from JSON using case-insensitive key matching. This function is similar to [`JSONExtractKeysAndValuesRaw`](#JSONExtractKeysAndValuesRaw).
+Since version 26.12, on a `JSON` or `Dynamic` value it returns the values as `Dynamic`.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {

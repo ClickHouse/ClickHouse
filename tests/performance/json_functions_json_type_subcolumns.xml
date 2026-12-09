@@ -1,0 +1,27 @@
+<test>
+    <!-- The JSONExtract functions on a JSON column with constant keys read only the subcolumn of the path. -->
+    <create_query>
+        create table json_functions_subcolumns (id UInt64, j JSON(typed Int64, typed_string String))
+        engine = MergeTree order by id
+    </create_query>
+
+    <!-- Braces are doubled because perf.py expands every query through Python's string formatter. -->
+    <fill_query>
+        insert into json_functions_subcolumns
+        select number, ('{{"typed":' || toString(number) || ',"typed_string":"t' || toString(number % 1000) || '"'
+            || arrayStringConcat(arrayMap(i -> ',"k' || toString(i) || '":' || toString(number * i % 100000)
+                || ',"s' || toString(i) || '":"v' || toString((number + i) % 1000) || '"', range(15)), '') || '}}')::JSON
+        from numbers(10000000)
+    </fill_query>
+    <fill_query>optimize table json_functions_subcolumns final</fill_query>
+
+    <query>select JSONExtractInt(j, 'k5') from json_functions_subcolumns format Null</query>
+    <query>select JSONExtractString(j, 's5') from json_functions_subcolumns format Null</query>
+    <query>select JSONHas(j, 'k5') from json_functions_subcolumns format Null</query>
+    <query>select JSONExtractRaw(j, 'k5') from json_functions_subcolumns format Null</query>
+    <query>select JSONExtractInt(j, 'typed') from json_functions_subcolumns format Null</query>
+    <query>select JSONLength(j) from json_functions_subcolumns format Null</query>
+    <query>select JSONExtractKeys(j) from json_functions_subcolumns format Null</query>
+
+    <drop_query>drop table if exists json_functions_subcolumns</drop_query>
+</test>
