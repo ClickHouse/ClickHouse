@@ -194,7 +194,7 @@ void ASTIdentifier::setShortName(const String & new_name)
     semantic->table = table;
 }
 
-static void updateHashOfName(SipHash & hash_state, const String & full_name, const std::vector<String> & name_parts)
+static void updateHashOfName(SipHash & hash_state, const String & full_name, const Strings & name_parts)
 {
     hash_state.update(full_name.size());
     hash_state.update(full_name);
