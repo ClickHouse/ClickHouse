@@ -74,3 +74,28 @@ status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
 With p_list_lambda (normal projection, hypothetical):
 status:       applicable
+a REPLACE expression is read only for a column that it substitutes
+With p_except_replace (normal projection, hypothetical):
+status:       applicable
+With p_list_except_replace (normal projection, hypothetical):
+status:       applicable
+With p_list_replace_unlisted (normal projection, hypothetical):
+status:       applicable
+With p_replace_alias (normal projection, hypothetical):
+status:       applicable
+With p_list_replace_alias (normal projection, hypothetical):
+status:       applicable
+a change of the ALIAS column that a REPLACE expression reads
+With p_except_replace (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+With p_list_except_replace (normal projection, hypothetical):
+status:       applicable
+With p_list_replace_unlisted (normal projection, hypothetical):
+status:       applicable
+With p_replace_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+With p_list_replace_alias (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again

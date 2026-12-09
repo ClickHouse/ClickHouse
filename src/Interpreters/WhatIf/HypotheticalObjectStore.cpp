@@ -92,9 +92,22 @@ Names expand(const IAST & matcher, const ColumnsDescription & columns);
 void bindNames(
     const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
 {
-    /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
-    if (ast.as<ASTColumnsExceptTransformer>())
+    /// as `resolveMatcher`, a `REPLACE` expression is read only for a matched column that it substitutes
+    auto bind_replacement = [&](const MatcherNode & matcher, const String & name)
+    {
+        if (const auto transformer = matcher.findDiscardingTransformer(name))
+            if (auto * replace = transformer->as<ReplaceColumnTransformerNode>())
+                bindNames(*replace->findReplacementExpression(name)->getOriginalAST(), columns, context, masked, binding);
+    };
+    /// the names in `EXCEPT` are not read, the matcher records the columns that it needs and binds the `REPLACE` expressions that it reads
+    if (ast.as<ASTColumnsExceptTransformer>() || ast.as<ASTColumnsReplaceTransformer>())
         return;
+    if (ast.as<ASTAsterisk>() || ast.as<ASTColumnsRegexpMatcher>())
+    {
+        const auto matcher = buildQueryTree(ast.clone(), context);
+        for (const auto & name : expand(ast, columns))
+            bind_replacement(matcher->as<MatcherNode &>(), name);
+    }
     /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read;
     /// a lambda parameter is not a column, so the recorded matcher does not name it
     if (const auto * list = ast.as<ASTColumnsListMatcher>())
@@ -107,6 +120,8 @@ void bindNames(
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
                 bindNames(*name, columns, context, masked, binding);
+        for (const auto & name : list->column_list->children)
+            bind_replacement(matcher->as<MatcherNode &>(), name->as<ASTIdentifier &>().name());
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)

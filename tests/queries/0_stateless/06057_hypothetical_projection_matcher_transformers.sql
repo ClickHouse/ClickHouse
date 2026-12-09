@@ -76,3 +76,25 @@ WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reas
 ALTER TABLE t_list ADD PROJECTION p_real (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t_list ADD PROJECTION p_real_lambda (SELECT arrayMap(b -> tuple(COLUMNS(a, b)), [1]) AS m, a ORDER BY a);
 DROP TABLE t_list;
+
+SELECT 'a REPLACE expression is read only for a column that it substitutes';
+DROP TABLE IF EXISTS t_replace;
+CREATE TABLE t_replace (a UInt64, b UInt64, c UInt64 ALIAS a + 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_replace SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_except_replace ON t_replace (SELECT * EXCEPT b REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_except_replace ON t_replace (SELECT COLUMNS(a, b) EXCEPT b REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_replace_unlisted ON t_replace (SELECT COLUMNS(a) REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_replace_alias ON t_replace (SELECT * EXCEPT c REPLACE (c AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_replace_alias ON t_replace (SELECT COLUMNS(a, b) REPLACE (c AS b) ORDER BY a);
+ALTER TABLE t_replace MODIFY COLUMN b Float64 SETTINGS mutations_sync = 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_replace ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+SELECT 'a change of the ALIAS column that a REPLACE expression reads';
+ALTER TABLE t_replace MODIFY COLUMN c UInt64 ALIAS a + 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_replace ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_replace ADD PROJECTION p_real (SELECT * EXCEPT b REPLACE (b + 1 AS b) ORDER BY a);
+ALTER TABLE t_replace ADD PROJECTION p_real_list (SELECT COLUMNS(a, b) EXCEPT b REPLACE (b + 1 AS b) ORDER BY a);
+ALTER TABLE t_replace ADD PROJECTION p_real_unlisted (SELECT COLUMNS(a) REPLACE (b + 1 AS b) ORDER BY a);
+DROP TABLE t_replace;
