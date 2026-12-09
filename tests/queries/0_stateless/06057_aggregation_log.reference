@@ -1,0 +1,39 @@
+-- one key
+Aggregating	1	1	0	0	1	['toUInt64(modulo(__table1.k, 1000_UInt16))']	['UInt64']	['sum']	key64	1	1	0	0	0	100000	1	1000	1000	1	1	8	0	0	1	1	0
+-- without key
+[]	['count','sum']	without_key	100000	1	1
+-- key_string
+['String']	key_packed_string	1000
+-- keys64
+['UInt32','UInt32']	keys64	70
+-- two level
+key64	2	2	2	2	100	1	2000	1000
+key64	1	0	0	0
+-- external
+key64	1	1	1	1	1	1000
+-- in order
+1		0	\N	100000	100000
+-- grouping sets
+2	1	1	200000	1010
+-- masked keys
+['concat(__table1.s, ?_String)']	0	1000
+-- distributed
+Aggregating	0	0	0	1	100000	1000
+Aggregating	0	0	0	1	100000	1000
+MergingAggregated	1	1	1	1	2000	1000
+-- distributed memory efficient
+key64_hash64	1	1	1000
+-- radix external
+radix_uniq_exact	1	1	1	1	1	1
+-- uniqExact in order
+1		['uniqExact']	1	100000	1
+-- in subquery
+2	2	['key64','without_key']	[1,100000]
+-- scalar subquery
+without_key	[]	['sum']	100000	1
+-- exception
+ExceptionWhileProcessing	158	
+-- exception before start
+ExceptionBeforeStart	46	without_key	['sum']	1
+-- disabled
+0

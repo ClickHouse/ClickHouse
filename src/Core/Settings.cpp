@@ -2882,6 +2882,18 @@ See also:
 - [`EXPLAIN PIPELINE`](/reference/statements/explain#explain-pipeline)
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
+    DECLARE(Bool, log_aggregations, true, R"(
+Write a row to [`system.aggregation_log`](/reference/system-tables/aggregation_log) for every `GROUP BY` aggregation the query executed, with the aggregation method, whether the hash tables became two-level, the number of threads, the keys, the memory and the spill to disk of the aggregation.
+
+The statistics come from counters that are updated once per aggregating thread or per part written to disk, never per row or per block, so the setting has no measurable cost. The times are filled only when [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) is enabled, because they are the times the pipeline executor measures for the processors of the aggregation.
+
+Has no effect unless the server configuration has an `aggregation_log` section, which the default configuration has.
+
+See also:
+
+- [`system.aggregation_log`](/reference/system-tables/aggregation_log)
+)", 0, \
+        {"26.12", false, true, "New setting to write the statistics of every executed aggregation to `system.aggregation_log`. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, log_query_plans, false, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
 

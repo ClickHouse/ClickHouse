@@ -12,11 +12,14 @@ namespace DB
 {
 
 class ProcessListEntry;
+struct AggregationLogElement;
 
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
+    /// The rows of `system.aggregation_log`, collected from the pipeline before it is reset. Null when the query writes none.
+    std::shared_ptr<const VectorWithMemoryTracking<AggregationLogElement>> aggregation_log_elements;
     /// See `BlockIO::result_progress_reported`.
     bool result_progress_reported = false;
 };

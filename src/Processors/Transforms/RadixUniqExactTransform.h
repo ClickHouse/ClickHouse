@@ -121,6 +121,19 @@ public:
     bool useOwnTracker() const;
     std::optional<UInt64> getPeakMemoryUsage() const;
 
+    /// What the streams wrote to temporary files, for `system.aggregation_log`.
+    struct SpillStatistics
+    {
+        /// The memory threshold for writing to disk, 0 if the keys are not spilled.
+        size_t max_bytes = 0;
+        /// The spills of the streams, each writes the buffered keys of one stream.
+        size_t parts = 0;
+        size_t keys = 0;
+        /// Compressed bytes of the temporary files.
+        size_t bytes = 0;
+    };
+    virtual SpillStatistics getSpillStatistics() const = 0;
+
 protected:
     std::atomic<size_t> rows{0};
 

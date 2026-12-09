@@ -28,6 +28,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
+#include <Interpreters/AggregationLog.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -420,6 +421,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             }
 
             logProcessorProfile(context, io.pipeline);
+            AggregationLogCollector::collectPipeline(io.pipeline, context);
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);
