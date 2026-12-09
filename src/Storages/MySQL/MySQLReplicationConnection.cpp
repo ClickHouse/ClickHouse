@@ -110,6 +110,11 @@ Connection::Connection(const ConnectionParameters & parameters_, UInt64 read_wri
         /*opt_reconnect=*/ false,
         parameters.enable_compression);
 
+    /// The queries of the connection do not depend on the global `sql_mode` of the server: `quoteMySQLString` needs
+    /// the session without `NO_BACKSLASH_ESCAPES`, the queries are written without `ANSI_QUOTES` and `PIPES_AS_CONCAT`,
+    /// and `PAD_CHAR_TO_FULL_LENGTH` (MySQL 5.7) would make the values of `CHAR` which are read from the tables not the
+    /// ones which are in the binary log. The statements from the binary log have their own `sql_mode`.
+    execute("SET SESSION sql_mode = ''");
     /// The values of `TIMESTAMP` are returned in the time zone of the session.
     execute("SET time_zone = '+00:00'");
     /// The server must not give up while ClickHouse is busy writing what it has read.

@@ -140,7 +140,7 @@ private:
 };
 
 /// Quotes a string as a literal of MySQL (in a session without the `NO_BACKSLASH_ESCAPES` mode,
-/// which is how the connections are made).
+/// which is how the connections are made: their `sql_mode` is empty).
 String quoteMySQLString(std::string_view value);
 
 }
