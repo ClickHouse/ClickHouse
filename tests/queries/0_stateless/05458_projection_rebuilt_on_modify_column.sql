@@ -15,6 +15,8 @@ DROP TABLE IF EXISTS t_default_subcolumn;
 DROP TABLE IF EXISTS t_absent_plain;
 DROP TABLE IF EXISTS t_absent_plain_default;
 DROP TABLE IF EXISTS t_not_materialized;
+DROP TABLE IF EXISTS t_enum;
+DROP TABLE IF EXISTS t_enum_plain;
 
 CREATE TABLE t_aggregate (id UInt64, dt DateTime('UTC'), PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
 ENGINE = MergeTree ORDER BY id;
@@ -175,6 +177,20 @@ ALTER TABLE t_not_materialized ADD PROJECTION p (SELECT toHour(dt) AS h, count()
 ALTER TABLE t_not_materialized MODIFY COLUMN dt DateTime64(0, 'Asia/Tokyo') SETTINGS mutations_sync = 2;
 SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_not_materialized' AND active;
 
+-- A conversion that keeps the stored bytes, as `Enum8` to `Int8`, runs no mutation, but it reads other values, so it runs the
+-- mutation that rebuilds a projection computed from the column, and still none for a projection that stores the column as is.
+CREATE TABLE t_enum (id UInt64, e Enum8('a' = 1, 'b' = 2), PROJECTION p (SELECT toString(e) = 'a' AS s, count() GROUP BY s))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_enum SELECT number, if(number % 2, 'a', 'b') FROM numbers(4);
+ALTER TABLE t_enum MODIFY COLUMN e Int8 SETTINGS mutations_sync = 2;
+SELECT groupArray((s, c)) FROM (SELECT toString(e) = 'a' AS s, count() AS c FROM t_enum GROUP BY s ORDER BY s)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT groupArray((s, c)) FROM (SELECT toString(e) = 'a' AS s, count() AS c FROM t_enum GROUP BY s ORDER BY s) SETTINGS optimize_use_projections = 0;
+CREATE TABLE t_enum_plain (id UInt64, e Enum8('a' = 1, 'b' = 2), PROJECTION p (SELECT id, e ORDER BY id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_enum_plain SELECT number, if(number % 2, 'a', 'b') FROM numbers(4);
+ALTER TABLE t_enum_plain MODIFY COLUMN e Int8 SETTINGS mutations_sync = 2;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_enum_plain';
+
 DROP TABLE t_aggregate;
 DROP TABLE t_expression;
 DROP TABLE t_plain;
@@ -190,3 +206,5 @@ DROP TABLE t_absent_plain_default;
 DROP TABLE t_nullable;
 DROP TABLE t_variant;
 DROP TABLE t_not_materialized;
+DROP TABLE t_enum;
+DROP TABLE t_enum_plain;

@@ -1332,6 +1332,12 @@ static void splitAndModifyMutationCommands(
             if (column_name == "_part_offset")
                 continue;
 
+            /// The part does not store the column, so the rewrite computes it from the default with its type in the table and
+            /// writes it, while the projection of the part computed it with the type of its time, e.g. before a pending
+            /// `MODIFY COLUMN`, which then finds the column already converted in the new part. A part rebuilds such a projection
+            /// once, as the new part stores the column.
+            columns_converted_by_rewrite.insert(column_name);
+
             auto data_type = metadata_snapshot->getColumns().getColumn(
                 GetColumnsOptions::AllPhysical,
                 column_name).type;
