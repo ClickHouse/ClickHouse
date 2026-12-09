@@ -1,5 +1,5 @@
--- Tags: no-fasttest, no-distributed-cache, no-encrypted-storage, no-parallel-replicas
--- Needs object storage; the executor does not run with the distributed cache or decryption; with parallel replicas the counters stay on the replicas.
+-- Tags: no-fasttest, no-distributed-cache, no-parallel-replicas
+-- Needs object storage; the executor does not run with the distributed cache; with parallel replicas the counters stay on the replicas.
 
 -- With the experimental `ReaderExecutor`, a thread of `MergeTreeReadPool` that has read its share takes the end of the
 -- queue of another thread on a remote disk. 16 threads steal from each other at the end of their shares: every row is
