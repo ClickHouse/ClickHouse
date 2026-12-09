@@ -18,6 +18,8 @@ namespace
 
 /// Bounds the size of the code that LLVM compiles.
 constexpr size_t MAX_OPS = 2048;
+/// Bounds the loops, which LLVM optimizes in time quadratic in their number, nested or in a row.
+constexpr size_t MAX_LOOPS = 32;
 /// Bounds the alternation of UTF-8 sequences that matches one non-ASCII class.
 constexpr size_t MAX_UTF8_SEQUENCES = 64;
 constexpr size_t MAX_DEPTH = 1000;
@@ -281,7 +283,7 @@ public:
     StreamId ones = 0;
     StreamId last = 0;
 
-    [[nodiscard]] bool overflow() const { return program.ops.size() > MAX_OPS; }
+    [[nodiscard]] bool overflow() const { return program.ops.size() > MAX_OPS || program.loops.size() > MAX_LOOPS; }
 
     StreamId cls(const CharSet & set, uint8_t shift = 0)
     {
