@@ -140,6 +140,7 @@ MergeTreeReadTaskPtr MergeTreeReadPool::getTask(size_t task_idx, MergeTreeReadTa
             /// so it always happens outside of the mutex.
             while (true)
             {
+                const size_t cut_end = cut_ranges.back().end;
                 auto refined = refineReadRanges(*per_part_infos[part_idx], std::move(cut_ranges));
                 for (const auto & range : refined)
                 {
@@ -154,7 +155,7 @@ MergeTreeReadTaskPtr MergeTreeReadPool::getTask(size_t task_idx, MergeTreeReadTa
                     break;
 
                 MarkRanges more_ranges;
-                if (!cutMoreRangesToRead(thread_idx, part_idx, need_marks - marks_collected, more_ranges))
+                if (!cutMoreRangesToRead(thread_idx, part_idx, cut_end, need_marks - marks_collected, more_ranges))
                     break;
 
                 cut_ranges = std::move(more_ranges);
@@ -227,14 +228,18 @@ bool MergeTreeReadPool::cutRangesToRead(size_t task_idx, size_t & part_idx, size
     return true;
 }
 
-bool MergeTreeReadPool::cutMoreRangesToRead(size_t thread_idx, size_t part_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part)
+bool MergeTreeReadPool::cutMoreRangesToRead(size_t thread_idx, size_t part_idx, size_t cut_end, size_t need_marks, MarkRanges & ranges_to_get_from_part)
 {
     const std::lock_guard lock{mutex};
 
-    /// Continue only while the same part is on top of the same thread's queue: a read task
-    /// must not span multiple parts. The queue may have been consumed or stolen concurrently.
+    /// Continue only while the same part is on top of the same thread's queue and its next marks follow the cut:
+    /// a read task must not span multiple parts, and its ranges must be ascending (patch parts are applied to them
+    /// in order). The queue may have been consumed, stolen or refilled concurrently.
     auto & thread_tasks = threads_tasks[thread_idx];
-    if (thread_tasks.parts_and_ranges.empty() || thread_tasks.parts_and_ranges.back().part_idx != part_idx)
+    if (thread_tasks.parts_and_ranges.empty())
+        return false;
+    const auto & next = thread_tasks.parts_and_ranges.back();
+    if (next.part_idx != part_idx || next.ranges.front().begin < cut_end)
         return false;
 
     cutFromThreadTask(thread_tasks, thread_idx, need_marks, ranges_to_get_from_part);
