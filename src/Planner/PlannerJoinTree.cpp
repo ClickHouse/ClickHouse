@@ -2433,7 +2433,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// See `RowPolicyFilterStep`.
                     bool is_row_policy = false;
                 };
-                std::vector<WhereFilter> where_filters;
+                VectorWithMemoryTracking<WhereFilter> where_filters;
                 bool row_policy_filter_not_pushed = false;
 
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <unordered_set>
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 
@@ -201,7 +201,7 @@ public:
 
     /// The hashes of the conditions that were copied below this filter because they are safe to evaluate before it
     /// (see `tryPushDownFilter`). Prevents copying the same conditions again on every pass of the optimization.
-    std::unordered_set<UInt64> pushed_down_safe_conditions;
+    UnorderedSetWithMemoryTracking<UInt64> pushed_down_safe_conditions;
 };
 
 }
