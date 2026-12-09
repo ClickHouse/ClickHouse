@@ -4,15 +4,17 @@ Native (JSON as string)
 {"a":42,"b":"Hello"}	{"a":42,"b":"Hello"}
 Native (flattened)
 {"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
-RowBinary (the value is the source)
+RowBinary (the source followed by the object)
 {"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
-RowBinary (the JSON as string settings do not change it)
+RowBinary (JSON as string: only the source)
 {"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
 RowBinary (JSON text of a type without the source, typed paths that are not in the data)
 {"arr":[],"b":1,"s":""}	{"b":1}
 A reserved path in Native input is rejected
 1
 A reserved key in RowBinary input is rejected
+1
+A reserved path in the object of RowBinary input is rejected
 1
 A path nested in the reserved name in Native input is rejected
 1

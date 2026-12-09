@@ -2,8 +2,14 @@ aggregate states
 {"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
 {"a":1}	{ "a" : 1 }
 {"a":1}	{ "a" : 1 }
+object is kept
+0	{"n":"invalid"}
+Int64	{"a":"42"}
+Float64	{"a":1}
 RowBinary
 {"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
+Float64	{"a":1}
+0B7B20226122203A2031207D
 {"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
 shared variant of Dynamic
 {"a":1}	{ "a" : 1 }	true

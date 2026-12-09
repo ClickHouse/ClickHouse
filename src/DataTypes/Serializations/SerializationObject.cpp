@@ -1326,16 +1326,18 @@ MutableColumnPtr SerializationObject::createColumnWithoutSource() const
 
 void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ostr, const DB::FormatSettings & settings) const
 {
-    /// A value with the source is encoded as its JSON text, see `serializeBinary` of a column. A `Field` has no source,
-    /// so the text is created from the object, as `ColumnObject` does for an inserted `Field`.
-    if (source_serialization)
+    /// The same encoding as `serializeBinary` of a column: a value with the source is its source followed by the
+    /// object, and as a string only the text. A `Field` has no source, so the text is created from the object, as
+    /// `ColumnObject` does for an inserted `Field`.
+    if (source_serialization || settings.binary.write_json_as_string)
     {
         auto column = createColumnWithoutSource();
         column->insert(field);
         WriteBufferFromOwnString buf;
-        serializeText(*column, 0, buf, getJSONRoundTripFormatSettings(settings));
+        serializeText(*column, 0, buf, source_serialization ? getJSONRoundTripFormatSettings(settings) : settings);
         writeStringBinary(buf.str(), ostr);
-        return;
+        if (settings.binary.write_json_as_string)
+            return;
     }
 
     const auto & object = field.safeGet<Object>();
@@ -1353,14 +1355,16 @@ void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ost
 
 void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    /// The object of a value with the source is what parsing the source gives, so the source is the whole value.
+    /// A value with the source is encoded as its source followed by the object, because parsing the source again
+    /// may not give the same object: it depends on the parsing settings, and a source created from an object
+    /// does not keep the types of dynamic values. As a string it is only the source.
     if (source_serialization)
     {
         writeStringBinary(assert_cast<const ColumnObject &>(col).getSourceColumn().getDataAt(row_num), ostr);
-        return;
+        if (settings.binary.write_json_as_string)
+            return;
     }
-
-    if (settings.binary.write_json_as_string)
+    else if (settings.binary.write_json_as_string)
     {
         /// Serialize row as JSON string.
         WriteBufferFromOwnString buf;
@@ -1409,13 +1413,19 @@ void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, W
 
 void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const
 {
-    /// A value with the source is encoded as its JSON text, see `serializeBinary`.
-    if (source_serialization || settings.binary.read_json_as_string)
+    if (settings.binary.read_json_as_string)
     {
         auto column = createColumnWithoutSource();
         deserializeBinary(*column, istr, settings);
         field = (*column)[0];
         return;
+    }
+
+    /// A `Field` has no source, so the source of a value with the source is skipped, see `serializeBinary`.
+    if (source_serialization)
+    {
+        String source;
+        readStringBinaryGrowing(source, istr);
     }
 
     Object object;
@@ -1434,6 +1444,7 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
     {
         String path;
         readStringBinaryGrowing(path, istr);
+        checkPathIsNotReserved(path);
         /// Typed paths are never skipped.
         if (auto it = typed_paths_serializations.find(path); it != typed_paths_serializations.end())
         {
@@ -1533,14 +1544,18 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
 {
     updateMaxDynamicPathsLimitIfNeeded(col, settings);
 
-    /// A value with the source is encoded as its source, see `serializeBinary`.
-    if (source_serialization || settings.binary.read_json_as_string)
+    if (settings.binary.read_json_as_string)
     {
         String data;
         readStringBinaryGrowing(data, istr);
         deserializeObject(col, data, settings);
         return;
     }
+
+    /// A value with the source is encoded as its source followed by the object, see `serializeBinary`.
+    String source;
+    if (source_serialization)
+        readStringBinaryGrowing(source, istr);
 
     auto & column_object = assert_cast<ColumnObject &>(col);
     auto & typed_paths = column_object.getTypedPaths();
@@ -1567,6 +1582,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
         {
             String path;
             readStringBinaryGrowing(path, istr);
+            checkPathIsNotReserved(path);
             /// Typed paths are never skipped.
             if (typed_paths_serializations.contains(path)
                 || !paths_to_skip->shouldSkip(path, settings.json.type_json_use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ true))
@@ -1667,6 +1683,9 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             if (column->size() == prev_size)
                 column->insertDefault();
         }
+
+        if (column_object.hasSource())
+            column_object.insertSource(source, settings.json_max_string_column_growth_step);
     }
     catch (...)
     {

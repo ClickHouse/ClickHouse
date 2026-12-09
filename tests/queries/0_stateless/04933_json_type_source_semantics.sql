@@ -17,7 +17,7 @@ SELECT id, json = (SELECT json FROM t_json_source_semantics WHERE id = 1) FROM t
 
 SELECT 'source is kept by aggregation';
 SELECT json.__source FROM (SELECT json FROM t_json_source_semantics GROUP BY json) ORDER BY json.__source;
-SELECT json.__source FROM (SELECT any(json) AS json FROM t_json_source_semantics);
+SELECT json.__source FROM (SELECT argMin(json, id) AS json FROM t_json_source_semantics);
 
 SELECT 'source is kept when values are just copied';
 SELECT id, json.__source FROM t_json_source_semantics ORDER BY id;

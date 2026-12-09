@@ -1163,7 +1163,7 @@ With the setting `output_format_binary_write_json_as_string=1`, JSON columns are
 
 **JSON with the source**
 
-A `JSON` type declared with `with_source=1` is always written and read as its stored JSON text, a single string as in the JSON as String mode, regardless of these settings.
+A value of a `JSON` type declared with `with_source=1` is written as its stored JSON text (a `String`) followed by the object in the structured binary format above. In the JSON as String mode only the text is written, and it is parsed when read.
 
 ### Geo types {#geo-types}
 
