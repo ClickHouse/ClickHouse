@@ -58,6 +58,9 @@ $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.{1|2},127.0.
 echo "-- custom key range, two shards, a readonly remote user that has the parallel replicas settings: each row once per shard"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.{1|2},127.0.0.{3|4}', $db.t, '$ro_ckr', '') SETTINGS $custom_key_range"
 
+echo "-- custom key range, a readonly remote user that has the mode but not the passed range bound: the query fails and names it"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.{1|2},127.0.0.{3|4}', $db.t, '$ro_ckr', '') SETTINGS $custom_key_range, parallel_replicas_custom_key_range_upper = 100" 2>&1 | grep -o -m1 "$lost"
+
 echo "-- one replica gets no part: a readonly remote user reads all the data"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.2', $db.t, '$ro', '') SETTINGS $sampling, max_parallel_replicas = 2"
 

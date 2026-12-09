@@ -9,6 +9,8 @@ the parallel replicas settings enable_parallel_replicas, parallel_replicas_mode 
 the parallel replicas settings enable_parallel_replicas, parallel_replicas_mode, parallel_replicas_custom_key that the initiator passed
 -- custom key range, two shards, a readonly remote user that has the parallel replicas settings: each row once per shard
 200	9900
+-- custom key range, a readonly remote user that has the mode but not the passed range bound: the query fails and names it
+the parallel replicas settings parallel_replicas_custom_key_range_upper that the initiator passed
 -- one replica gets no part: a readonly remote user reads all the data
 100	4950
 -- the initiator's default max_parallel_replicas is passed: a remote user with max_parallel_replicas = 1 reads its part

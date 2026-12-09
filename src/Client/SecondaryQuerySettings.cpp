@@ -122,7 +122,10 @@ std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings &
         lost.push_back("parallel_replicas_mode");
 
     /// Each of the others is compared only in the mode that reads it.
-    const ParallelReplicasMode mode = initiator_settings[Setting::parallel_replicas_mode];
+    /// `Connection::sendQuery` does not pass a value equal to the one of the user on this server, which this server then holds.
+    const ParallelReplicasMode mode = initiator_settings[Setting::parallel_replicas_mode].changed
+        ? initiator_settings[Setting::parallel_replicas_mode].value
+        : settings[Setting::parallel_replicas_mode].value;
     if (modeReadsCustomKey(mode) && passed_and_differs(Setting::parallel_replicas_custom_key))
         lost.push_back("parallel_replicas_custom_key");
 
