@@ -124,10 +124,6 @@ bool canUseParallelReplicasOnInitiator(const ContextPtr & context);
 /// one used by the Fast test job, must not disable the local plan for every query).
 bool leafTimeoutRequiresRemoteOnlyLeafReading(const Settings & settings);
 
-/// Number of replicas a parallel replicas query over `cluster` reads from, as the reading coordinator counts them:
-/// the active replicas (all of them when the liveness is unknown), at most `max_parallel_replicas`.
-size_t getReplicasCountForParallelReplicas(const ContextPtr & context, const ClusterPtr & cluster);
-
 /// Builds the `_shard_num` scalar shipped to a shard, recording which shard numbering the number belongs
 /// to: `Cluster::getShardScopeIdentity`, not the name, since a derived cluster keeps the name and may
 /// renumber the shards. Both live in one block so that overwriting `_shard_num` replaces number and
