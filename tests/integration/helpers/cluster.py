@@ -240,6 +240,44 @@ DEFAULT_THREAD_FUZZER_SETTINGS = {
 
 DOCKER_BASE_TAG = os.environ.get("DOCKER_BASE_TAG", "latest")
 
+# The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2 or `true` (also as an XML element),
+# `serialize_query_plan` turned off, or `make_distributed_plan` set by the test itself: a test that sets one needs a
+# local plan. The same scan as `tests/clickhouse-test` does for stateless tests, plus the `ConcurrencyControl*` profile
+# events and `concurrent_threads_soft_limit*`: such tests rely on the default `use_concurrency_control = 1`.
+LOCAL_PLAN_SETTINGS_RE = re.compile(
+    rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
+    rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
+    rb"|use_concurrency_control)['\"\s=:>]*([12]\b|true\b|\$)"
+    rb"|serialize_query_plan['\"\s=:>]*(0\b|false\b)|make_distributed_plan"
+    rb"|ConcurrencyControl|concurrent_threads_soft_limit",
+    re.IGNORECASE,
+)
+
+
+@cache
+def dir_needs_local_plan(test_dir):
+    for path in glob.glob(p.join(test_dir, "**", "*"), recursive=True):
+        # `_instances*` holds the generated configs, randomized settings among them.
+        if "/_instances" in path or not path.endswith((".py", ".xml", ".sql", ".yaml")) or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            if LOCAL_PLAN_SETTINGS_RE.search(f.read()):
+                return True
+    return False
+
+
+INTERSERVER_PORT_RE = re.compile(rb"<interserver_https?_port>|^\s*interserver_https?_port\s*:", re.MULTILINE)
+
+
+def configs_have_interserver_port(paths):
+    for path in paths:
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                if INTERSERVER_PORT_RE.search(f.read()):
+                    return True
+    return False
+
+
 # ASan, MSan and TSan reports start with a `=====` banner; UBSan and CFI diagnostics reports have none.
 SANITIZER_SIGNS = ("==================", ": runtime error: ")
 # For `zgrep` (basic regex alternation).
@@ -2489,6 +2527,7 @@ class ClickHouseCluster:
         handle_prometheus_remote_write=None,
         handle_prometheus_remote_read=None,
         use_distributed_plan=None,
+        use_make_distributed_plan=None,
         hostname=None,
         env_variables=None,
         instance_env_variables=False,
@@ -2638,6 +2677,7 @@ class ClickHouseCluster:
             with_glue_catalog=with_glue_catalog,
             with_hms_catalog=with_hms_catalog,
             use_distributed_plan=use_distributed_plan,
+            use_make_distributed_plan=use_make_distributed_plan,
             server_bin_path=self.server_bin_path,
             clickhouse_path_dir=clickhouse_path_dir,
             with_odbc_drivers=with_odbc_drivers,
@@ -5689,6 +5729,7 @@ class ClickHouseInstance:
         with_glue_catalog,
         with_hms_catalog,
         use_distributed_plan,
+        use_make_distributed_plan,
         server_bin_path,
         clickhouse_path_dir,
         with_odbc_drivers,
@@ -5826,6 +5867,7 @@ class ClickHouseInstance:
         self.with_coredns = with_coredns
         self.coredns_config_dir = p.abspath(p.join(base_path, "coredns_config"))
         self.use_distributed_plan = use_distributed_plan
+        self.use_make_distributed_plan = use_make_distributed_plan
         self.randomize_settings = randomize_settings
 
         self.main_config_name = main_config_name
@@ -7547,6 +7589,22 @@ class ClickHouseInstance:
         if self.use_distributed_plan is not None:
             use_distributed_plan = self.use_distributed_plan
 
+        # The job always sets it, to "0" outside the `make distributed plan` job, and pins the current image by
+        # `DOCKER_BASE_TAG`: an older version can lack the setting.
+        use_make_distributed_plan = (
+            os.environ.get("CLICKHOUSE_USE_MAKE_DISTRIBUTED_PLAN") == "1" and self.tag == DOCKER_BASE_TAG
+        )
+        # `make_distributed_plan` would turn off what the test exercises.
+        if use_make_distributed_plan and dir_needs_local_plan(self.cluster.base_dir):
+            use_make_distributed_plan = False
+        # The worker is served on the interserver port: without one every distributed query throws.
+        if use_make_distributed_plan and not configs_have_interserver_port(
+            [p.join(instance_config_dir, self.main_config_name)] + self.custom_main_config_paths
+        ):
+            use_make_distributed_plan = False
+        if self.use_make_distributed_plan is not None:
+            use_make_distributed_plan = self.use_make_distributed_plan
+
         if not self.cluster.with_dolor:
             # The `Detect passwords in tests` rule throws when a password reaches the logs.
             # La Casa del Dolor generates DDL with the integration-test credentials, and a
@@ -7562,6 +7620,12 @@ class ClickHouseInstance:
 
         if use_distributed_plan:
             write_embedded_config("0_common_enable_distributed_plan.xml", users_d_dir)
+
+        if use_make_distributed_plan:
+            write_embedded_config("0_common_enable_make_distributed_plan.xml", users_d_dir)
+            # The instance is its own worker. After `0_common_instance_config.xml`, which removes `remote_servers`,
+            # and before the configs of a test, which can configure other workers.
+            write_embedded_config("1_make_distributed_plan_workers.xml", self.config_d_dir)
 
         if len(self.custom_dictionaries_paths):
             write_embedded_config("0_common_enable_dictionaries.xml", self.config_d_dir)

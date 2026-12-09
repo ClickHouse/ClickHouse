@@ -25,6 +25,8 @@ CREATE TABLE merge04613 ENGINE = Merge(currentDatabase(), '^join04613$');
 -- the small table on the broadcast side. distributed_plan_default_shuffle_join_bucket_count > 1
 -- pins the number of broadcast copies. The rest is pinned for the same reasons as in
 -- 04367_distributed_plan_merge_scatter_multishard.
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     use_statistics = 1, distributed_plan_optimize_exchanges = 1, enable_join_runtime_filters = 0,
     max_rows_to_group_by = 0, prefer_localhost_replica = 1, distributed_plan_max_rows_to_broadcast = 1000,

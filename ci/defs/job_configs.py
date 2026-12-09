@@ -1252,6 +1252,17 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_SMALL,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
+        # `make_distributed_plan`, the multi-stage distributed execution, apart from the `serialize_query_plan` jobs above.
+        Job.ParamSet(
+            parameter="amd_debug, make distributed plan, s3 storage, parallel",
+            runs_on=RunnerLabels.AMD_MEDIUM,
+            requires=[ArtifactNames.CH_AMD_DEBUG],
+        ),
+        Job.ParamSet(
+            parameter="amd_debug, make distributed plan, s3 storage, sequential",
+            runs_on=RunnerLabels.AMD_SMALL,
+            requires=[ArtifactNames.CH_AMD_DEBUG],
+        ),
         *[
             Job.ParamSet(
                 parameter=f"amd_tsan, s3 storage, parallel, {batch}/{total_batches}",
@@ -1618,6 +1629,16 @@ class JobConfigs:
         ],
     )
     integration_test_jobs_non_required = common_integration_test_job_config.parametrize(
+        # Not required, so the release branches do not run it: master runs it in full, PRs targeted.
+        *[
+            Job.ParamSet(
+                parameter=f"arm_release, make distributed plan, {batch}/{total_batches}",
+                runs_on=RunnerLabels.ARM_MEDIUM,
+                requires=[ArtifactNames.CH_ARM_RELEASE],
+            )
+            for total_batches in (4,)
+            for batch in range(1, total_batches + 1)
+        ],
         *[
             Job.ParamSet(
                 parameter=f"amd_tsan, {batch}/{total_batches}",

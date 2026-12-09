@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-distributed-plan
 # - no-parallel: the `QUERY` resource is a singleton shared by the whole server
+# - no-distributed-plan: each task waits for a query slot of its own and the query hangs, https://github.com/ClickHouse/ClickHouse/pull/124301
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -53,6 +53,7 @@ while [[ "$#" -gt 0 ]]; do
         --autopr) USE_AUTOMATIC_PARALLEL_REPLICAS=1 ;;
         --db-replicated) USE_DATABASE_REPLICATED=1 ;;
         --distributed-plan) USE_DISTRIBUTED_PLAN=1 ;;
+        --make-distributed-plan) USE_MAKE_DISTRIBUTED_PLAN=1 ;;
         --distributed-cache) USE_DISTRIBUTED_CACHE=1 ;;
 
         --wide-parts) USE_POLYMORPHIC_PARTS=1 ;;
@@ -476,6 +477,11 @@ fi
 
 if [[ -n "$USE_DISTRIBUTED_PLAN" ]] && [[ "$USE_DISTRIBUTED_PLAN" -eq 1 ]]; then
     ln -sf $SRC_PATH/users.d/distributed_plan.xml $DEST_SERVER_PATH/users.d/
+fi
+
+if [[ -n "$USE_MAKE_DISTRIBUTED_PLAN" ]] && [[ "$USE_MAKE_DISTRIBUTED_PLAN" -eq 1 ]]; then
+    # Merged after `limits.yaml`, whose `max_rows_to_group_by` stops every distributed aggregation.
+    ln -sf $SRC_PATH/users.d/make_distributed_plan.xml $DEST_SERVER_PATH/users.d/zz_make_distributed_plan.xml
 fi
 
 echo $USE_DISTRIBUTED_CACHE

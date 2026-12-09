@@ -1,0 +1,175 @@
+    Tests that fail with `make_distributed_plan` enabled (tests/config/users.d/make_distributed_plan.xml), one name per line.
+
+    `EXPLAIN` of a plan that can be distributed shows the exchange steps and partial aggregation
+02481_aggregation_in_order_plan
+03733_has_function_key_condition_explain
+04058_explain_pretty_aggregation_sorting
+
+    The distributed plan turns off `use_concurrency_control`, which the test reads from `system.settings` under `compatibility`
+02324_compatibility_setting
+
+    Lazy materialization is skipped in a distributed plan, the test asserts its steps in `EXPLAIN`
+02354_vector_search_lazy_materialization
+03513_lazy_materialization_projections_fix
+03681_lazy_materialization_with_read_in_order
+04365_lazy_materialization_split_step_oob
+04489_vector_search_rescoring_lazy_materialization
+04540_lazy_materialization_final_limit_no_order
+
+    A serialized plan cannot resolve an executable or WebAssembly UDF (`UNKNOWN_FUNCTION`), https://github.com/ClickHouse/ClickHouse/issues/138434
+03206_wasm_module_manage
+03207_wasm_fault
+03668_wasm_support_v128
+03925_wasm_abi_buf_out_of_bounds
+03926_wasm_limit_large_module
+03985_wasm_abi_buffered_digest
+03986_wasm_deterministic_constant_folding
+04006_wasm_type_coercion
+04008_wasm_exceptions
+04009_wasm_type_coercion_rowbinary
+04010_wasm_type_coercion_rejection_buffered
+04011_wasm_type_coercion_float
+04012_wasm_type_coercion_i64
+04013_wasm_type_coercion_int_to_float
+04064_bare_function_name_as_lambda
+04210_wasm_assemblyscript_abi
+04212_bare_function_name_as_lambda_wasm
+04259_wasm_udf_enable_fuel
+04260_wasm_abi_buffered_buffers
+04545_wasm_abi_buffered_empty_result
+04813_wasm_abi_buffered_text_format_split
+05043_wasm_abi_buf_null_data
+05145_join_disjunctions_push_down_wasm_udf
+05899_wasm_assemblyscript_abort_string_decode
+
+    An AI function on a worker has no user and throws `ACCESS_DENIED`, https://github.com/ClickHouse/ClickHouse/issues/138435
+05441_ai_functions_privileges
+
+    The storage limits in the `SETTINGS` of a subquery are lost in a shipped fragment, https://github.com/ClickHouse/ClickHouse/issues/122724
+05019_settings_constraints_nested_settings_clamp
+
+    `EXPLAIN` of a distributed plan differs: read-in-order, distinct-in-order and lazy materialization are skipped, exchange steps are added
+02354_vector_search_drop_table_clear_cache
+02494_query_cache_explain
+02676_distinct_reading_in_order_analyzer
+02798_explain_settings_not_applied_bug
+03928_deferred_filters_after_final_in_explain
+05230_columns_cache_lazy_materialization_second_pass
+05962_lazy_materialization_for_join_late_carry_copy
+
+    The tasks run as separate queries, so the columns cache events are not in the `ProfileEvents` of the initial query
+04064_columns_cache_metrics
+04068_columns_cache_range_intersections
+04070_columns_cache_read_write_settings
+04072_columns_cache_memory_usage
+04074_columns_cache_correctness
+04339_columns_cache_multi_range_task
+04647_columns_cache_projection_index
+05029_columns_cache_comment_keeps_cache
+05055_columns_cache_database_engines
+05060_columns_cache_multi_block_range
+05136_columns_cache_part_removal_invalidation
+05154_columns_cache_remote_prefetch_skip
+05155_columns_cache_column_added_after_part
+05210_columns_cache_nested_member_offsets
+05213_columns_cache_remote_prefetch_partially_read
+05214_columns_cache_write_estimate_refiner
+05215_columns_cache_granule_entries
+05216_columns_cache_json_dynamic_const
+05441_columns_cache_compact_parts
+05442_columns_cache_string_filter_prewhere
+05768_columns_cache_stripe_block_size
+
+    A distributed plan removes the query result cache steps of its subqueries
+02494_query_cache_nested_query_bug
+03381_query_result_cache_cte_subqueries
+03381_query_result_cache_explicit_optin
+03381_query_result_cache_join_subqueries
+03381_query_result_cache_nested_subqueries
+03381_query_result_cache_subqueries_settings
+03381_query_result_cache_subqueries_with_aliases
+03381_query_result_cache_subquery_settings_propagation
+03381_query_result_cache_table_subqueries
+03381_query_result_cache_union_subqueries
+04648_not_ready_set_with_query_result_cache_subquery
+04652_query_result_cache_subquery_clone_min_query_duration
+05025_union_subquery_explicit_query_cache
+05055_subquery_profile_query_cache
+05154_subquery_duplicate_use_query_cache
+05325_union_subquery_opt_out_query_cache_arms
+05331_query_result_cache_subquery_partial_read
+
+    The `ProfileEvents` or the logs of the initial query miss the work of the tasks: caches, reads, spills, sets, runtime filters, threads
+00110_external_sort
+00933_test_fix_extra_seek_on_compressed_cache
+00971_query_id_in_logs
+01091_num_threads
+01656_test_query_log_factories_info
+02402_external_disk_metrics
+02789_filesystem_cache_alignment
+03047_on_fly_mutations_multiple_updates_rmt
+03164_s3_settings_for_queries_and_merges
+03640_load_marks_synchronously
+03759_marks_cache_events
+04051_pk_analysis_stats
+04201_max_bytes_ratio_before_external_join_distributed
+04326_json_advanced_shared_data_file_open
+04489_not_ready_set_inplace_build
+04511_reader_executor_disk_cache
+04681_runtime_filter_lookup_unfinished_witness
+04930_reader_executor_detached_segment
+05243_mark_cache_projection_key
+05317_hypothetical_projection_scan_cut_short
+05367_reader_executor_temporary_cache
+05407_statistics_parallel_load
+05566_top_k_filter_moves_same_column_condition_to_prewhere
+05618_not_ready_set_with_sealed_view_join
+05813_refreshable_materialized_view_refresh_keeps_caches
+05875_robin_hood_join_spills_when_halving_does_not_fit
+
+    The spills of the tasks are not in the `ProfileEvents` of the query, or the distributed plan turns off `use_concurrency_control`
+05077_workload_memory_spilling_aggregation
+05078_workload_memory_spilling_sorting
+05079_workload_memory_spilling_min_bytes_to_spill
+05238_workload_memory_spilling_distinct
+05394_workload_memory_spilling_kept_keys
+05395_workload_memory_spilling_frozen_aggregation
+05410_adaptive_aggregator_workload_spill_finished_producer
+05480_workload_memory_spilling_limit_by
+05876_workload_update_limit_of_active_workload
+
+    Each task has its own memory limit, so the query does not throw the expected `MEMORY_LIMIT_EXCEEDED`
+00877_memory_limit_for_new_delete
+01010_pmj_right_table_memory_limits
+04614_group_array_state_resample_finalize_no_crash
+05024_workload_memory_spilling_grace_hash_join
+
+    The failpoint is hit in a task, or not at all
+05210_merge_read_in_order_prefix_wider_than_key
+05876_distinct_sorted_stream_transform_cancel
+06039_grace_hash_join_parallel_bucket_load_exception
+
+    An error of a task is counted again by the initial query, and its message is wrapped in `Task ... did not finish successfully`
+01545_system_errors
+03312_system_errors_last_error
+
+    A distributed plan does not report `rows_before_limit_at_least`
+01913_exact_rows_before_limit
+01913_exact_rows_before_limit_full
+02863_delayed_source_with_totals_and_extremes
+03567_json_with_progress
+04241_view_orderby_distributed_optimization
+
+    The client prints the warning `Cannot make a distributed query plan, falling back to local execution` of a `FROM INFILE` read on stderr
+02270_stdin_with_query_or_infile_data
+02513_insert_without_materialized_columns
+03320_insert_close_connection_on_error
+
+    Atomic `POPULATE` of a materialized view copies the rows inserted during the population, https://github.com/ClickHouse/ClickHouse/issues/138770
+05315_atomic_populate_materialized_view_trivial_count
+
+    Reading a temporary table throws `DATABASE_ACCESS_DENIED`, https://github.com/ClickHouse/ClickHouse/issues/138311
+02561_temporary_table_sessions
+
+    A dictionary among the children of a `Merge` table aborts the query, https://github.com/ClickHouse/ClickHouse/issues/122324
+01155_rename_move_materialized_view

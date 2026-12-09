@@ -808,6 +808,9 @@ def clickhouse_execute_http(
         # appear in the processlist — causing a false-positive hung check.
         "ast_fuzzer_runs": 0,
     }
+    if getattr(base_args, "no_distributed_plan", False):
+        # These queries read system tables, which a distributed plan cannot: skip the attempt and the local fallback.
+        params["make_distributed_plan"] = 0
     if settings is not None:
         params.update(settings)
     if default_format is not None:
@@ -1784,6 +1787,7 @@ class FailureReason(enum.Enum):
     BUILD = "not running for current build"
     NO_PARALLEL_REPLICAS = "smth is not supported with parallel replicas"
     NO_ASYNC_INSERT = "test is not supported with async inserts enabled"
+    NO_DISTRIBUTED_PLAN = "test is not supported with make_distributed_plan enabled"
     NO_LLVM_COVERAGE = "test is not supported with llvm coverage enabled"
     SHARED_MERGE_TREE = "no-shared-merge-tree"
     REQUIRE_REPLICATED_TO_SHARED_MERGE_TREE_REPLACEMENT = "Test with shared_merge_tree in name require option --replace-replicated-with-shared for clickhouse-test"
@@ -1803,7 +1807,7 @@ class FailureReason(enum.Enum):
     NO_REFERENCE = "no reference file"
     INTERNAL_ERROR = "Test internal error: "
     NOT_FAILED = (
-        "The test succeeded, but it is listed in parallel_replicas_blacklist.txt, parallel_replicas_plan_based_blacklist.txt or async_insert_blacklist.txt. "
+        "The test succeeded, but it is listed in parallel_replicas_blacklist.txt, parallel_replicas_plan_based_blacklist.txt, async_insert_blacklist.txt or distributed_plan_blacklist.txt. "
         "Please remove it from the list"
     )
 
@@ -2915,18 +2919,51 @@ class TestCase:
     FEATURE_TAG_OVERRIDES = {
         "no-parallel-replicas": "enable_parallel_replicas",
         "no-async-insert": "async_insert",
+        "no-distributed-plan": "make_distributed_plan",
     }
 
     def feature_tag_override_settings(self) -> Dict[str, int]:
         tags = self.tags or set()
-        return {
+        overrides = {
             setting: 0
             for tag, setting in self.FEATURE_TAG_OVERRIDES.items()
             if tag in tags
         }
+        # Only the server profile of `--no-distributed-plan` enables it. Elsewhere sending it is useless,
+        # and a constraint on the setting (as in the cloud) would skip the test.
+        if not self.testcase_args.no_distributed_plan:
+            overrides.pop("make_distributed_plan", None)
+        elif self.enables_setting_off_in_distributed_plan():
+            # `make_distributed_plan` turns the feature off, so the test would not test it.
+            overrides["make_distributed_plan"] = 0
+        return overrides
 
-    def feature_tag_overrides(self) -> str:
-        return self.cli_format_settings(self.feature_tag_override_settings())
+    # The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2, `true` or a shell
+    # variable, as in `allow_experimental_parallel_reading_from_replicas=${enable_parallel_replicas}`.
+    SETTING_OFF_IN_DISTRIBUTED_PLAN_RE = re.compile(
+        rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
+        rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
+        rb"|use_concurrency_control)['\"\s=:>]*([12]\b|true\b|\$)",
+        re.IGNORECASE,
+    )
+    # A test that turns `serialize_query_plan` off needs a plan built for local execution, which
+    # `make_distributed_plan` breaks the same way, e.g. by skipping `fuseFilterIntoArrayJoin`.
+    # A test that sets `make_distributed_plan` itself compares with a local plan where it doesn't.
+    LOCAL_PLAN_RE = re.compile(rb"serialize_query_plan['\"\s=:>]*(0\b|false\b)|make_distributed_plan", re.IGNORECASE)
+    # `EXPLAIN ANALYZE` throws `NOT_IMPLEMENTED` for a distributed plan, and a distributed read skips the query condition
+    # cache, so a test that runs the one or checks the other needs a local plan.
+    FEATURE_OFF_IN_DISTRIBUTED_PLAN_RE = re.compile(rb"(?i:EXPLAIN\s+ANALYZE)|QueryConditionCache|system\.query_condition_cache")
+
+    def enables_setting_off_in_distributed_plan(self) -> bool:
+        if self._enables_setting_off_in_distributed_plan is None:
+            with open(self.case_file, "rb") as file:
+                source = file.read()
+            self._enables_setting_off_in_distributed_plan = bool(
+                self.SETTING_OFF_IN_DISTRIBUTED_PLAN_RE.search(source)
+                or self.LOCAL_PLAN_RE.search(source)
+                or self.FEATURE_OFF_IN_DISTRIBUTED_PLAN_RE.search(source)
+            )
+        return self._enables_setting_off_in_distributed_plan
 
     def choose_protocol(self, args) -> str:
         """The protocol to run this `.sql` test over, at random from `--protocols`."""
@@ -3094,9 +3131,14 @@ class TestCase:
         # Last, so that it beats an externally supplied --client-option that enabled the
         # feature: with --allow_repeated_settings the last occurrence takes effect. A SET
         # or SETTINGS clause inside the test still wins over any command line value.
-        overrides = self.feature_tag_overrides()
-        if overrides:
+        # The same for HTTP requests, which take the settings from `CLICKHOUSE_URL_PARAMS`.
+        override_settings = self.feature_tag_override_settings()
+        overrides = self.cli_format_settings(override_settings) if override_settings else ""
+        if override_settings:
             os.environ["CLICKHOUSE_CLIENT_OPT"] += f" {overrides}"
+            url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
+            http_overrides = self.http_format_settings(override_settings)
+            os.environ["CLICKHOUSE_URL_PARAMS"] = f"{url_params}&{http_overrides}" if url_params else http_overrides
 
         # The options above were rebuilt from `base_client_options` or `client_options`,
         # which do not contain the sticky routing set up by `configure_testcase_args`.
@@ -3494,6 +3536,7 @@ class TestCase:
             self.tags.add(tag.strip())
 
         self.case_file: str = os.path.join(suite.suite_path, case)
+        self._enables_setting_off_in_distributed_plan: Optional[bool] = None
         (self.name, self.ext) = os.path.splitext(case)
 
         file_suffix = f".{os.getpid()}" if is_concurrent else ""
@@ -3709,6 +3752,9 @@ class TestCase:
 
         if "no-async-insert" in tags and args.no_async_insert:
             return FailureReason.NO_ASYNC_INSERT
+
+        if "no-distributed-plan" in tags and args.no_distributed_plan:
+            return FailureReason.NO_DISTRIBUTED_PLAN
 
         if "no-darwin" in tags and platform.system() == "Darwin":
             return FailureReason.NOT_SUPPORTED_ON_DARWIN
@@ -4869,13 +4915,15 @@ class TestCase:
                         result.reason = FailureReason.NOT_SUPPORTED_IN_CLOUD_POSTFILTER
                         break
 
-            if self.name in suite.blacklist_check:
+            # A `.sql.j2` test runs as `<name>.gen.sql`, the blacklists name it `<name>`
+            blacklist_name = removesuffix(self.name, ".gen")
+            if blacklist_name in suite.blacklist_check:
                 if result.status == TestStatus.OK:
                     result.status = TestStatus.NOT_FAILED
                     result.reason = FailureReason.NOT_FAILED
                 if result.status == TestStatus.FAIL:
                     result.status = TestStatus.SKIPPED
-            elif self.name in suite.blacklist_tolerate_only:
+            elif blacklist_name in suite.blacklist_tolerate_only:
                 if result.status == TestStatus.FAIL:
                     result.status = TestStatus.SKIPPED
 
@@ -7819,6 +7867,15 @@ ORDER BY (test_name, callee_offset)
         )
         blacklist_check.extend(skip_list_async_inserts)
 
+    if args.no_distributed_plan is True:
+        blacklist_check.extend(
+            try_get_skip_list(base_dir, "../distributed_plan_blacklist.txt")
+        )
+        # Tests that fail at random: a failure is tolerated, but they are not required to fail.
+        blacklist_tolerate_only.extend(
+            try_get_skip_list(base_dir, "../distributed_plan_flaky_blacklist.txt")
+        )
+
     if os.getenv("CLOUD_ENABLE_PARALLEL_REPLICAS", "0") == "1":
         private_skip_list_parallel_replicas = try_get_skip_list(
             base_dir, "../queries-no-cloud-no-pr-tests.txt"
@@ -8661,6 +8718,12 @@ def parse_args():
         action="store_true",
         default=False,
         help="Do not include tests that are not supported with async insert feature",
+    )
+    parser.add_argument(
+        "--no-distributed-plan",
+        action="store_true",
+        default=False,
+        help="The server profile enables `make_distributed_plan` (tests/config/users.d/make_distributed_plan.xml): skip the tests tagged `no-distributed-plan` and apply distributed_plan_blacklist.txt",
     )
     parser.add_argument(
         "--replace-replicated-with-shared",

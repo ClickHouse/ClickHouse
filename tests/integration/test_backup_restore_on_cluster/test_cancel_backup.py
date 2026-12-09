@@ -35,6 +35,8 @@ node1 = cluster.add_instance(
     macros={"replica": "node1", "shard": "shard1"},
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
+    # A distributed query adds `QUERY_WAS_CANCELLED` to `system.errors`: https://github.com/ClickHouse/ClickHouse/issues/138310
+    use_make_distributed_plan=False,
 )
 
 node2 = cluster.add_instance(
@@ -45,6 +47,8 @@ node2 = cluster.add_instance(
     macros={"replica": "node2", "shard": "shard1"},
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
+    # A distributed query adds `QUERY_WAS_CANCELLED` to `system.errors`: https://github.com/ClickHouse/ClickHouse/issues/138310
+    use_make_distributed_plan=False,
 )
 
 nodes = [node1, node2]

@@ -20,6 +20,8 @@ INSERT INTO t_qrc_local_fallback SELECT number FROM numbers(10);
 SET enable_analyzer = 1;
 
 SET make_distributed_plan = 1;
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 -- No aggregation and no sorting: those become exchange steps, and a plan with an exchange but a
 -- non-remote leaf is rejected instead of falling back. A single matching row keeps the result
 -- deterministic without an `ORDER BY`.

@@ -1,0 +1,25 @@
+    Tests that fail at random with `make_distributed_plan` enabled (tests/config/users.d/make_distributed_plan.xml), one name per line.
+    A failure is tolerated, a pass is not reported. Remove a test from here when its issue is fixed.
+
+    A merge between the coordinator's choice of parts and the worker's read fails the query with `NO_SUCH_DATA_PART`, https://github.com/ClickHouse/ClickHouse/issues/138313
+01702_system_query_log
+02494_query_cache_query_log
+02703_row_policy_for_database
+02796_calculate_text_stack_trace
+03443_shared_storage_snapshots
+
+    The progress of a query misses whole worker tasks, so the client never shows the waited time, https://github.com/ClickHouse/ClickHouse/issues/138312
+05213_client_progress_scheduler_io_waited
+05219_client_progress_scheduler_io_write_waited
+
+    Fails depending on the timing of the cancellation or of the tasks
+02354_vector_search_drop_cache_for_table_lazy_proxy_rename
+03298_memory_limit_thresholds_combination
+05223_marks_loader_canceled_task_not_in_system_errors
+05397_query_result_cache_subquery_partial_result_on_cancel
+
+    The state of `groupUniqArray` and `uniqExact` depends on the order in which the tasks' partial states are merged
+02751_ip_types_aggregate_functions_states
+
+    A read in a distributed plan does not use a normal projection, by design (`canUseProjectionForReadingStep`, https://github.com/ClickHouse/ClickHouse/issues/138922), so the test passes only when the default `basic` statistics prune the part: it fails when `auto_statistics_types` is randomized without the minimum and maximum
+01710_projection_vertical_merges

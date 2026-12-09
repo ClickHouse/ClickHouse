@@ -17,6 +17,8 @@ def cluster():
                 "configs/config.d/proxy_list.xml",
             ],
             with_minio=True,
+            # The tasks of a distributed plan go through the global proxy: https://github.com/ClickHouse/ClickHouse/issues/138309
+            use_make_distributed_plan=False,
         )
         logging.info("Starting cluster...")
         cluster.start()
