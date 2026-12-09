@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -45,6 +46,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int CORRUPTED_DATA;
+}
+
+namespace FailPoints
+{
+    extern const char merge_text_indexes_task_pause_before_reading_headers[];
 }
 
 namespace MergeTreeSetting
@@ -463,7 +469,7 @@ void MergeTextIndexesTask::PositionsMerge::addDroppedRank(size_t source_idx, siz
 
 void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t count)
 {
-    constexpr size_t block_docs = TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+    constexpr size_t block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
     auto & reader = readers[source_idx];
 
     if (!reader.in || reader.next_rank + count > reader.directory.num_docs)
@@ -477,12 +483,12 @@ void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t coun
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupt text index positions: more posting documents than position lists ({})", reader.directory.num_docs);
 
-        const size_t local_rank = reader.next_rank % block_docs;
+        const size_t local_rank = reader.next_rank % block_size;
 
         /// Blocks follow the directory back to back, so the stream is at the next block.
         if (local_rank == 0)
         {
-            const size_t block_idx = reader.next_rank / block_docs;
+            const size_t block_idx = reader.next_rank / block_size;
             block_ranks.resize(reader.directory.docsInBlock(block_idx));
             std::iota(block_ranks.begin(), block_ranks.end(), UInt32{0});
 
@@ -593,6 +599,8 @@ MergeTextIndexesTask::MergeTextIndexesTask(
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         for (const auto & substream : substreams)
         {
             /// The merge reads the dictionary and the postings of a source part sequentially,
@@ -609,15 +617,20 @@ MergeTextIndexesTask::MergeTextIndexesTask(
         }
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::merge_text_indexes_task_pause_before_reading_headers);
+
     /// Resolve each source part's codecs (postings + positions) from its own header.
     source_postings_serializations.reserve(segments.size());
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         auto * stream = input_streams[i].at(MergeTreeIndexSubstream::Type::Regular);
         stream->seekToStart();
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
         auto header = TextIndexSerialization::deserializeHeaderPrefix(*stream->getDataBuffer());
+        TextIndexSerialization::checkPositionIncrementGap(header, params);
         source_postings_serializations.emplace_back(PostingListCodecFactory::createPostingListCodec(header.codec_type), header.version);
     }
 }
@@ -715,6 +728,8 @@ static void removeTokensOfDroppedRows(DictionaryBlock & block, const MergedPartO
 
 void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 {
+    CurrentThread::checkIfNotCancelled();
+
     auto * stream = input_streams[source_num].at(MergeTreeIndexSubstream::Type::TextIndexDictionary);
     auto * data_buffer = stream->getDataBuffer();
 
@@ -1441,6 +1456,7 @@ void MergeTextIndexesTask::finalize()
         .codec_type = postings_serialization.getPostingListCodec()->getType(),
         .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
+        .position_increment_gap = params.position_increment_gap,
         .sparse_index = DictionarySparseIndex(std::move(sparse_index_tokens), std::move(sparse_index_offsets)),
     };
 

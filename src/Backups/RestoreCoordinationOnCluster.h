@@ -32,8 +32,8 @@ public:
 
     void startup() override;
 
-    void setRestoreQueryIsSentToOtherHosts() override;
-    bool isRestoreQuerySentToOtherHosts() const override;
+    void setQueryIsSentToOtherHosts() override;
+    bool isQuerySentToOtherHosts() const override;
     Strings setStage(const String & new_stage, const String & message, bool sync) override;
     void setError(std::exception_ptr exception, bool throw_if_error) override;
     bool isErrorSet() const override;
