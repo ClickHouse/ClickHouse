@@ -45,7 +45,7 @@ SELECT 'not streaming, count()', count() FROM t_stream_count;
 -- The streaming read must reach the reader rather than a metadata-derived source.
 SELECT 'streaming count() reads through the reader', count() > 0
 FROM (EXPLAIN SELECT count() FROM t_stream_count STREAM BOUNDED CURSOR {'all': {'block_number': 1000000}})
-WHERE explain ILIKE '%ReadFromMergeTree%';
+WHERE explain ILIKE '%StreamFromMergeTree%';
 
 -- Control: the metadata shortcut under test is armed here. With `optimize_trivial_count_query` on, a
 -- bare non-streaming `count()` is answered at plan-build time and no `ReadFromMergeTree` survives for

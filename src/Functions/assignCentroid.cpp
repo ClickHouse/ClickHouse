@@ -49,6 +49,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
@@ -324,7 +325,7 @@ struct CentroidMatrix
     /// Validate a block in ClickHouse's array layout. For three rows [[1,2], [3,4,5], [6]]:
     ///     vec_data = [1, 2, 3, 4, 5, 6]   every row's floats, concatenated
     ///     offsets  = [2, 5, 6]            where each row ends, exclusive
-    static void checkInput(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, size_t dim)
+    static void checkInput(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, size_t dim)
     {
         for (size_t row = 0; row < num_rows; ++row) /// checked up front: the scoring loop assumes dense rows
         {
@@ -369,7 +370,7 @@ struct CentroidMatrix
     }
 
     /// Assign every vector in a block to its nearest centroid id, writing into `result_ids` (already sized).
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         /// Both builders reject an empty or zero-dimension centroid set, so reaching here with either at
         /// zero is a bug, not bad input.
@@ -397,7 +398,7 @@ struct HierarchicalCentroids
     CentroidMatrix coarse;                               /// scored by position (= index into clusters); ids are the coarse cids, used only in errors
     VectorWithMemoryTracking<CentroidMatrix> clusters;   /// the leaves of each coarse centroid, ids are leaf cids
 
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         CentroidMatrix::checkInput(vec_data, offsets, num_rows, dim);
 
@@ -501,6 +502,19 @@ public:
     bool useDefaultImplementationForConstants() const override { return true; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+    /// The second argument holds the centroids when it is an array, otherwise it names a dictionary.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2 || isArray(arguments[1].type))
+            return;
+
+        /// The framework requires a constant name only at execution, where the default of another column can stand for it.
+        if (!arguments[1].column || !isColumnConst(*arguments[1].column))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary in function {} must be a constant string", getName());
+
+        dict_helper.checkDictionaryAccess(arguments, 1);
+    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
