@@ -61,7 +61,7 @@ private:
     void armDropsForCreate(const std::string & sql);
 
     /// False if `sql` is a CREATE naming an allocated table that the caller is not allowed to drop.
-    bool canDropCreatedTables(const std::string & sql) const;
+    [[nodiscard]] bool canDropCreatedTables(const std::string & sql) const;
 };
 
 }
