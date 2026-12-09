@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_alter;
 DROP TABLE IF EXISTS t_ok;
 DROP TABLE IF EXISTS t_legacy;
 DROP TABLE IF EXISTS t_legacy2;
+DROP TABLE IF EXISTS t_legacy3;
 
 -- Refused at CREATE.
 CREATE TABLE t_bad (a UInt8, b UInt8, `equals(a, b)` UInt8, d DateTime) ENGINE = MergeTree ORDER BY a
@@ -98,6 +99,8 @@ CREATE TABLE t_legacy (a UInt8, b UInt8, `equals(a, b)` UInt8, d DateTime) ENGIN
     TTL d + INTERVAL 1 DAY DELETE WHERE `equals(a, b)` = 7 AND a = b;
 CREATE TABLE t_legacy2 (a UInt8, b UInt8, `equals(a, b)` UInt8, d DateTime) ENGINE = MergeTree ORDER BY a
     TTL d + INTERVAL 100 YEAR DELETE WHERE `equals(a, b)` = 7 AND a = b;
+CREATE TABLE t_legacy3 (k UInt8, d DateTime, `plus(d, toIntervalDay(1))` DateTime,
+    x UInt8 TTL if(`plus(d, toIntervalDay(1))` > d, d + toIntervalDay(1), d)) ENGINE = MergeTree ORDER BY k;
 SET allow_suspicious_ttl_expressions = 0;
 
 ALTER TABLE t_legacy ADD COLUMN z UInt8;
@@ -109,6 +112,9 @@ ALTER TABLE t_legacy2 MODIFY TTL d + INTERVAL 100 YEAR DELETE WHERE `equals(a, b
 ALTER TABLE t_legacy2 MODIFY TTL d + INTERVAL 100 YEAR DELETE WHERE `equals(a, b)` = 7 AND a = b,
     d + INTERVAL 100 YEAR DELETE WHERE `equals(a, b)` = 7 AND a = b; -- { serverError BAD_TTL_EXPRESSION }
 
+ALTER TABLE t_legacy3 RENAME COLUMN x TO y;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_legacy3' ORDER BY position;
+
 DETACH TABLE t_legacy;
 ATTACH TABLE t_legacy;
 ALTER TABLE t_legacy ADD COLUMN z2 UInt8;
@@ -117,4 +123,5 @@ SELECT name FROM system.columns WHERE database = currentDatabase() AND table = '
 
 DROP TABLE t_legacy;
 DROP TABLE t_legacy2;
+DROP TABLE t_legacy3;
 DROP TABLE t_src;

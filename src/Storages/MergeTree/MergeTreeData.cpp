@@ -2526,33 +2526,34 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
 
 void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
 {
-    /// (owner, rule, column)
-    using Violation = std::tuple<String, String, String>;
+    /// (is a column TTL, rule, column)
+    using Violation = std::tuple<bool, String, String>;
     auto get_violations = [](const StorageInMemoryMetadata & metadata)
     {
-        std::vector<Violation> violations;
-        auto add = [&](const String & owner, const TTLDescription & ttl)
+        /// With the owner for the message.
+        std::vector<std::pair<Violation, String>> violations;
+        auto add = [&](const String & owner, bool is_column_ttl, const TTLDescription & ttl)
         {
             for (const auto & [rule, column] : ttl.columns_named_like_expressions)
-                violations.emplace_back(owner, rule, column);
+                violations.emplace_back(Violation{is_column_ttl, rule, column}, owner);
         };
 
         const auto & table_ttl = metadata.table_ttl;
-        add("table TTL", table_ttl.rows_ttl);
+        add("table TTL", false, table_ttl.rows_ttl);
         for (const auto * ttls : {&table_ttl.rows_where_ttl, &table_ttl.move_ttl, &table_ttl.recompression_ttl, &table_ttl.group_by_ttl})
             for (const auto & ttl : *ttls)
-                add("table TTL", ttl);
+                add("table TTL", false, ttl);
         for (const auto & [name, ttl] : metadata.column_ttls_by_name)
-            add("TTL of column " + backQuoteIfNeed(name), ttl);
+            add("TTL of column " + backQuoteIfNeed(name), true, ttl);
         return violations;
     };
 
     std::map<Violation, size_t> old_violations;
     if (old_metadata)
-        for (const auto & violation : get_violations(*old_metadata))
+        for (const auto & [violation, owner] : get_violations(*old_metadata))
             ++old_violations[violation];
 
-    for (const auto & violation : get_violations(new_metadata))
+    for (const auto & [violation, owner] : get_violations(new_metadata))
     {
         if (auto it = old_violations.find(violation); it != old_violations.end() && it->second > 0)
         {
@@ -2560,7 +2561,7 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
             continue;
         }
 
-        const auto & [owner, rule, column] = violation;
+        const auto & [is_column_ttl, rule, column] = violation;
         throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
             "The {} {} has a part with the same name as the column {}, so the TTL would use one in place of the other. "
             "Rename the column or change the TTL. "

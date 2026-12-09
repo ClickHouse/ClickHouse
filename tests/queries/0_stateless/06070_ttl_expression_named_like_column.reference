@@ -12,6 +12,10 @@ d
 [2]
 1	7	111
 [(2,2)]
+k
+d
+plus(d, toIntervalDay(1))
+y
 a
 b
 equals(a, b)
