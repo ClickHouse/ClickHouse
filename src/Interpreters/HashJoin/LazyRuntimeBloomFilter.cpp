@@ -33,7 +33,7 @@ namespace DB
 namespace
 {
 
-/// Costs are in units: one unit is the filter check of a probe row while the filter fits in L2. A read from a larger structure
+/// A cost of 1 means one filter check of a probe row while the filter fits in L2. A read from a larger structure
 /// costs a few times its cost in L2, not the latency of one read, because the check and the probe keep many reads in flight.
 /// Threads share the memory bandwidth, so a read from memory costs more when more of the cores probe.
 struct CostsOverL2
@@ -46,7 +46,10 @@ struct CostsOverL2
 constexpr CostsOverL2 FILTER_COSTS{.in_l3 = 1.5, .in_memory_one_thread = 2, .in_memory_all_cores = 3};
 constexpr CostsOverL2 PROBE_COSTS{.in_l3 = 2.5, .in_memory_one_thread = 2.5, .in_memory_all_cores = 5};
 
-double unmatchedProbeUnitsInL2(size_t key_bytes)
+/// The probe of an absent key costs more than a filter check: it also compares the key with the keys it finds in the table,
+/// and a wider key takes longer to hash and to compare. It costs 0.6 more than a check for a key of up to 8 bytes, and 1 more
+/// for each further 8 bytes.
+double unmatchedProbeCostInL2(size_t key_bytes)
 {
     return 0.6 + static_cast<double>((key_bytes + 7) / 8);
 }
@@ -252,8 +255,8 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , key_column_filter(std::move(lookup_))
     , keys(table.keys())
     , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
-    , check_units(costOverL2(filter_bytes, FILTER_COSTS, max_probe_threads))
-    , unmatched_probe_units(unmatchedProbeUnitsInL2(table.mapKeySize()) * costOverL2(table.bufferBytes(), PROBE_COSTS, max_probe_threads))
+    , check_cost(costOverL2(filter_bytes, FILTER_COSTS, max_probe_threads))
+    , unmatched_probe_cost(unmatchedProbeCostInL2(table.mapKeySize()) * costOverL2(table.bufferBytes(), PROBE_COSTS, max_probe_threads))
 {
 }
 
@@ -309,10 +312,10 @@ void LazyRuntimeBloomFilter::decide()
 
     /// At the target fill, fewer than 1% of absent keys pass the filter, so every unmatched row counts as saved. With several key
     /// columns this overcounts: the filter drops a row only when the value in its key column is absent.
-    const double saved_units = static_cast<double>(rows_left) * ((1 - hit_rate) * unmatched_probe_units - check_units);
+    const double saved_cost = static_cast<double>(rows_left) * ((1 - hit_rate) * unmatched_probe_cost - check_cost);
     /// The build reads each key from the table and writes it at a random place in the filter. That costs about as much as probing
     /// an absent key.
-    const bool build = filter_bytes && saved_units >= static_cast<double>(keys) * unmatched_probe_units;
+    const bool build = filter_bytes && saved_cost >= static_cast<double>(keys) * unmatched_probe_cost;
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
         "{} a Bloom filter of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",

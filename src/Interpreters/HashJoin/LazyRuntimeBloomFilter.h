@@ -110,8 +110,8 @@ private:
     RuntimeBloomFilterOfKeyColumn key_column_filter;
     const size_t keys;
     const size_t filter_bytes;
-    const double check_units;
-    const double unmatched_probe_units;
+    const double check_cost;
+    const double unmatched_probe_cost;
 
     std::atomic<State> state = State::Deciding;
     /// One lock adds the rows and the found keys of a batch, so that a decision counts both from the same batches.
