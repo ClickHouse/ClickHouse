@@ -13,7 +13,9 @@
 
 namespace ProfileEvents
 {
-    extern const Event TextIndexPostingListRanges;
+    extern const Event TextIndexDecodedArrayContainers;
+    extern const Event TextIndexDecodedBitsetContainers;
+    extern const Event TextIndexDecodedRunContainers;
 }
 
 namespace DB
@@ -27,6 +29,31 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// Counters of the containers created by `SortedRowIdsBitmapBuilder`, added to the profile events in the destructor.
+struct DecodedContainersStats
+{
+    DecodedContainersStats() = default;
+    DecodedContainersStats(const DecodedContainersStats &) = delete;
+    DecodedContainersStats & operator=(const DecodedContainersStats &) = delete;
+
+    ~DecodedContainersStats()
+    {
+        auto add = [](ProfileEvents::Event event, size_t value)
+        {
+            if (value)
+                ProfileEvents::increment(event, value);
+        };
+
+        add(ProfileEvents::TextIndexDecodedArrayContainers, array_containers);
+        add(ProfileEvents::TextIndexDecodedBitsetContainers, bitset_containers);
+        add(ProfileEvents::TextIndexDecodedRunContainers, run_containers);
+    }
+
+    size_t array_containers = 0;
+    size_t bitset_containers = 0;
+    size_t run_containers = 0;
+};
 
 /// Builds a bitmap from strictly increasing row ids one container (2^16 row ids with the same high bits) at a time,
 /// with the container types `addMany` would create: arrays of up to `DEFAULT_MAX_SIZE` values, bitsets above it.
@@ -102,7 +129,7 @@ private:
                 throwCannotAllocate();
 
             roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), run, RUN_CONTAINER_TYPE);
-            ProfileEvents::increment(ProfileEvents::TextIndexPostingListRanges);
+            ++stats.run_containers;
         }
         else if (window_size <= roaring::internal::DEFAULT_MAX_SIZE)
         {
@@ -113,6 +140,7 @@ private:
             memcpy(array->array, window.data(), window_size * sizeof(UInt16));
             array->cardinality = static_cast<int32_t>(window_size);
             roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), array, ARRAY_CONTAINER_TYPE);
+            ++stats.array_containers;
         }
         else
         {
@@ -134,6 +162,7 @@ private:
             bitset->words[word_index] = word;
             bitset->cardinality = static_cast<int32_t>(window_size);
             roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), bitset, BITSET_CONTAINER_TYPE);
+            ++stats.bitset_containers;
         }
 
         window_size = 0;
@@ -150,6 +179,7 @@ private:
     size_t window_size = 0;
     UInt32 key = 0;
     UInt64 next_min_row_id = 0;
+    DecodedContainersStats stats;
 };
 
 }

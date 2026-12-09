@@ -2,7 +2,7 @@
 -- Every result is compared with a plain scan of the column, for `bitpacking` and `pfor` indexes (and a
 -- `none` control), for tokens present in every row, in every row but one (inside a block, at a block boundary, at a
 -- segment boundary), in a run inside the part, in every second row, in a single segment, and in a segment of one row.
--- The profile event `TextIndexPostingListRanges` counts the ranges, one per segment here.
+-- The profile events `TextIndexDecoded{Run,Array,Bitset}Containers` count the containers, one per segment here.
 -- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- The key stays ascending: a descending one moves the gap of `dseg` off the segment boundary.
 
@@ -17,6 +17,7 @@ SET max_threads = 1;
 DROP TABLE IF EXISTS tab_none;
 DROP TABLE IF EXISTS tab_bitpacking;
 DROP TABLE IF EXISTS tab_pfor;
+DROP TABLE IF EXISTS tab_pfor_large;
 
 -- A segment holds 1024 row ids, that is 8 blocks of 128.
 CREATE TABLE tab_none
@@ -46,6 +47,16 @@ CREATE TABLE tab_pfor
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 
+-- A segment holds 8192 row ids: the 5000 row ids of `fhalf` are one bitset.
+CREATE TABLE tab_pfor_large
+(
+    id UInt64,
+    s String,
+    INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'pfor', posting_list_block_size = 8192) GRANULARITY 100000000
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+
 --   aall   : every row
 --   bgap   : every row but 5000 (inside a block)
 --   cedge  : every row but 128 (the next block starts after a gap)
@@ -71,6 +82,9 @@ INSERT INTO tab_bitpacking SELECT * FROM tab_none
 SETTINGS max_insert_threads = 1, max_insert_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 
 INSERT INTO tab_pfor SELECT * FROM tab_none
+SETTINGS max_insert_threads = 1, max_insert_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
+
+INSERT INTO tab_pfor_large SELECT * FROM tab_none
 SETTINGS max_insert_threads = 1, max_insert_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 
 SELECT 'parts', table, count() FROM system.parts WHERE database = currentDatabase() AND table LIKE 'tab_%' AND active GROUP BY table ORDER BY table;
@@ -111,6 +125,8 @@ SELECT 'pfor', 'gsmall', count(), sum(id) FROM tab_pfor WHERE hasToken(s, 'gsmal
 SELECT 'pfor', 'hone', count(), sum(id) FROM tab_pfor WHERE hasToken(s, 'hone') SETTINGS log_comment = '05320_pfor_hone';
 SELECT 'pfor', 'all', count(), sum(id) FROM tab_pfor WHERE hasAllTokens(s, ['cedge', 'fhalf']);
 SELECT 'pfor', 'any', count(), sum(id) FROM tab_pfor WHERE hasAnyTokens(s, ['erun', 'gsmall']);
+SELECT 'pfor_large', 'aall', count(), sum(id) FROM tab_pfor_large WHERE hasToken(s, 'aall') SETTINGS log_comment = '05320_large_pfor_aall';
+SELECT 'pfor_large', 'fhalf', count(), sum(id) FROM tab_pfor_large WHERE hasToken(s, 'fhalf') SETTINGS log_comment = '05320_large_pfor_fhalf';
 
 SELECT 'Lazy';
 SELECT 'lazy', 'pfor', 'gsmall', count(), sum(id) FROM tab_pfor WHERE hasToken(s, 'gsmall')
@@ -134,7 +150,7 @@ SELECT 'pfor', 'materialize', count() FROM tab_pfor WHERE hasAnyTokens(s, ['erun
 
 SYSTEM FLUSH LOGS query_log;
 
--- Number of ranges per query.
+-- Number of run, array and bitset containers per query.
 WITH initial_queries AS
 (
     SELECT query_id, log_comment
@@ -143,9 +159,12 @@ WITH initial_queries AS
       AND current_database = currentDatabase()
       AND type = 'QueryFinish'
       AND is_initial_query = 1
-      AND match(log_comment, '^05320_(bitpacking|pfor|none|lazy|count)_')
+      AND match(log_comment, '^05320_(bitpacking|pfor|none|lazy|count|large)_')
 )
-SELECT q.log_comment, sum(ProfileEvents['TextIndexPostingListRanges'])
+SELECT q.log_comment,
+    sum(ProfileEvents['TextIndexDecodedRunContainers']),
+    sum(ProfileEvents['TextIndexDecodedArrayContainers']),
+    sum(ProfileEvents['TextIndexDecodedBitsetContainers'])
 FROM system.query_log AS l
 INNER JOIN initial_queries AS q ON l.initial_query_id = q.query_id
 WHERE l.event_date >= yesterday() AND l.event_time >= now() - 600
@@ -156,3 +175,4 @@ ORDER BY q.log_comment;
 DROP TABLE tab_none;
 DROP TABLE tab_bitpacking;
 DROP TABLE tab_pfor;
+DROP TABLE tab_pfor_large;

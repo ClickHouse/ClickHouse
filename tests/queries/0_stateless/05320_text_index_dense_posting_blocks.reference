@@ -1,6 +1,7 @@
 parts	tab_bitpacking	1
 parts	tab_none	1
 parts	tab_pfor	1
+parts	tab_pfor_large	1
 Ground truth
 aall	10000	49995000
 bgap	9999	49990000
@@ -32,6 +33,8 @@ pfor	gsmall	900	2204550
 pfor	hone	1025	524800
 pfor	all	4999	24994872
 pfor	any	4900	22202550
+pfor_large	aall	10000	49995000
+pfor_large	fhalf	5000	24995000
 Lazy
 lazy	pfor	gsmall	900	2204550
 Count
@@ -45,23 +48,25 @@ pfor	4900
 1
 pfor	materialize	9999
 pfor	materialize	4900
-05320_bitpacking_aall	10
-05320_bitpacking_bgap	9
-05320_bitpacking_cedge	9
-05320_bitpacking_dseg	10
-05320_bitpacking_erun	4
-05320_bitpacking_fhalf	0
-05320_bitpacking_gsmall	1
-05320_bitpacking_hone	1
-05320_count_pfor_all	19
-05320_count_pfor_any	5
-05320_lazy_pfor_gsmall	1
-05320_none_aall	0
-05320_pfor_aall	10
-05320_pfor_bgap	9
-05320_pfor_cedge	9
-05320_pfor_dseg	10
-05320_pfor_erun	4
-05320_pfor_fhalf	0
-05320_pfor_gsmall	1
-05320_pfor_hone	1
+05320_bitpacking_aall	10	0	0
+05320_bitpacking_bgap	9	1	0
+05320_bitpacking_cedge	9	1	0
+05320_bitpacking_dseg	10	0	0
+05320_bitpacking_erun	4	0	0
+05320_bitpacking_fhalf	0	5	0
+05320_bitpacking_gsmall	1	0	0
+05320_bitpacking_hone	1	1	0
+05320_count_pfor_all	19	1	0
+05320_count_pfor_any	5	0	0
+05320_large_pfor_aall	2	0	0
+05320_large_pfor_fhalf	0	0	1
+05320_lazy_pfor_gsmall	1	0	0
+05320_none_aall	0	0	0
+05320_pfor_aall	10	0	0
+05320_pfor_bgap	9	1	0
+05320_pfor_cedge	9	1	0
+05320_pfor_dseg	10	0	0
+05320_pfor_erun	4	0	0
+05320_pfor_fhalf	0	5	0
+05320_pfor_gsmall	1	0	0
+05320_pfor_hone	1	1	0
