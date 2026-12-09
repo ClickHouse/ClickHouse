@@ -381,7 +381,7 @@ CREATE OR REPLACE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_to_spill
 소프트 리밋을 넘는다고 해서 쿼리가 차단되거나 축출되지는 않으며, 실행 중에 선택된 연산자(operators)가 스필을 수행합니다. 스필에 필요한 여유 용량을 확보하려면 소프트 리밋과 하드 메모리 제한 사이에 간격을 두도록 구성하십시오. 워크로드 아래에 회수 가능한 메모리가 없으면 디스크 유출이 요청되지 않으며, 하드 `max_memory` 제한만이 유일한 최후 방어선으로 남습니다. 소프트 리밋은 관리하려는 모든 워크로드(workloads)를 포함하는 워크로드에 설정하십시오. 루트 워크로드 `all`에 설정한 제한은 단일 루트 계층 구조에서만 전역으로 적용되며, 형제 루트는 그 범위에 포함되지 않습니다. 중첩된 워크로드는 자체 소프트 리밋을 정의할 수 있습니다.
 
 :::note
-회수 가능한 메모리의 스필은 실험적 기능이며, 메모리 예약 스케줄링(이 역시 실험적 기능)을 기반으로 합니다. 지원되는 연산자(operators)로는 외부 정렬(sorting), 집계, 디스크 유출이 가능한 해시 조인(Hash Joins), 외부 `DISTINCT`, 서브쿼리 `IN` 집합(set)이 있습니다. 이러한 집합은 쿼리별 외부 집합 임계값이 비활성화되어 있더라도 생성 중일 때와 사용 중일 때 모두 디스크로 유출될 수 있습니다. 회수할 수 있는 메모리의 양은 각 연산자의 현재 실행 단계에 따라 달라집니다. 쿼리 설정(query setting) `min_bytes_to_spill`보다 작은 회수 가능 추정치는 무시됩니다. 회수 가능한 메모리가 보고되지 않으면 소프트 리밋은 아무런 효과가 없으며, 하드 `max_memory` 제한만 사용할 때와 동일하게 동작합니다.
+회수 가능한 메모리의 스필은 실험적 기능이며, 메모리 예약 스케줄링(이 역시 실험적 기능)을 기반으로 합니다. 지원되는 연산자(operators)로는 외부 정렬(sorting), 집계, 디스크 유출이 가능한 해시 조인(Hash Joins), 외부 `DISTINCT` 및 `LIMIT BY`, 서브쿼리 `IN` 집합(set)이 있습니다. 이러한 집합은 쿼리별 외부 집합 임계값이 비활성화되어 있더라도 생성 중일 때와 사용 중일 때 모두 디스크로 유출될 수 있습니다. 회수할 수 있는 메모리의 양은 각 연산자의 현재 실행 단계에 따라 달라집니다. 쿼리 설정(query setting) `min_bytes_to_spill`보다 작은 회수 가능 추정치는 무시됩니다. 회수 가능한 메모리가 보고되지 않으면 소프트 리밋은 아무런 효과가 없으며, 하드 `max_memory` 제한만 사용할 때와 동일하게 동작합니다.
 :::
 
 ## 쿼리 슬롯 스케줄링 {#query_scheduling}
@@ -401,6 +401,14 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
 
 <Note>
   차단된 쿼리는 모든 제약 조건이 충족될 때까지 무기한 대기하며, 그전까지는 `SHOW PROCESSLIST`에 표시되지 않습니다.
+</Note>
+
+## 서버 전역 제한 {#server_wide_limits}
+
+서버 설정(server settings) `workloads_respect_server_cpu_limit`와 `workloads_respect_server_memory_limit`은 서버 전역 제한인 `concurrent_threads_soft_limit_num`과 `max_server_memory_usage`를 워크로드 스케줄러를 통해 적용합니다. 이 설정들은 같은 역할에 대해 정의된 리소스가 없으면 리소스 `__server_cpu__`(`MASTER THREAD, WORKER THREAD`)와 `__server_memory__`(`MEMORY RESERVATION`)를 생성합니다. 또한 루트 워크로드(이름이 비어 있는 워크로드)의 `max_concurrent_threads`와 `max_memory`를 설정하므로 모든 워크로드(workloads)가 하나의 예산을 공유합니다.
+
+<Note>
+  이 설정들과 함께 `implicit_default_workload`를 활성화하거나 `default` 워크로드를 정의하십시오. 이 예산의 제한은 워크로드로 분류된 쿼리에만 적용됩니다. `default` 워크로드가 없으면 기본 `workload` 설정 값을 사용하는 쿼리와 기본 워크로드의 병합 및 뮤테이션(merges and mutations)은 CPU 제한을 전혀 받지 않습니다. CPU를 워크로드 스케줄러가 스케줄링하게 되면 내장 동시성 제어가 더 이상 적용되지 않기 때문입니다. 백그라운드 병합 및 뮤테이션(background merges and mutations)은 워크로드에서 메모리를 예약하지 않으므로, 이들이 사용하는 메모리는 메모리 예산에 포함되지 않습니다.
 </Note>
 
 ## 워크로드 및 리소스 저장 {#workload_entity_storage}
@@ -427,7 +435,7 @@ SQL 기반 정의 외에도 워크로드와 리소스는 서버 설정 파일에
 </clickhouse>
 ```
 
-이 구성은 `CREATE WORKLOAD` 및 `CREATE RESOURCE` SQL 문과 동일한 구문을 사용합니다. 모든 쿼리는 유효해야 합니다.
+이 구성은 `CREATE WORKLOAD` 및 `CREATE RESOURCE` SQL 문과 동일한 구문을 사용합니다. 모든 쿼리는 유효해야 합니다. 구성에 정의된 워크로드의 상위 워크로드와 `FOR` 리소스 역시 구성에 정의된 것이어야 합니다. SQL-defined 워크로드는 설정 기반 워크로드의 하위 워크로드가 될 수 있습니다. SQL-defined 워크로드가 참조하고 있는 워크로드나 리소스는 구성에서 제거하지 마십시오. 제거하면 서버가 해당 SQL-defined 워크로드를 로드할 수 없습니다.
 
 ### 사용 권장 사항 {#config_based_workloads_usage_recommendations}
 
@@ -537,6 +545,8 @@ RESTORE TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' FR
 
 ## 관련 항목 {#see-also}
 
+* [CREATE WORKLOAD](/ko/reference/statements/create/workload)
+* [CREATE RESOURCE](/ko/reference/statements/create/resource)
 * [system.scheduler](/ko/reference/system-tables/scheduler)
 * [system.workloads](/ko/reference/system-tables/workloads)
 * [system.resources](/ko/reference/system-tables/resources)

@@ -7,38 +7,12 @@
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
 #include <algorithm>
-#include <type_traits>
 
 namespace DB
 {
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-}
-
-template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
-BuildResult HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::insertFromBlockImpl(
-    HashJoin & join, HashJoinTable & table, const HashJoinTable::InsertRows & rows, size_t stream)
-{
-    static_assert((STRICTNESS == JoinStrictness::Asof) == std::is_same_v<MapsTemplate, HashJoin::MapsAsof>);
-    const HashJoinTable::InsertSettings settings{
-        .any_take_last_row = join.anyTakeLastRow(),
-        .enable_software_prefetch = join.enableSoftwarePrefetch(),
-        .must_keep_right_blocks = join.mustKeepRightBlocks(),
-        .asof_type = join.getAsofType(),
-        .asof_inequality = join.getAsofInequality()};
-    const auto add_bytes = [&](size_t bytes) { join.data->addBytes(join.data->bucket_bytes, bytes); };
-    return table.insert<MapsTemplate>(settings, rows, stream, add_bytes);
-}
-
-template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
-JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
-    const HashJoin & join, Block block, const Block & block_with_columns_to_add, bool is_join_get)
-{
-    ScatteredBlock scattered_block{std::move(block)};
-    /// Only `joinGet` calls this. Its join has one disjunct and no additional filter, so one call probes the whole block.
-    JoinProbe::LeftBlockState left_block_state;
-    return joinBlockImpl(join, std::move(scattered_block), block_with_columns_to_add, left_block_state, is_join_get);
 }
 
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
@@ -126,6 +100,9 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     /// nothing and must stay distinguishable from a measured zero.
     const std::optional<size_t> matched_right_rows
         = added_columns.record_row_refs ? std::optional<size_t>(added_columns.lazy_output.hash_table_matches) : std::nullopt;
+    const size_t emit_bytes_per_row = added_columns.lazy_output.emit_bytes_per_row;
+    const size_t emit_dictionary_bytes = added_columns.lazy_output.emit_dictionary_bytes;
+    const size_t emit_dictionary_bytes_per_row = added_columns.lazy_output.emit_dictionary_bytes_per_row;
 
     auto join_result = std::make_unique<HashJoinResult>(
         std::move(added_columns.lazy_output),
@@ -141,7 +118,9 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
             join.required_right_keys_sources,
             join.max_joined_block_rows,
             join.max_joined_block_bytes,
-            join.data->allocated_size / std::max<size_t>(1, join.data->rows_to_join),
+            emit_bytes_per_row,
+            emit_dictionary_bytes,
+            emit_dictionary_bytes_per_row,
             join_features.need_filter,
             is_join_get,
             join.joined_block_split_single_row,

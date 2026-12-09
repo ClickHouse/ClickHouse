@@ -1,0 +1,97 @@
+---
+title: '如何在 ClickHouse Cloud 中创建对单个数据库拥有完全访问权限的用户和角色'
+sidebarTitle: '对单个数据库拥有完全访问权限的用户和角色'
+slug: /resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database
+description: '使用 GRANT CURRENT GRANTS 创建一个角色，使其拥有单个数据库上所有可授予的特权，将该角色分配给用户，并检查该用户能做什么、不能做什么。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['GRANT', 'CURRENT GRANTS', 'role', 'user', 'database', 'privileges', 'RBAC']
+---
+
+如需让用户仅对一个数据库拥有完全访问权限、不具备其他任何权限，请创建一个角色并运行 `GRANT CURRENT GRANTS ON <database>.* TO <role>`。该角色将获得您本人以 grant option 方式持有、且可限定到数据库级别的所有特权。您无需逐一列出这些特权，也无需使用 `GRANT ALL` ([ClickHouse Cloud 不支持该语句](/zh/reference/statements/grant#all)) 。
+
+## 创建角色和用户 {#create-the-role-and-the-user}
+
+以 `default` 用户或拥有 `default_role` 的其他用户身份执行以下语句，并将 `<password>` 替换为强密码：
+
+```sql
+CREATE DATABASE IF NOT EXISTS app_db;
+
+CREATE ROLE app_db_admin;
+GRANT CURRENT GRANTS ON app_db.* TO app_db_admin;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT app_db_admin TO app_user;
+```
+
+授予新用户的所有角色都是其默认角色，因此 `app_user` 一旦连接，`app_db_admin` 就会立即生效：
+
+```sql
+SHOW GRANTS FOR app_user;
+```
+
+```text
+GRANT app_db_admin TO app_user
+```
+
+要查看授予该角色的特权，请运行：
+
+```sql
+SHOW GRANTS FOR app_db_admin;
+```
+
+结果是一条 `GRANT ... ON app_db.* TO app_db_admin` 语句。其中包含哪些特权，取决于执行 `GRANT CURRENT GRANTS` 的用户所拥有的特权：如果该用户持有 `SHOW`、`SELECT`、`INSERT`、`ALTER`、`CREATE TABLE`、`DROP TABLE`、`TRUNCATE` 和 `OPTIMIZE` 特权且带有 grant option，则这些特权都会包含在内。
+
+## 检查访问权限 {#check-the-access}
+
+以 `app_user` 身份连接。在 `app_db` 中创建、修改、读取和删除表均可正常执行：
+
+```sql
+CREATE TABLE app_db.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO app_db.events VALUES (1, 'created'), (2, 'updated');
+ALTER TABLE app_db.events ADD COLUMN level String DEFAULT 'info';
+SELECT * FROM app_db.events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┬─level─┐
+1. │  1 │ created │ info  │
+2. │  2 │ updated │ info  │
+   └────┴─────────┴───────┘
+```
+
+```sql
+DROP TABLE app_db.events;
+```
+
+访问该数据库之外的任何内容都会被拒绝：
+
+```sql
+CREATE DATABASE other_db;
+```
+
+该语句执行失败，并返回 `ACCESS_DENIED` 错误：`Not enough privileges. To execute this query, it's necessary to have the grant CREATE DATABASE ON other_db.*`。
+
+## 如果用户无法创建表 {#if-the-user-cannot-create-tables}
+
+在要求对表引擎授权的服务器上，新用户执行 `CREATE TABLE` 会失败，并报错 `Not enough privileges. To execute this query, it's necessary to have the grant TABLE ENGINE ON MergeTree`。[`TABLE ENGINE`](/zh/reference/statements/grant#table-engine) 特权按引擎名称授予，而非按数据库授予，因此 `GRANT CURRENT GRANTS ON app_db.*` 不包含该特权。请单独将其授予该角色，既可授予所有引擎，也可仅授予用户所需的引擎：
+
+```sql
+GRANT TABLE ENGINE ON * TO app_db_admin;
+```
+
+## 该角色能做什么、不能做什么 {#what-the-role-can-and-cannot-do}
+
+* 对于无法限定到单个数据库的特权，即使您本人持有，该角色也不会获得：例如创建用户和角色、`KILL QUERY`、`CREATE FUNCTION`，或从 `S3` 和 `URL` 等外部数据源读取数据。如果用户需要这些特权，请单独授予。
+* 该角色可以删除 `app_db` 本身并重新创建。如需防止这种情况，请运行 `REVOKE DROP DATABASE ON app_db.* FROM app_db_admin`。
+* 特权是在您运行该语句时复制的。如果您之后获得了更多特权，请再次运行 `GRANT CURRENT GRANTS ON app_db.* TO app_db_admin`，将其添加到该角色中。再次运行只会添加特权。您已失去的特权仍会保留在该角色上，直到某个以 grant option 方式持有该特权的用户将其撤销，例如运行 `REVOKE DROP TABLE ON app_db.* FROM app_db_admin`。
+* 授权通过名称引用数据库。即使数据库被删除后重新创建，这些授权依然有效。
+* 如需允许该用户将这些特权授予其他用户和角色，请在 `GRANT CURRENT GRANTS` 语句中添加 `WITH GRANT OPTION`。
+
+## 相关页面 {#related-pages}
+
+* [`GRANT` 语句](/zh/reference/statements/grant#grant-current-grants-syntax)
+* [管理数据库用户](/zh/products/cloud/guides/security/cloud-access-management/manage-database-users)
+* [常用访问管理查询](/zh/products/cloud/guides/security/cloud-access-management/common-access-management-queries)
+* [常用 RBAC 查询](/zh/resources/support-center/knowledge-base/security/common-rbac-queries)

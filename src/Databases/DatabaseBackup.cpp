@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -187,7 +188,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        DatabaseCatalog::getDataDirPath(name_) / "",
+        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -246,6 +247,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    backup_open_params.download_packs = false;
 
     try
     {
@@ -253,7 +255,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     }
     catch (...)
     {
-        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
+        if (!isLoadingFromExistingMetadata(mode))
             throw;
 
         /// It's server startup: do not prevent the server from starting if the backup is
@@ -273,7 +275,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     {
         DiskBackup::PathPrefixReplacement path_prefix_replacement;
         path_prefix_replacement.from = data_path;
-        path_prefix_replacement.to = DatabaseCatalog::getDataDirPath(config.database_name) / "";
+        path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
 
         DiskBackupConfiguration disk_backup_config;
 
@@ -348,19 +350,20 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
     auto process_metadata_file = [&metadata, &current_database_name, local_context, this](const String & file_name)
     {
-        std::filesystem::path metadata_path("/metadata/" + config.database_name);
-        std::filesystem::path metadata_file_path = metadata_path / file_name;
+        /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
+        /// `std::filesystem::path` would join it with `\` on Windows.
+        const String metadata_file_path = "/metadata/" + config.database_name + "/" + file_name;
 
         try
         {
-            auto buffer = backup->readFile(metadata_file_path.string());
+            auto buffer = backup->readFile(metadata_file_path);
 
             String query;
             readStringUntilEOF(query, *buffer);
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path.string(), query);
+            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
             if (!ast)
                 return;
 
@@ -400,7 +403,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             {
                 std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path.string(), ast};
+                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
                 metadata.total_dictionaries += create_query->is_dictionary;
             }
 
@@ -411,7 +414,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         catch (Exception & e)
         {
-            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path.string());
+            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path);
             throw;
         }
     };
@@ -833,7 +836,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         /// statements as internal ones, and a user's `ATTACH DATABASE ... ENGINE = Backup(...)` must neither
         /// skip the source authorization nor get its locator accepted in the form the secret masker cannot redact.
         const bool has_real_user = args.context->getAccess()->getUserID().has_value();
-        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
         const bool from_existing_metadata
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 
