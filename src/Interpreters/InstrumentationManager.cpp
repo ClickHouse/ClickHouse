@@ -198,7 +198,8 @@ static void handleXRayPatchingStatus(XRayPatchingStatus status, Int32 function_i
 
 void InstrumentationManager::patchFunctionIfNeeded(Int32 function_id)
 {
-    if (instrumented_points.get<FunctionId>().contains(function_id))
+    /// Called after the new point is added to `instrumented_points`, so only the first point of the function patches it.
+    if (instrumented_points.get<FunctionId>().count(function_id) > 1)
         return;
     const auto status = __xray_patch_function(function_id);
     handleXRayPatchingStatus(status, function_id, "patching");
@@ -289,11 +290,20 @@ void InstrumentationManager::patchFunction(ContextPtr context, const String & fu
 
     for (const auto & [function_id, symbol] : functions_to_patch)
     {
-        patchFunctionIfNeeded(function_id);
-
+        /// Add the point before patching the function, and remove it if patching fails: otherwise an allocation that
+        /// fails after patching would leave the function patched without a point that `unpatchFunction` could find.
         InstrumentedPointInfo info{context, instrumented_point_ids, function_id, function_name, handler_name_lower, entry_type, symbol, arguments};
         LOG_INFO(logger, "Adding instrumentation point for {}", info.toString());
-        instrumented_points.emplace(std::move(info));
+        const auto it = instrumented_points.emplace(std::move(info)).first;
+        try
+        {
+            patchFunctionIfNeeded(function_id);
+        }
+        catch (...)
+        {
+            instrumented_points.erase(it);
+            throw;
+        }
         instrumented_point_ids++;
     }
 }
