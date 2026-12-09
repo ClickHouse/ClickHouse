@@ -510,7 +510,7 @@ struct ColumnMetadataAccess
     String database;
     String table;
 
-    bool isVisible(const String & column_name) const
+    [[nodiscard]] bool isVisible(const String & column_name) const
     {
         return rights->isGranted(AccessType::SELECT, database, table, column_name)
             || rights->isGranted(AccessType::SHOW_COLUMNS, database, table, column_name);
@@ -633,8 +633,8 @@ NameSet IdentifierResolver::filterVisibleColumns(
     auto result = alias->filterColumnsGrantedThroughChain(context, AccessType::SHOW_COLUMNS, visible);
     /// What the user can read is visible too: a read decides a subcolumn on each hop of the chain separately.
     const auto metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-    for (auto & name : getColumnsSelectableByTrivialQuery(storage, storage_id, metadata->getColumns(), context))
-        result.insert(std::move(name));
+    for (const auto & name : getColumnsSelectableByTrivialQuery(storage, storage_id, metadata->getColumns(), context))
+        result.insert(name);
     return result;
 }
 
