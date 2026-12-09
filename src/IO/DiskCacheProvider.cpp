@@ -619,8 +619,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         return out;
     }
 
-    /// One transaction over the (object-clamped) ask: existing segments come back whole, virgin territory as segments of at
-    /// most one cell, because a look-ahead ask spans bytes other readers fill and a segment fills only from its front.
+    /// One transaction over the (object-clamped) ask: existing segments come back whole, new ones at most one cell each.
     CreateFileSegmentSettings create_settings;
     create_settings.temporary = cache_settings.cache_temporarily;
     auto got_holder = cache->getOrSet(
