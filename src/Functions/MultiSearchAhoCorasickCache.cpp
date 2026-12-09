@@ -4,6 +4,7 @@
 
 #include <array>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 #include <Core/Defines.h>
@@ -132,6 +133,13 @@ std::shared_ptr<AhoCorasickAutomaton> buildAutomaton(MultiSearchCaseMode case_mo
         prev_end = folded_end;
     }
 
+    /// `daachorse` 5.0.0 allocates up to about 210 bytes per pattern byte while it builds the automaton, and the
+    /// memory tracker cannot throw inside a Rust allocation. Ask the memory limit for that much before the build.
+    static constexpr Int64 BUILD_BYTES_PER_PATTERN_BYTE = 256;
+    const Int64 build_bytes = BUILD_BYTES_PER_PATTERN_BYTE * static_cast<Int64>(folded_data.size());
+    std::ignore = CurrentMemoryTracker::alloc(build_bytes);
+    std::ignore = CurrentMemoryTracker::free(build_bytes);
+
     std::unique_ptr<AhoCorasickHandle, decltype(&aho_corasick_free)> handle(
         aho_corasick_create(
             pattern_ptrs.data(),
@@ -145,10 +153,7 @@ std::shared_ptr<AhoCorasickAutomaton> buildAutomaton(MultiSearchCaseMode case_mo
             "Failed to build Aho-Corasick automaton for {} patterns (too many states)",
             needles.size());
 
-    /// Rust allocations reach the intercepted C `malloc`, which accounts memory but never throws.
-    /// The limit is therefore enforced here, after the build. The overshoot is bounded: the
-    /// automaton is proportional to the folded needle bytes, and those are already charged to the
-    /// query by the column and buffer allocations that produced them.
+    /// Where `malloc.cpp` counts the Rust allocations, check the limit with the finished automaton counted.
     CurrentMemoryTracker::check();
     const size_t memory_bytes = aho_corasick_heap_bytes(handle.get());
     auto automaton = std::make_shared<AhoCorasickAutomaton>(handle.get(), memory_bytes);
