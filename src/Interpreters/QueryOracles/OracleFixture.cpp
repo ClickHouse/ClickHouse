@@ -165,10 +165,10 @@ bool OracleFixture::canCreateTables(const std::string & sql) const
 
 void OracleFixture::armDropsForCreate(const std::string & sql)
 {
-    /// Only a successful CREATE that names an allocated table makes this instance the owner of that
-    /// table. A bare allocation must not arm a DROP: after a server restart `fixture_sequence` starts
-    /// over, so a name can collide with a table `preserve()` intentionally left behind for triage,
-    /// and CREATE then fails with TABLE_ALREADY_EXISTS — the preserved table must survive that.
+    /// Only a CREATE that names an allocated table makes this instance the owner of that table, and
+    /// it runs only after `canCreateTables` found the name free. A bare allocation must not arm a
+    /// DROP: after a server restart `fixture_sequence` starts over, so a name can collide with a
+    /// table `preserve()` intentionally left behind for triage, which must survive that.
     if (!isCreateStatement(sql))
         return;
     for (const auto & name : allocated)
