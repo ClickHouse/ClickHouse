@@ -113,6 +113,18 @@ void bindNames(
                 bindNames(*child, columns, context, masked, binding);
         return;
     }
+    /// the names of `t.COLUMNS(...)` need not exist, and those that the transformers discard are not read
+    if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
+    {
+        const auto matcher = buildQueryTree(ast.clone(), context);
+        for (const auto & name : list->column_list->children)
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
+                bindNames(*name, columns, context, masked, binding);
+        for (const auto & child : ast.children)
+            if (child != list->column_list)
+                bindNames(*child, columns, context, masked, binding);
+        return;
+    }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
         NameSet inner = masked;

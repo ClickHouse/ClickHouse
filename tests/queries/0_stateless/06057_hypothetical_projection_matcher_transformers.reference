@@ -74,3 +74,14 @@ status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
 With p_list_lambda (normal projection, hypothetical):
 status:       applicable
+a qualified list needs neither the removed column nor its type
+With p_qualified_list (normal projection, hypothetical):
+status:       applicable
+With p_qualified_list_reads (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+With p_qualified_list (normal projection, hypothetical):
+status:       applicable
+With p_qualified_list_reads (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
