@@ -33,13 +33,14 @@ public:
     /// The base (fuzz) context; oracles run their comparison SELECTs through OracleExec with it.
     [[nodiscard]] const ContextMutablePtr & context() const { return base_context; }
 
-    /// Allocate a unique table name. Its DROP is armed only when a CREATE naming it succeeds via
-    /// `execute`, so this instance never drops a table it did not create. `suffix` is cosmetic.
+    /// Allocate a unique table name. A CREATE naming it runs via `execute` only while the name is
+    /// free (no table and no temporary table of the caller's session has it), and that CREATE arms
+    /// its DROP, so this instance never drops a table it did not create. `suffix` is cosmetic.
     std::string allocName(std::string_view suffix = {});
 
     /// Run a CREATE / INSERT / ALTER / OPTIMIZE / SYSTEM statement. Fail-close: false on any error.
-    /// A CREATE naming an allocated table runs only if the caller may also drop that table, so a
-    /// fixture never creates a table its destructor cannot clean up.
+    /// A CREATE naming an allocated table runs only if the name is free and the caller may also drop
+    /// that table, so a fixture never creates a table its destructor cannot clean up.
     bool execute(const std::string & sql, const SettingsOverlay & overlay = {});
 
     /// As `execute`, but reports the error of a statement that ran and failed.
@@ -67,8 +68,9 @@ private:
     /// If `sql` is a CREATE statement, arm the DROP of every allocated name it mentions.
     void armDropsForCreate(const std::string & sql);
 
-    /// False if `sql` is a CREATE naming an allocated table that the caller is not allowed to drop.
-    [[nodiscard]] bool canDropCreatedTables(const std::string & sql) const;
+    /// False if `sql` is a CREATE naming an allocated table that already resolves to a table or that
+    /// the caller is not allowed to drop.
+    [[nodiscard]] bool canCreateTables(const std::string & sql) const;
 };
 
 }
