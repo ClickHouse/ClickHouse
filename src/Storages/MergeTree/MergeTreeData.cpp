@@ -17729,16 +17729,25 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     if (parts_mover.moves_blocker.isCancelled())
         return false;
 
+    /// Under `leader_election`, the move belongs to the leadership epoch in which it is admitted, which is
+    /// sampled before the parts are selected: a move must not go on writing to shared storage after a
+    /// takeover (see `MergeTreePartsMover::assertLeaderMayContinueMove`).
+    std::optional<UInt64> background_move_epoch;
+    if (hasLeaderElection())
+        background_move_epoch = currentLeadershipEpoch();
+
     auto moving_tagger = selectPartsForMove();
     if (moving_tagger->parts_to_move.empty())
         return false;
 
     assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
-        [this, moving_tagger] () mutable
+        [this, moving_tagger, background_move_epoch] () mutable
         {
             ReadSettings read_settings = Context::getGlobalContextInstance()->getReadSettings();
             WriteSettings write_settings = Context::getGlobalContextInstance()->getWriteSettings();
-            return moveParts(moving_tagger, read_settings, write_settings, /* wait_for_move_if_zero_copy= */ false) == MovePartsOutcome::PartsMoved;
+            return moveParts(
+                moving_tagger, read_settings, write_settings, /* wait_for_move_if_zero_copy= */ false,
+                /* admission_epoch= */ {}, background_move_epoch) == MovePartsOutcome::PartsMoved;
         }, moves_assignee_trigger, getStorageID()));
     return true;
 }
@@ -17834,7 +17843,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
     return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 }
 
-MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy, std::optional<UInt64> admission_epoch)
+MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy, std::optional<UInt64> admission_epoch, std::optional<UInt64> background_move_epoch)
 {
     LOG_INFO(log, "Got {} parts to move.", moving_tagger->parts_to_move.size());
 
@@ -17912,12 +17921,12 @@ MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & 
 
                     if (lock->isLocked())
                     {
-                        cloned_part = parts_mover.clonePart(moving_part, read_settings, write_settings, admission_epoch);
+                        cloned_part = parts_mover.clonePart(moving_part, read_settings, write_settings, admission_epoch, background_move_epoch);
                         /// Cloning part can take a long time.
                         /// Recheck if the lock (and keeper session expirity) is OK
                         if (lock->isLocked())
                         {
-                            parts_mover.swapClonedPart(cloned_part, admission_epoch);
+                            parts_mover.swapClonedPart(cloned_part, admission_epoch, background_move_epoch);
                             break; /// Successfully moved
                         }
                         else
@@ -17945,8 +17954,8 @@ MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & 
             }
             else /// Ordinary move as it should be
             {
-                cloned_part = parts_mover.clonePart(moving_part, read_settings, write_settings, admission_epoch);
-                parts_mover.swapClonedPart(cloned_part, admission_epoch);
+                cloned_part = parts_mover.clonePart(moving_part, read_settings, write_settings, admission_epoch, background_move_epoch);
+                parts_mover.swapClonedPart(cloned_part, admission_epoch, background_move_epoch);
             }
             write_part_log({});
         }

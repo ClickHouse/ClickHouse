@@ -221,13 +221,16 @@ bool MergeTreePartsMover::selectPartsForMove(
     return false;
 }
 
-void MergeTreePartsMover::assertLeaderMayContinueMove(std::optional<UInt64> admission_epoch) const
+void MergeTreePartsMover::assertLeaderMayContinueMove(std::optional<UInt64> admission_epoch, std::optional<UInt64> background_move_epoch) const
 {
     /// Explicit `ALTER ... MOVE` commands carry their admission epoch through cloning, which can
-    /// take arbitrary time. Background moves only need the existing freshness check.
+    /// take arbitrary time. Background moves carry the epoch in which they were scheduled: the
+    /// moves blocker that a lease loss cancels is cleared again by the next takeover without
+    /// waiting for the moves still running, so the freshness of the lease alone would let a move
+    /// of the previous epoch go on writing to shared storage in the new one.
     if (admission_epoch)
         data->assertWritableLeaderAtEpoch(*admission_epoch);
-    else if (!data->mayMutateSharedStorage())
+    else if (background_move_epoch ? !data->holdsLeaseOfEpoch(*background_move_epoch) : !data->mayMutateSharedStorage())
         throw Exception(ErrorCodes::ABORTED, "Cancelled moving parts: the leader lease is no longer fresh (leader_election).");
 }
 
@@ -235,17 +238,18 @@ MergeTreePartsMover::TemporaryClonedPart MergeTreePartsMover::clonePart(
     const MergeTreeMoveEntry & moving_part,
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
-    std::optional<UInt64> admission_epoch) const
+    std::optional<UInt64> admission_epoch,
+    std::optional<UInt64> background_move_epoch) const
 {
     /// Called for every copied chunk. Under `leader_election` the `moving/` directory is on shared
     /// storage, so besides the blocker, which is cancelled only once the heartbeat notices a lost lease,
     /// the copy must also stop as soon as the lease is stale or the leadership epoch has changed,
     /// rather than keep writing into a path the next leader may be using.
-    auto cancellation_hook = [this, admission_epoch]()
+    auto cancellation_hook = [this, admission_epoch, background_move_epoch]()
     {
         if (moves_blocker.isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Cancelled moving parts.");
-        assertLeaderMayContinueMove(admission_epoch);
+        assertLeaderMayContinueMove(admission_epoch, background_move_epoch);
     };
 
     /// The leadership epoch this move belongs to. Sampled before the first fence below, so a
@@ -253,7 +257,7 @@ MergeTreePartsMover::TemporaryClonedPart MergeTreePartsMover::clonePart(
     /// The partially copied directory of a failed copy, the temporary clone and, after the swap,
     /// the source copy are removed only by the lease holder in this epoch: after a lease loss the
     /// deterministic `moving/<part>` path may already be used by the next leader for its own move.
-    const UInt64 move_epoch = admission_epoch.value_or(data->currentLeadershipEpoch());
+    const UInt64 move_epoch = admission_epoch.value_or(background_move_epoch.value_or(data->currentLeadershipEpoch()));
     auto may_remove_after_failure = [this, move_epoch]()
     {
         return data->mayMutateSharedStorage() && data->currentLeadershipEpoch() == move_epoch;
@@ -368,7 +372,8 @@ catch (...)
     throw;
 }
 
-void MergeTreePartsMover::swapClonedPart(TemporaryClonedPart & cloned_part, std::optional<UInt64> admission_epoch) const
+void MergeTreePartsMover::swapClonedPart(
+    TemporaryClonedPart & cloned_part, std::optional<UInt64> admission_epoch, std::optional<UInt64> background_move_epoch) const
 {
     /// Used to get some stuck parts in the moving directory by stopping moves while pause is active
     FailPointInjection::pauseFailPoint(FailPoints::stop_moving_part_before_swap_with_active);
@@ -404,7 +409,7 @@ void MergeTreePartsMover::swapClonedPart(TemporaryClonedPart & cloned_part, std:
     cloned_part.part->remove_tmp_policy = IMergeTreeDataPart::BlobsRemovalPolicyForTemporaryParts::ASK_KEEPER;
     data->lockSharedData(*cloned_part.part, /* replace_existing_lock = */ true);
 
-    assertLeaderMayContinueMove(admission_epoch);
+    assertLeaderMayContinueMove(admission_epoch, background_move_epoch);
 
     renameClonedPart(*cloned_part.part);
 
