@@ -227,58 +227,47 @@ bool hasStreamRead(const QueryTreeNodePtr & query_tree)
 
 /// Replace the cursor of the STREAM read of the distributed table in the query for a shard by its part for the shard.
 /// The distributed table expression was replaced by the table (or the table function) on the shards, and is found by
-/// its alias in the query for the shards, unique among the table expressions of the whole query. Another read of the
-/// same table in the query, e.g. in a JOIN, has its own cursor, which is not keyed by the shard number, so it must not
-/// be rewritten.
-class SetStreamCursorForShardVisitor : public InDepthQueryTreeVisitor<SetStreamCursorForShardVisitor>
-{
-public:
-    SetStreamCursorForShardVisitor(const String & table_expression_alias_, UInt32 shard_num_)
-        : table_expression_alias(table_expression_alias_), shard_num(shard_num_)
-    {
-    }
-
-    size_t rewritten = 0;
-
-    void visitImpl(QueryTreeNodePtr & node)
-    {
-        if (auto * table_node = node->as<TableNode>())
-        {
-            if (table_node->getAlias() != table_expression_alias)
-                return;
-
-            if (auto modifiers = getStreamModifiersForShard(table_node->getTableExpressionModifiers(), shard_num))
-                table_node->setTableExpressionModifiers(*modifiers);
-            ++rewritten;
-        }
-        else if (auto * table_function_node = node->as<TableFunctionNode>())
-        {
-            if (table_function_node->getAlias() != table_expression_alias)
-                return;
-
-            if (auto modifiers = getStreamModifiersForShard(table_function_node->getTableExpressionModifiers(), shard_num))
-                table_function_node->setTableExpressionModifiers(*modifiers);
-            ++rewritten;
-        }
-    }
-
-private:
-    const String & table_expression_alias;
-    const UInt32 shard_num;
-};
-
+/// its alias among the table expressions of the join tree of the query for the shards (where the alias was taken from
+/// by `getAliasOfTableExpressionInQueryTreeForShard`), in which the aliases are unique. Subqueries are not searched:
+/// aliases are scoped per query, so a table of a subquery (e.g. of `IN`) can have the same generated alias. Another read
+/// of the same table in the query, e.g. in a JOIN or a subquery, has its own cursor, which is not keyed by the shard
+/// number, so it must not be rewritten.
 void setStreamCursorForShard(QueryTreeNodePtr & query_for_shard, const String & table_expression_alias, UInt32 shard_num)
 {
     if (table_expression_alias.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The table expression of a STREAM read from a distributed table has no alias");
 
-    SetStreamCursorForShardVisitor visitor(table_expression_alias, shard_num);
-    visitor.visit(query_for_shard);
+    auto * query_node = query_for_shard->as<QueryNode>();
+    if (!query_node)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a query node for a STREAM read from a distributed table, got {}",
+            query_for_shard->getNodeTypeName());
 
-    if (visitor.rewritten != 1)
+    size_t rewritten = 0;
+    for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+    {
+        if (table_expression->getAlias() != table_expression_alias)
+            continue;
+
+        if (auto * table_node = table_expression->as<TableNode>())
+        {
+            if (auto modifiers = getStreamModifiersForShard(table_node->getTableExpressionModifiers(), shard_num))
+                table_node->setTableExpressionModifiers(*modifiers);
+        }
+        else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
+        {
+            if (auto modifiers = getStreamModifiersForShard(table_function_node->getTableExpressionModifiers(), shard_num))
+                table_function_node->setTableExpressionModifiers(*modifiers);
+        }
+        else
+            continue;
+
+        ++rewritten;
+    }
+
+    if (rewritten != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Expected one table expression with the alias '{}' for a STREAM read from a distributed table, found {}",
-            table_expression_alias, visitor.rewritten);
+            table_expression_alias, rewritten);
 }
 
 }
@@ -772,6 +761,17 @@ void executeQuery(
         /// Fail the refresh instead (it is retried), whatever path skips the shard: no replicas to connect to, lost
         /// connections, an exception before processing (`skip_unavailable_shards_mode`) or a missing local table.
         new_context->setSetting("skip_unavailable_shards", false);
+
+        /// The next refresh can read a shard from another replica, so the cursor must not depend on the replica.
+        /// The initiator does not know the tables on the shards, so they check it.
+        for (const auto & shard_info : cluster->getShardsInfo())
+        {
+            if (shard_info.getAllNodeCount() > 1)
+            {
+                new_context->setSetting("streaming_cursor_requires_replica_independent_table", true);
+                break;
+            }
+        }
     }
 
     /// A serialized query plan (`ReadFromTableStep`, `ReadFromTableFunctionStep`) does not keep the settings of STREAM,
