@@ -652,7 +652,7 @@ VortexExpressionPtr VortexExpressionConverter::tryConvertTopKThreshold(const For
         }
         catch (...)
         {
-            /// Without a value the scan keeps every row.
+            /// Ok: an exception cannot unwind through the Rust frames of the scan, and without a value it keeps every row.
             return nullptr;
         }
     };
