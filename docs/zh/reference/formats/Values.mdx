@@ -15,7 +15,9 @@ doc_type: 'guide'
 | -- | -- | -- |
 | ✔  | ✔  |    |
 
-## 描述 {#description}
+<div id="description">
+  ## 描述
+</div>
 
 `Values` 格式会将每行输出为方括号括起来的形式。
 
@@ -36,9 +38,13 @@ doc_type: 'guide'
 
 这是 `INSERT INTO t VALUES ...` 中使用的格式，但也可以用来格式化查询结果。
 
-## 示例用法 {#example-usage}
+<div id="example-usage">
+  ## 示例用法
+</div>
 
-### 插入数据 {#inserting-data}
+<div id="inserting-data">
+  ### 插入数据
+</div>
 
 `Values` 格式就是 `INSERT` 使用的格式，因此任何 `INSERT ... VALUES` 语句
 实际上都已经在使用这种格式。也可以显式指定 `FORMAT Values` 子句，并且
@@ -60,7 +66,9 @@ SELECT * FROM t ORDER BY id;
 └────┴──────┴─────────┘
 ```
 
-### 在输入中使用表达式 {#using-expressions}
+<div id="using-expressions">
+  ### 在输入中使用表达式
+</div>
 
 与大多数输入格式不同，`Values` 可以对每个字段中的 SQL 表达式求值，
 而不只是接受字面量。这由
@@ -83,21 +91,9 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-表达式会以运行该查询的用户的访问权限进行求值，
-效果与直接写在查询中相同。例如，数据中的子查询
-只能读取该用户有权读取的表。
-
-流式表引擎 ([Kafka](/zh/reference/engines/table-engines/integrations/kafka)、
-[RabbitMQ](/zh/reference/engines/table-engines/integrations/rabbitmq)、
-[NATS](/zh/reference/engines/table-engines/integrations/nats)、
-[S3Queue](/zh/reference/engines/table-engines/integrations/s3queue)、
-[FileLog](/zh/reference/engines/table-engines/special/filelog) 等) 在向物化视图供给数据时会自行消费
-数据，此时并没有可套用其访问权限的用户。[字典](/zh/reference/statements/create/dictionary)的数据源
-(文件、HTTP 服务器的响应、命令的输出) 同样如此。无论设置如何，此类数据中的表达式
-都不会被解释：只接受字面量，
-非字面量的值会导致解析错误。
-
-### 查询数据 {#selecting-data}
+<div id="selecting-data">
+  ### 查询数据
+</div>
 
 `Values` 格式也可用于格式化查询结果。数字
 不加引号，数组写在 `[]` 中，字符串和日期用单引号括起；
@@ -112,7 +108,9 @@ SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
 (1,'O\'Reilly',NULL)
 ```
 
-## 格式设置 {#format-settings}
+<div id="format-settings">
+  ## 格式设置
+</div>
 
 | 设置                                                                                                                                                    | 描述                                                                        | 默认值    |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------ |

@@ -10,8 +10,6 @@
 #include <filesystem>
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <Interpreters/SecretArgumentsRegistry.h>
-#include <Parsers/SecretArguments.h>
 
 namespace
 {
@@ -100,6 +98,7 @@ std::pair<std::string_view, MainFunc> examples[] =
     {"limit_read_buffer", mainEntryExampleLimitReadBuffer},
     {"limit_read_buffer2", mainEntryExampleLimitReadBuffer2},
     {"parse_date_time_best_effort", mainEntryExampleParseDateTimeBestEffort},
+    {"zlib_ng_bug", mainEntryExampleZlibNgBug},
     {"zstd_buffers", mainEntryExampleZstdBuffers},
     {"snappy_read_buffer", mainEntryExampleSnappyReadBuffer},
     {"hadoop_snappy_read_buffer", mainEntryExampleHadoopSnappyReadBuffer},
@@ -140,8 +139,6 @@ void printHelp()
 
 int main(int argc, char ** argv)
 {
-    DB::setSecretArgumentsFinder(&DB::SecretArgumentsRegistry::instance());
-
     DB::VectorWithMemoryTracking<char *> args(argv, argv + argc);
 
     if (args.empty())

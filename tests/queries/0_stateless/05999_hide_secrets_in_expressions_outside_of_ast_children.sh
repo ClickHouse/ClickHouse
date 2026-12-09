@@ -2,13 +2,13 @@
 # Tags: no-fasttest
 # Tag no-fasttest: the `HMAC` function is not available in the fast test build
 
-# Some queries used to keep expressions in fields and not among the children of the AST: the conditions of a row policy (`USING`),
+# Some queries keep expressions in fields and not among the children of the AST: the conditions of a row policy (`USING`),
 # the expressions of a masking policy (`UPDATE`, `WHERE`), the function of `APPLY`, the assignments of `TTL ... GROUP BY ... SET`
 # and the codec of `TTL ... RECOMPRESS`, the `WHERE` and `LIMIT` of `SHOW` queries, the partition of `CHECK TABLE`,
 # the partitions and the settings of `BACKUP` and `RESTORE`. Such a query did not report that it has secret parts,
 # so its text was written to `system.query_log` and to the server log as it is, with the secret arguments
 # of the functions in these expressions (here, the key of `HMAC`).
-# The parameters of `APPLY(f(p))` and the `password` setting of `BACKUP` and `RESTORE` were not hidden at all.
+# The `password` setting of `BACKUP` and `RESTORE` were not hidden at all.
 # Each statement below has its own secret, so a leak points at the statement.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -61,7 +61,6 @@ run alter_masking_policy secret_05999_5 \
 
 # The secrets are hidden in the same way when the policies are shown.
 ${CLICKHOUSE_CLIENT} --query "SHOW CREATE ROW POLICY p_05999 ON t"
-${CLICKHOUSE_CLIENT} --query "SELECT select_filter FROM system.row_policies WHERE short_name = 'p_05999' AND database = currentDatabase()"
 
 ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_05999 ON t"
 ${CLICKHOUSE_CLIENT} --query "DROP MASKING POLICY IF EXISTS m_05999 ON t" > /dev/null 2>&1
@@ -86,10 +85,6 @@ run check_table secret_05999_11 \
 run ttl_recompress secret_05999_12 \
     "CREATE TABLE t_ttl_recompress (id UInt64, d Date) ENGINE = MergeTree ORDER BY id
         TTL d RECOMPRESS CODEC(ZSTD(length(HMAC('sha256', 'a', 'secret_05999_12'))))"
-
-# `APPLY(f(p))` is the call `f(p)(column)`: the parameters of a function with secret arguments are hidden as a whole.
-run apply_function secret_05999_13 \
-    "SELECT * APPLY(HMAC('sha256', 'secret_05999_13')) FROM t"
 
 # The backups go to a disk that does not exist: nothing is written.
 run backup_partition secret_05999_14 \

@@ -182,7 +182,6 @@ public:
     bool isNullAt(size_t n) const override;
     bool hasOnlyTypeDefaults() const override;
     std::string_view getDataAt(size_t n) const override;
-    bool supportsGetDataAt() const override { return false; }
 
     void insertData(const char * pos, size_t length) override;
     void insert(const Field & x) override;
@@ -227,15 +226,15 @@ public:
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
-    void filter(FilterView filt) override;
-    void expand(FilterView mask, bool inverted) override;
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    void filter(const Filter & filt) override;
+    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
     template <typename Type>
-    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
-    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
+    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 #else
@@ -263,7 +262,6 @@ public:
     void rollback(const ColumnCheckpoint & checkpoint) override;
     void forEachMutableSubcolumn(MutableColumnCallback callback) override;
     void forEachMutableSubcolumnRecursively(RecursiveMutableColumnCallback callback) override;
-    ColumnPlanes getPlanes() const override;
     void forEachSubcolumn(ColumnCallback callback) const override;
     void forEachSubcolumnRecursively(RecursiveColumnCallback callback) const override;
 
@@ -341,10 +339,10 @@ public:
     /// Apply null map to a Variant column.
     /// Replace corresponding discriminators with NULL_DISCRIMINATOR
     /// and filter out rows in variants if needed.
-    void applyNullMap(ColumnVector<UInt8>::ContainerView null_map);
+    void applyNullMap(const ColumnVector<UInt8>::Container & null_map);
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())`: the affected range must end
     /// at the last row. Otherwise `null_map` must cover the whole column.
-    void applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
+    void applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
 
     /// Create a null map column from the discriminators: 1 for NULL_DISCRIMINATOR rows, 0 otherwise.
     ColumnPtr createNullMap() const;
@@ -375,7 +373,7 @@ private:
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())` (the range must end at the
     /// last row); otherwise it must cover the whole column.
     template <bool inverted>
-    void applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
+    void applyNullMapImpl(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
 
     WrappedPtr local_discriminators;
     WrappedPtr offsets;

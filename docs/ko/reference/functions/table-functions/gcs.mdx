@@ -16,7 +16,9 @@ doc_type: 'reference'
 
 클러스터에 여러 레플리카가 있는 경우, GCS에서도 작동하는 [s3Cluster 함수](/ko/reference/functions/table-functions/s3Cluster)를 대신 사용해 삽입을 병렬화할 수 있습니다.
 
-## 구문 {#syntax}
+<div id="syntax">
+  ## 구문
+</div>
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -30,44 +32,18 @@ gcs(named_collection[, option=value [,..]])
   endpoint와 HMAC에 대한 자세한 내용은 [Google interoperability docs](https://cloud.google.com/storage/docs/interoperability)를 참조하십시오.
 </Tip>
 
-## 네이티브 GCS 통합 {#native-gcs}
-
-<Note>
-  **실험적 기능**
-
-  네이티브 GCS 통합은 실험적 기능입니다(`use_native_gcs` 설정은 실험적(experimental) 등급에 속하며 기본적으로 비활성화되어 있습니다). 이 기능의 동작은 향후 릴리스에서 변경될 수 있습니다.
-</Note>
-
-기본적으로 `gcs`는 S3 호환 XML API(AWS SDK 및 HMAC 키 사용)를 통해 Google Cloud Storage와 통신합니다. 대신 네이티브 Google Cloud SDK(`google-cloud-cpp`, GCS JSON API)를 사용하려면 [`use_native_gcs`](/ko/reference/settings/session-settings/use#use_native_gcs) 설정을 활성화하십시오:
-
-```sql
-SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
-SETTINGS use_native_gcs = 1;
-```
-
-네이티브 모드에서는 S3 HMAC 키 대신 Google 네이티브 메커니즘을 통해 자격 증명을 확인합니다.
-
-* **Application Default Credentials**(자격 증명을 지정하지 않은 경우의 기본값): `GOOGLE_APPLICATION_CREDENTIALS`, GCE/GKE 메타데이터 서버 또는 `gcloud` SDK 구성.
-* **`NOSIGN`** 및 **`use_environment_credentials = 0`** — 익명 액세스(공개 버킷 및 GCS 에뮬레이터). `url`만 지정한 이름이 지정된 컬렉션은 익명으로 처리됩니다. `use_environment_credentials = 0`이 바로 익명 액세스를 의미하며, 이름이 지정된 컬렉션에서는 이 값의 기본값이 `0`이기 때문입니다.
-* **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`** — Google &quot;authorized user&quot; 갱신 토큰 3종 세트입니다. 이를 통해 발급된 액세스 토큰은 만료가 가까워지면 갱신되므로, 장기간 사용하는 디스크에서도 사용할 수 있습니다.
-* SQL 인터페이스에서 지원되는 인증 모드는 위와 같습니다. 서비스 계정 키는 서버에 구성된 GCS 디스크에서 지원됩니다.
-
-위치 기반 HMAC `access_key_id`/`secret_access_key` 인수는 기본 S3 호환 경로에만 적용됩니다. 이 인수를 계속 사용하려면 `use_native_gcs`를 설정하지 않은 상태(기본값)로 두십시오.
-
-네이티브 백엔드는 버킷의 기본 스토리지 클래스로 객체를 업로드하므로, `use_native_gcs`가 활성화된 상태에서는 `storage_class_name`을 지정할 수 없습니다.
-
-네이티브 GCS는 `object_storage_type: gcs`(또는 `type: gcs`)를 통해 MergeTree 스토리지 디스크로도 사용할 수 있습니다. `use_native_gcs`는 `gcs` 테이블 함수와 동적 `disk(...)` 정의에 대한 적용 여부를 제어하며, 서버 구성에 정의된 디스크는 해당 구성만으로 선택되므로 별도의 세션 설정이 필요하지 않습니다. `GCS` 테이블 엔진은 항상 S3 호환 백엔드를 사용합니다. 테이블 메타데이터는 `ATTACH`나 서버 재시작 후에도 동일한 백엔드를 기술해야 하는데, 백엔드 선택 정보가 아직 메타데이터에 저장되지 않기 때문입니다. 같은 이유로 `use_native_gcs`가 활성화된 상태에서는 `CREATE TABLE ... AS gcs(...)`로 테이블을 생성할 수 없습니다. 이러한 디스크는 `disk` 설정을 통해 [`Iceberg`](/ko/reference/engines/table-engines/integrations/iceberg) 테이블의 저장소로 사용할 수 있습니다.
-
-## 인수 {#arguments}
+<div id="arguments">
+  ## 인수
+</div>
 
 | 인수                           | 설명                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`                        | 파일의 버킷 경로입니다. readonly 모드에서는 다음 wildcards를 지원합니다: `*`, `**`, `?`, `{abc,def}`, `{N..M}`. 여기서 `N`, `M`은 숫자이고 `'abc'`, `'def'`는 문자열입니다.                                                                                                                                                                                |
 | `NOSIGN`                     | 이 키워드를 자격 증명 대신 지정하면 모든 요청에 서명하지 않습니다.                                                                                                                                                                                                                                                                               |
 | `hmac_key` and `hmac_secret` | 지정된 endpoint와 함께 사용할 자격 증명을 지정하는 키입니다. 선택 사항입니다.                                                                                                                                                                                                                                                                     |
-| `format`                     | 파일의 [포맷](/ko/reference/formats/index)입니다.                                                                                                                                                                                                                                                                            |
+| `format`                     | 파일의 [포맷](/ko/reference/formats/index)입니다.                                                                                                                                                                                                                                                                               |
 | `structure`                  | 테이블의 구조입니다. 포맷은 `'column1_name column1_type, column2_name column2_type, ...'`입니다.                                                                                                                                                                                                                                    |
-| `compression_method`         | 이 매개변수는 선택 사항입니다. 지원되는 값은 `none`, `gzip` 또는 `gz`, `deflate`, `brotli` 또는 `br`, `xz` 또는 `LZMA`, `zstd` 또는 `zst`, `lz4`, `bz2`, `snappy`입니다. 기본적으로 파일 확장자를 기준으로 압축 방식을 자동 감지합니다. `snappy`의 경우 wire 형식은 [snappy&#95;mode](/ko/reference/settings/session-settings/other#snappy_mode) 설정으로 선택합니다(기본값은 `basic`).          |
+| `compression_method`         | 이 매개변수는 선택 사항입니다. 지원되는 값은 `none`, `gzip` 또는 `gz`, `brotli` 또는 `br`, `xz` 또는 `LZMA`, `zstd` 또는 `zst`입니다. 기본적으로 파일 확장자를 기준으로 압축 방식을 자동 감지합니다.                                                                                                                                                                          |
 | `partition_strategy`         | 선택 사항입니다. 지원되는 값은 `wildcard` 또는 `hive`입니다. `wildcard`는 경로에 `{_partition_id}`가 있어야 합니다. 명시적 전략이 없으면 `{_partition_id}`가 포함된 경로는 `wildcard`를 사용합니다. 다른 글롭이 포함된 경로는 파티션 전략을 사용하지 않으며 `PARTITION BY`를 무시합니다. 글롭이 없는 경로는 `file_like_engine_default_partition_strategy`가 `hive`일 때 `hive`를 사용하며, 그렇지 않으면 파티션 전략을 사용하지 않습니다. |
 
 <Info>
@@ -84,20 +60,24 @@ SETTINGS use_native_gcs = 1;
 
 인수는 [이름이 지정된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)을 사용해 전달할 수도 있습니다. 이 경우 `url`, `format`, `structure`, `compression_method`, `partition_strategy`는 동일하게 동작하며, 몇 가지 추가 매개변수도 지원합니다:
 
-| 매개변수                          | 설명                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_key_id`               | `hmac_key`입니다. 선택 사항입니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `secret_access_key`           | `hmac_secret`입니다. 선택 사항입니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `filename`                    | 지정하면 `url`에 추가됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `use_environment_credentials` | 자체 자격 증명이 없는 요청이 서버의 자격 증명을 사용할 수 있는지 여부입니다. 서버의 자격 증명이란 S3 호환 경로에서는 환경 변수 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`를, `use_native_gcs` 사용 시에는 Application Default Credentials를 의미합니다. **이름이 지정된 컬렉션에서는 기본값이 `0`**&#xC774;므로, `url`만 지정한 컬렉션은 익명으로 읽습니다. 그 외 형태에는 내장 기본값 `1`이 적용됩니다. 사용자 쿼리에서 `1`이 실제로 적용되는지 여부는 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries)에 따라 결정됩니다. |
-| `no_sign_request`             | 기본적으로 비활성화되어 있습니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `expiration_window_seconds`   | 기본값은 120입니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 매개변수                          | 설명                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_key_id`               | `hmac_key`입니다. 선택 사항입니다.                                                                                                                                                                          |
+| `secret_access_key`           | `hmac_secret`입니다. 선택 사항입니다.                                                                                                                                                                       |
+| `filename`                    | 지정하면 `url`에 추가됩니다.                                                                                                                                                                                |
+| `use_environment_credentials` | 기본적으로 활성화되어 있으며, 환경 변수 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`를 사용해 추가 매개변수를 전달할 수 있습니다. |
+| `no_sign_request`             | 기본적으로 비활성화되어 있습니다.                                                                                                                                                                                |
+| `expiration_window_seconds`   | 기본값은 120입니다.                                                                                                                                                                                      |
 
-## 반환 값 {#returned-value}
+<div id="returned-value">
+  ## 반환 값
+</div>
 
 지정된 파일의 데이터를 읽거나 쓰기 위한, 지정된 구조의 테이블입니다.
 
-## 예시 {#examples}
+<div id="examples">
+  ## 예시
+</div>
 
 GCS 파일 `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz`에서 처음 두 행을 선택하는 예시입니다. 압축 방식은 `.gz` 파일 확장자를 기준으로 자동 감지됩니다:
 
@@ -129,7 +109,9 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-## 사용법 {#usage}
+<div id="usage">
+  ## 사용법
+</div>
 
 GCS에 다음 URI를 가진 여러 파일이 있다고 가정합니다.
 
@@ -222,7 +204,9 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-## 파티션별 쓰기 {#partitioned-write}
+<div id="partitioned-write">
+  ## 파티션별 쓰기
+</div>
 
 `GCS` 테이블에 데이터를 삽입할 때 `PARTITION BY` 표현식을 지정하면 각 파티션 값별로 별도의 파일이 생성됩니다. 데이터를 파일별로 분할하면 읽기 작업의 효율을 높이는 데 도움이 됩니다.
 
@@ -250,7 +234,9 @@ INSERT INTO TABLE FUNCTION
 
 그 결과, 데이터는 서로 다른 3개의 버킷에 있는 `my_bucket_1/file.csv`, `my_bucket_10/file.csv`, `my_bucket_20/file.csv`의 세 파일에 기록됩니다.
 
-## 관련 항목 {#related}
+<div id="related">
+  ## 관련 항목
+</div>
 
 * [S3 테이블 함수](/ko/reference/functions/table-functions/s3)
 * [S3 엔진](/ko/reference/engines/table-engines/integrations/s3)

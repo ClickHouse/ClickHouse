@@ -1,4 +1,3 @@
-#include <Common/Socket.h>
 #include <memory>
 #include <Server/DistributedQuery/StreamingExchangeSource.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
@@ -8,21 +7,12 @@
 #include <IO/WriteBufferFromString.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Poco/Net/NetException.h>
-#include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/PODArray.h>
-#include <Common/ErrnoException.h>
 #include <cstring>
-#if defined(OS_WINDOWS)
-/// Declares `WSAPOLLFD`, the `POLL*` flags and `WSAPoll`. There is no <poll.h>.
-#include <Poco/UnWindows.h>
-#include <winsock2.h>
-#else
-#include <poll.h>
-#endif
 #include <base/scope_guard.h>
 #include <base/types.h>
 
@@ -32,7 +22,6 @@ namespace ProfileEvents
     extern const Event StreamingExchangePacketsReceived;
     extern const Event StreamingExchangeReceiveWaitMicroseconds;
     extern const Event StreamingExchangeEarlyCloses;
-    extern const Event RuntimeFilterReceivesAbandoned;
 }
 
 namespace DB
@@ -43,17 +32,23 @@ namespace ErrorCodes
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
     extern const int PROTOCOL_VERSION_MISMATCH;
     extern const int EXCHANGE_PEER_DISCONNECTED;
-    extern const int CANNOT_POLL;
 }
 
 void StreamingExchangeSource::onStart()
 {
-    const Stopwatch handshake_watch;
-    if (!connect(handshake_watch) || !sendHello(handshake_watch) || !receiveHello(handshake_watch))
-        return;
+    connect();
 
-    /// `sendNoMoreDataNeeded` sends blocking, under this timeout.
-    socket->setSendTimeout(Poco::Timespan(StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS, 0));
+    /// The handshake runs synchronously on a blocking socket. Apply per-call
+    /// timeouts so a stalled peer cannot freeze the source startup indefinitely.
+    Poco::Timespan hello_timeout(StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS, 0);
+    socket->setReceiveTimeout(hello_timeout);
+    socket->setSendTimeout(hello_timeout);
+
+    sendHello();
+    receiveHello();
+
+    /// Set socket to non-blocking mode after handshake is finished.
+    socket->setBlocking(false);
     /// Initialize packet receive state
     packet_receive_state = ReceivingHeader;
     current_packet_header_bytes_filled = 0;
@@ -62,26 +57,21 @@ void StreamingExchangeSource::onStart()
     /// Register the socket so the waiting source wakes on incoming data or peer close.
     wait_events_epoll.add(socket->sockfd());
 #endif
-    handshake_completed = true;
 }
 
-bool StreamingExchangeSource::connect(const Stopwatch & handshake_watch)
+void StreamingExchangeSource::connect()
 {
     LOG_TRACE(log, "Connecting to {}:{} for query id {} exchange stream {}", host, port, query_id, stream_name);
     socket = std::make_unique<Poco::Net::StreamSocket>();
-    Poco::Net::SocketAddress address = DNSResolver::instance().resolveAddress(host, port);
+    Poco::Net::SocketAddress address(host, port);
     /// Apply a connect timeout so a blackholed or filtered peer cannot stall the worker
     /// thread for the default kernel connect timeout (minutes) and ignore cancellation.
-    socket->connectNB(address);
-    if (!waitForSocket(POLLOUT, handshake_watch, "connect"))
-        return false;
-    if (int err = socket->impl()->socketError())
-        Poco::Net::SocketImpl::error(err);
-    StreamingExchangeProtocol::applySocketBufferSizes(*socket);
-    return true;
+    Poco::Timespan connect_timeout(StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS, 0);
+    socket->connect(address, connect_timeout);
+    socket->setReceiveBufferSize(10 * 1024 * 1024);
 }
 
-bool StreamingExchangeSource::sendHello(const Stopwatch & handshake_watch)
+void StreamingExchangeSource::sendHello()
 {
     WriteBufferFromOwnString body;
     StreamingExchangeProtocol::SourceHelloBody source_hello{
@@ -101,46 +91,18 @@ bool StreamingExchangeSource::sendHello(const Stopwatch & handshake_watch)
 
     String packet(reinterpret_cast<const char *>(&header), sizeof(header));
     packet += body_str;
-
-    size_t position = 0;
-    while (position < packet.size())
-    {
-        if (!waitForSocket(POLLOUT, handshake_watch, "sending SourceHello"))
-            return false;
-        int sent = 0;
-        try
-        {
-            sent = socket->sendBytes(packet.data() + position, static_cast<int>(std::min<size_t>(packet.size() - position, INT_MAX)));
-        }
-        catch (const Poco::Exception &)
-        {
-            StreamingExchangeProtocol::rethrowSocketException(*socket, "send SourceHello for " + stream_name);
-        }
-        /// A negative result means that the send would block.
-        if (sent > 0)
-            position += sent;
-    }
-    return true;
+    StreamingExchangeProtocol::sendAll(*socket, packet.data(), packet.size(), "SourceHello for " + stream_name);
 }
 
-bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
+void StreamingExchangeSource::receiveHello()
 {
-    auto receive = [&](char * buffer, size_t size)
-    {
-        size_t position = 0;
-        while (true)
-        {
-            readFromSocket(buffer, size, position);
-            if (position == size)
-                return true;
-            if (!waitForSocket(POLLIN, handshake_watch, "waiting for SinkHello"))
-                return false;
-        }
-    };
-
     StreamingExchangeProtocol::PacketHeader header{};
-    if (!receive(reinterpret_cast<char *>(&header), sizeof(header)))
-        return false;
+    size_t position = 0;
+    readFromSocket(reinterpret_cast<char *>(&header), sizeof(header), position);
+    if (position != sizeof(header))
+        throw Poco::Net::NetException(fmt::format(
+            "Failed to receive SinkHello header from socket for exchange stream {}, expected {} bytes but received {}",
+            stream_name, sizeof(header), position));
 
     if (header.packet_type != StreamingExchangeProtocol::PacketType::SinkHello)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
@@ -158,8 +120,12 @@ bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
             header.bytes_size, stream_name);
 
     PODArray<char> body_buffer(header.bytes_size);
-    if (!receive(body_buffer.data(), body_buffer.size()))
-        return false;
+    size_t body_position = 0;
+    readFromSocket(body_buffer.data(), body_buffer.size(), body_position);
+    if (body_position != body_buffer.size())
+        throw Poco::Net::NetException(fmt::format(
+            "Failed to receive SinkHello body from socket for exchange stream {}, expected {} bytes but received {}",
+            stream_name, body_buffer.size(), body_position));
 
     ReadBufferFromMemory body_in(body_buffer.data(), body_buffer.size());
     StreamingExchangeProtocol::SinkHelloBody sink_hello;
@@ -171,75 +137,6 @@ bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
             "Streaming exchange protocol version mismatch for stream {}: this node speaks version {}, sink at {}:{} speaks version {}",
             stream_name, StreamingExchangeProtocol::PROTOCOL_VERSION,
             host, port, sink_hello.sink_version);
-    return true;
-}
-
-bool StreamingExchangeSource::waitForSocket(Int16 events, const Stopwatch & handshake_watch, std::string_view what)
-{
-    const Int64 timeout_ms = StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS * 1000;
-    while (true)
-    {
-        if (isQueryCancelled())
-            return false;
-        const Int64 remaining_ms = timeout_ms - static_cast<Int64>(handshake_watch.elapsedMilliseconds());
-        if (remaining_ms <= 0)
-            throw Poco::TimeoutException(
-                fmt::format("{} timed out after {} s on exchange stream {}", what, StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS, stream_name),
-                fmt::format("{}:{}", host, port));
-
-#if defined(OS_WINDOWS)
-        /// On Windows a `WakeupFd` is a loopback socket pair (see `WakeupFd.h`), so all three are
-        /// sockets and `WSAPoll` can wait on them together. The `int` it hands out is
-        /// `Socket::toDescriptor` of the handle, undone here. `WSAPoll` has no documented
-        /// counterpart of `poll` skipping a negative fd, so the cancellation entry is not passed
-        /// at all when there is no query state.
-        const auto to_socket = [](int fd) { return static_cast<SOCKET>(static_cast<unsigned int>(fd)); };
-        WSAPOLLFD fds[] = {
-            {.fd = socket->sockfd(), .events = events, .revents = 0},
-            {.fd = to_socket(output_update_wakeup.fd()), .events = POLLIN, .revents = 0},
-            {.fd = cancellation ? to_socket(cancellation->getCancelledFd()) : INVALID_SOCKET, .events = POLLIN, .revents = 0},
-        };
-        const ULONG fds_count = cancellation ? 3 : 2;
-        if (WSAPoll(fds, fds_count, static_cast<INT>(remaining_ms)) == SOCKET_ERROR)
-            throw Exception(ErrorCodes::CANNOT_POLL, "Cannot poll the socket of exchange stream {} (WSAPoll), error code: {}",
-                stream_name, WSAGetLastError());
-#else
-        pollfd fds[] = {
-            {.fd = socket->sockfd(), .events = events, .revents = 0},
-            {.fd = output_update_wakeup.fd(), .events = POLLIN, .revents = 0},
-            /// `poll` skips a negative fd: a worker has no query state.
-            {.fd = cancellation ? cancellation->getCancelledFd() : -1, .events = POLLIN, .revents = 0},
-        };
-        if (::poll(fds, std::size(fds), static_cast<int>(remaining_ms)) < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the socket of exchange stream {}", stream_name);
-        }
-#endif
-        if (fds[1].revents)
-            output_update_wakeup.drain();
-        /// A cancel wins over a socket that became ready at the same time.
-        if (fds[0].revents && !isQueryCancelled())
-            return true;
-    }
-}
-
-bool StreamingExchangeSource::isQueryCancelled() const
-{
-    return isCancelled() || (cancellation && cancellation->isCancelled());
-}
-
-void StreamingExchangeSource::onCancel() noexcept
-{
-    try
-    {
-        output_update_wakeup.notify();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log);
-    }
 }
 
 IProcessor::Status StreamingExchangeSource::prepare()
@@ -284,10 +181,9 @@ IProcessor::Status StreamingExchangeSource::prepare()
 
 int StreamingExchangeSource::schedule()
 {
-    const int fd = Socket(socket->sockfd()).toDescriptor();
-    LOG_TEST(log, "Schedule exchange stream {}, fd: {}", stream_name, fd);
+    LOG_TEST(log, "Schedule exchange stream {}, fd: {}", stream_name, socket->sockfd());
 
-    return fd;
+    return socket->sockfd();
 }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
@@ -405,18 +301,7 @@ std::optional<Chunk> StreamingExchangeSource::tryGenerate()
     }
     catch (const Exception & e)
     {
-        if (e.code() != ErrorCodes::EXCHANGE_PEER_DISCONNECTED)
-            throw;
-
-        if (advisory && handshake_completed)
-        {
-            LOG_DEBUG(log, "Exchange stream {} lost its peer, ending it early: {}", stream_name, e.message());
-            ProfileEvents::increment(ProfileEvents::RuntimeFilterReceivesAbandoned);
-            finished_reading = true;
-            return std::nullopt;
-        }
-
-        if (!cancellation)
+        if (!cancellation || e.code() != ErrorCodes::EXCHANGE_PEER_DISCONNECTED)
             throw;
 
         /// The producer went away, most likely because the query is failing elsewhere. The driving
@@ -440,25 +325,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     if (!was_on_start_called)
     {
         was_on_start_called = true;
-        /// A cancelled handshake ends the stream without an error, a lost peer included.
-        try
-        {
-            onStart();
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() != ErrorCodes::EXCHANGE_PEER_DISCONNECTED || !isCancelled())
-                throw;
-        }
-        if (isQueryCancelled())
-        {
-            /// The driving source reports a failure recorded elsewhere, unless it is done (see `tryGenerate`).
-            if (cancellation && !isCancelled() && !cancellation->isCancelledByPipeline() && cancellation->isExecutionFinished())
-                cancellation->rethrowIfFailed();
-            LOG_TRACE(log, "Exchange stream {} was cancelled during the handshake", stream_name);
-            finished_reading = true;
-            return {};
-        }
+        onStart();
         return Chunk(); /// Empty chunk means we need to be called again
     }
 
@@ -517,7 +384,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     }
     else
     {
-        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name, &type_cache);
+        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name);
         rows_read += packet.chunk.getNumRows();
         if (packet.end_of_stream)
             finished_reading = true;

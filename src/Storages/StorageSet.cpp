@@ -1,33 +1,26 @@
-#include <base/pathToString.h>
-#include <filesystem>
-#include <optional>
-#include <Access/Common/AccessFlags.h>
-#include <Access/EnabledRowPolicies.h>
-#include <Compression/CompressedReadBuffer.h>
-#include <Compression/CompressedWriteBuffer.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
-#include <Disks/IDisk.h>
-#include <Formats/NativeReader.h>
-#include <Formats/NativeWriter.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromFile.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/Set.h>
-#include <Parsers/ASTCreateQuery.h>
-#include <Processors/Sinks/SinkToStorage.h>
-#include <QueryPipeline/ProfileInfo.h>
 #include <Storages/SetSettings.h>
-#include <Storages/StorageFactory.h>
 #include <Storages/StorageSet.h>
+#include <Storages/StorageFactory.h>
+#include <Compression/CompressedReadBuffer.h>
+#include <IO/WriteBufferFromFile.h>
+#include <Compression/CompressedWriteBuffer.h>
+#include <Formats/NativeWriter.h>
+#include <Formats/NativeReader.h>
+#include <QueryPipeline/ProfileInfo.h>
+#include <Disks/IDisk.h>
 #include <Common/CurrentThread.h>
-#include <Common/ServerOwnedMemory.h>
-#include <Common/MemoryTrackerUtils.h>
-#include <Common/StringUtils.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
+#include <Common/StringUtils.h>
+#include <Interpreters/Context.h>
+#include <IO/ReadBufferFromFileBase.h>
 #include <Common/logger_useful.h>
-#include <IO/ReadHelpers.h>
+#include <Interpreters/Set.h>
+#include <Processors/Sinks/SinkToStorage.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <filesystem>
+#include <optional>
 
 namespace fs = std::filesystem;
 
@@ -43,7 +36,6 @@ namespace SetSetting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int INCORRECT_FILE_NAME;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
@@ -60,7 +52,6 @@ public:
     String getName() const override { return "SetOrJoinSink"; }
     void consume(Chunk & chunk) override;
     void onFinish() override;
-    void onPipelineFinished() override;
 
 private:
     void cancelBuffers() noexcept;
@@ -113,7 +104,6 @@ void SetOrJoinSink::cancelBuffers() noexcept
 
 void SetOrJoinSink::consume(Chunk & chunk)
 {
-    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::consume");
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     table.insertBlock(block, getContext());
@@ -121,7 +111,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
     {
         if (!backup_buf)
         {
-            backup_buf = table.disk->writeFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name));
+            backup_buf = table.disk->writeFile(fs::path(backup_tmp_path) / backup_file_name);
             compressed_backup_buf.emplace(*backup_buf);
             backup_stream.emplace(*compressed_backup_buf, 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()));
         }
@@ -131,28 +121,15 @@ void SetOrJoinSink::consume(Chunk & chunk)
 
 void SetOrJoinSink::onFinish()
 {
-    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::onFinish");
     table.finishInsert();
-    setCurrentQueryMemoryDriftExpected();
     if (backup_buf)
     {
         backup_stream->flush();
         compressed_backup_buf->finalize();
         backup_buf->finalize();
 
-        table.disk->replaceFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name), pathToGenericString(fs::path(backup_path) / backup_file_name));
-
-        backup_stream.reset();
-        compressed_backup_buf.reset();
-        backup_buf.reset();
+        table.disk->replaceFile(fs::path(backup_tmp_path) / backup_file_name, fs::path(backup_path) / backup_file_name);
     }
-}
-
-void SetOrJoinSink::onPipelineFinished()
-{
-    /// A `timeout_overflow_mode = 'break'` stop cancels the sink before `onFinish` but is a successful exit.
-    if (isCancelled() && stage != Stage::Exception)
-        onFinish();
 }
 
 
@@ -160,7 +137,7 @@ SinkToStoragePtr StorageSetOrJoinBase::write(const ASTPtr & /*query*/, const Sto
 {
     UInt64 id = ++increment;
     return std::make_shared<SetOrJoinSink>(
-        context, *this, metadata_snapshot, path, pathToGenericString(fs::path(path) / "tmp/"), toString(id) + ".bin", persistent);
+        context, *this, metadata_snapshot, path, fs::path(path) / "tmp/", toString(id) + ".bin", persistent);
 }
 
 
@@ -222,24 +199,6 @@ SetPtr StorageSet::getSet() const
 }
 
 
-void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
-{
-    auto storage_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, storage_id, metadata_snapshot->getColumns().getNamesOfPhysical());
-
-    auto row_policy_filter
-        = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
-
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED,
-            "Cannot use table {} on the right side of IN because a row policy applies to it. "
-            "The Set engine has no read path that could filter the rows",
-            storage_id.getNameForLogs());
-}
-
-
 void StorageSet::insertBlock(const Block & block, ContextPtr)
 {
     SetPtr current_set;
@@ -292,14 +251,13 @@ std::optional<UInt64> StorageSet::totalBytes(ContextPtr) const
 
 void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageSet::truncate");
     if (disk->existsDirectory(path))
         disk->removeRecursive(path);
     else
         LOG_INFO(getLogger("StorageSet"), "Path {} is already removed from disk {}", path, disk->getName());
 
     disk->createDirectories(path);
-    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp/"));
+    disk->createDirectories(fs::path(path) / "tmp/");
 
     Block header = metadata_snapshot->getSampleBlock();
 
@@ -308,8 +266,6 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
     auto new_set = std::make_shared<Set>(SizeLimits(), 0, true);
     new_set->setHeader(header.getColumnsWithTypeAndName());
     {
-        /// Table data belongs to the server, not to the query releasing it.
-        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = new_set;
     }
@@ -318,10 +274,9 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
 void StorageSetOrJoinBase::restore()
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
-    if (!disk->existsDirectory(pathToGenericString(fs::path(path) / "tmp")))
+    if (!disk->existsDirectory(fs::path(path) / "tmp"))
     {
-        disk->createDirectories(pathToGenericString(fs::path(path) / "tmp"));
+        disk->createDirectories(fs::path(path) / "tmp");
         return;
     }
 
@@ -408,7 +363,7 @@ void registerStorageSet(StorageFactory & factory)
         DiskPtr disk = args.getDisk(set_settings[SetSetting::disk]);
         return std::make_shared<StorageSet>(
             disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment, set_settings[SetSetting::persistent]);
-    }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, .stores_data_on_disk = true, .supports_temporary = true, },
+    }, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, },
     Documentation{
         .description = R"DOCS_MD(
 <Note>

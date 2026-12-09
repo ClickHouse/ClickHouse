@@ -1,17 +1,17 @@
 ---
-title: 'サポートされているデータ種別'
+title: 'サポートされているデータ型'
 slug: /integrations/clickpipes/mysql/datatypes
 description: 'MySQL ClickPipe における MySQL から ClickHouse へのデータ型マッピングを説明するページ'
 doc_type: 'reference'
-keywords: ['MySQL ClickPipe データ種別', 'MySQL から ClickHouse へのデータ種別', 'ClickPipe データ型マッピング', 'MySQL ClickHouse 種別変換', 'データベース種別の互換性']
+keywords: ['MySQL ClickPipe データ型', 'MySQL から ClickHouse へのデータ型', 'ClickPipe データ型マッピング', 'MySQL ClickHouse 型変換', 'データベース型の互換性']
 integration:
   - support_level: 'core'
   - category: 'clickpipes'
 ---
 
-以下は、MySQL ClickPipe でサポートされているデータ型マッピングです。
+以下は、MySQL ClickPipe でサポートされているデータ型のマッピングです。
 
-| MySQL 種別                           | ClickHouse 種別        | Notes                                                                                                                                     |
+| MySQL Type                           | ClickHouse type        | Notes                                                                                                                                     |
 | ------------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Enum                                 | LowCardinality(String) |                                                                                                                                           |
 | Set                                  | String                 |                                                                                                                                           |
@@ -32,43 +32,14 @@ integration:
 | Long, Long Varchar                   | String                 |                                                                                                                                           |
 | Binary, VarBinary                    | String                 |                                                                                                                                           |
 | Long VarBinary                       | String                 |                                                                                                                                           |
-| JSON                                 | String                 | [ネイティブ JSON](#native-json) が有効な場合は `JSON`。MariaDB の `JSON` カラムは、`json_valid` チェック制約から検出されます (MariaDB 10.4.3 以降)。                          |
-| Geometry &amp; Geometry 種別        | String                 | WKT (Well-Known Text) 。WKT ではわずかな精度低下が生じる場合があります。                                                                                         |
+| JSON                                 | String                 | MySQL のみ。MariaDB の `json` は、制約付きの `text` のエイリアスにすぎません。                                                                                    |
+| Geometry &amp; Geometry Types        | String                 | WKT (Well-Known Text) 。WKT ではわずかな精度低下が生じる場合があります。                                                                                         |
 | UUID                                 | UUID                   | MariaDB のみ。CDC 中に追加されたカラムは、生の 16 バイトを保持する `String` として追加されます。                                                                             |
 | INET4, INET6                         | String                 | MariaDB のみ。                                                                                                                               |
 | Vector                               | Array(Float32)         | MySQL のみ。MariaDB でもまもなくサポートされる予定です。                                                                                                       |
-| Char Byte, Raw                       | String                 | バイナリ種別に対する MariaDB/Oracle モードの別名です。                                                                                                        |
-| Clob, Varchar2, XMLType              | String                 | テキスト種別に対する MariaDB/Oracle モードの別名です。                                                                                                        |
+| Char Byte, Raw                       | String                 | バイナリ型に対する MariaDB/Oracle モードの別名です。                                                                                                        |
+| Clob, Varchar2, XMLType              | String                 | テキスト型に対する MariaDB/Oracle モードの別名です。                                                                                                        |
 | Number                               | Decimal                | `Decimal` の MariaDB/Oracle モードでの別名です。                                                                                                     |
 | Date                                 | Date32                 | 日または月が 00 の場合は 01 にマッピングされます。                                                                                                             |
 | Time                                 | DateTime64(6)          | Unixエポックからの時間オフセット。                                                                                                                       |
 | Datetime, Timestamp                  | DateTime64(6)          | 日または月が 00 の場合は 01 にマッピングされます。                                                                                                             |
-
-## ネイティブ JSON {#native-json}
-
-デフォルトでは、`JSON` カラムは `String` としてレプリケーションされます。必要に応じて ClickHouse の[ネイティブ JSON 種別](/ja/reference/data-types/newjson)にマッピングすることもでき、その場合はフィールドをサブカラムとしてクエリできます。
-
-<Note>
-  ネイティブ JSON の種別マッピングは、ClickPipe の作成時にのみ設定できます。既存の ClickPipe で変更するには、ClickPipe を再作成する必要があります。
-</Note>
-
-ネイティブ JSON の種別マッピングを有効化するには、新しい ClickPipe のテーブルを設定する際に **Sync JSON values in native JSON format** をオンにします。[OpenAPI](/ja/integrations/clickpipes/programmatic-access/openapi) を使用する場合は、MySQL のソース設定で `useJsonNativeFormat` を `true` に設定します。[Terraform](/ja/integrations/clickpipes/programmatic-access/terraform) を使用する場合は、`source.mysql.settings` で `use_json_native_format` を `true` に設定します (プロバイダー 3.45.0 以降) 。
-
-| MySQL 種別 | ネイティブ JSON オフ (デフォルト)  | ネイティブ JSON オン | ネイティブ JSON オン、NULL 許容カラム有効 |
-| ------- | ---------------------- | ------------- | -------------------------- |
-| `JSON`  | `String`               | `JSON`        | `Nullable(JSON)`           |
-
-ClickHouse の JSON 種別はトップレベルにオブジェクトしか受け付けませんが、MySQL と MariaDB では任意の JSON 値を格納できます。そのため ClickPipes は、オブジェクト以外の値を `{"_value": ...}` の形でラップします。
-
-| ソース値                         | `JSON`                                                           | `Nullable(JSON)`    |
-| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
-| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
-| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | `JSON` と同じ          |
-| JSON `null`                  | `{}`                                                             | `{}`                |
-| SQL `NULL`                   | `{}`                                                             | `NULL`              |
-
-例えば `JSON` カラム `preferences` の場合、オブジェクトのフィールドはサブカラムとなり、ラップされた値は `_value` 配下に格納されます。
-
-```sql
-SELECT preferences.theme, preferences._value FROM users;
-```

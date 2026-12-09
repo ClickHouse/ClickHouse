@@ -6,14 +6,18 @@ title: 'C++ スタイルガイド'
 doc_type: 'guide'
 ---
 
-## 一般的な推奨事項 {#general-recommendations}
+<div id="general-recommendations">
+  ## 一般的な推奨事項
+</div>
 
 以下は必須事項ではなく、あくまで推奨事項です。
 コードを編集する場合は、既存のコードのフォーマットに合わせるのが適切です。
 一貫性を保つには、コードスタイルが必要です。一貫性があるとコードが読みやすくなり、コード内の検索もしやすくなります。
 規則の多くに明確な論理的根拠があるわけではなく、確立された慣行に基づいています。
 
-## フォーマット {#formatting}
+<div id="formatting">
+  ## フォーマット
+</div>
 
 **1.** フォーマットのほとんどは `clang-format` によって自動的に処理されます。
 
@@ -203,17 +207,19 @@ Template クラスや構造体では、メソッドの宣言と実装を分け�
 for (Names::const_iterator it = column_names.begin(); it != column_names.end(); ++it)
 ```
 
-## コメント {#comments}
+<div id="comments">
+  ## コメント
+</div>
 
 **1.** 自明でないコードには、すべて必ずコメントを付けてください。
 
 これは非常に重要です。コメントを書こうとすると、そのコードは不要だとか、設計が間違っていると気づくことがあります。
 
 ```cpp
-/** Part of piece of memory, that can be used.
-  * For example, if internal_buffer is 1MB, and there was only 10 bytes loaded to buffer from file for reading,
-  * then working_buffer will have size of only 10 bytes
-  * (working_buffer.end() will point to position right after those 10 bytes available for read).
+/** 使用可能なメモリの一部。
+  * 例えば、internal_bufferが1MBで、ファイルからbufferに読み込まれたのが10バイトのみの場合、
+  * working_bufferのサイズは10バイトのみとなる
+  * (working_buffer.end()は、読み取り可能なその10バイトの直後の位置を指す)。
   */
 ```
 
@@ -222,14 +228,14 @@ for (Names::const_iterator it = column_names.begin(); it != column_names.end(); 
 **3.** コメントは、その対象となるコードの前に置きます。まれに、同じ行でコードの後ろにコメントを書くこともあります。
 
 ```cpp
-/** Parses and executes the query.
+/** クエリを解析して実行する。
 */
 void executeQuery(
-    ReadBuffer & istr, /// Where to read the query from (and data for INSERT, if applicable)
-    WriteBuffer & ostr, /// Where to write the result
-    Context & context, /// DB, tables, data types, engines, functions, aggregate functions...
-    BlockInputStreamPtr & query_plan, /// Here could be written the description on how query was executed
-    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// Up to which stage process the SELECT query
+    ReadBuffer & istr, /// クエリの読み取り元（および該当する場合はINSERTのデータ）
+    WriteBuffer & ostr, /// 結果の書き込み先
+    Context & context, /// DB、テーブル、データ型、エンジン、関数、集約関数...
+    BlockInputStreamPtr & query_plan, /// クエリの実行方法に関する説明を記述できる
+    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// SELECTクエリをどの段階まで処理するか
     )
 ```
 
@@ -270,9 +276,9 @@ void executeQuery(
 
 **9.** 複数行コメントの先頭と末尾には空行を入れてはいけません (複数行コメントを閉じる行は除きます) 。
 
-**10.** コードのコメントアウトは禁止です。コミット前に削除してください。コードは生きているか削除されているかのどちらかであり、削除したコードは Git に残っています。コメントアウトされたコード片はコンパイルもテストも再レビューもされないため、&quot;一時的&quot; のつもりのものがいつの間にか恒久化してしまいます。唯一の例外は、`// LOG_TRACE(log, "...");` のようなデバッグ用ログの短いコード片 (3 行まで) です。これには &quot;ドキュメント用&quot; コメントではなく、通常のコメントを使用してください。回避策を切り替え可能にする必要がある場合は、設定または名前付き定数にし、それが存在する理由と削除すべき時期を説明するコメントを付けてください。
+**10.** コードをコメントアウトする場合は、&quot;ドキュメント用&quot; コメントではなく、通常のコメントを使用してください。
 
-**11.** 説明にコードの一部が必要な場合は、コードだけの行として書くのではなく、コードをバッククォートで囲んで文章の中に書いてください。`commented_out_code` スタイルチェックは、C++、Python、シェル、JavaScript を対象に、このルールと前のルールが守られているかを検査します。
+**11.** コメントアウトしたコードは、コミット前に削除してください。
 
 **12.** コメントやコードに暴言を書かないでください。
 
@@ -300,7 +306,9 @@ void executeQuery(
 /// for
 ```
 
-## 名前 {#names}
+<div id="names">
+  ## 名前
+</div>
 
 **1.** 変数名とクラスメンバー名には、アンダースコアで区切った小文字を使用します。
 
@@ -314,7 +322,7 @@ size_t max_block_size;
 std::string getName() const override { return "Memory"; }
 ```
 
-**3.** クラス名 (構造体を含む) には、先頭を大文字にした CamelCase を使用します。インターフェイスでは、I 以外のプレフィックスは使用しません。
+**3.** クラス名 (struct を含む) には、先頭を大文字にした CamelCase を使用します。インターフェイスでは、I 以外のプレフィックスは使用しません。
 
 ```cpp
 class StorageMemory : public IStorage
@@ -384,7 +392,7 @@ FileQueueProcessor(
 }
 ```
 
-アンダースコアの接尾辞は、引数をコンストラクタ本体で使用しない場合は省略できます。
+アンダースコアの接尾辞は、引数をコンストラクター本体で使用しない場合は省略できます。
 
 **13.** ローカル変数とクラスメンバーで名前を区別する必要はありません (プレフィックスは不要です) 。
 
@@ -424,7 +432,9 @@ Not `NVDH` (意味のない適当な文字列)
 
 Not `Clickhouse`, `clickHouse`, `click_house`, `CLICK_HOUSE`, `click-house`, `Click House`
 
-## コードの書き方 {#how-to-write-code}
+<div id="how-to-write-code">
+  ## コードの書き方
+</div>
 
 **1.** メモリ管理。
 
@@ -691,7 +701,9 @@ auto s = std::string{"Hello"};
 
 **26.** 仮想関数では、基底クラスには `virtual` を記述し、派生クラスでは `virtual` ではなく `override` を記述します。
 
-## C++で使用していない機能 {#unused-features-of-c}
+<div id="unused-features-of-c">
+  ## C++で使用していない機能
+</div>
 
 **1.** 仮想継承は使用していません。
 
@@ -738,7 +750,9 @@ auto func(const E<G> & e) // auto による戻り値の型推論 (C++14)
 }
 ```
 
-## プラットフォーム {#platform}
+<div id="platform">
+  ## プラットフォーム
+</div>
 
 **1.** コードは特定のプラットフォーム向けに記述します。
 
@@ -762,7 +776,9 @@ CPU 命令セットは、当社サーバーでサポートされる最小構成�
 
 **8.** コードの開発とデバッグはリリース設定で行います。
 
-## ツール {#tools}
+<div id="tools">
+  ## ツール
+</div>
 
 **1.** KDevelop は優れた IDE です。
 
@@ -790,7 +806,9 @@ CPU 命令セットは、当社サーバーでサポートされる最小構成�
 
 **10.** 未使用のコードはリポジトリから削除されます。
 
-## ライブラリ {#libraries}
+<div id="libraries">
+  ## ライブラリ
+</div>
 
 **1.** C++20 の標準ライブラリを使用します (Experimental な拡張は許可されます) 。また、`boost` および `Poco` フレームワークも使用します。
 
@@ -798,7 +816,9 @@ CPU 命令セットは、当社サーバーでサポートされる最小構成�
 
 **3.** すでに使用されているライブラリを常に優先します。
 
-## 一般的な推奨事項 {#general-recommendations-1}
+<div id="general-recommendations">
+  ## 一般的な推奨事項
+</div>
 
 **1.** コードはできるだけ少なく書いてください。
 
@@ -812,7 +832,9 @@ CPU 命令セットは、当社サーバーでサポートされる最小構成�
 
 **6.** コードの簡素化を心がけてください。可能な場合はコード量を減らしてください。
 
-## 追加の推奨事項 {#additional-recommendations}
+<div id="additional-recommendations">
+  ## 追加の推奨事項
+</div>
 
 **1.** `stddef.h` の型に `std::` を明示的に付けること
 

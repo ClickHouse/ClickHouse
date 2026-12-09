@@ -14,21 +14,25 @@ escaping_key="/${CLICKHOUSE_DATABASE}_05442"
 
 $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE IF EXISTS keeper_map_restore SYNC;
-    CREATE TABLE keeper_map_restore (key UInt64, value UInt64) ENGINE = KeeperMap('/$CLICKHOUSE_DATABASE/restore_esc') PRIMARY KEY key;
-    INSERT INTO keeper_map_restore SELECT 1, 11;
+    CREATE TABLE keeper_map_restore (key UInt64, value String) ENGINE = KeeperMap('/$CLICKHOUSE_DATABASE/restore_esc') PRIMARY KEY key;
+    -- A long value that LZ4 does not compress: the data file must be large enough to hold the edited row below.
+    INSERT INTO keeper_map_restore SELECT 1, randomPrintableASCII(100);
 "
 
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE keeper_map_restore TO S3($s3_location)" | cut -f2
 $CLICKHOUSE_CLIENT -q "DROP TABLE keeper_map_restore SYNC"
 
 # `_path` starts with the bucket name, the URL of the file does not.
-data_file=$($CLICKHOUSE_CLIENT -q "SELECT _path FROM s3('$backup_url/**', 'test', 'testtest', 'One') WHERE _path LIKE '%/data.bin'")
+read -r data_file data_size <<< "$($CLICKHOUSE_CLIENT -q "SELECT _path, _size FROM s3('$backup_url/**', 'test', 'testtest', 'One') WHERE _path LIKE '%/data.bin'")"
 data_url="http://localhost:11111/${data_file}"
 
 # Replace the data file with one that has an absolute key: it would create the node at the root of Keeper.
-# `RESTORE` does not verify the sizes or checksums of the backup files, so the edited file is accepted.
-$CLICKHOUSE_CLIENT -q "SELECT '$escaping_key', 'v' FORMAT RowBinary" \
-    | $CLICKHOUSE_COMPRESSOR \
+# `RESTORE` from S3 checks the size of each backup file, but not its checksum, so the edited file must have the same size.
+# The edited file is one block without compression: 16 bytes of checksum, 9 bytes of header, then the row in `RowBinary`:
+# the key and the value, each one with a length of 1 byte (both are shorter than 128 bytes).
+value_size=$((data_size - 16 - 9 - 1 - ${#escaping_key} - 1))
+$CLICKHOUSE_CLIENT -q "SELECT '$escaping_key', repeat('v', $value_size) FORMAT RowBinary" \
+    | $CLICKHOUSE_COMPRESSOR --none \
     | $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION s3('$data_url', 'test', 'testtest', 'RawBLOB') SETTINGS s3_truncate_on_insert = 1 FORMAT RawBLOB"
 
 restore_error=$($CLICKHOUSE_CLIENT -q "RESTORE TABLE keeper_map_restore FROM S3($s3_location)" 2>&1)
