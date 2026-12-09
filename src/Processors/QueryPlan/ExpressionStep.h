@@ -16,6 +16,9 @@ class ExpressionStep : public ITransformingStep
 public:
     explicit ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_);
 
+    /// `output_header_` is the header `actions_dag_` computes from `input_header_`, e.g. the upper step's when two steps merge.
+    ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_);
+
     ExpressionStep(const ExpressionStep & other)
         : ITransformingStep(other)
         , actions_dag(other.actions_dag.clone())
