@@ -4611,13 +4611,20 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext(), is_internal = internal](const String &, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// Without the user, the hosts do not apply the restriction of remote sources (see `ContextAccess::checkRemoteSourcesAllowed`)
+        /// to what is not seen here: the engine or the source of a short `ATTACH`, which they read from their stored definitions,
+        /// and a disk defined in the query, which they build. So the user must be allowed to use remote sources.
+        if (!is_internal && (isStubAttach(captured_create) || DiskFromAST::definesRemoteDisk(captured_query_ptr)))
+            context->getAccess()->checkRemoteSourcesAllowed();
+
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
@@ -4658,7 +4665,11 @@ BlockIO InterpreterCreateQuery::execute()
         /// The source of a dictionary is not controlled by a source grant, but it is a remote source like a table function is.
         /// It is checked here, while the query still runs as the user: the dictionary is loaded with the global context,
         /// and the other hosts of `ON CLUSTER` and of a `Replicated` database create it without the user.
-        if (!internal && !getContext()->isDDLOrOnClusterInternal() && isRemoteDictionarySource(create.dictionary->source->name))
+        /// With `restore_replace_external_dictionary_source_to_null`, `setEngine` replaces every source but a local `clickhouse` one.
+        const bool source_replaced_to_null = getContext()->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]
+            && Poco::toLower(create.dictionary->source->name) != "clickhouse";
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && !source_replaced_to_null
+            && isRemoteDictionarySource(create.dictionary->source->name))
             getContext()->getAccess()->checkRemoteSourcesAllowed();
     }
 

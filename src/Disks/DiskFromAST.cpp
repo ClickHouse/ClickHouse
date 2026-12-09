@@ -43,16 +43,20 @@ namespace ErrorCodes
 /// Whether a disk with this configuration connects to a network address given in the configuration.
 /// A disk on the local filesystem does not, and a wrapper (`encrypted`, `cache`) names a disk that already exists.
 /// A new type of disk counts as a remote one unless it is listed here.
+static bool isRemoteDiskType(const std::string & type, const std::string & object_storage_type)
+{
+    if (type == "local" || type == "encrypted" || type == "cache")
+        return false;
+
+    return object_storage_type != "local" && object_storage_type != "local_blob_storage"
+        && object_storage_type != "local_plain" && object_storage_type != "local_plain_rewritable";
+}
+
 static bool isRemoteDiskConfiguration(const Poco::Util::AbstractConfiguration & config)
 {
     /// The same defaults as in `DiskFactory::create` and `ObjectStorageFactory::create`.
     const auto type = config.getString("type", "local");
-    if (type == "local" || type == "encrypted" || type == "cache")
-        return false;
-
-    const auto object_storage_type = config.getString("object_storage_type", type);
-    return object_storage_type != "local" && object_storage_type != "local_blob_storage"
-        && object_storage_type != "local_plain" && object_storage_type != "local_plain_rewritable";
+    return isRemoteDiskType(type, config.getString("object_storage_type", type));
 }
 
 /// Checks the endpoints a custom disk and the custom disks it wraps were built with, in every location:
@@ -740,6 +744,80 @@ bool DiskFromAST::usesCustomDisk(const ASTPtr & ast, const ContextPtr & context)
     }
 
     return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return usesCustomDisk(child, context); });
+}
+
+/// The same as `isRemoteDiskConfiguration`, for a disk function that is not resolved yet, and for the disk functions below it.
+/// A type that is known only when the disk is built (`include`, `from_env`, `from_zk`, an expression) counts as a remote one.
+/// As for the disk, the first occurrence of a key counts.
+static bool isRemoteDiskFunction(const ASTPtr & disk_function)
+{
+    checkStackSize();
+    std::optional<std::string> type;
+    std::optional<std::string> object_storage_type;
+    for (const auto & arg : getDiskFunctionArguments(disk_function))
+    {
+        const auto * equals = arg->as<ASTFunction>();
+        if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+            return true;
+        const auto * key = equals->arguments->children[0]->as<ASTIdentifier>();
+        if (!key)
+            return true;
+
+        const auto & value = equals->arguments->children[1];
+        if (isDiskFunction(value))
+        {
+            if (isRemoteDiskFunction(value))
+                return true;
+            continue;
+        }
+
+        const auto & name = key->name();
+        if (name == "include")
+            return true;
+        if (name != "type" && name != "object_storage_type")
+            continue;
+
+        std::string value_str;
+        if (const auto * literal = value->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            value_str = literal->value.safeGet<String>();
+        else if (const auto * identifier = value->as<ASTIdentifier>())
+            value_str = identifier->name();
+        else
+            return true;
+        if (value_str.starts_with("from_env") || value_str.starts_with("from_zk"))
+            return true;
+
+        auto & destination = name == "type" ? type : object_storage_type;
+        if (!destination)
+            destination = std::move(value_str);
+    }
+
+    const auto resolved_type = type.value_or("local");
+    return isRemoteDiskType(resolved_type, object_storage_type.value_or(resolved_type));
+}
+
+bool DiskFromAST::definesRemoteDisk(const ASTPtr & ast)
+{
+    checkStackSize();
+    if (!ast)
+        return false;
+
+    if (const auto * set_query = ast->as<ASTSetQuery>())
+    {
+        for (const auto & change : set_query->changes)
+        {
+            if (change.name != "disk")
+                continue;
+            CustomType custom;
+            if (!change.value.tryGet<CustomType>(custom) || 0 != strcmp(custom.getTypeName(), "AST"))
+                continue;
+            const auto & disk_ast = dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast;
+            if (isDiskFunction(disk_ast) && isRemoteDiskFunction(disk_ast))
+                return true;
+        }
+    }
+
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return definesRemoteDisk(child); });
 }
 
 }

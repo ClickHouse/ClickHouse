@@ -387,8 +387,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
-    /// Not controlled by a grant, see `ContextAccess::checkRemoteSourcesAllowed`.
-    bool dictionaries_with_remote_sources = false;
+    /// Remote sources that are not controlled by a grant: the sources of dictionaries and the disks defined in tables.
+    /// See `ContextAccess::checkRemoteSourcesAllowed`.
+    bool uses_remote_sources_without_grant = false;
 
     {
         std::lock_guard lock{mutex};
@@ -574,7 +575,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         /// The restored `CREATE` is internal and skips the check of a remote source, so it is done here.
                         if (create.dictionary && create.dictionary->source
                             && InterpreterCreateQuery::isRemoteDictionarySource(create.dictionary->source->name))
-                            dictionaries_with_remote_sources = true;
+                            uses_remote_sources_without_grant = true;
                     }
                 }
                 else if (create.is_ordinary_view || create.is_materialized_view)
@@ -624,6 +625,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
                     if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
                         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
+                    /// The restored `CREATE` builds the disk without the check of a remote source, so it is done here.
+                    if (DiskFromAST::definesRemoteDisk(table_info.create_table_query))
+                        uses_remote_sources_without_grant = true;
                 }
             }
 
@@ -649,7 +653,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
 
-    if (dictionaries_with_remote_sources)
+    if (uses_remote_sources_without_grant)
         context->getAccess()->checkRemoteSourcesAllowed();
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();

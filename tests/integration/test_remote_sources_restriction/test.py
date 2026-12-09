@@ -263,3 +263,38 @@ def test_attach_detached_remote_database():
 
     node.query("ATTACH DATABASE remote_source_database", **ALICE)
     node.query("DROP DATABASE remote_source_database", **ALICE)
+
+
+def test_on_cluster():
+    # Without `distributed_ddl_use_initial_user_and_roles`, the hosts run an `ON CLUSTER` query without the user,
+    # so what they find only then is checked by the initiator: the stored engine of a short `ATTACH` and a disk defined in the query.
+    node.query(
+        "CREATE DATABASE remote_source_database ENGINE = Remote('127.0.0.1', system, 'alice', 'alice_password')",
+        **ALICE,
+    )
+    node.query("DETACH DATABASE remote_source_database", **ALICE)
+
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        for query in [
+            "ATTACH DATABASE remote_source_database ON CLUSTER some_cluster",
+            "CREATE TABLE remote_disk_table ON CLUSTER some_cluster (x UInt8) ENGINE = MergeTree ORDER BY x"
+            " SETTINGS disk = disk(type = web, endpoint = 'http://localhost:8123/ping/')",
+        ]:
+            error = node.query_and_get_error(query, **ALICE)
+            assert "ACCESS_DENIED" in error, query
+            assert USERS_WITHOUT_PASSWORD in error, query
+
+        # A source replaced with `null` is not a remote source.
+        node.query(
+            "CREATE DICTIONARY remote_source_dictionary (id UInt64, value UInt64) PRIMARY KEY id"
+            f" SOURCE(HTTP(URL '{PING_URL}' FORMAT 'TSV')) LAYOUT(FLAT()) LIFETIME(0)",
+            settings={"restore_replace_external_dictionary_source_to_null": 1},
+            **ALICE,
+        )
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    cleanup(node)
+    node.query("ATTACH DATABASE remote_source_database", **ALICE)
+    node.query("DROP DATABASE remote_source_database", **ALICE)
