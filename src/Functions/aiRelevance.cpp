@@ -309,9 +309,10 @@ endpoint differs from both.
             "Functions](/reference/functions/regular-functions/ai-functions)).",
             {"Map(String, String)"}}},
         .returned_value
-        = {"The relevance score in `[0, 1]` (higher is more relevant), or NULL if the query or document is NULL or empty, the request "
-           "failed and `ai_function_throw_on_error` is disabled, or a quota was exceeded with `ai_function_throw_on_quota_exceeded` "
-           "disabled.",
+        = {"The relevance score returned by the reranking model, unchanged (higher is more relevant). Its scale depends on the "
+           "model: Cohere's models return scores in `[0, 1]`, other Cohere-compatible endpoints may not. NULL if the query or "
+           "document is NULL or empty, the request failed and `ai_function_throw_on_error` is disabled, or a quota was exceeded "
+           "with `ai_function_throw_on_quota_exceeded` disabled.",
            {"Nullable(Float32)"}},
         .examples
         = {{"Rerank the candidates retrieved by a filter and return the top 2 rows (`credentials` can be omitted if the "

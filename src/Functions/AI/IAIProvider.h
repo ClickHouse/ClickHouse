@@ -170,7 +170,8 @@ struct AIRerankResponse
     {
         /// Position of the document in the request's `documents` vector, exactly as returned by the provider.
         UInt32 index = 0;
-        /// Relevance of the document to the query, in [0, 1] (higher is more relevant).
+        /// Relevance of the document to the query, on the model's own scale (higher is more relevant).
+        /// Passed through unchanged: Cohere's models return `[0, 1]`, other compatible endpoints may not.
         Float32 relevance_score = 0;
     };
 
