@@ -39,4 +39,4 @@ SELECT\n    sum(__table1.b) AS `sum(b)`,\n    count(__table1.b) AS `count(b)`,\n
 EXPLAIN SYNTAX run_query_tree_passes=1
 SELECT sum(a), count(a) FROM ( SELECT CAST(materialize(1), 'LowCardinality(Nullable(Int32))') AS a) t;
 SELECT\n    sum(__table1.a) AS `sum(a)`,\n    count(__table1.a) AS `count(a)`\nFROM\n(\n    SELECT CAST(materialize(1), \'LowCardinality(Nullable(Int32))\') AS a\n    FROM system.one AS __table2\n) AS __table1
-SET optimize_flatten_redundant_subqueries = 0;
+SET optimize_flatten_redundant_subqueries = 1;
