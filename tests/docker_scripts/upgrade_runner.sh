@@ -1133,6 +1133,12 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `Code: 241` can stop the file between the two, and then every restart, of the previous release too, refuses to
 #       attach the table. Requires the attach thread, the fixture table and the code together, so the same refusal of
 #       any other table still fails this job.
+# `ReplicatedMergeTreeAttachThread` + `TOO_MANY_UNEXPECTED_DATA_PARTS` on `t_fetch_missing_znode_r2` /
+#       `t_merge_missing_znode_r2` is the fixture of `05229_fetch_entry_for_local_part_missing_in_zookeeper` /
+#       `05230_merge_entry_for_local_part_missing_in_zookeeper`: each removes the ZooKeeper node of the only part of
+#       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
+#       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
+#       together, so the same refusal of any other table still fails this job.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1255,6 +1261,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
     | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
