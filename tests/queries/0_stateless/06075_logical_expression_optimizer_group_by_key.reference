@@ -1,6 +1,8 @@
 rewrites = 0
 a comparison with a constant
 1	6
+a comparison of a key with 1
+1	6
 two comparisons of one column
 1	1	3
 a nested AND
@@ -31,6 +33,8 @@ compare chain, a nested AND
 1	1	1
 rewrites = 1
 a comparison with a constant
+1	6
+a comparison of a key with 1
 1	6
 two comparisons of one column
 1	1	3

@@ -2110,9 +2110,7 @@ public:
         if (!function_node)
             return;
 
-        const auto & function_name = function_node->getFunctionName();
-
-        if ((function_name == "or" || function_name == "and") && chainReadsGroupByKey(*function_node, node))
+        if (chainReadsGroupByKey(*function_node, node))
             return;
 
         if (function_node->getFunctionName() == "or")
@@ -2177,7 +2175,8 @@ public:
     }
 
 private:
-    /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
+    /// A `GROUP BY` key is read from the aggregation result, its arguments are not. A reader is not rewritten at all:
+    /// `(k = 1) AND x` must not become `k AND x`, where the key is a new argument of `and`.
     /// The rewrites of `and` and `or` flatten a nested function of the same name, so its arguments count too.
     [[nodiscard]] bool chainReadsGroupByKey(const FunctionNode & function, const QueryTreeNodePtr & node) const
     {
