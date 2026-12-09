@@ -18,6 +18,7 @@ target_compile_options (_poco_xml_expat
         -Wno-unreachable-code-fallthrough
         -Wno-unused-macros
         -Wno-implicit-int-conversion
+        -Wno-unused-parameter
 )
 
 # Upstream expat builds with `-fno-strict-aliasing` and recommends it to everyone embedding it (expat 2.11.0, `Changes`):
