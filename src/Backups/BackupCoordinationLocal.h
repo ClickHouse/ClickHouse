@@ -30,8 +30,8 @@ public:
 
     ~BackupCoordinationLocal() override;
 
-    void setBackupQueryIsSentToOtherHosts() override {}
-    bool isBackupQuerySentToOtherHosts() const override { return false; }
+    void setQueryIsSentToOtherHosts() override {}
+    bool isQuerySentToOtherHosts() const override { return false; }
     Strings setStage(const String &, const String &, bool) override { return {}; }
     void setError(std::exception_ptr, bool) override { is_error_set = true; }  /// BackupStarter::onException() has already logged the error.
     bool isErrorSet() const override { return is_error_set; }
@@ -78,6 +78,8 @@ public:
     void addFileInfos(BackupFileInfos && file_infos) override;
     const BackupFileInfos & getFileInfos() const override;
     void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const override;
+    size_t getNumEntries() const override;
+    UInt64 getSizeOfEntries() const override;
     bool startWritingFile(size_t data_file_index) override;
 
     ZooKeeperRetriesInfo getOnClusterInitializationKeeperRetriesInfo() const override;
