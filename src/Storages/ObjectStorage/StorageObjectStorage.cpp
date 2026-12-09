@@ -95,6 +95,19 @@ namespace FailPoints
 namespace
 {
 
+/// Renames the identifiers of the columns in `current_names`.
+void renameIdentifiers(IAST & ast, const NameToNameMap & current_names)
+{
+    if (auto * identifier = ast.as<ASTIdentifier>())
+    {
+        if (auto it = current_names.find(identifier->name()); it != current_names.end())
+            identifier->setShortName(it->second);
+        return;
+    }
+    for (const auto & child : ast.children)
+        renameIdentifiers(*child, current_names);
+}
+
 /// Whether listing the path failed because the reader refuses the path itself - a malformed or an
 /// unbounded glob, or a glob whose regexp RE2 cannot compile - rather than because of the endpoint.
 /// Such a path fails the same way whenever the table is read.
@@ -548,9 +561,9 @@ bool StorageObjectStorage::supportsParallelInsert() const
 std::shared_ptr<IDataLakeMetadata> StorageObjectStorage::getExternalMetadata(ContextPtr query_context)
 {
     if (!configuration->isDataLakeConfiguration())
-    return nullptr;
+        return nullptr;
 
-configuration->update(object_storage, query_context);
+    configuration->update(object_storage, query_context);
 
     return configuration->getExternalMetadata();
 }
@@ -1526,7 +1539,18 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
         }
         return renamed;
     };
-    ASTPtr new_data_lake_partition_by = rename_columns(data_lake_partition_by);
+    /// The stored `PARTITION BY` has the names of the columns when it was stored, and another writer may have renamed them
+    /// since. The columns are already refreshed, so give it the current names, which the data lake finds by column identity.
+    ASTPtr current_data_lake_partition_by = data_lake_partition_by;
+    if (current_data_lake_partition_by)
+    {
+        if (auto external_metadata = configuration->getExternalMetadata())
+        {
+            current_data_lake_partition_by = current_data_lake_partition_by->clone();
+            renameIdentifiers(*current_data_lake_partition_by, external_metadata->getCurrentNamesOfRenamedColumns(context));
+        }
+    }
+    ASTPtr new_data_lake_partition_by = rename_columns(current_data_lake_partition_by);
     ASTPtr new_data_lake_order_by = rename_columns(data_lake_order_by);
     /// The kept sorting key already has the current names of the columns, and `AlterCommands::apply` renamed them in it.
     if (new_data_lake_order_by && new_metadata.isSortingKeyDefined())
