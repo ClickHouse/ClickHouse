@@ -1,0 +1,178 @@
+---
+title: 'SQL で ClickHouse Cloud サービスに割り当てられた CPU とメモリおよびその使用量を確認する方法'
+sidebarTitle: 'SQL で Cloud サービスの CPU とメモリを確認する'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql
+description: 'ClickHouse Cloud サービスの各レプリカに割り当てられた CPU とメモリ、およびサービスによるそれらの使用量の推移を確認するための、システムテーブルに対する SQL クエリ。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Performance and Optimizations']
+keywords: ['CPU usage', 'memory usage', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'metric_log', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+ClickHouse Cloud サービスのレプリカに割り当てられた CPU とメモリは、`system.asynchronous_metrics` の `CGroupMaxCPU` および `CGroupMemoryTotal` メトリクスで確認できます。レプリカが使用する CPU は `system.metric_log` に、使用するメモリは `system.asynchronous_metric_log` に記録されます。これらのテーブルはレプリカごとに個別に存在するため、以下のクエリでは [`clusterAllReplicas`](/ja/reference/functions/table-functions/cluster) を使用してすべてのレプリカからデータを読み取ります。
+
+## 現在割り当てられている CPU とメモリ {#allocated-cpu-and-memory-now}
+
+レプリカごとに 1 行を返します:
+
+```sql
+SELECT *
+FROM clusterAllReplicas('default', view(
+    SELECT
+        hostname() AS server,
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        formatReadableSize(anyIf(value, metric = 'CGroupMemoryTotal')) AS memory
+    FROM system.asynchronous_metrics
+))
+ORDER BY server ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+サービス全体の合計：
+
+```sql
+SELECT
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM clusterAllReplicas('default', view(
+    SELECT
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        anyIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM system.asynchronous_metrics
+))
+SETTINGS skip_unavailable_shards = 1;
+```
+
+これらは、[クラウドコンソール](/ja/products/cloud/features/monitoring/cloud-console#memory-and-cpu)の **Allocated CPU** および **Allocated memory** グラフの元になっているメトリクスです。
+
+## 使用された CPU と割り当てられた CPU の比較 {#cpu-used-compared-with-cpu-allocated}
+
+`system.metric_log` の各行の `ProfileEvent_OSCPUVirtualTimeMicroseconds` カラムには、前の行以降にサーバーが記録した CPU時間がマイクロ秒単位で格納されています。全レプリカについて 1 分間の合計を求め、60 秒で割った値が、その 1 分間にサービスが使用した CPU コアの平均数になります。2 つ目のサブクエリは、同じ 1 分間における各レプリカの `CGroupMaxCPU` の値を返します。その 1 分間に起動または停止したレプリカは、行を書き込んだ秒数分のみが計上されるため、使用された CPU は、その 1 分間に実際に利用可能だった CPU と比較されることになります。
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 3 HOUR AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    t,
+    round(sum(cpu_seconds) / 60, 2) AS cores_used,
+    round(sum(replica_cores * seconds_with_data) / 60, 2) AS cores_allocated,
+    round(sum(cpu_seconds) / sum(replica_cores * seconds_with_data), 2) AS utilization
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 AS cpu_seconds,
+        uniqExact(event_time) AS seconds_with_data
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS used
+INNER JOIN
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        avg(value) AS replica_cores
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric = 'CGroupMaxCPU'
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS allocated USING (t, hostname)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+結果は 1 分ごとに 1 行となります。
+
+* `cores_used` は、すべてのレプリカで使用された CPU コア数の合計の平均です。
+* `cores_allocated` は、すべてのレプリカに割り当てられた CPU コア数の合計の平均です。たとえば、4 コアのレプリカがその 1 分のうち 30 秒間稼働した場合は 2 が加算されます。
+* `utilization` は、この 2 つの比率です。値が 1 であれば、割り当てられた CPU がすべて使用されていたことを意味します。
+
+`seconds_with_data` は、その 1 分のうち、レプリカが `system.metric_log` に行を書き込んだ秒数です。このクエリは 1 秒あたり 1 行を前提としています。これは [`metric_log`](/ja/reference/settings/server-settings/settings/other#metric_log) のデフォルトの収集間隔です。
+
+`cores_used` は、[`system.dashboards`](/ja/reference/system-tables/dashboards) の `Cloud overview` ダッシュボードにある `CPU Usage (cores)` チャートと同じカラムに基づいています。一方、クラウドコンソールの **CPU 使用率** グラフは別のメトリクスから構築されているため、両者の値が完全に一致するとは限りません。
+
+## レプリカごとの CPU ピーク {#cpu-peaks-per-replica}
+
+すべてのレプリカを対象に長期間の平均を取ると、ピークや他より負荷の高いレプリカが埋もれてしまいます。次のクエリは、レプリカごと・30 分ごとに、使用中の CPU コア数の平均と、最も負荷の高かった 1 分間に使用されていたコア数を返します。
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 1 DAY AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    replica,
+    toStartOfInterval(minute, INTERVAL 30 MINUTE) AS t,
+    round(avg(cores), 2) AS average_cores,
+    round(max(cores), 2) AS busiest_minute_cores
+FROM
+(
+    SELECT
+        splitByChar('.', hostname)[1] AS replica,
+        toStartOfMinute(event_time) AS minute,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 / 60 AS cores
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY replica, minute
+)
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+この結果を、最初のクエリで得られた同じレプリカの `cpu_cores` と比較してください。
+
+周期は分の区切りで始まり分の区切りで終わるため、一部だけがカウントされる分はありません。レプリカの最初と最後の行は、30分未満の範囲しかカバーしない場合があります。レプリカが起動または停止した分には、その分の一部の時間に相当するCPU時間しか含まれないため、値はレプリカの稼働中の使用量よりも低くなります。
+
+`system.metric_log` の個々の行の最大値をピークとみなさないでください。スレッドは自身のCPU時間を継続的にではなく、たとえばデータブロックを処理し終えた後など、断続的にカウンターに加算します。たとえば、1つの大きなブロックを1つのスレッドで数秒間処理するクエリは、実行中はほとんど何も報告せず、その後すべてのCPU時間を1つの行でまとめて報告します。このような行は、その1秒間に実際に使用されていたよりも多くのコア数を示し、その値がレプリカのコア数を超えることもあります。1分間の合計を取れば、この偏りは平準化されます。
+
+## レプリカごとのメモリ使用量 {#memory-used-per-replica}
+
+`MemoryResident` は、サーバープロセスが使用している物理メモリの量です。クラウドコンソールの **メモリ使用量** グラフも、このメトリクスに基づいています。次のクエリでは、30 分ごとのこのメトリクスの最大値を、レプリカに割り当てられたメモリと比較します。
+
+```sql
+WITH
+    now() - INTERVAL 1 DAY AS start_time,
+    now() AS end_time
+SELECT
+    splitByChar('.', hostname)[1] AS replica,
+    toStartOfInterval(event_time, INTERVAL 30 MINUTE) AS t,
+    formatReadableSize(maxIf(value, metric = 'MemoryResident')) AS max_memory_used,
+    formatReadableSize(maxIf(value, metric = 'CGroupMemoryTotal')) AS memory_allocated,
+    round(maxIf(value, metric = 'MemoryResident') / maxIf(value, metric = 'CGroupMemoryTotal'), 2) AS utilization
+FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal')
+    AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+    AND event_time BETWEEN start_time AND end_time
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+サーバーが追跡しているメモリの総量は、[`system.metric_log`](/ja/reference/system-tables/metric_log) の `CurrentMetric_MemoryTracking` カラムに格納されています。高度なダッシュボードでは、**Memory (tracked, bytes)** として表示されます。
+
+## 留意事項 {#what-to-keep-in-mind}
+
+* ログテーブルの `hostname` カラムには、その行を書き込んだサーバーの完全修飾ドメイン名が格納されています。クエリでは、最初のドットより前の部分を取り出して短いレプリカ名として使用します。
+* `merge('system', '^metric_log')` は、ログテーブルのすべてのバージョンを読み取ります。システムログテーブルの構造が変わるアップグレードを行うと、ClickHouse は古いテーブルの名前を変更し、新しいテーブルを作成します。詳細は [複数バージョンに対するクエリの実行](/ja/reference/system-tables/overview#querying-multiple-versions) を参照してください。
+* `skip_unavailable_shards = 1` は、クエリ実行時点で追加中または削除中のレプリカをスキップします。詳細は [ノードをまたいだクエリの実行](/ja/reference/system-tables/overview#querying-across-nodes) を参照してください。
+* サービスのスケーリング時には、古いレプリカが削除される前に新しいレプリカが追加されます。詳細は [make before break](/ja/products/cloud/features/autoscaling/make-before-break) を参照してください。両方が存在する間は `cores_allocated` に両方が含まれ、それぞれが行を書き込んだ秒数分だけ計上されます。
+* 同ページに記載のとおり、レプリカが置き換えられた場合に保持されるシステムテーブルのデータは 30 日分です。それより古い履歴は残っていないものと考えてください。
+* ログテーブルには、レプリカが稼働していた期間の行しか含まれません。サービスがアイドル状態または停止していた期間はデータが欠落します。
+* 2 つの CPU クエリの対象周期は、現在の分の開始時刻の 1 分前で終わります。サーバーはログテーブルへの行の書き込みをバッチで行い、デフォルトでは 7.5 秒ごとに書き込みます (`flush_interval_milliseconds`、[システムテーブル](/ja/reference/system-tables/overview#system-tables-introduction) を参照) 。そのため、直近の 1 分間は末尾の行が欠けている場合があります。
+* システムテーブルに対するクエリはサービスに負荷をかけ、[サービスのアイドル化を妨げます](/ja/products/cloud/features/monitoring/system-tables#system-considerations)。継続的な監視には、クラウドコンソールまたは [Prometheus エンドポイント](/ja/products/cloud/features/monitoring/prometheus) を使用してください。
+* ClickHouse Cloud は、[スケーリングの推奨事項](/ja/products/cloud/features/autoscaling/scaling-recommendations) で説明しているとおり、独自の計測値に基づいてスケーリングを判断します。これらのクエリは、その判断を再現するためではなく、ワークロードを把握するために使用してください。
+
+## 関連ページ {#related-pages}
+
+* [システムテーブルから ClickHouse Cloud サービスのサイズの履歴を取得する方法](/ja/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables)
+* [ClickHouse の system データベースへのクエリの実行](/ja/products/cloud/features/monitoring/system-tables)
+* [`system.asynchronous_metrics`](/ja/reference/system-tables/asynchronous_metrics)
+* [自動スケーリング](/ja/products/cloud/features/autoscaling/overview)

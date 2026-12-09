@@ -34,6 +34,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
@@ -978,6 +979,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
+        if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
+            && !args.query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(
+                args.getContext()->getDisk((*storage_settings)[MergeTreeSetting::disk]), args.getLocalContext());
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
@@ -1124,6 +1130,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         for (const auto & [name, ast] : column_ttl_asts)
         {
             auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, columns, context, metadata.primary_key, ttl_validation_mode);
+            /// The analysis above is in the global context, where the aggregates are not checked against the settings of the
+            /// query (`IAggregateFunction::checkAllowedBySettings`), so a fresh definition is analyzed again with the query
+            /// context, as the table TTL is.
+            if (ttl_validation_mode == TTLValidationMode::Validate)
+                TTLDescription::getTTLFromAST(ast, columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
             metadata.column_ttls_by_name[name] = new_ttl_entry;
         }
 
