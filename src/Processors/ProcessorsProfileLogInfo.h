@@ -4,8 +4,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
-#include <memory>
-
 namespace DB
 {
 
@@ -31,10 +29,5 @@ struct ProcessorsProfileLogInfo
     UInt64 output_rows = 0;
     UInt64 output_bytes = 0;
 };
-
-/// The profiles of the processors that the executor removed from a pipeline during execution
-/// (see `QueryPipeline`).
-using RemovedProcessorProfiles = VectorWithMemoryTracking<ProcessorsProfileLogInfo>;
-using RemovedProcessorProfilesPtr = std::shared_ptr<RemovedProcessorProfiles>;
 
 }

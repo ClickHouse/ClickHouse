@@ -271,12 +271,15 @@ const std::vector<Chart> & getCharts()
                 {"Unreleasable", "sum(ProfileEvent_FilesystemCacheEvictionSkippedFileSegments)"},
                 {"Evicting", "sum(ProfileEvent_FilesystemCacheEvictionSkippedEvictingFileSegments)"},
                 {"Moving", "sum(ProfileEvent_FilesystemCacheEvictionSkippedMovingFileSegments)"},
+                {"LockedKey", "sum(ProfileEvent_FilesystemCacheEvictionSkippedLockedKeyFileSegments)"},
             },
         },
         {
             "Time spent on eviction (seconds/second)",
             {
                 {"Evict", "sum(ProfileEvent_FilesystemCacheEvictMicroseconds) / 1000000"},
+                {"CollectCandidates", "sum(ProfileEvent_FilesystemCacheEvictionCollectCandidatesMicroseconds) / 1000000"},
+                {"RemoveFile", "sum(ProfileEvent_FilesystemCacheRemoveFileMicroseconds) / 1000000"},
             },
         },
         {
@@ -363,6 +366,17 @@ const std::vector<Chart> & getCharts()
                 {"RemovedInvalidatedEntries", "sum(ProfileEvent_FilesystemCacheBackgroundRemovedInvalidatedEntries)"},
                 {"IdleClientEvictions", "sum(ProfileEvent_FilesystemCacheIdleClientEvictions)"},
                 {"MaintenanceTaskWakeUps", "sum(ProfileEvent_FilesystemCacheMaintenanceTaskWakeUps)"},
+            },
+        },
+        {
+            "Background eviction (per second)",
+            {
+                {"NothingToEvict", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNothingToEvict)"},
+                {"StateLockTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts)"},
+                {"NoCandidates", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNoCandidates)"},
+                {"QueuePushTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts)"},
+                {"CollectedBatches", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadCollectedBatches)"},
+                {"FailedFileSegments", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments)"},
             },
         },
         {
