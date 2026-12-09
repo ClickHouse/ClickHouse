@@ -323,7 +323,9 @@ private:
     /// Whether it is not known if it is.
     bool isInSnapshotWindow(const TableState & table) const;
 
-    void applyCreateTable(const MySQLReplication::Statement & statement, const String & table);
+    /// `like_table_of_ours` is the table of `CREATE TABLE ... LIKE` if it is in the replicated database.
+    void applyCreateTable(
+        const MySQLReplication::Statement & statement, const String & table, const std::optional<String> & like_table_of_ours);
     void applyAlterTable(
         const MySQLReplication::Statement & statement, const String & table, const String & query, UInt32 statement_time,
         const String & session_time_zone, std::optional<UInt32> statement_microseconds, bool strict_mode,

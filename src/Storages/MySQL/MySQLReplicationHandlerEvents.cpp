@@ -871,8 +871,16 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             const auto [is_ours, table] = resolve(statement.table);
             if (is_ours && !statement.temporary && isTableWanted(table))
             {
+                /// An unqualified name of the table of `LIKE` is of the database of the session, as the name of the table is.
+                std::optional<String> like_table_of_ours;
+                if (statement.like_table)
+                {
+                    const auto [like_is_ours, like_table] = resolve(*statement.like_table);
+                    if (like_is_ours)
+                        like_table_of_ours = like_table;
+                }
                 flush();
-                applyCreateTable(statement, table);
+                applyCreateTable(statement, table, like_table_of_ours);
             }
             break;
         }
@@ -1129,7 +1137,8 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
     }
 }
 
-void MySQLReplicationHandler::applyCreateTable(const Statement & statement, const String & table)
+void MySQLReplicationHandler::applyCreateTable(
+    const Statement & statement, const String & table, const std::optional<String> & like_table_of_ours)
 {
     auto it = state.tables.find(table);
     if (it != state.tables.end())
@@ -1189,10 +1198,9 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
     TableSchema schema;
     if (statement.like_table)
     {
-        String like_database = statement.like_table->database;
-        const String like_table = normalizeTableName(statement.like_table->table);
-        auto like = state.tables.find(like_table);
-        const bool like_is_known = like_database.empty() && like != state.tables.end() && like->second.status == TableState::Status::Replicating;
+        /// The table of `LIKE` is in another database: its structure is not known here.
+        auto like = like_table_of_ours ? state.tables.find(*like_table_of_ours) : state.tables.end();
+        const bool like_is_known = like != state.tables.end() && like->second.status == TableState::Status::Replicating;
         if (!like_is_known)
         {
             scheduleSnapshot(table, "the table is created like a table whose structure is not tracked");
