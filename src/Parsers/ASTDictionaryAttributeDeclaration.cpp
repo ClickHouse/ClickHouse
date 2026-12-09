@@ -89,6 +89,13 @@ void ASTDictionaryAttributeDeclaration::readJSON(const Poco::JSON::Object & json
     is_object_id = r.getBool("is_object_id");
 }
 
+void ASTDictionaryAttributeDeclaration::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+{
+    f(nullptr, &type);
+    f(nullptr, &default_value);
+    f(nullptr, &expression);
+}
+
 void ASTDictionaryAttributeDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     settings.writeIdentifier(ostr, name, /*ambiguous=*/true);
