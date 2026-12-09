@@ -12117,6 +12117,13 @@ into one hash table on the device (`CucoGroupBy`), which the batches of every st
 cuDF, which groups each batch apart and merges them.
 )", EXPERIMENTAL, \
         {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
+    DECLARE(Bool, gpu_aggregation_in_order, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over compressed blocks (`ReadFromGPUCompressedColumns`)
+groups each batch on its own, in the order of the keys, where the keys are the first columns of the primary key, of a fixed
+width, and the parts cover ranges of them that do not overlap. The groups of a batch are sent on as soon as it is grouped,
+but the first and the last, which another batch may go on with, so the device keeps no table of all the groups.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU in the order of the primary key."}) \
     DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
 How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over
 compressed blocks (`ReadFromGPUCompressedColumns`). 0 takes as many as the read of the parts on the

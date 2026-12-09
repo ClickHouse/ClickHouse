@@ -2,6 +2,7 @@
 
 #if USE_GPU
 
+#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GroupByStrategy.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUDevice.h>
@@ -206,6 +207,102 @@ private:
     size_t next_part = 0;
 };
 
+/// What the `GPUInOrderAggregatingTransform`s of a step share: the groups at the ends of their batches, and their streams.
+struct GPUInOrderAggregatedData
+{
+    explicit GPUInOrderAggregatedData(size_t num_streams, const Layout & layout)
+        : group_by(layout.key_types, layout.value_types, layout.aggregates)
+    {
+        for (size_t i = 0; i < num_streams; ++i)
+            streams.push_back(GPU::GPUDevice::instance().nextStream());
+    }
+
+    /// Of the pool of the device. Every stream that `group_by` takes outlives it, see `GPU::CudfSortedGroupBy::addBatch`.
+    std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
+    GPU::CudfSortedGroupBy group_by;
+    std::atomic<size_t> num_finished = 0;
+};
+
+using GPUInOrderAggregatedDataPtr = std::shared_ptr<GPUInOrderAggregatedData>;
+
+/// The chunk of finished groups, which own their columns, on `stream`; or none of no groups.
+Chunk chunkOfGroups(std::shared_ptr<GPU::CudfGroups> groups, const Layout & layout, std::shared_ptr<GPU::StreamPtr> stream)
+{
+    const size_t rows = groups->rows();
+    if (rows == 0)
+        return {};
+    auto device_batch = std::make_shared<GPUChunk>(std::move(stream), rows);
+    for (size_t i = 0; i < layout.key_positions.size(); ++i)
+        device_batch->addColumn(groups->key(i), groups);
+    for (size_t i = 0; i < layout.aggregates.size(); ++i)
+        device_batch->addColumn(groups->value(i), groups);
+    return toChunk(std::move(device_batch));
+}
+
+/// Groups each batch it takes on stream `index` of the step as soon as it comes, and emits its finished groups: those of
+/// no other batch, see `GPU::CudfSortedGroupBy`. The last of the transforms of the step to be done emits the groups at
+/// the ends of all the batches.
+class GPUInOrderAggregatingTransform : public IAccumulatingTransform
+{
+public:
+    GPUInOrderAggregatingTransform(Layout layout_, GPUInOrderAggregatedDataPtr data_, size_t index)
+        : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
+        , layout(std::move(layout_))
+        , data(std::move(data_))
+        , stream(data->streams.at(index))
+    {
+    }
+
+    String getName() const override { return "GPUInOrderAggregatingTransform"; }
+
+protected:
+    void consume(Chunk chunk) override
+    {
+        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
+        device_batch->switchStream(stream);
+
+        Stopwatch watch;
+        auto groups = std::make_shared<GPU::CudfGroups>();
+        data->group_by.addBatch(
+            columnsAt(*device_batch, layout.key_positions),
+            columnsAt(*device_batch, layout.value_positions),
+            device_batch->filterMask(),
+            cuda::stream_ref{stream->get()},
+            *groups);
+        /// Alive until the next batch of the stream, which comes after this one on it.
+        previous = device_batch;
+        ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
+        ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
+        ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+
+        if (Chunk groups_chunk = chunkOfGroups(std::move(groups), layout, stream))
+            setReadyChunk(std::move(groups_chunk));
+    }
+
+    Chunk generate() override
+    {
+        if (done)
+            return {};
+        done = true;
+        previous.reset();
+        if (data->num_finished.fetch_add(1) + 1 != data->streams.size())
+            return {};
+
+        Stopwatch watch;
+        auto groups = std::make_shared<GPU::CudfGroups>();
+        data->group_by.finalize(cuda::stream_ref{stream->get()}, *groups);
+        ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+        return chunkOfGroups(std::move(groups), layout, stream);
+    }
+
+private:
+    const Layout layout;
+    const GPUInOrderAggregatedDataPtr data;
+    const std::shared_ptr<GPU::StreamPtr> stream;
+    GPUChunkPtr previous;
+    bool done = false;
+};
+
 /// The row an aggregation without keys emits where no row came, on the device as its groups are.
 GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElementType> & types, std::shared_ptr<GPU::StreamPtr> stream)
 {
@@ -309,7 +406,8 @@ GPUAggregatingStep::GPUAggregatingStep(
     std::vector<Aggregate> aggregates_,
     std::optional<Columns> result_over_no_rows_,
     GPUGroupsStatistics statistics_,
-    bool use_hash_table_)
+    bool use_hash_table_,
+    bool in_order_)
     : ITransformingStep(
           std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
@@ -317,6 +415,7 @@ GPUAggregatingStep::GPUAggregatingStep(
     , result_over_no_rows(std::move(result_over_no_rows_))
     , statistics(std::move(statistics_))
     , use_hash_table(use_hash_table_)
+    , in_order(in_order_)
 {
     const Block & input = *input_headers.front();
     if (aggregates.empty())
@@ -351,6 +450,8 @@ GPUAggregatingStep::GPUAggregatingStep(
                 "A GROUP BY on the GPU of {}, which cuDF does not aggregate as ClickHouse does",
                 aggregate.description);
     }
+    if (in_order && keys.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU in the order of no keys");
     if (result_over_no_rows && (!keys.empty() || result_over_no_rows->size() != aggregates.size()))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -392,6 +493,14 @@ GPUAggregatingStep::GPUAggregatingStep(
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
+    if (in_order)
+    {
+        auto data = std::make_shared<GPUInOrderAggregatedData>(num_streams, layout);
+        pipeline.resize(num_streams);
+        size_t index = 0;
+        pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUInOrderAggregatingTransform>(layout, data, index++); });
+        return;
+    }
     /// With keys, the parts of the groups are finalized in as many streams as aggregate them; without, the one group is one part.
     const size_t num_part_streams = keys.empty() ? 1 : num_streams;
 
@@ -431,6 +540,8 @@ void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
             format_settings.out << (i == 0 ? "" : ", ") << keys[i];
         format_settings.out << "\n";
     }
+    if (in_order)
+        format_settings.out << format_settings.detail_prefix << "In order of the keys\n";
     format_settings.out << format_settings.detail_prefix << "Aggregates: ";
     for (size_t i = 0; i < aggregates.size(); ++i)
         format_settings.out << (i == 0 ? "" : ", ") << aggregates[i].description;
@@ -446,6 +557,7 @@ void GPUAggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
             keys_array->add(key);
         map.add("Keys", std::move(keys_array));
     }
+    map.add("In Order", in_order);
     auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & aggregate : aggregates)
         aggregates_array->add(aggregate.description);

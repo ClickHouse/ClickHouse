@@ -45,6 +45,53 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
+/// Finished groups on the device, which own their columns: of a batch of `CudfSortedGroupBy`.
+class CudfGroups
+{
+public:
+    __host__ CudfGroups();
+    __host__ ~CudfGroups();
+
+    CudfGroups(const CudfGroups &) = delete;
+    CudfGroups & operator=(const CudfGroups &) = delete;
+
+    __host__ size_t rows() const;
+    __host__ DeviceColumnView key(size_t index) const;
+    __host__ DeviceColumnView value(size_t index) const;
+
+    /// Of the island alone, which makes them.
+    class Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+/** A device `GROUP BY` of batches sorted by the keys, of which no two have a key in common but where one ends and another
+  * starts: of the parts of a table sorted by the keys, of ranges of them that do not overlap. A batch is aggregated by
+  * the runs of its keys, and its groups are finished at once, but its first and its last, which another batch may go
+  * on with: they are kept as partial results, and merged once every batch is in. The device keeps no groups but those.
+  */
+class CudfSortedGroupBy
+{
+public:
+    __host__ CudfSortedGroupBy(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates);
+    __host__ ~CudfSortedGroupBy();
+
+    CudfSortedGroupBy(const CudfSortedGroupBy &) = delete;
+    CudfSortedGroupBy & operator=(const CudfSortedGroupBy &) = delete;
+
+    /// Of several threads at once. Leaves out the rows that `kept` leaves out, and puts the finished groups of the batch
+    /// into `groups`, on `stream`, which must outlive the object. The columns and the mask must stay alive until the
+    /// stream is done with them.
+    __host__ void addBatch(
+        GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream, CudfGroups & groups);
+
+    /// Once every batch is in: the groups at the ends of the batches, merged and finished into `groups`, on `stream`.
+    __host__ void finalize(cuda::stream_ref stream, CudfGroups & groups);
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl;
+};
+
 /// The rows of a batch that a mask keeps, compacted.
 class CudfRowFilter
 {
