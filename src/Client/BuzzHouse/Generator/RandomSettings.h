@@ -80,13 +80,24 @@ extern std::unordered_map<String, CHSetting> formatSettings;
 
 extern std::unordered_map<String, CHSetting> allDatabaseSettings;
 
+extern std::unordered_map<String, CHSetting> replicatedDatabaseSettings;
+
+extern std::unordered_map<String, CHSetting> dataLakeCatalogSettings;
+
 extern std::unordered_map<TableEngineValues, std::unordered_map<String, CHSetting>> allTableSettings;
+
+/// `allTableSettings` without the settings that break result oracles
+extern std::unordered_map<TableEngineValues, std::unordered_map<String, CHSetting>> oracleTableSettings;
 
 extern std::unordered_map<TableEngineValues, std::unordered_map<String, CHSetting>> allColumnSettings;
 
 extern std::unordered_map<String, CHSetting> backupSettings;
 
 extern std::unordered_map<String, CHSetting> restoreSettings;
+
+extern std::unordered_map<String, CHSetting> projectionSettings;
+
+extern std::unordered_map<String, CHSetting> refreshSettings;
 
 extern std::unique_ptr<SQLType> size_tp;
 
@@ -100,11 +111,16 @@ extern std::vector<SystemTable> systemTables;
 
 extern std::unordered_map<DictionaryLayouts, std::unordered_map<String, CHSetting>> allDictionaryLayoutSettings;
 
-String generateNextCodecString(RandomGenerator & rg);
+String settingCombinations(RandomGenerator & rg, DB::Strings && choices);
+String formatFirstApplicable(RandomGenerator & rg, bool bad_args = false);
+/// With `bad_args`, codec arguments are sometimes out of range: only where a rejected codec costs one query
+String generateNextCodecString(RandomGenerator & rg, bool bad_args = false);
+/// `lossy` allows `SZ3` and `Quantized`, whose values a merge may change; exact-content oracles need it off
+String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp, bool lossy);
 String getNextIcebergTimestamp(RandomGenerator & rg, FuzzConfig & fc);
 String getNextIcebergExpireTimestamp(RandomGenerator & rg, FuzzConfig & fc);
 void loadFuzzerServerSettings(const FuzzConfig & fc);
-void loadFuzzerTableSettings(const FuzzConfig & fc);
+void loadFuzzerTableSettings(const FuzzConfig & fc, bool has_cloud_features);
 void loadSystemTables(FuzzConfig & fc);
 
 }

@@ -492,18 +492,29 @@ add_custom_command(
     WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/util/et"
 )
 
+# The generators write their path and their arguments into the header, so they run in the directory of the output, and
+# with ENABLE_BUILD_PATH_MAPPING, the generators are found through the link `.clickhouse-source` in the build directory
+# (see `cmake/relative_source_path.sh`): with absolute paths, the binary would depend on where the checkout and the build
+# directory are.
+if (ENABLE_BUILD_PATH_MAPPING)
+    file(RELATIVE_PATH _krb5_source_in_checkout "${ClickHouse_SOURCE_DIR}" "${KRB5_SOURCE_DIR}")
+    file(RELATIVE_PATH KRB5_UTIL_DIR "${KRB5_ET_BIN_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source/${_krb5_source_in_checkout}/util")
+else()
+    set(KRB5_UTIL_DIR "${KRB5_SOURCE_DIR}/util")
+endif()
+
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/error_map.h"
     COMMAND perl
-    -I../../../util
-    ../../../util/gen-map.pl
-    -o${KRB5_ET_BIN_DIR}/error_map.h
+    -I${KRB5_UTIL_DIR}
+    ${KRB5_UTIL_DIR}/gen-map.pl
+    -oerror_map.h
     NAME=gsserrmap
     KEY=OM_uint32
     VALUE=char*
     COMPARE=compare_OM_uint32
     FREEVALUE=free_string
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/krb5"
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 
@@ -515,8 +526,8 @@ add_custom_target(
 
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/errmap.h"
-    COMMAND perl -w -I../../../util  ../../../util/gen.pl bimap ${KRB5_ET_BIN_DIR}/errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/generic"
+    COMMAND perl -w -I${KRB5_UTIL_DIR} ${KRB5_UTIL_DIR}/gen.pl bimap errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 add_custom_target(

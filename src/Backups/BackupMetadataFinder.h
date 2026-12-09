@@ -10,7 +10,6 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/setThreadName.h>
 
-#include <filesystem>
 #include <future>
 
 
@@ -42,12 +41,14 @@ public:
     ///         - For regular tables: "table `<database>`.`<table_name>`" (or "Table ..." if first_upper)
     static String tableNameWithTypeToString(const String & database_name, const String & table_name, bool first_upper);
 
+    /// Throws an exception if the query was cancelled.
+    void checkIsQueryCancelled() const;
+
 protected:
     BackupMetadataFinder(
         const RestoreSettings & restore_settings_,
         const BackupPtr & backup_,
         const ContextMutablePtr & context_,
-        const ContextPtr & query_context_,
         ThreadPool & thread_pool_);
 
     /// Finds root paths in the backup considering shard/replica configuration.
@@ -80,9 +81,6 @@ protected:
     /// Throws an exception if any of the tasks throws an exception.
     void waitFutures(bool throw_if_error = true);
 
-    /// Throws an exception if the query was cancelled.
-    void checkIsQueryCancelled() const;
-
     /// Apply custom storage policy to a CREATE query (can be overridden by derived classes).
     virtual void applyCustomStoragePolicy(ASTPtr query_ptr);
 
@@ -91,6 +89,8 @@ protected:
     {
         ASTPtr create_database_query;
         String create_database_query_str;
+        /// The definition before `removeDiskOfBigLakeCatalogWithGoogleCredentials` removed its `disk`, if it did.
+        ASTPtr create_database_query_with_disk;
         bool is_predefined_database = false;
         DatabasePtr database;
         String metadata_path_in_backup;
@@ -103,7 +103,7 @@ protected:
         String create_table_query_str;
         bool is_predefined_table = false;
         bool has_data = false;
-        std::filesystem::path data_path_in_backup;
+        String data_path_in_backup;
         std::optional<ASTs> partitions;
         DatabasePtr database;
         StoragePtr storage;
@@ -114,12 +114,11 @@ protected:
     const RestoreSettings restore_settings;
     BackupPtr backup;
     ContextMutablePtr context;
-    ContextPtr query_context;
     QueryStatusPtr process_list_element;
     LoggerPtr log;
 
     DDLRenamingMap renaming_map;
-    std::vector<std::filesystem::path> root_paths_in_backup;
+    Strings root_paths_in_backup;
 
     std::unordered_map<String, DatabaseInfo> database_infos TSA_GUARDED_BY(mutex);
     std::map<QualifiedTableName, TableInfo> table_infos TSA_GUARDED_BY(mutex);

@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <vector>
+#include <Examples/clickhouse_examples.h>
 
 /** This program tests merge-selecting algorithm.
   * Usage:
@@ -16,17 +17,12 @@
   * clickhouse-client --query="SELECT 100 + round(10 * rand() / 0xFFFFFFFF) FROM system.numbers LIMIT 105" | tr "\n" ' ' | ./merge_selector
   */
 
-int main(int, char **)
+int mainEntryExampleMergeSelector(int, char **)
 {
     using namespace DB;
 
     PartsRanges ranges(1);
     PartsRange & parts = ranges.back();
-
-    // SimpleMergeSelector::Settings settings;
-    // settings.base = 2;
-    // settings.max_parts_to_merge_at_once = 10;
-    // SimpleMergeSelector selector(settings);
 
     TrivialMergeSelector selector;
 
@@ -64,11 +60,6 @@ int main(int, char **)
 
         if (selected_ranges.empty())
         {
-            // std::cout << '.';
-            // for (auto & part : parts)
-            //     ++part.age;
-            // continue;*/
-
             break;
         }
 

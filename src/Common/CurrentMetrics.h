@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <utility>
 #include <atomic>
-#include <cassert>
+#include <base/defines.h>
 #include <base/types.h>
 #include <base/strong_typedef.h>
 
@@ -21,8 +21,10 @@
 
 namespace CurrentMetrics
 {
+    /// Hidden, which makes every `extern const Metric` hidden: they are defined in non-LTO `CurrentMetrics.cpp` and read without the GOT.
+    struct __attribute__((__visibility__("hidden"))) MetricTag;
     /// Metric identifier (index in array).
-    using Metric = StrongTypedef<size_t, struct MetricTag>;
+    using Metric = StrongTypedef<size_t, MetricTag>;
     using Value = Int64;
 
     /// Get name of metric by identifier. Returns statically allocated string.
@@ -34,7 +36,8 @@ namespace CurrentMetrics
     extern std::atomic<Value> values[];
 
     /// Get index just after last metric identifier.
-    Metric end();
+    extern const Metric num_metrics; /// NOLINT(used here)
+    inline Metric end() { return num_metrics; }
 
     /// Set value of specified metric.
     inline void set(Metric metric, Value value)
@@ -73,8 +76,8 @@ namespace CurrentMetrics
     class Increment
     {
     private:
-        std::atomic<Value> * what;
-        Value amount;
+        std::atomic<Value> * what{};
+        Value amount{};
 
         Increment(std::atomic<Value> * what_, Value amount_)
             : what(what_), amount(amount_)
@@ -87,11 +90,11 @@ namespace CurrentMetrics
             : Increment(&values[metric], amount_)
         {
             // in src/Core/tests/gtest_BackgroundSchedulePool.cpp we create pool as
-            // auto pool = BackgroundSchedulePool::create(4, 0, CurrentMetrics::end(), CurrentMetrics::end(), "tests");
+            // auto pool = BackgroundSchedulePool::create(4, 4, 0, CurrentMetrics::end(), CurrentMetrics::end(), "tests");
             // which leads as to creation of Increment with metric == CurrentMetrics::end()
             // actually this is not a real metric, however it is presented in CurrentMetrics::values array
             // so we are able to increment it and we should not assert here when metric == CurrentMetrics::end()
-            assert(metric <= CurrentMetrics::end());
+            chassert(metric <= CurrentMetrics::end());
         }
 
         ~Increment()
@@ -107,6 +110,11 @@ namespace CurrentMetrics
 
         Increment & operator=(Increment && old) noexcept
         {
+            if (this == &old)
+                return *this;
+            /// Release what this object holds, otherwise the amount is never subtracted.
+            if (what)
+                what->fetch_sub(amount, std::memory_order_relaxed);
             what = old.what;
             amount = old.amount;
             old.what = nullptr;

@@ -26,18 +26,21 @@ public:
         return std::make_shared<ProjectionIndexCommitOrder>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
     void fillProjectionDescription(
         ProjectionDescription & result,
         const IAST * index_expr,
         const ColumnsDescription & columns,
-        ContextPtr query_context) const override;
+        const KeyDescription * partition_key,
+        const ContextPtr & query_context,
+        const MergeTreeSettings & projection_settings) const override;
 
     Block calculate(
         const ProjectionDescription & projection_desc,
         const Block & block,
         UInt64 starting_offset,
+        const StorageInMemoryMetadata & table_metadata,
         ContextPtr context,
         const IColumnPermutation * perm_ptr) const override;
 };

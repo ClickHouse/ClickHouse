@@ -4,6 +4,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Common/PODArray.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -13,7 +14,7 @@ namespace DB
 /// If inverted is true, we will work with inverted mask. This function is used in implementations of
 /// expand() method in IColumn interface.
 template <typename T>
-void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & mask, bool inverted, T default_value = T());
+void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bool inverted, T default_value = T());
 
 struct MaskInfo
 {
@@ -24,7 +25,7 @@ struct MaskInfo
 /// The next functions are used to extract UInt8 mask from a column,
 /// filtered by some condition (mask). We will use value from a column
 /// only when value in condition is 1. Column should satisfy the
-/// condition: sum(mask) = column.size() or mask.size() = column.size().
+/// condition: mask.size() = column.size().
 /// You can set flag 'inverted' to use inverted values
 /// from a column. You can also determine value that will be used when
 /// column value is Null (argument null_value).
@@ -62,8 +63,19 @@ void inverseMask(PaddedPODArray<UInt8> & mask, MaskInfo & mask_info);
 /// in general case this info is not used and we can skip it.
 void maskedExecute(
     ColumnWithTypeAndName & column,
-    const PaddedPODArray<UInt8> & mask,
+    PaddedSpan<const UInt8> mask,
     const MaskInfo & mask_info = {true, true});
+
+/// Evaluate a logical argument only on active rows and merge its result into the mask.
+/// Both mask and nulls retain their original row positions. Compact intermediate results
+/// are consumed here and never passed to callers expecting full-sized columns.
+MaskInfo maskedExecuteAndUpdateMask(
+    const ColumnWithTypeAndName & column,
+    PaddedPODArray<UInt8> & mask,
+    const MaskInfo & mask_info,
+    bool inverted,
+    PaddedPODArray<UInt8> * nulls,
+    UInt8 null_value);
 
 /// If given column is lazy executed argument, reduce it. If empty is true,
 /// create an empty column with the execution result type.
@@ -73,6 +85,6 @@ void executeColumnIfNeeded(ColumnWithTypeAndName & column, bool empty = false);
 /// otherwise return -1.
 int checkShortCircuitArguments(const ColumnsWithTypeAndName & arguments);
 
-void copyMask(const PaddedPODArray<UInt8> & from, PaddedPODArray<UInt8> & to);
+void copyMask(PaddedSpan<const UInt8> from, PaddedPODArray<UInt8> & to);
 
 }

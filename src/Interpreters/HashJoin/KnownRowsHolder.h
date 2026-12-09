@@ -1,10 +1,9 @@
 #pragma once
 
-#include <ranges>
-#include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/HashJoin/JoinUsedFlags.h>
-#include <Interpreters/RowRefs.h>
-#include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/HashSet.h>
+
+#include <array>
+#include <memory>
 
 namespace DB
 {
@@ -19,12 +18,14 @@ template<>
 class KnownRowsHolder<true>
 {
 public:
-    using Type = PairNoInit<const Columns *, DB::RowRef::SizeT>;
+    /// The encoded RowRef word (the INLINE_FLAG bit is always set, so equality of
+    /// words is equality of (block_no, row_no) pairs).
+    using Type = UInt64;
 
 private:
     static const size_t MAX_LINEAR = 16; // threshold to switch from Array to Set
     using ArrayHolder = std::array<Type, MAX_LINEAR>;
-    using SetHolder = std::set<Type>;
+    using SetHolder = HashSet<Type, DefaultHash<Type>, HashTableGrower<5>>;
     using SetHolderPtr = std::unique_ptr<SetHolder>;
 
     ArrayHolder array_holder;
@@ -33,10 +34,15 @@ private:
     size_t items;
 
 public:
-    KnownRowsHolder()
+    /// `array_holder` is left uninitialized: only its first `items` entries are read.
+    KnownRowsHolder() /// NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init)
         : items(0)
     {
     }
+
+    /// Forgets the rows. It keeps the hash set that it made when the rows outgrew the array, but never reads it again: when the
+    /// rows outgrow the array again, a new set replaces it.
+    void clear() { items = 0; }
 
     template<class InputIt>
     void add(InputIt from, InputIt to)
@@ -50,10 +56,12 @@ public:
         {
             if (items <= MAX_LINEAR)
             {
-                set_holder_ptr = std::make_unique<SetHolder>();
-                set_holder_ptr->insert(std::cbegin(array_holder), std::cbegin(array_holder) + items);
+                set_holder_ptr = std::make_unique<SetHolder>(items + new_items);
+                for (size_t i = 0; i < items; ++i)
+                    set_holder_ptr->insert(array_holder[i]);
             }
-            set_holder_ptr->insert(from, to);
+            for (auto it = from; it != to; ++it)
+                set_holder_ptr->insert(*it);
         }
         items += new_items;
     }
@@ -63,7 +71,7 @@ public:
     {
         return items <= MAX_LINEAR
             ? std::find(std::cbegin(array_holder), std::cbegin(array_holder) + items, needle) != std::cbegin(array_holder) + items
-            : set_holder_ptr->find(needle) != set_holder_ptr->end();
+            : set_holder_ptr->has(needle);
     }
 };
 
@@ -82,69 +90,5 @@ public:
         return false;
     }
 };
-
-template <typename Mapped, bool need_offset = false>
-using FindResultImpl = ColumnsHashing::columns_hashing_impl::FindResultImpl<Mapped, true>;
-
-
-template <typename Map, bool add_missing, bool flag_per_row, typename AddedColumns>
-void addFoundRowAll(
-    const typename Map::mapped_type & mapped,
-    AddedColumns & added,
-    IColumn::Offset & current_offset,
-    KnownRowsHolder<flag_per_row> & known_rows [[maybe_unused]],
-    JoinStuff::JoinUsedFlags * used_flags [[maybe_unused]])
-{
-    if constexpr (add_missing)
-        added.applyLazyDefaults();
-
-    if constexpr (flag_per_row)
-    {
-        using Pair = typename KnownRowsHolder<flag_per_row>::Type;
-        std::vector<Pair> new_known_rows_ptr;
-
-        for (auto it = mapped.begin(); it.ok(); ++it)
-        {
-            if (!known_rows.isKnown(makePairNoInit(&it->columns_info->columns, it->row_num)))
-            {
-                added.appendFromBlock(*it, false);
-                ++current_offset;
-                new_known_rows_ptr.emplace_back(&it->columns_info->columns, it->row_num);
-
-                if (used_flags)
-                {
-                    used_flags->JoinStuff::JoinUsedFlags::setUsedOnce<true, flag_per_row>(
-                        FindResultImpl<const RowRef, false>(*it, true, 0));
-                }
-            }
-        }
-
-        known_rows.add(std::cbegin(new_known_rows_ptr), std::cend(new_known_rows_ptr));
-    }
-    else if constexpr (AddedColumns::isLazy())
-    {
-        added.appendFromBlock(&mapped, false);
-        current_offset += mapped.rows;
-    }
-    else
-    {
-        for (auto it = mapped.begin(); it.ok(); ++it)
-        {
-            added.appendFromBlock(*it, false);
-            ++current_offset;
-        }
-    }
-}
-
-template <bool add_missing, bool need_offset, typename AddedColumns>
-void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & current_offset [[maybe_unused]])
-{
-    if constexpr (add_missing)
-    {
-        added.appendDefaultRow();
-        if constexpr (need_offset)
-            ++current_offset;
-    }
-}
 
 }

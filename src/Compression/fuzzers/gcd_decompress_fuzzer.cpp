@@ -1,10 +1,8 @@
-#include <iostream>
-#include <string>
-
 #include <Common/Arena.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/ICompressionCodec.h>
 #include <IO/BufferWithOwnMemory.h>
@@ -14,6 +12,10 @@
 
 using namespace DB;
 ContextMutablePtr context;
+
+extern "C" int LLVMFuzzerInitialize(int *, char ***);
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
+
 extern "C" int LLVMFuzzerInitialize(int *, char ***)
 {
     if (context)
@@ -56,9 +58,6 @@ try
     size_t output_buffer_size = p->decompressed_size % 65536;
     size -= sizeof(AuxiliaryRandomData);
     data += sizeof(AuxiliaryRandomData) / sizeof(uint8_t);
-
-    // std::string input = std::string(reinterpret_cast<const char*>(data), size);
-    // fmt::print(stderr, "Using input {} of size {}, output size is {}. \n", input, size, output_buffer_size);
 
     DB::Memory<> memory;
     memory.resize(output_buffer_size + codec->getAdditionalSizeAtTheEndOfBuffer());

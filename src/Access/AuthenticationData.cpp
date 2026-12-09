@@ -1,4 +1,5 @@
 #include <Access/AccessControl.h>
+#include <Access/AccessRights.h>
 #include <Access/AuthenticationData.h>
 #include <Access/Common/AuthenticationType.h>
 #include <Common/Base64.h>
@@ -10,22 +11,23 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTPublicSSHKey.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Poco/LRUCache.h>
+
+#include <fmt/format.h>
+
+#include <algorithm>
 
 #include <boost/algorithm/hex.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include "config.h"
+
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/sha.h>
 
 #if USE_SSL
 #    include <openssl/rand.h>
 #    include <openssl/err.h>
+#    include <Common/Crypto/Bcrypt.h>
 #    include <Common/Crypto/X509Certificate.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
-
-#if USE_BCRYPT
-#     include <bcrypt.h>
 #endif
 
 namespace CurrentMetrics
@@ -77,42 +79,35 @@ AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::stri
 
 AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view text)
 {
-    Poco::SHA1Engine engine;
-    engine.update(text.data(), text.size());
-    return engine.digest();
+    Digest digest(SHA_DIGEST_LENGTH);
+    DB::encodeSHA1(text.data(), text.size(), digest.data());
+    return digest;
 }
 
 AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
 {
-#if USE_BCRYPT
-    if (text.size() > 72)
+#if USE_SSL
+    if (text.size() > Bcrypt::MAX_PASSWORD_SIZE)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
 
-    char salt[BCRYPT_HASHSIZE];
-    Digest hash;
-    hash.resize(64);
+    const auto bcrypt_hash = Bcrypt::hashPassword(text, workfactor);
 
-    int ret = bcrypt_gensalt(workfactor, salt);
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_gensalt returned {}", ret);
-
-    ret = bcrypt_hashpw(text.data(), salt, reinterpret_cast<char *>(hash.data())); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_hashpw returned {}", ret);
-
+    /// The hash is stored padded with zero bytes to 64 bytes, as earlier versions did.
+    Digest hash(64, 0);
+    std::copy(bcrypt_hash.begin(), bcrypt_hash.end(), hash.begin());
     return hash;
 #else
     throw Exception(
         ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
 #endif
 }
 
 bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[maybe_unused]], const Digest & password_bcrypt [[maybe_unused]])
 {
-#if USE_BCRYPT
+#if USE_SSL
     /// Bcrypt takes a long time to compute, so we cache the results.
     /// To avoid storing plaintext passwords in memory we only store SHA256 of the password from the user.
     /// We store a mapping of the pair of SHA256 of the password and bcrypt hash to the result of the comparison.
@@ -128,26 +123,27 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
     auto [result, _] = bcrypt_cache.getOrSet(cache_key, [&] -> std::shared_ptr<bool>
         {
-            int ret = bcrypt_checkpw(password.data(), reinterpret_cast<const char *>(password_bcrypt.data()));  /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            const auto matches = Bcrypt::checkPassword(
+                password, std::string_view{reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size()});
             /// Before 24.6 we didn't validate hashes on creation, so it could be that the stored hash is invalid
-            /// and it could not be decoded by the library
-            if (ret == -1)
+            /// and it could not be decoded
+            if (!matches)
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Internal failure decoding Bcrypt hash");
 
-            return std::make_shared<bool>(ret == 0);
+            return std::make_shared<bool>(*matches);
         });
 
     return *result;
 #else
     throw Exception(
         ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
 #endif
 }
 
 bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 {
-    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash)
+    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash) && (lhs.otp_secret == rhs.otp_secret)
         && (lhs.ldap_server_name == rhs.ldap_server_name) && (lhs.kerberos_realm == rhs.kerberos_realm)
 #if USE_SSL
         && (lhs.ssl_certificate_subjects == rhs.ssl_certificate_subjects)
@@ -155,9 +151,11 @@ bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 #if USE_SSH
         && (lhs.ssh_keys == rhs.ssh_keys)
 #endif
+        && (lhs.salt == rhs.salt)
         && (lhs.http_auth_scheme == rhs.http_auth_scheme)
         && (lhs.http_auth_server_name == rhs.http_auth_server_name)
-        && (lhs.valid_until == rhs.valid_until);
+        && (lhs.valid_until == rhs.valid_until)
+        && (lhs.grants == rhs.grants);
 }
 
 
@@ -292,25 +290,18 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
         case AuthenticationType::BCRYPT_PASSWORD:
         {
             /// Depending on the workfactor the resulting hash can be 59 or 60 characters long.
-            /// However the library we use to encode it requires hash string to be 64 characters long,
-            ///  so we also allow the hash of this length.
-
-            if (validate && hash.size() != 59 && hash.size() != 60 && hash.size() != 64)
+            /// However the hash is stored padded with zero bytes to 64 bytes, so we also allow the hash of this length:
+            /// a 59- or 60-character hash followed by zero padding.
+            const bool is_zero_padded_buffer = hash.size() == 64
+                && std::all_of(hash.begin() + 60, hash.end(), [](uint8_t byte) { return byte == 0; });
+            if (validate && hash.size() != 59 && hash.size() != 60 && !is_zero_padded_buffer)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Password hash for the 'BCRYPT_PASSWORD' authentication type has length {} "
                                 "but must be 59 or 60 bytes.", hash.size());
 
-            auto resized = hash;
-            resized.resize(64);
-
-#if USE_BCRYPT
-            if (validate)
-            {
-                /// Verify that it is a valid hash
-                int ret = bcrypt_checkpw("", reinterpret_cast<const char *>(resized.data()));
-                if (ret == -1)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
-            }
+#if USE_SSL
+            if (validate && !Bcrypt::isValidHash(std::string_view{reinterpret_cast<const char *>(hash.data()), hash.size()}))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
 #endif
 
             password_hash = hash;
@@ -360,7 +351,7 @@ void AuthenticationData::addSSLCertificateSubject(X509Certificate::Subjects::Typ
 }
 #endif
 
-boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST() const
+boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attach_mode) const
 {
     auto node = make_intrusive<ASTAuthenticationData>();
     auto auth_type = getType();
@@ -469,23 +460,132 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST() const
 
     if (valid_until)
     {
-        WriteBufferFromOwnString out;
-        writeDateTimeText(valid_until, out);
+        if (attach_mode)
+        {
+            /// The serialized entity is parsed back by another server (replicated access storage) or
+            /// after a restart (disk access storage), possibly under a different default time zone and
+            /// possibly by an older server version. The deadline is written as a Unix timestamp string,
+            /// which denotes the same instant regardless of the time zone, and which older versions parse
+            /// the same way (their datetime reader treats an all-digit string as a Unix timestamp),
+            /// whereas a datetime string would be reinterpreted in each server's own time zone. The value
+            /// is zero-padded to 10 digits because the datetime reader rejects a timestamp of fewer than
+            /// 5 digits as ambiguous.
+            ///
+            /// A pre-1970 (negative) deadline is normalized to the smallest expired instant (`1`) before
+            /// serialization. Older or downgraded servers cannot represent a pre-1970 instant and resolve
+            /// it to `0`, which is the "no expiration" sentinel, so serializing a negative deadline in a
+            /// datetime form would let an already-expired credential come back as non-expiring - a
+            /// fail-open downgrade. Every deadline in the past is equivalent (the credential is expired),
+            /// so this loses no meaningful information. Symmetrically, a deadline above
+            /// `MAX_VALID_UNTIL_TIME` would be displayed clamped on a positive-offset node (see the
+            /// constant's declaration), so it is clamped down - also fail-closed: the credential expires
+            /// earlier, never later. The query path already normalizes both ends (see
+            /// `getValidUntilFromAST`); these guards also fail-close an `AuthenticationData` object built
+            /// directly via `setValidUntil`, without going through query parsing.
+            node->setValidUntil(
+                make_intrusive<ASTLiteral>(fmt::format("{:010}", std::clamp<time_t>(valid_until, 1, MAX_VALID_UNTIL_TIME))));
+        }
+        else
+        {
+            /// For display (`SHOW CREATE USER`), format the deadline in the server time zone.
+            WriteBufferFromOwnString out;
+            writeDateTimeText(valid_until, out);
 
-        node->valid_until = make_intrusive<ASTLiteral>(out.str());
+            node->setValidUntil(make_intrusive<ASTLiteral>(out.str()));
+        }
     }
+
+    node->grants = grants;
 
     return node;
 }
 
 
-AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & query, ContextPtr context, bool validate)
+AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & query, ContextPtr context, bool validate, std::optional<time_t> now)
+{
+    auto auth_data = fromASTImpl(query, context, validate, now);
+
+    if (!query.grants.structurallyEmpty())
+    {
+        /// The GRANTS clause is enforced with a fail-close ambiguity scan at authentication time: when several methods
+        /// accept the same credential, the session is limited to the intersection of their GRANTS (see
+        /// `IAccessStorage::authenticateImpl`). A method verified against an external system (`LDAP`/`KERBEROS`/`HTTP`/`JWT`)
+        /// cannot participate in that scan, because re-checking a credential there would require an extra probe of the
+        /// external system, which is unsafe (it could, for example, trip an account lockout on a different server).
+        /// Without the scan, another method accepting the same credential could shadow this method's GRANTS and the
+        /// session would silently regain the full rights of the user. Reject the combination explicitly (fail-close).
+        ///
+        /// Like the filter check below, this check runs regardless of `validate`: the GRANTS clause is a new feature,
+        /// so no older server could have stored such a method, and the `ATTACH USER` path must not become a bypass.
+        if (!authenticationTypeIsVerifiedLocally(auth_data.getType()))
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The GRANTS clause is not supported for authentication method '{}', which is verified against an external "
+                "system: another authentication method accepting the same credential could bypass the limit",
+                toString(auth_data.getType()));
+
+        AccessRightsElements grants = query.grants;
+        grants.replaceDeprecated();
+
+        /// Elements like `SELECT ON table` (without a database) are bound to the current database once,
+        /// when the query is interpreted, so that the restriction does not depend on the session which
+        /// uses the credential later. There is no context when the user is loaded from a storage, but
+        /// in that case the elements were already bound at the time of CREATE/ALTER.
+        if (context)
+            grants.replaceEmptyDatabase(context->getCurrentDatabase());
+
+        /// Filtered source grants such as `READ ON S3('s3://bucket/.*')` are not supported here yet.
+        /// The session limit is applied as `AccessRights::makeIntersection`, which treats a source filter
+        /// as an opaque string, so it cannot represent the semantic intersection of two different filters.
+        /// A narrowing token like user `READ ON S3('s3://bucket/.*')` limited to `READ ON S3('s3://bucket/private/.*')`
+        /// would silently collapse to no access unless the two filter strings were byte-identical. Reject such
+        /// grants explicitly (fail-close) instead of granting nothing surprisingly.
+        ///
+        /// This check runs regardless of `validate` (i.e. also on the `ATTACH USER` path). Unlike the generic
+        /// `AccessRights` validation below, it is not compatibility-sensitive: the GRANTS clause is a new feature,
+        /// so no older server could have stored a filtered grant that we would now have to accept. Keeping the
+        /// check unconditional prevents `ATTACH USER ... GRANTS (READ ON S3('...'))` from becoming a bypass.
+        for (const auto & element : grants)
+        {
+            if (element.hasFilter())
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Filtered source grants are not supported in the GRANTS clause of an authentication method yet: {}",
+                    element.toStringWithoutOptions());
+        }
+
+        /// Reject elements that the regular `GRANT` statement rejects as not grantable, such as a global-level
+        /// privilege listed on a table or a database (`GRANTS (CREATE TEMPORARY TABLE ON db.t)`,
+        /// `GRANTS (KILL QUERY ON db.*)`). `AccessRights` silently masks such flags out of the tree when the
+        /// limit is applied, so the clause would be displayed by `SHOW CREATE USER` as written while the actual
+        /// session limit silently diverges from it. Fail the DDL up front instead, exactly like the `GRANT`
+        /// parser does.
+        ///
+        /// Like the checks above, this runs regardless of `validate`: the GRANTS clause is a new feature, so no
+        /// older server could have stored a non-grantable element that we would now have to accept, and the
+        /// `ATTACH USER` path must not become a bypass.
+        grants.throwIfNotGrantable();
+
+        if (validate)
+        {
+            /// Check that the elements can form access rights (throws otherwise).
+            [[maybe_unused]] AccessRights access_rights_for_validation{grants};
+        }
+
+        auth_data.setGrants(std::move(grants));
+    }
+
+    return auth_data;
+}
+
+
+AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData & query, ContextPtr context, bool validate, std::optional<time_t> now)
 {
     time_t valid_until = 0;
 
     if (query.valid_until)
     {
-        valid_until = getValidUntilFromAST(query.valid_until, context);
+        valid_until = getValidUntilFromAST(query.valid_until, context, query.valid_until_is_interval, now);
     }
 
     if (query.type && query.type == AuthenticationType::NO_PASSWORD)
@@ -498,6 +598,7 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
     if (query.type && query.type == AuthenticationType::NO_AUTHENTICATION)
     {
         AuthenticationData auth_data{AuthenticationType::NO_AUTHENTICATION};
+        auth_data.setValidUntil(valid_until);
         return auth_data;
     }
 
@@ -508,7 +609,7 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
         AuthenticationData auth_data(*query.type);
         std::vector<SSHKey> keys;
 
-        size_t args_size = query.children.size();
+        size_t args_size = query.numPayloadChildren();
         for (size_t i = 0; i < args_size; ++i)
         {
             const auto & ssh_key = query.children[i]->as<ASTPublicSSHKey &>();
@@ -533,7 +634,7 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
 #endif
     }
 
-    size_t args_size = query.children.size();
+    size_t args_size = query.numPayloadChildren();
     ASTs args(args_size);
     for (size_t i = 0; i < args_size; ++i)
         args[i] = evaluateConstantExpressionAsLiteral(query.children[i], context);
@@ -551,7 +652,7 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
 
         String value = checkAndGetLiteralArgument<String>(args[0], "password");
 
-        AuthenticationType current_type;
+        AuthenticationType current_type = {};
 
         if (query.type)
             current_type = *query.type;

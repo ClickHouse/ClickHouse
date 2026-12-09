@@ -34,13 +34,14 @@ public:
 private:
     void initialize(int compression_level);
 
+    void writeFrameHeader();
     void nextImpl() override;
 
     void finalFlushBefore() override;
     void finalFlushAfter() override;
 
-    LZ4F_preferences_t kPrefs; /// NOLINT
-    LZ4F_compressionContext_t ctx;
+    LZ4F_preferences_t kPrefs{}; /// NOLINT
+    LZ4F_compressionContext_t ctx{};
 
     Memory<> tmp_memory;
 

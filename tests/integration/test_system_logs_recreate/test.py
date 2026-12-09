@@ -23,6 +23,19 @@ def start_cluster():
         cluster.shutdown()
 
 
+def count_generations(table):
+    """The number of generations of a system log table: the table itself plus
+    the `<table>_0`, `<table>_1`, ... it was renamed to when its structure
+    changed. Other tables whose name merely starts with the same prefix are not
+    counted."""
+    return int(
+        node.query(
+            "SELECT count() FROM system.tables WHERE database = 'system' "
+            f"AND match(name, '^{table}(_[0-9]+)?$')"
+        )
+    )
+
+
 def test_system_logs_recreate():
     system_logs = [
         # enabled by default
@@ -44,14 +57,7 @@ def test_system_logs_recreate():
             assert "ENGINE = `Null`" not in node.query(
                 f"SHOW CREATE TABLE system.{table}"
             )
-            assert (
-                len(
-                    node.query(f"SHOW TABLES FROM system LIKE '{table}%'")
-                    .strip()
-                    .split("\n")
-                )
-                == 1
-            )
+            assert count_generations(table) == 1
 
         # NOTE: we use zzz- prefix to make it the last file,
         # so that it will be applied last.
@@ -79,14 +85,7 @@ def test_system_logs_recreate():
                 f"SHOW CREATE TABLE system.{table}"
             )
             assert "ENGINE = `Null`" in node.query(f"SHOW CREATE TABLE system.{table}")
-            assert (
-                len(
-                    node.query(f"SHOW TABLES FROM system LIKE '{table}%'")
-                    .strip()
-                    .split("\n")
-                )
-                == 2
-            )
+            assert count_generations(table) == 2
 
         # apply only storage_policy for all system tables
         for table in system_logs:
@@ -119,15 +118,10 @@ def test_system_logs_recreate():
             )
             assert "ENGINE = MergeTree" in create_table_sql
             assert "ENGINE = `Null`" not in create_table_sql
-            assert "SETTINGS storage_policy = 'system_tables'" in create_table_sql
-            assert (
-                len(
-                    node.query(f"SHOW TABLES FROM system LIKE '{table}%'")
-                    .strip()
-                    .split("\n")
-                )
-                == 3
-            )
+            # Not necessarily right after `SETTINGS`: a log can add its own engine settings
+            # (e.g. the bucketed `Map` serialization of the `bucketed` schema of `metric_log`).
+            assert "storage_policy = 'system_tables'" in create_table_sql
+            assert count_generations(table) == 3
 
         for table in system_logs:
             node.exec_in_container(
@@ -143,27 +137,13 @@ def test_system_logs_recreate():
             assert "ENGINE = `Null`" not in node.query(
                 f"SHOW CREATE TABLE system.{table}"
             )
-            assert (
-                len(
-                    node.query(f"SHOW TABLES FROM system LIKE '{table}%'")
-                    .strip()
-                    .split("\n")
-                )
-                == 4
-            )
+            assert count_generations(table) == 4
 
         node.query("SYSTEM FLUSH LOGS")
         # Ensure that there was no superfluous RENAME's
         # IOW that the table created only when the structure is indeed different.
         for table in system_logs:
-            assert (
-                len(
-                    node.query(f"SHOW TABLES FROM system LIKE '{table}%'")
-                    .strip()
-                    .split("\n")
-                )
-                == 4
-            )
+            assert count_generations(table) == 4
     finally:
         for table in system_logs:
             for syffix in range(3):
@@ -175,7 +155,7 @@ def test_drop_system_log():
         [
             "bash",
             "-c",
-            f"""echo "
+            """echo "
         <clickhouse>
             <query_log>
                 <flush_interval_milliseconds replace=\\"replace\\">1000000</flush_interval_milliseconds>
@@ -205,6 +185,68 @@ def test_drop_system_log():
     )  # we check that query_log just exists
 
     node.exec_in_container(
-        ["rm", f"/etc/clickhouse-server/config.d/yyy-override-query_log.xml"]
+        ["rm", "/etc/clickhouse-server/config.d/yyy-override-query_log.xml"]
     )
     node.restart_clickhouse()
+
+
+def test_materialized_view_over_rotated_system_log():
+    # https://github.com/ClickHouse/ClickHouse/issues/124177
+    override = "/etc/clickhouse-server/config.d/zzz-override-query_log-ttl.xml"
+    rotated = "SELECT name FROM system.tables WHERE database = 'system' AND match(name, '^query_log_[0-9]+$') ORDER BY name"
+    try:
+        node.query("SYSTEM FLUSH LOGS")
+        rotated_before = node.query(rotated)
+        node.query(
+            "CREATE TABLE default.dst_124177 (log_comment String) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node.query(
+            "CREATE MATERIALIZED VIEW default.mv_124177 TO default.dst_124177 "
+            "AS SELECT log_comment FROM system.query_log WHERE type = 'QueryFinish'"
+        )
+        node.query("SELECT 1", settings={"log_comment": "before_rotation_124177"})
+        node.query("SYSTEM FLUSH LOGS")
+        assert (
+            node.query(
+                "SELECT count() FROM default.dst_124177 WHERE log_comment = 'before_rotation_124177'"
+            )
+            == "1\n"
+        )
+
+        # A TTL changes the definition of query_log, so the next start renames it to query_log_N.
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"echo '<clickhouse><query_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></query_log></clickhouse>' > {override}",
+            ]
+        )
+        node.restart_clickhouse()
+        node.query("SELECT 1", settings={"log_comment": "after_rotation_124177"})
+        node.query("SYSTEM FLUSH LOGS")
+
+        assert node.query(rotated) != rotated_before
+        # Not counting the `ci_logs_export_query_log_watcher` of the CI logs export, see
+        # tests/integration/helpers/ci_logs_export.py.
+        assert (
+            node.query(
+                "SELECT arrayFilter(name -> name != 'ci_logs_export_query_log_watcher', dependencies_table) "
+                "FROM system.tables WHERE database = 'system' AND name = 'query_log'"
+            )
+            == "['mv_124177']\n"
+        )
+        assert (
+            node.query(
+                "SELECT count() FROM default.dst_124177 WHERE log_comment = 'after_rotation_124177'"
+            )
+            == "1\n"
+        )
+    finally:
+        node.query("DROP TABLE IF EXISTS default.mv_124177 SYNC")
+        node.query("DROP TABLE IF EXISTS default.dst_124177 SYNC")
+        node.exec_in_container(["rm", "-f", override])
+        # Removing the TTL rotates query_log once more.
+        node.restart_clickhouse()
+        node.query("SYSTEM FLUSH LOGS")
+        for name in node.query(rotated).split():
+            node.query(f"DROP TABLE IF EXISTS system.{name} SYNC")

@@ -1,9 +1,16 @@
 #pragma once
 
 #include <Parsers/ASTSampleRatio.h>
+#include <Parsers/IAST.h>
+
+#include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/Settings.h>
 
 namespace DB
 {
+
+class ReadBuffer;
+class WriteBuffer;
 
 /** Modifiers that can be used for table, table function and subquery in JOIN TREE.
   *
@@ -17,14 +24,16 @@ public:
     TableExpressionModifiers() = default;
     TableExpressionModifiers(bool has_final_,
         std::optional<Rational> sample_size_ratio_,
-        std::optional<Rational> sample_offset_ratio_)
+        std::optional<Rational> sample_offset_ratio_,
+        std::optional<StreamSettings> stream_settings_ = {})
         : has_final(has_final_)
         , sample_size_ratio(sample_size_ratio_)
         , sample_offset_ratio(sample_offset_ratio_)
+        , stream_settings(std::move(stream_settings_))
     {}
 
     /// Returns true if final is specified, false otherwise
-    bool hasFinal() const
+    [[nodiscard]] bool hasFinal() const
     {
         return has_final;
     }
@@ -36,27 +45,39 @@ public:
     }
 
     /// Returns true if sample size ratio is specified, false otherwise
-    bool hasSampleSizeRatio() const
+    [[nodiscard]] bool hasSampleSizeRatio() const
     {
         return sample_size_ratio.has_value();
     }
 
     /// Get sample size ratio
-    std::optional<Rational> getSampleSizeRatio() const
+    [[nodiscard]] std::optional<Rational> getSampleSizeRatio() const
     {
         return sample_size_ratio;
     }
 
     /// Returns true if sample offset ratio is specified, false otherwise
-    bool hasSampleOffsetRatio() const
+    [[nodiscard]] bool hasSampleOffsetRatio() const
     {
         return sample_offset_ratio.has_value();
     }
 
     /// Get sample offset ratio
-    std::optional<Rational> getSampleOffsetRatio() const
+    [[nodiscard]] std::optional<Rational> getSampleOffsetRatio() const
     {
         return sample_offset_ratio;
+    }
+
+    /// Returns true if STREAM modifier is specified
+    [[nodiscard]] bool hasStream() const
+    {
+        return stream_settings.has_value();
+    }
+
+    /// Get stream settings
+    [[nodiscard]] const std::optional<StreamSettings> & getStreamSettings() const
+    {
+        return stream_settings;
     }
 
     /// Dump into buffer
@@ -66,17 +87,24 @@ public:
     void updateTreeHash(SipHash & hash_state) const;
 
     /// Format for error message
-    String formatForErrorMessage() const;
+    [[nodiscard]] String formatForErrorMessage() const;
 
 private:
     bool has_final = false;
     std::optional<Rational> sample_size_ratio;
     std::optional<Rational> sample_offset_ratio;
+    std::optional<StreamSettings> stream_settings;
 };
+
+void serializeRational(TableExpressionModifiers::Rational val, WriteBuffer & out);
+TableExpressionModifiers::Rational deserializeRational(ReadBuffer & in);
 
 inline bool operator==(const TableExpressionModifiers & lhs, const TableExpressionModifiers & rhs)
 {
-    return lhs.hasFinal() == rhs.hasFinal() && lhs.getSampleSizeRatio() == rhs.getSampleSizeRatio() && lhs.getSampleOffsetRatio() == rhs.getSampleOffsetRatio();
+    return lhs.hasFinal() == rhs.hasFinal()
+        && lhs.getSampleSizeRatio() == rhs.getSampleSizeRatio()
+        && lhs.getSampleOffsetRatio() == rhs.getSampleOffsetRatio()
+        && lhs.getStreamSettings() == rhs.getStreamSettings();
 }
 
 inline bool operator!=(const TableExpressionModifiers & lhs, const TableExpressionModifiers & rhs)

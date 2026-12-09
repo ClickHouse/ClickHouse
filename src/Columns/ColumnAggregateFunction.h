@@ -54,6 +54,7 @@ class ColumnAggregateFunction final : public COWHelper<IColumnHelper<ColumnAggre
 {
 public:
     using Container = PaddedPODArray<AggregateDataPtr>;
+    using ContainerView = PaddedSpan<const AggregateDataPtr>;
 
 private:
     friend class COWHelper<IColumnHelper<ColumnAggregateFunction>, ColumnAggregateFunction>;
@@ -91,9 +92,13 @@ private:
     /// Create a new column that has another column as a source.
     MutablePtr createView() const;
 
+    /// Whether a state named `state_type_name` can be inserted into this column. The name may differ
+    /// from `type_string` and still denote the same state, see DataTypeAggregateFunction::nameMatchesState.
+    bool acceptsStateTypeName(const String & state_type_name) const;
+
     explicit ColumnAggregateFunction(const AggregateFunctionPtr & func_, std::optional<size_t> version_ = std::nullopt);
 
-    ColumnAggregateFunction(const AggregateFunctionPtr & func_, const ConstArenas & arenas_);
+    ColumnAggregateFunction(const AggregateFunctionPtr & func_, const ConstArenas & arenas_, std::optional<size_t> version_ = std::nullopt);
 
     ColumnAggregateFunction(const ColumnAggregateFunction & src_);
 
@@ -131,6 +136,18 @@ public:
         return getData().size();
     }
 
+    /// Real reserve (base IColumn::reserve is a no-op): lets a caller make a run of `push_back`
+    /// non-throwing.
+    void reserve(size_t n) override
+    {
+        data.reserve(n);
+    }
+
+    size_t capacity() const override
+    {
+        return data.capacity();
+    }
+
     MutableColumnPtr cloneEmpty() const override;
 
     Field operator[](size_t n) const override;
@@ -141,8 +158,12 @@ public:
 
     bool isDefaultAt(size_t) const override
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method isDefaultAt is not supported for ColumnAggregateFunction");
+        /// Aggregate function states have no meaningful default representation, so they are never considered default.
+        /// This is consistent with getNumberOfDefaultRows returning 0.
+        return false;
     }
+
+    bool hasOnlyTypeDefaults() const override { return false; }
 
     std::string_view getDataAt(size_t n) const override;
 
@@ -177,15 +198,22 @@ public:
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
-    void skipSerializedInArena(ReadBuffer & in) const override;
+    /// A state is serialized only by `serializeValueIntoArena`, as its size is known only once it is serialized.
+    std::optional<size_t> getSerializedValueSize(size_t, const IColumn::SerializationSettings *) const override { return std::nullopt; }
 
     void updateHashWithValue(size_t n, SipHash & hash) const override;
 
-    WeakHash32 getWeakHash32() const override;
+    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
 
     void updateHashFast(SipHash & hash) const override;
 
     size_t byteSize() const override;
+
+    /// Uncompressed size of the states as serialized into a data part. byteSize() cannot be used for this
+    /// because it intentionally ignores states living in shared arenas (see byteSize()). Fixed-layout states
+    /// are sized from sizeOfData() without serializing; variable-size states are serialized exactly so the
+    /// figure never underestimates a skewed column. Used to honor index_granularity_bytes at write time.
+    size_t serializedSizeEstimate() const;
 
     size_t byteSizeAt(size_t n) const override;
 
@@ -201,22 +229,26 @@ public:
 
     void popBack(size_t n) override;
 
-    ColumnPtr filter(const Filter & filter, ssize_t result_size_hint) const override;
+    /// Removes the last n rows without destroying the states they point to, for rows that alias a state
+    /// owned elsewhere.
+    void popBackWithoutDestroy(size_t n);
 
-    void filter(const Filter & filt) override;
+    ColumnPtr filter(FilterView filter, ssize_t result_size_hint) const override;
 
-    void expand(const Filter & mask, bool inverted) override;
+    void filter(FilterView filt) override;
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    void expand(FilterView mask, bool inverted) override;
+
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
-    ColumnPtr replicate(const Offsets & offsets) const override;
+    ColumnPtr replicate(OffsetsView offsets) const override;
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t, size_t, const IColumn &, int) const override
@@ -225,11 +257,6 @@ public:
 #endif
     {
         return 0;
-    }
-
-    void compareColumn(const IColumn &, size_t, PaddedPODArray<UInt64> *, PaddedPODArray<Int8> &, int, int) const override
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method compareColumn is not supported for ColumnAggregateFunction");
     }
 
     bool hasEqualValues() const override

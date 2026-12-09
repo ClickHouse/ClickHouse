@@ -12,10 +12,8 @@
 #include <IO/ReadBufferFromMemory.h>
 
 #include <algorithm>
-#include <cassert>
 #include <iterator>
 
-#include <boost/algorithm/string.hpp>
 #include <pcg_random.hpp>
 
 
@@ -68,10 +66,14 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
         {
             /// The keyword may consist of several tokens (ORDER BY or GROUP BY)
             /// We will split them and add separately.
-            std::vector<std::string> tokens;
-            boost::split(tokens, keyword, [](char c) { return c == ' '; });
-            for (const auto & token : tokens)
-                instance.insert(token);
+            for (size_t begin = 0; begin <= keyword.size();)
+            {
+                size_t end = keyword.find(' ', begin);
+                if (end == std::string::npos)
+                    end = keyword.size();
+                instance.insert(keyword.substr(begin, end - begin));
+                begin = end + 1;
+            }
         }
 
         /// Additional words used in SYSTEM commands, dictionary definitions, special SQL
@@ -111,7 +113,7 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
 
 /// We want to keep some words inside quotes. For example we want to keep HOUR inside:
 /// Select now() + INTERVAL '1 HOUR'
-const std::unordered_set<std::string_view> keep_words
+[[clang::no_destroy]] const std::unordered_set<std::string_view> keep_words
 {
     "DAY",
     "HOUR",
@@ -758,7 +760,7 @@ void obfuscateIdentifier(std::string_view src, WriteBuffer & result, WordMap & o
             result.write('_');
             ++word_begin;
         }
-        else if (word_has_alphanumerics && isUpperAlphaASCII(src_pos[0]) && isLowerAlphaASCII(src_pos[-1])) /// xX
+        else if (word_has_alphanumerics && src_pos > src.data() && isUpperAlphaASCII(src_pos[0]) && isLowerAlphaASCII(src_pos[-1])) /// xX
         {
             append_word();
         }
@@ -1041,7 +1043,7 @@ void obfuscateLiteral(
                 else
                 {
                     ReadBufferFromMemory in(src_pos, src_end - src_pos);
-                    uint64_t num;
+                    uint64_t num = 0;
                     readIntText(num, in);
                     SipHash hash_func_num = hash_func;
                     hash_func_num.update(src_pos, in.count());
@@ -1050,10 +1052,18 @@ void obfuscateLiteral(
                     /// Obfuscate number but keep it within same power of two range.
 
                     uint64_t obfuscated = hash_func_num.get64();
-                    uint64_t log2 = bitScanReverse(num);
 
-                    obfuscated = (1ULL << log2) + obfuscated % (1ULL << log2);
-                    writeIntText(obfuscated, result);
+                    if (num == 0)
+                    {
+                        /// readIntText may overflow to zero for very large numbers.
+                        writeIntText(obfuscated, result);
+                    }
+                    else
+                    {
+                        uint64_t log2 = bitScanReverse(num);
+                        obfuscated = (1ULL << log2) + obfuscated % (1ULL << log2);
+                        writeIntText(obfuscated, result);
+                    }
                 }
             }
         }
@@ -1068,7 +1078,7 @@ void obfuscateLiteral(
             ++src_pos;
 
             ReadBufferFromMemory in(src_pos, src_end - src_pos);
-            int16_t num;
+            int16_t num = 0;
             readIntText(num, in);
             writeIntText(num, result);
             src_pos += in.count();
@@ -1131,17 +1141,23 @@ void obfuscateLiteral(
 
             if (src_pos[0] < '\xE0')
             {
-                char c = 0xC0 + hash % 32;
+                /// 0xC2..0xDF. 0xC0 and 0xC1 would encode an overlong form.
+                char c = static_cast<char>(0xC2 + hash % (0xE0 - 0xC2));
                 result.write(c);
             }
             else if (src_pos[0] < '\xF0')
             {
-                char c = 0xE0 + hash % 16;
+                /// 0xE1..0xEC and 0xEE..0xEF. 0xE0 and 0xED would impose constraints on the next byte.
+                uint64_t offset = hash % 14;
+                char c = offset < 12
+                    ? static_cast<char>(0xE1 + offset)
+                    : static_cast<char>(0xEE + offset - 12);
                 result.write(c);
             }
             else
             {
-                char c = 0xF0 + hash % 8;
+                /// 0xF1..0xF3. 0xF0 and 0xF4 would impose constraints on the next byte.
+                char c = static_cast<char>(0xF1 + hash % 3);
                 result.write(c);
             }
 
@@ -1248,14 +1264,14 @@ void obfuscateQueries(
             }
             else if (token.type == TokenType::StringLiteral)
             {
-                assert(token.size() >= 2);
+                chassert(token.size() >= 2);
                 result.write(*token.begin);
                 obfuscateLiteral({token.begin + 1, token.size() - 2}, result, hash_func, always_false_func);
                 result.write(token.end[-1]);
             }
             else if (token.type == TokenType::QuotedIdentifier)
             {
-                assert(token.size() >= 2);
+                chassert(token.size() >= 2);
                 result.write(*token.begin);
                 if (token.size() > 32)
                     writeIntText(sipHash64(token.begin + 1, token.size() - 2), result);
@@ -1511,7 +1527,7 @@ void obfuscateQueries(
         }
         else if (token.type == TokenType::QuotedIdentifier)
         {
-            assert(token.size() >= 2);
+            chassert(token.size() >= 2);
 
             /// Write quotes and the obfuscated content inside.
             result.write(*token.begin);
@@ -1530,7 +1546,7 @@ void obfuscateQueries(
         }
         else if (token.type == TokenType::StringLiteral)
         {
-            assert(token.size() >= 2);
+            chassert(token.size() >= 2);
 
             /// Hex string literals like x'ABCD' or binary string literals like b'1010'.
             if (token.size() >= 3
