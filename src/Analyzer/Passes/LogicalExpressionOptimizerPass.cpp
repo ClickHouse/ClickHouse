@@ -106,23 +106,6 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
 }
 
-/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries.
-static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process)
-{
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
-    while (!nodes_to_process.empty())
-    {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-        if (!nodes.insert(node).second || isQueryOrUnionNode(node))
-            continue;
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.push_back(child.get());
-    }
-    return nodes;
-}
-
 /// ROLLUP, CUBE, GROUPING SETS, WITH TOTALS and WITH FILL fill in key values, and an expression equal to a key reads the
 /// filled-in value: for such a query, returns the nodes of the clauses other than FROM, PREWHERE and WHERE, and copies
 /// PREWHERE or WHERE when it shares a node with those clauses.
@@ -133,16 +116,7 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
         && !query_node.isGroupByWithTotals() && !std::ranges::any_of(query_node.getOrderBy().getNodes(), with_fill))
         return {};
 
-    VectorWithMemoryTracking<const IQueryTreeNode *> roots;
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-            roots.push_back(child.get());
-    auto nodes = collectNodes(std::move(roots));
-
-    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
-        if (*filter && std::ranges::any_of(collectNodes({filter->get()}), [&](const auto * node) { return nodes.contains(node); }))
-            *filter = (*filter)->clone();
-    return nodes;
+    return copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ false);
 }
 
 
