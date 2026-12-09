@@ -1,5 +1,6 @@
 #include <Interpreters/QueryOracles/OracleFixture.h>
 
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Poco/String.h>
@@ -106,9 +107,46 @@ std::string OracleFixture::allocName(std::string_view suffix)
 
 bool OracleFixture::execute(const std::string & sql, const SettingsOverlay & overlay)
 {
-    if (!OracleExec::executeStatement(sql, base_context, overlay))
+    return !tryExecute(sql, overlay).error_code;
+}
+
+OracleExec::StatementOutcome OracleFixture::tryExecute(const std::string & sql, const SettingsOverlay & overlay)
+{
+    if (!canDropCreatedTables(sql))
+        return {.error_code = -1, .error_message = "the caller may not drop the fixture table"};
+    auto outcome = OracleExec::tryExecuteStatement(sql, base_context, overlay);
+    if (!outcome.error_code)
+        armDropsForCreate(sql);
+    return outcome;
+}
+
+namespace
+{
+bool isCreateStatement(const std::string & sql)
+{
+    const size_t start = sql.find_first_not_of(" \t\r\n");
+    return start != std::string::npos && Poco::toUpper(sql.substr(start, 6)) == "CREATE";
+}
+}
+
+bool OracleFixture::canDropCreatedTables(const std::string & sql) const
+{
+    if (!isCreateStatement(sql))
+        return true;
+    const String database = base_context->getCurrentDatabase();
+    try
+    {
+        const auto access = base_context->getAccess();
+        for (const auto & name : allocated)
+            if (!armed.contains(name) && sqlNamesIdentifier(sql, name)
+                && !access->isGranted(AccessType::DROP_TABLE, database, name))
+                return false;
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip.
         return false;
-    armDropsForCreate(sql);
+    }
     return true;
 }
 
@@ -118,8 +156,7 @@ void OracleFixture::armDropsForCreate(const std::string & sql)
     /// table. A bare allocation must not arm a DROP: after a server restart `fixture_sequence` starts
     /// over, so a name can collide with a table `preserve()` intentionally left behind for triage,
     /// and CREATE then fails with TABLE_ALREADY_EXISTS — the preserved table must survive that.
-    const size_t start = sql.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos || Poco::toUpper(sql.substr(start, 6)) != "CREATE")
+    if (!isCreateStatement(sql))
         return;
     for (const auto & name : allocated)
     {
