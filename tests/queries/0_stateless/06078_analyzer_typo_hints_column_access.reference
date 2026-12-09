@@ -18,8 +18,12 @@ UNKNOWN_IDENTIFIER leaked=[] hinted=1
 -- through an Alias, a subcolumn the user can read is suggested, whichever hop grants it by its exact name
 UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
 UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
+UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
+UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
 AAA
 AAA
+-- a subcolumn granted by its exact name is suggested, its sibling is not
+UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
 -- SHOW COLUMNS on a column makes it suggested
 UNKNOWN_IDENTIFIER leaked=[secret_salary] hinted=1
 -- an internally built table keeps its hints
