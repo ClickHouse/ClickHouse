@@ -642,14 +642,21 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
 
 }
 
+void FilterTransform::work()
+{
+    if (isMarker(input_data.chunk))
+    {
+        input_data.chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
+        output_data = std::move(input_data);
+        has_input = false;
+        has_output = true;
+    }
+    else
+        ISimpleTransform::work();
+}
+
 void FilterTransform::doTransform(Chunk & chunk)
 {
-    if (isMarker(chunk))
-    {
-        chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
-        return;
-    }
-
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     DataTypes types;

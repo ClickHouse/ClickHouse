@@ -48,6 +48,7 @@ public:
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
 
     Status prepare() override;
+    void work() override;
 
     void transform(Chunk & chunk) override;
 
