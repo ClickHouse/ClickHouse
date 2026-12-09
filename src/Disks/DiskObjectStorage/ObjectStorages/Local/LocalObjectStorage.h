@@ -29,14 +29,6 @@ struct LocalObjectStorageSettings
     bool read_only = false;
 };
 
-/// The path `path` names inside the key prefix `base_path`. A path that already resolves inside the
-/// prefix is taken as it is, otherwise it is joined with the prefix, and anything that lands outside
-/// the prefix is rejected. Callers that need the identity of a table path — not just the path to
-/// read it from — must go through this function rather than reproduce the join, because the two
-/// branches disagree for a path that is relative to the working directory and already inside the
-/// prefix.
-std::filesystem::path resolvePathRelativelyToBase(const String & path, const String & base_path);
-
 /// Treat local disk as an object storage (for interface compatibility).
 class LocalObjectStorage : public IObjectStorage
 {
@@ -138,6 +130,13 @@ private:
     /// in the middle. So the removal is exclusive with the operations resolving a path, which are shared among themselves.
     mutable SharedMutex directories_mutex;
 };
+
+/// The path `path` names inside the key prefix `base_path`. A path that already resolves inside the
+/// prefix is taken as it is, otherwise it is joined with the prefix, and anything that lands outside
+/// the prefix is rejected. Callers that need the identity of a table path — not just the path to
+/// read it from — must go through this function rather than reproduce the join, because the two
+/// branches disagree for a path that is relative to the working directory and already inside the
+/// prefix.
 
 std::filesystem::path resolvePathRelativelyToBase(const String & path, const String & base_path);
 }
