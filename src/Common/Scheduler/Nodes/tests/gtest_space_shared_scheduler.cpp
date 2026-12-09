@@ -11,9 +11,11 @@
 #include <Common/MemoryTracker.h>
 
 #include <barrier>
+#include <chrono>
 #include <cstdlib>
 #include <future>
 #include <initializer_list>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -2022,6 +2024,67 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     ASSERT_EQ(b.killCount(), 0u);
     EXPECT_EQ(a.size(), 9000);
     EXPECT_EQ(b.size(), 0);
+}
+
+/// A decrease lowers the usage of a child, so the fair node must re-select its candidate for the next increase.
+/// Both children wait with a pending allocation while the limit is full; `qa` uses less and is the candidate.
+/// Then `qb` releases memory and uses less than `qa`: the freed room must go to `qb`, not to the stale candidate.
+TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    FairAllocation * fair = r.addFair("/fair", limit);
+    AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+    AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+    r.registerResource();
+
+    std::optional<ManualAllocation> a1(std::in_place, qa, "a1", 4000);
+    std::optional<ManualAllocation> b1(std::in_place, qb, "b1", 6000);
+    // The limit is full (10000)
+
+    auto wait_pending = [&](AllocationQueue * queue)
+    {
+        while (true)
+        {
+            bool pending = false;
+            r.execute([&] { pending = queue->increase && queue->increase->kind == IncreaseRequest::Kind::Pending; });
+            if (pending)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    // Constructors block until admission, so pending allocations are created in separate threads
+    std::optional<ManualAllocation> a2;
+    std::optional<ManualAllocation> b2;
+    std::thread a2_thread([&] { a2.emplace(qa, "a2", 3000); });
+    wait_pending(qa); // `qa` becomes the candidate: usage 4000 < 6000
+    std::thread b2_thread([&] { b2.emplace(qb, "b2", 3000); });
+    wait_pending(qb);
+
+    b1->decreaseAsync(3000); // `qb` usage drops to 3000 < 4000
+    b1->waitSynced();
+
+    // Exactly one pending allocation fits into the released room
+    ResourceCost qa_allocated = 0;
+    ResourceCost qb_allocated = 0;
+    while (true)
+    {
+        r.execute([&] { qa_allocated = qa->allocated; qb_allocated = qb->allocated; });
+        if (qa_allocated + qb_allocated == 10000)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(qb_allocated, 6000); // `b2` is admitted
+    EXPECT_EQ(qa_allocated, 4000); // `a2` still waits
+    EXPECT_EQ(a1->killCount(), 0u);
+    EXPECT_EQ(b1->killCount(), 0u);
+
+    // Release enough room for the other pending allocation and finish both threads
+    b1.reset();
+    a2_thread.join();
+    b2_thread.join();
 }
 
 TEST(SchedulerSpaceShared, ExceptionInSchedulerThreadTerminates)
