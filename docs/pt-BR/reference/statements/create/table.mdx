@@ -403,7 +403,7 @@ Define por quanto tempo os valores são armazenados. Pode ser especificada apena
 
 <a id="adaptive-codec-selection" />
 
-Por padrão, o ClickHouse usa a compressão `lz4` na versão autogerenciada e `zstd` no ClickHouse Cloud. Também é possível definir o método de compressão de cada coluna na consulta `CREATE TABLE`:
+Por padrão, o ClickHouse comprime os dados com `ZSTD(3)`. As partes de tabelas `MergeTree` com menos de 100 MiB no momento em que são gravadas são comprimidas com o `LZ4`, que é mais rápido, e as mesclagens as recomprimem com `ZSTD(3)` à medida que crescem (consulte a configuração do servidor [compression](/pt-BR/reference/settings/server-settings/settings/other#compression)). Também é possível definir o método de compressão de cada coluna na consulta `CREATE TABLE`:
 
 ```sql
 CREATE TABLE codec_example
