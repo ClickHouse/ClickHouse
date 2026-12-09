@@ -11,6 +11,9 @@ $CLICKHOUSE_CLIENT --send_logs_level=fatal --allow_deprecated_database_ordinary=
 
 # A full-definition ATTACH is validated like CREATE.
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_direct (x UInt8, c0 UInt8 ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_self (x UInt8, c0 Nullable(IPv6) ALIAS c0.null) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_mutual (x UInt8, c0 Nullable(UInt8) ALIAS c1.null, c1 Nullable(UInt8) ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_dead (x Int32, a Int32 ALIAS if(0, b, 1), b Int32 ALIAS arraySum(arrayMap(z -> z + a, [2])), c Int32 ALIAS if(0, d, 1), d Int32 ALIAS q + ((x + c) AS q)) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${DB}"
 
 # Emulates a stored table definition that CREATE would reject in a clickhouse-local data directory: a
