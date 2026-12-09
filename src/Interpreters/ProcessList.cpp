@@ -1171,7 +1171,7 @@ ProcessListEntry::~ProcessListEntry()
             /// count must not keep the per-user limit waiters waiting for it.
             if (process_list_element_ptr->admission_slot_released_early)
             {
-                parent.decreaseUserAdmissionPendingTeardowns(user_process_list);
+                ProcessList::decreaseUserAdmissionPendingTeardowns(user_process_list);
                 user_pending_teardown_removed = true;
             }
             found = true;
@@ -1215,7 +1215,7 @@ ProcessListEntry::~ProcessListEntry()
         parent.decreaseAdmissionPendingTeardowns(query_kind);
         /// The slot may have been released early while `mutex` was released above.
         if (!user_pending_teardown_removed)
-            parent.decreaseUserAdmissionPendingTeardowns(user_process_list);
+            ProcessList::decreaseUserAdmissionPendingTeardowns(user_process_list);
     }
 
     /// Broadcast to `replace_running_query` waiters (they use `query_finished`).
