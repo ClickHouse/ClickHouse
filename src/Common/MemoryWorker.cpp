@@ -771,7 +771,7 @@ void MemoryWorker::releaseFreedPages()
     std::unique_lock lock(rss_update_mutex);
     epoch_mib.setValue(0);
     const size_t dirty_bytes = pdirty_mib.getValue() * page_size;
-    /// The pages counted by the last correction that are no longer dirty were purged or reused, and are counted twice.
+    /// The tracker over-counts the pages that were dirty at the last correction and have been purged or reused since.
     if (dirty_bytes <= low_memory_purge_min_bytes && dirty_bytes_at_correction <= dirty_bytes + low_memory_purge_min_bytes)
         return;
 
@@ -1159,6 +1159,7 @@ void MemoryWorker::updateResidentMemoryThread()
 #if USE_JEMALLOC
         bool tick_failed = false;
         size_t dirty_bytes_left = 0;
+        size_t dirty_bytes_at_measurement = 0;
 #endif
         try
         {
@@ -1206,6 +1207,11 @@ void MemoryWorker::updateResidentMemoryThread()
 #endif
 
             const MemoryUsage memory_usage = getMemoryUsage(first_run);
+#if USE_JEMALLOC
+            /// Pages freed after the sample above are measured too; `getMemoryUsage` refreshed the statistics.
+            if (keepsFreedPagesBriefly())
+                dirty_bytes_at_measurement = std::max<size_t>(dirty_bytes_left, pdirty_mib.getValue() * page_size);
+#endif
 
             /// Speculatively reserve growth headroom on top of the observed RSS.
             /// `resident - prev_resident` is how much RSS actually grew during the last tick;
@@ -1485,7 +1491,7 @@ void MemoryWorker::updateResidentMemoryThread()
         last_tick_failed = tick_failed;
         last_tick_dirty_bytes_left = dirty_bytes_left;
         if (!tick_failed)
-            dirty_bytes_at_correction = dirty_bytes_left;
+            dirty_bytes_at_correction = dirty_bytes_at_measurement;
         ++completed_ticks;
         tick_done_cv.notify_all();
 #endif

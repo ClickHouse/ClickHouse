@@ -352,7 +352,8 @@ private:
     UInt64 completed_ticks = 0;
     bool last_tick_failed = false;
     size_t last_tick_dirty_bytes_left = 0;
-    /// The dirty pages that the last tick that did not fail measured: the tracker counts them as used.
+    /// The dirty pages at the measurement of the last tick that did not fail, which the tracker counts as used: the
+    /// larger of the samples before and after the measurement.
     size_t dirty_bytes_at_correction = 0;
     std::condition_variable tick_done_cv;
 
