@@ -142,6 +142,39 @@ SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_old_type FINAL PR
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_old_type;
 
+-- The read calculates the conjuncts of one predicate in separate steps, so a later conjunct is not calculated
+-- and its columns are not filled for a row that an earlier conjunct drops.
+SELECT 'Conjuncts of one predicate';
+DROP TABLE IF EXISTS t_lazy_final_filter_conjuncts;
+CREATE TABLE t_lazy_final_filter_conjuncts (k UInt8, ver UInt8, keep UInt8, nkeep Nullable(UInt8), denom UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+SYSTEM STOP MERGES t_lazy_final_filter_conjuncts;
+INSERT INTO t_lazy_final_filter_conjuncts VALUES (1, 1, 0, NULL, 0);
+INSERT INTO t_lazy_final_filter_conjuncts VALUES (1, 2, 1, 1, 1);
+SELECT count() FROM t_lazy_final_filter_conjuncts FINAL PREWHERE nkeep AND intDiv(1, denom) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM t_lazy_final_filter_conjuncts FINAL WHERE nkeep AND intDiv(1, denom) = 1 SETTINGS query_plan_optimize_lazy_final = 1, optimize_move_to_prewhere = 1;
+SELECT count() FROM t_lazy_final_filter_conjuncts FINAL PREWHERE keep AND nkeep WHERE nkeep AND intDiv(1, denom) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL PREWHERE nkeep AND intDiv(1, denom) = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+ALTER TABLE t_lazy_final_filter_conjuncts ADD COLUMN d UInt8 DEFAULT intDiv(1, denom);
+SELECT count() FROM t_lazy_final_filter_conjuncts FINAL PREWHERE keep = 1 AND d = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL PREWHERE keep = 1 AND d = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL PREWHERE keep = 1 AND d = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+DROP TABLE t_lazy_final_filter_conjuncts;
+
+-- The filter adds a column with an internal name. A column of the table can have the same name.
+SELECT 'Column of the table with the name of the filter column';
+DROP TABLE IF EXISTS t_lazy_final_filter_name;
+CREATE TABLE t_lazy_final_filter_name (__lazy_final_filter UInt8, ver UInt8, flag UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY __lazy_final_filter;
+SYSTEM STOP MERGES t_lazy_final_filter_name;
+INSERT INTO t_lazy_final_filter_name VALUES (1, 1, 1), (2, 1, 1), (3, 1, 1);
+INSERT INTO t_lazy_final_filter_name VALUES (1, 2, 1), (2, 2, 1), (3, 2, 1);
+SELECT arraySort(groupArray(__lazy_final_filter)) FROM t_lazy_final_filter_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT ver FROM t_lazy_final_filter_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+DROP TABLE t_lazy_final_filter_name;
+
 -- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
 -- Without short-circuit evaluation, `and` does not keep this.
 SELECT 'One predicate without short-circuit evaluation';

@@ -446,12 +446,15 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
+static constexpr auto filter_zero_column_name = "__lazy_final_filter_zero";
+
 /// Build the predicates of the query (the row policy, `PREWHERE` and `WHERE`) for `LazyFinalSharedState::filter`.
 /// The predicates stay in the plan as well: this filter only lets the lazy FINAL plan drop rows earlier.
 /// Returns null if a predicate cannot be calculated for the rows of the read of the sorting key.
 ///
-/// The read applies the predicates in stages. For a row that an earlier stage drops, a later predicate is not
-/// calculated, and so it cannot throw an exception. `LazyFinalFilter` keeps this: there is one DAG for each stage.
+/// The read applies the predicates in stages, and it can also calculate the conjuncts of one predicate in
+/// separate steps. For a row that an earlier stage drops, a later predicate is not calculated, and so it cannot
+/// throw an exception. `LazyFinalFilter` keeps this: there is one DAG for each conjunct of each predicate.
 /// One conjunction of the stages does not keep it, e.g. `and` does not stop on NULL.
 ///
 /// The read also does not fill a column of a later stage for such a row, but the read of the sorting key gets
@@ -465,8 +468,8 @@ static SplitResult trySplitNonIntersectingParts(
 /// The step that calculates several stages is not an `ExpressionStep`, so the aggregation over the sorting key
 /// cannot use the order of the read through it. With `optimize_aggregation_in_order`, several stages are not used.
 ///
-/// `and` inside one stage needs short-circuit evaluation for the same reason, because the read that builds
-/// the set of keys can move the parts of `WHERE` to separate steps of `PREWHERE`.
+/// Without short-circuit evaluation the filter is not built. This is a precaution: an `and` that is not at
+/// the top level of a predicate stays in one stage.
 static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     const ReadFromMergeTree & reading_step,
     const FilterStep * filter_step,
@@ -478,6 +481,10 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     const ContextPtr & context)
 {
     if (short_circuit_function_evaluation_disabled)
+        return nullptr;
+
+    /// The filter adds columns with these names to the block that has the columns of the table.
+    if (is_storage_column(LazyFinalSharedState::filter_column_name) || is_storage_column(filter_zero_column_name))
         return nullptr;
 
     auto filter = std::make_shared<LazyFinalFilter>();
@@ -511,11 +518,10 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     };
 
     /// `used_later` has the inputs of the next stages.
-    auto add_stage = [&](ActionsDAG dag, const String & filter_column_name, const NameSet & used_later)
+    /// The first output of `dag` is the predicate.
+    auto add_stage = [&](ActionsDAG dag, const NameSet & used_later)
     {
-        const auto * result = dag.tryFindInOutputs(filter_column_name);
-        if (!result)
-            return false;
+        const auto * result = dag.getOutputs().front();
 
         if (!WhichDataType(removeLowCardinalityAndNullable(result->result_type)).isUInt8())
             return false;
@@ -531,7 +537,7 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
         }
 
         auto zero_type = std::make_shared<DataTypeUInt8>();
-        const auto * zero = &dag.addColumn(zero_type->createColumnConst(0, Field(UInt8(0))), zero_type, "__lazy_final_filter_zero");
+        const auto * zero = &dag.addColumn(zero_type->createColumnConst(0, Field(UInt8(0))), zero_type, filter_zero_column_name);
 
         /// A filter drops a row with NULL.
         const auto * value = result;
@@ -584,22 +590,41 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
         return true;
     };
 
-    VectorWithMemoryTracking<std::pair<ActionsDAG, String>> stages;
+    /// A stage, and true if a later stage can use the columns that this stage calculates.
+    VectorWithMemoryTracking<std::pair<ActionsDAG, bool>> stages;
+
+    /// The read calculates the conjuncts of one predicate in separate steps (`enable_multiple_prewhere_read_steps`),
+    /// so there is one stage for each conjunct. The last one also calculates the columns of `exposed_names`:
+    /// the rows that it gets are the rows for which the read calculates all conjuncts.
+    auto add_predicate = [&](const ActionsDAG & actions, const String & column_name, const NameSet & exposed_names)
+    {
+        auto dag = cloneFilterSubDAG(actions, column_name);
+        const auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(dag.getOutputs().front());
+
+        for (size_t i = 0; i < atoms.size(); ++i)
+        {
+            const bool is_last = i + 1 == atoms.size();
+            ActionsDAG::NodeRawConstPtrs outputs = {atoms[i]};
+            if (is_last)
+            {
+                for (const auto & node : dag.getNodes())
+                {
+                    if (&node != atoms[i] && exposed_names.contains(node.result_name))
+                        outputs.push_back(&node);
+                }
+            }
+
+            stages.emplace_back(ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/ false), is_last);
+        }
+    };
+
     const auto & query_info = reading_step.getQueryInfo();
     if (const auto & row_level_filter = query_info.row_level_filter)
-    {
-        auto dag = cloneFilterSubDAG(row_level_filter->actions, row_level_filter->column_name);
-        exposeNodesAsDAGOutputs(dag, filter_derived_inputs);
-        stages.emplace_back(std::move(dag), row_level_filter->column_name);
-    }
+        add_predicate(row_level_filter->actions, row_level_filter->column_name, filter_derived_inputs);
     if (const auto & prewhere_info = query_info.prewhere_info)
-    {
-        auto dag = cloneFilterSubDAG(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
-        exposeNodesAsDAGOutputs(dag, filter_derived_inputs);
-        stages.emplace_back(std::move(dag), prewhere_info->prewhere_column_name);
-    }
+        add_predicate(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, filter_derived_inputs);
     if (filter_step)
-        stages.emplace_back(cloneFilterSubDAG(filter_step->getExpression(), filter_step->getFilterColumnName()), filter_step->getFilterColumnName());
+        add_predicate(filter_step->getExpression(), filter_step->getFilterColumnName(), {});
 
     if (stages.size() > 1 && aggregation_in_order)
         return nullptr;
@@ -615,7 +640,7 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
 
     for (size_t i = 0; i < stages.size(); ++i)
     {
-        if (!add_stage(std::move(stages[i].first), stages[i].second, used_later[i]))
+        if (!add_stage(std::move(stages[i].first), stages[i].second ? used_later[i] : NameSet{}))
             return nullptr;
     }
 

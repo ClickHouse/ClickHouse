@@ -44,6 +44,17 @@ Column with an old type in the parts
 1
 1
 0
+Conjuncts of one predicate
+1
+1
+1
+1
+1
+1
+0
+Column of the table with the name of the filter column
+[1,2,3]
+1
 One predicate without short-circuit evaluation
 1
 0
