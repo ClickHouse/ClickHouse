@@ -123,8 +123,9 @@ void FairAllocation::approveDecrease()
     setDecrease(approved_child, approved_child.decrease, false);
     // The decrease lowered the usage of the child, so another child may now be the next to serve
     selectIncrease();
+    // The parent must see the pending `decrease` before it evaluates the increase
     if (increase != old_increase && parent)
-        propagate(Update().setIncrease(increase));
+        propagate(Update().setIncrease(increase).setDecrease(decrease));
 }
 
 void FairAllocation::propagateUpdate(ISpaceSharedNode & from_child, Update && update)
