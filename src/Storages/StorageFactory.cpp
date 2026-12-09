@@ -298,8 +298,7 @@ KeyValueArgumentValues getKeyValueArgumentValues(const ASTs & engine_args)
     return values;
 }
 
-/// The definition keeps a secret `key = value` argument as written, also where the engine stored the value it evaluated to:
-/// the metadata file and backups must not hold a secret, and a changed `getMacro` must reach the table when it is loaded again.
+/// A secret `key = value` argument stays as written in the stored definition, also where the engine replaced its value.
 void keepSecretKeyValueArgumentsAsWritten(const ASTFunction & engine, const KeyValueArgumentValues & values)
 {
     auto replaced = [](const auto & value) { return value.first->children.size() == 2 && value.first->children[1] != value.second; };
