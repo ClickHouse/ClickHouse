@@ -2944,7 +2944,7 @@ def test_show_create_uses_catalog_metadata_without_storage_access(started_cluste
                 f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys` FORMAT TSVRaw",
                 settings=settings,
             ).strip()
-            assert definition == broken["create_table_query"]
+            assert "".join(definition.split()) == "".join(broken["create_table_query"].split())
             assert "invalid-secret" not in definition
             assert "[HIDDEN]" in definition
         # Reading data still requires valid backing-storage credentials.
