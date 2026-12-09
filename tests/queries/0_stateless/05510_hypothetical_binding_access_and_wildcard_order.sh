@@ -60,3 +60,29 @@ for table in t_sub_except t_sub_list; do
         --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.${table} ORDER BY a" 2>&1 | grep -E -e '^ +(status|reason):' -e 'Exception' | sed 's/^ *//'
 done
 $CLICKHOUSE_CLIENT -q "DROP USER ${user}"
+
+echo "a dropped column that a matcher lists or excludes needs SELECT on it, as a bound column"
+$CLICKHOUSE_CLIENT -n -q "
+    CREATE TABLE t_drop_list (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 100;
+    CREATE TABLE t_drop_except AS t_drop_list;
+    INSERT INTO t_drop_list SELECT number, number FROM numbers(1000);
+    INSERT INTO t_drop_except SELECT number, number FROM numbers(1000);
+    CREATE USER ${user} NOT IDENTIFIED;
+    GRANT SELECT(a, b), ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t_drop_list TO ${user};
+    GRANT SELECT(a, b), ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t_drop_except TO ${user};
+"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_drop&session_timeout=60" \
+    --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t_drop_list (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a)"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_drop&session_timeout=60" \
+    --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t_drop_except (SELECT * EXCEPT b ORDER BY a)"
+$CLICKHOUSE_CLIENT -n -q "
+    REVOKE SELECT(b) ON ${CLICKHOUSE_DATABASE}.t_drop_list FROM ${user};
+    REVOKE SELECT(b) ON ${CLICKHOUSE_DATABASE}.t_drop_except FROM ${user};
+    ALTER TABLE t_drop_list DROP COLUMN b SETTINGS mutations_sync = 2;
+    ALTER TABLE t_drop_except DROP COLUMN b SETTINGS mutations_sync = 2;
+"
+for table in t_drop_list t_drop_except; do
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user}&session_id=${sess}_drop&session_timeout=60&optimize_use_projections=1" \
+        --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.${table} ORDER BY a" 2>&1 | grep -o -m1 -e 'ACCESS_DENIED' -e 'not_applicable'
+done
+$CLICKHOUSE_CLIENT -q "DROP USER ${user}"

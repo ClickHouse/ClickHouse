@@ -232,6 +232,9 @@ HypotheticalBinding bindDefinition(
         bindColumn(name, columns, binding);
     bindNames(*definition, columns, context, {}, binding);
     bindExpansions(definition, columns, context, binding);
+    for (const auto & [matcher, names] : binding.expansions)
+        for (const auto & name : names)
+            binding.expanded_columns.insert(columns.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();
     return binding;
@@ -332,7 +335,7 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
 {
     const auto & current = metadata.getColumns();
     String change;
-    NameSet names;
+    NameSet names = expanded_columns;
     for (const auto & [name, before] : columns)
     {
         names.insert(before.name_in_storage);

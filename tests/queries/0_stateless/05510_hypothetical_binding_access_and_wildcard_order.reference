@@ -9,3 +9,6 @@ status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+a dropped column that a matcher lists or excludes needs SELECT on it, as a bound column
+ACCESS_DENIED
+ACCESS_DENIED
