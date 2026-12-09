@@ -121,7 +121,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
-    /// of the DAG, and there is one transform per stream. For the step's own input header it is the step's output header.
+    /// of the DAG, and there is one transform per stream.
     SharedHeader transformed_header;
     if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
     {

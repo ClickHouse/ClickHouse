@@ -16,7 +16,7 @@ class ExpressionStep : public ITransformingStep
 public:
     explicit ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_);
 
-    /// `output_header_` is the header `actions_dag_` computes from `input_header_`, e.g. the upper step's when two steps merge.
+    /// `output_header_` must be the header that `actions_dag_` computes from `input_header_`.
     ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_);
 
     ExpressionStep(const ExpressionStep & other)
