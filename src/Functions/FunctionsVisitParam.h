@@ -571,10 +571,8 @@ private:
     const bool skip_null_typed_paths;
 };
 
-/** Resolves a `simpleJSON*` function to `TextFunction` as before, and to `ObjectFunction` when the first argument is
-  * `JSON` or `Nullable(JSON)`. A `Dynamic` or `Variant` argument is resolved by `TextFunction`, whose adaptors
-  * build `TextFunction` for each stored type.
-  */
+/// Resolves a `simpleJSON*` function to `ObjectFunction` when the first argument is `JSON` or `Nullable(JSON)`, else to
+/// `TextFunction`, whose `Dynamic` and `Variant` adaptors build `TextFunction` for each stored type.
 template <typename TextFunction, typename ObjectFunction>
 class SimpleJSONOverloadResolver final : public IFunctionOverloadResolver
 {

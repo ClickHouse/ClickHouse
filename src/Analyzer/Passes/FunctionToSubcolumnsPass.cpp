@@ -433,8 +433,8 @@ void optimizeFunctionArrayElementForJSON(QueryTreeNodePtr & node, FunctionNode &
     optimizeJSONArrayElementChain(node, function_node, ctx, empty);
 }
 
-/// Replaces `simpleJSON*(json, 'key')` with the same function of the accessor value `json['key']`, rewritten above
-/// to the combined subcolumn `json.@`key``, as `FunctionSimpleJSONOfObject` computes it.
+/// Replaces `simpleJSON*(json, 'key')` with the same function of the combined subcolumn `json.@`key`` that `json['key']`
+/// reads, as `FunctionSimpleJSONOfObject` computes it.
 void optimizeSimpleJSONFunction(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
     const auto & arguments = function_node.getArguments().getNodes();
