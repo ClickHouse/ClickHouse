@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -euo pipefail
 
 ${CLICKHOUSE_CLIENT} -q "
-DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.dst_legacy ON CLUSTER test_shard_localhost FORMAT Null;
+DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.dst_denied ON CLUSTER test_shard_localhost FORMAT Null;
 DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.dst_non_merge ON CLUSTER test_shard_localhost FORMAT Null;
 DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.dst_current ON CLUSTER test_shard_localhost FORMAT Null;
 DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.src;
@@ -17,33 +17,9 @@ CREATE TABLE ${CLICKHOUSE_DATABASE}.src
 ENGINE = MergeTree ORDER BY k;
 "
 
-# A legacy entry copies its source on each worker; that worker rejects a codec projection
-# before publishing its destination.
-if codec_copy_error=$(${CLICKHOUSE_CLIENT} \
-    --allow_projection_column_codecs_in_replicated_or_distributed_ddl 1 \
-    --distributed_ddl_entry_format_version 2 --distributed_ddl_output_mode throw -q "
-CREATE TABLE ${CLICKHOUSE_DATABASE}.dst_legacy ON CLUSTER test_shard_localhost
-AS ${CLICKHOUSE_DATABASE}.src FORMAT Null;
-" 2>&1); then
-    printf 'legacy copy unexpectedly succeeded\n' >&2
-    exit 1
-fi
-if [[ ${codec_copy_error} != *SUPPORT_IS_DISABLED* ]]; then
-    printf '%s\n' "${codec_copy_error}" >&2
-    exit 1
-fi
-printf 'legacy_rejected\n'
-
-${CLICKHOUSE_CLIENT} -q "
-SELECT count() FROM system.tables
-WHERE database = currentDatabase() AND name = 'dst_legacy';
-SELECT count() = 1 FROM system.distributed_ddl_queue
-WHERE startsWith(query, 'CREATE TABLE ') AND query LIKE '%${CLICKHOUSE_DATABASE}%dst_legacy%';
-"
-
-# A non-MergeTree destination does not copy projection metadata and remains valid at format 2.
+# A non-MergeTree destination does not copy projection metadata.
 ${CLICKHOUSE_CLIENT} --allow_projection_column_codecs_in_replicated_or_distributed_ddl 1 \
-    --distributed_ddl_entry_format_version 2 --distributed_ddl_output_mode throw -q "
+    --distributed_ddl_output_mode throw -q "
 CREATE TABLE ${CLICKHOUSE_DATABASE}.dst_non_merge ON CLUSTER test_shard_localhost
 AS ${CLICKHOUSE_DATABASE}.src ENGINE = Memory FORMAT Null;
 "
@@ -53,9 +29,21 @@ WHERE database = currentDatabase() AND table = 'dst_non_merge';
 DROP TABLE dst_non_merge ON CLUSTER test_shard_localhost FORMAT Null;
 "
 
-# A current entry copies and normalizes the source on the initiator before enqueueing.
+# The initiator copies and normalizes the source before enqueueing, so the gate sees the inherited projection.
+if denied_error=$(${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode throw -q "
+CREATE TABLE ${CLICKHOUSE_DATABASE}.dst_denied ON CLUSTER test_shard_localhost
+AS ${CLICKHOUSE_DATABASE}.src FORMAT Null;
+" 2>&1); then
+    printf 'copy without the setting unexpectedly succeeded\n' >&2
+    exit 1
+fi
+if [[ ${denied_error} != *SUPPORT_IS_DISABLED* ]]; then
+    printf '%s\n' "${denied_error}" >&2
+    exit 1
+fi
+printf 'SUPPORT_IS_DISABLED\n'
 ${CLICKHOUSE_CLIENT} --allow_projection_column_codecs_in_replicated_or_distributed_ddl 1 \
-    --distributed_ddl_entry_format_version 5 --distributed_ddl_output_mode throw -q "
+    --distributed_ddl_output_mode throw -q "
 CREATE TABLE ${CLICKHOUSE_DATABASE}.dst_current ON CLUSTER test_shard_localhost
 AS ${CLICKHOUSE_DATABASE}.src FORMAT Null;
 "

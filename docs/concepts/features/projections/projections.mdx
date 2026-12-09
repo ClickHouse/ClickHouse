@@ -148,9 +148,7 @@ the output type are validated when the definition is created. Lossy codecs and
 
 For `ReplicatedMergeTree` tables and distributed DDL, upgrade all consumers
 before setting `allow_projection_column_codecs_in_replicated_or_distributed_ddl = 1`.
-This compatibility setting is disabled by default. Distributed DDL also needs
-`distributed_ddl_entry_format_version` 2 or newer; `CREATE TABLE ... AS` that
-copies a codec-bearing projection needs version 3 or newer.
+This compatibility setting is disabled by default.
 
 ### Filtering on columns which aren't in the primary key {#filtering-without-using-primary-keys}
 

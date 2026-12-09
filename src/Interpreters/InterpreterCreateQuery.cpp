@@ -2956,21 +2956,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
-    /// `CREATE ... AS table` can inherit projections absent from the submitted query.
-    /// Legacy `ON CLUSTER` workers resolve the source themselves, so reject a codec-bearing
-    /// copy before publishing their table. Newer DDL validates on the initiator before queueing.
+    /// `CREATE ... AS table` can inherit projections absent from the submitted query; `ON CLUSTER`
+    /// normalizes such a query on the initiator, so the check below sees the inherited projections.
     const bool queued_ddl = !create.cluster.empty() || (database && database->getEngineName() == "Replicated");
-    if (!as_table_saved.empty() && getContext()->isDDLOrOnClusterInternal()
-        && !getContext()->isRecoveryFromStoredMetadata() && hasProjectionColumnCodecs(properties.projections))
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "CREATE ... AS with projection column codecs requires distributed_ddl_entry_format_version >= {} "
-            "to normalize the source on the ON CLUSTER initiator",
-            DDLLogEntry::NORMALIZE_CREATE_ON_INITIATOR_VERSION);
-
     if (!is_metadata_replay && !getContext()->isRecoveryFromStoredMetadata() && !create.attach_short_syntax
         && (queued_ddl || is_storage_replicated)
         && hasProjectionColumnCodecs(properties.projections))
-        checkProjectionColumnCodecPublication(getContext(), queued_ddl);
+        checkProjectionColumnCodecPublication(getContext());
 
     bool allow_heavy_populate = getContext()->getSettingsRef()[Setting::database_replicated_allow_heavy_create] && create.is_populate;
     if (!allow_heavy_populate && database && database->getEngineName() == "Replicated" && (create.select || create.is_populate))

@@ -7310,7 +7310,7 @@ void StorageReplicatedMergeTree::alter(
         if (command.type == AlterCommand::ADD_PROJECTION && !command.ignore && command.projection_decl
             && hasProjectionColumnCodecs(*command.projection_decl)
             && future_metadata.projections.toString() != metadata_snapshot->projections.toString())
-            checkProjectionColumnCodecPublication(query_context, /*queued_ddl=*/ false);
+            checkProjectionColumnCodecPublication(query_context);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(future_metadata, *old_settings);
     addImplicitStatistics(future_metadata.columns, auto_statistics_types);
@@ -7841,7 +7841,7 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
     /// A missing Keeper root will be recreated from local metadata. Check before moving parts
     /// to detached, since older replicas cannot parse a projection column codec declaration.
     if (hasProjectionColumnCodecs(metadata_snapshot->getProjections()))
-        checkProjectionColumnCodecPublication(publication_context, /*queued_ddl=*/ false);
+        checkProjectionColumnCodecPublication(publication_context);
 
     waitForOutdatedPartsToBeLoaded();
     const DataPartsVector all_parts = getAllDataPartsVector();

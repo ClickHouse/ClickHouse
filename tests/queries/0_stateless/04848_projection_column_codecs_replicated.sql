@@ -34,11 +34,6 @@ SELECT count() FROM system.tables
 WHERE database = currentDatabase() AND name = 't_projection_codecs_cluster';
 
 SET allow_projection_column_codecs_in_replicated_or_distributed_ddl = 1;
-SET distributed_ddl_entry_format_version = 1;
-CREATE TABLE t_projection_codecs_cluster ON CLUSTER test_shard_localhost
-    (k UInt64, v UInt64, PROJECTION p (v CODEC(ZSTD)) AS (SELECT k, v ORDER BY k))
-ENGINE = MergeTree ORDER BY k FORMAT Null; -- { serverError SUPPORT_IS_DISABLED }
-SET distributed_ddl_entry_format_version = 5;
 
 CREATE TABLE t_projection_codecs_r1
 (

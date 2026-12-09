@@ -3135,8 +3135,7 @@ supported.
 
 For `ReplicatedMergeTree` tables and `ON CLUSTER` DDL, upgrade all consumers before setting
 `allow_projection_column_codecs_in_replicated_or_distributed_ddl = 1`. This setting is disabled
-by default. `ON CLUSTER` also requires `distributed_ddl_entry_format_version >= 2`;
-`CREATE TABLE ... AS` copying a projection with column codecs requires version 3 or newer.
+by default.
 
 ### MODIFY PROJECTION {#modify-projection}
 

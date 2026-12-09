@@ -209,7 +209,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     context->checkAccess(access_to_check);
 
     if (hasProjectionColumnCodecs(*query_ptr))
-        checkProjectionColumnCodecPublication(context, /*queued_ddl=*/ true);
+        checkProjectionColumnCodecPublication(context);
 
     DDLLogEntry entry;
     entry.hosts = std::move(hosts);

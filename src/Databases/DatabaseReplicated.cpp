@@ -1280,7 +1280,7 @@ void DatabaseReplicated::restoreDatabaseNodesInKeeper(const ZooKeeperPtr & zooke
             const String statement = readMetadataFile(table_name);
             if (hasProjectionColumnCodecs(*parseQueryFromMetadata(
                     local_context, getDatabaseName(), table_name, statement, "local replicated database metadata")))
-                checkProjectionColumnCodecPublication(publication_context, /*queued_ddl=*/ false);
+                checkProjectionColumnCodecPublication(publication_context);
 
             const String table_metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_name);
             add_ops({zkutil::makeCreateRequest(table_metadata_zk_path, statement, zkutil::CreateMode::Persistent)});
@@ -1683,7 +1683,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
 
     checkQueryValid(query, query_context);
     if (hasProjectionColumnCodecs(*query))
-        checkProjectionColumnCodecPublication(query_context, /*queued_ddl=*/ true);
+        checkProjectionColumnCodecPublication(query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());
 
     DDLLogEntry entry;

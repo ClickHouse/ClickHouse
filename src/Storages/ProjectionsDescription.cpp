@@ -18,7 +18,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
@@ -83,7 +82,6 @@ namespace Setting
 {
 
 extern const SettingsBool allow_projection_column_codecs_in_replicated_or_distributed_ddl;
-extern const SettingsUInt64 distributed_ddl_entry_format_version;
 
 }
 
@@ -327,19 +325,13 @@ bool hasProjectionColumnCodecs(const ProjectionsDescription & projections)
     return false;
 }
 
-void checkProjectionColumnCodecPublication(const ContextPtr & context, bool queued_ddl)
+void checkProjectionColumnCodecPublication(const ContextPtr & context)
 {
-    const auto & settings = context->getSettingsRef();
-    if (!settings[Setting::allow_projection_column_codecs_in_replicated_or_distributed_ddl])
+    /// Every supported distributed DDL entry carries the query settings, so a worker sees this setting too.
+    if (!context->getSettingsRef()[Setting::allow_projection_column_codecs_in_replicated_or_distributed_ddl])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Projection column codecs in replicated or distributed DDL require "
             "allow_projection_column_codecs_in_replicated_or_distributed_ddl = 1 after all consumers are upgraded");
-
-    if (queued_ddl && settings[Setting::distributed_ddl_entry_format_version] < DDLLogEntry::SETTINGS_IN_ZK_VERSION)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Projection column codecs in distributed DDL require distributed_ddl_entry_format_version >= {} "
-            "to pass the compatibility setting to workers",
-            DDLLogEntry::SETTINGS_IN_ZK_VERSION);
 }
 
 namespace

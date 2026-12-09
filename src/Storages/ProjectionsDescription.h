@@ -246,6 +246,6 @@ private:
 /// The new projection column-list grammar cannot be replayed by older servers.
 bool hasProjectionColumnCodecs(const IAST & ast);
 bool hasProjectionColumnCodecs(const ProjectionsDescription & projections);
-void checkProjectionColumnCodecPublication(const ContextPtr & context, bool queued_ddl);
+void checkProjectionColumnCodecPublication(const ContextPtr & context);
 
 }
