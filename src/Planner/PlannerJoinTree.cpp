@@ -1273,6 +1273,7 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
                 settings[Setting::max_query_size],
                 settings[Setting::max_parser_depth],
                 settings[Setting::max_parser_backtracks]);
+            qualifyTablesOfAdditionalTableFilter(table_expression_query_info.additional_filter_ast, query_context);
             return;
         }
     }

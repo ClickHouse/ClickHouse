@@ -28,6 +28,7 @@
 #include <Storages/StorageDummy.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Parsers/ASTFunction.h>
@@ -742,6 +743,16 @@ static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tre
         return;
 
     checkAccessRights(storage, storage_id, storage_snapshot, Names(column_names.begin(), column_names.end()), query_context);
+}
+
+void qualifyTablesOfAdditionalTableFilter(ASTPtr & filter, const ContextPtr & context)
+{
+    const String database = context->getDatabaseOfAdditionalTableFilters();
+    if (database == context->getCurrentDatabase())
+        return;
+
+    AddDefaultDatabaseVisitor visitor(context, database);
+    visitor.visit(filter);
 }
 
 QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
