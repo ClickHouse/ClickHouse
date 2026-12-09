@@ -71,7 +71,8 @@ struct FunctionStringDistanceImpl
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
-        if constexpr (requires { Op::constantVector(haystack, needle_data, needle_offsets, res, input_rows_count); })
+        /// Detected by name, so a hook with a mismatched signature fails to compile instead of being skipped.
+        if constexpr (requires { &Op::constantVector; })
         {
             Op::constantVector(haystack, needle_data, needle_offsets, res, input_rows_count);
         }
@@ -248,8 +249,8 @@ struct ByteJaccardIndexImpl
     /// The set of a constant is built once, at the first non-empty row, because an empty row reads neither string.
     static void constantVector(
         const String & haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
