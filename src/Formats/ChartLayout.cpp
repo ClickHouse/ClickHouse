@@ -582,30 +582,30 @@ private:
             Float64 x = map_x(tick.value);
             Float64 width = std::max(textWidth(tick.label), textWidth(tick.sublabel));
 
-            Anchor anchor = Anchor::Middle;
-            Float64 anchor_x = x;
-            Float64 left = x - width / 2;
-            if (left < leftmost)
-            {
-                anchor = Anchor::Start;
-                anchor_x = leftmost;
-                left = leftmost;
-            }
-            else if (left + width > rightmost)
-            {
-                anchor = Anchor::End;
-                anchor_x = rightmost;
-                left = rightmost - width;
-            }
-
+            /// The place of the label is reserved by its widest line.
+            Float64 left = std::clamp(x - width / 2, leftmost, std::max(leftmost, rightmost - width));
             if (left < previous_right + m.char_width)
                 continue;
             previous_right = left + width;
 
             x_axis.ticks.push_back(x);
-            addText(anchor_x, labels_top, tick.label, anchor, TextRole::Label);
+
+            /// Every line is under the tick by itself, and it is moved inside the chart only if it does not fit.
+            /// So a short time is under its tick even if the date under it is not.
+            auto add_line = [&](const String & line, Float64 y)
+            {
+                Float64 line_width = textWidth(line);
+                if (x - line_width / 2 < leftmost)
+                    addText(leftmost, y, line, Anchor::Start, TextRole::Label);
+                else if (x + line_width / 2 > rightmost)
+                    addText(rightmost, y, line, Anchor::End, TextRole::Label);
+                else
+                    addText(x, y, line, Anchor::Middle, TextRole::Label);
+            };
+
+            add_line(tick.label, labels_top);
             if (x_label_lines > 1)
-                addText(anchor_x, labels_top + m.line_height, tick.sublabel, anchor, TextRole::Label);
+                add_line(tick.sublabel, labels_top + m.line_height);
         }
         scene.axes.push_back(std::move(x_axis));
 
