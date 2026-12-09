@@ -84,6 +84,7 @@ struct ExtractImpl
                 /// Allocated once per call (not per row); reused for every row below.
                 VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                 VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
+                RegexpJITSearcher jit_searcher(matcher, data.data(), data.size());
 
                 size_t prev_offset = 0;
                 size_t res_offset = 0;
@@ -94,7 +95,7 @@ struct ExtractImpl
 
                     const uint8_t * src = nullptr;
                     size_t length = 0;
-                    if (callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1
+                    if (jit_searcher.search(str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data())
                         && capture_starts[group] != nullptr && capture_ends[group] != nullptr)
                     {
                         src = capture_starts[group];

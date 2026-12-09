@@ -490,6 +490,7 @@
     M(DistributedConnectionUsable, "Total count of successful distributed connections to a usable server (with required table, but maybe stale).", ValueType::Number) \
     M(DistributedConnectionFailTry, "Total count when distributed connection fails with retry.", ValueType::Number) \
     M(DistributedConnectionMissingTable, "Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.", ValueType::Number) \
+    M(ParallelReplicasExcludedReplicaWithChangedTableSchema, "Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.", ValueType::Number) \
     M(DistributedConnectionStaleReplica, "Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.", ValueType::Number) \
     M(DistributedConnectionSkipReadOnlyReplica, "Number of replicas skipped during INSERT into Distributed table due to replicas being read-only", ValueType::Number) \
     M(DistributedConnectionFailAtAll, "Total count when distributed connection fails after all retries finished.", ValueType::Number) \
@@ -561,6 +562,7 @@
     M(IcebergPartitionPrunedFiles, "Number of skipped files during Iceberg partition pruning", ValueType::Number) \
     M(IcebergPartitionPrunedManifestFiles, "Number of Iceberg manifest files skipped without being read, using the partition summaries of the manifest list", ValueType::Number) \
     M(IcebergTrivialCountOptimizationApplied, "Trivial count optimization applied while reading from Iceberg", ValueType::Number) \
+    M(IcebergMinMaxOptimizationApplied, "`min`, `max` and `count` aggregates of an Iceberg table answered from the column statistics in manifest files, without reading data files", ValueType::Number) \
     M(IcebergVersionHintUsed, "Number of times version-hint.text has been used.", ValueType::Number) \
     M(IcebergMinMaxIndexPrunedFiles, "Number of skipped files by using MinMax index in Iceberg", ValueType::Number) \
     M(IcebergRuntimeFilterPrunedFiles, "Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter", ValueType::Number) \
@@ -1119,12 +1121,16 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheEvictedBytes, "Number of bytes evicted from filesystem cache", ValueType::Bytes) \
     M(FilesystemCacheCreatedKeyDirectories, "Number of created key directories", ValueType::Bytes) \
     M(FilesystemCacheEvictedFileSegments, "Number of file segments evicted from filesystem cache", ValueType::Number) \
+    M(FilesystemCacheEvictedNoHitBytes, "Number of bytes evicted from filesystem cache from file segments that the cache did not serve after it cached or loaded them. A file segment loaded on startup counts as not served until its first cache hit. Needs `efficiency_window_sec` > 0", ValueType::Bytes) \
     M(FilesystemCacheDowngradedFileSegments, "Number of file segments downgraded (moved) from the protected to the probationary queue in SLRU cache policy. This is an internal move within the cache, not an eviction.", ValueType::Number) \
     M(FilesystemCachePromotedFileSegments, "Number of file segments promoted (moved) from the probationary to the protected queue in SLRU cache policy.", ValueType::Number) \
     M(FilesystemCacheBackgroundDownloadQueuePush, "Number of file segments sent for background download in filesystem cache", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedFileSegments, "Number of file segments skipped for eviction because of being in unreleasable state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedEvictingFileSegments, "Number of file segments skipped for eviction because of being in evicting state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedMovingFileSegments, "Number of file segments skipped for eviction because of being in moving state", ValueType::Number) \
+    M(FilesystemCacheEvictionSkippedLockedKeyFileSegments, "Number of file segments skipped for eviction because their cache key was locked by another thread", ValueType::Number) \
+    M(FilesystemCacheEvictionCollectCandidatesMicroseconds, "Time spent collecting filesystem cache eviction candidates while holding the priority read lock", ValueType::Microseconds) \
+    M(FilesystemCacheRemoveFileMicroseconds, "Time spent removing files of filesystem cache file segments from the filesystem", ValueType::Microseconds) \
     M(FilesystemCacheEvictionTries, "Number of filesystem cache eviction attempts", ValueType::Number) \
     M(FilesystemCacheSkippedBusyPriorityLock, "Number of downgrade walks of an SLRU filesystem cache promotion skipped because a writer held or waited for the priority lock", ValueType::Number) \
     M(FilesystemCacheEvictionReusedIterator, "Number of filesystem cache iterator reusing", ValueType::Number) \
@@ -1168,6 +1174,12 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheFreeSpaceKeepingThreadRun, "Number of times background thread executed free space keeping job", ValueType::Number) \
     M(FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, "Time for which background thread executed free space keeping job", ValueType::Milliseconds) \
     M(FilesystemCacheFreeSpaceKeepingThreadErrors, "Number of exceptions caught by the background free space keeping job (collection, removal or finalization)", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNothingToEvict, "Number of times the background free space keeping job found the cache within the free space target and had nothing to evict", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts, "Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNoCandidates, "Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts, "Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadCollectedBatches, "Number of batches of file segments which the background free space keeping job handed to the eviction threads", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, "Number of file segments which the background eviction threads failed to remove", ValueType::Number) \
     M(FilesystemCacheFailedEvictionCandidates, "Number of file segments which unexpectedly failed to be evicted during dynamic filesystem cache eviction", ValueType::Number) \
     \
     M(RemoteFSSeeks, "Total number of seeks for async buffer", ValueType::Number) \
@@ -1976,6 +1988,7 @@ The server successfully detected this situation and will download merged part fr
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \
     M(VortexReadWaitMicroseconds, "Time the pipeline spent waiting for a Vortex scan to deliver the next split", ValueType::Microseconds) \
+    M(VortexReadMinMaxFromStatistics, "The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
     M(ParquetRowsDecodedAsDictionaryIndexes, "Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value", ValueType::Number) \
     M(FilterTransformPassedRows, "Number of rows that passed the filter in the query", ValueType::Number) \
     M(FilterTransformPassedBytes, "Number of bytes that passed the filter in the query", ValueType::Bytes) \
@@ -2085,6 +2098,9 @@ The server successfully detected this situation and will download merged part fr
     M(AIRetryBackoffMicroseconds, "Total time spent waiting before retries of failed AI provider requests. Summed across threads.", ValueType::Microseconds) \
     M(AIRowsProcessed, "Number of rows that received an AI result.", ValueType::Number) \
     M(AIRowsSkipped, "Number of rows that received a default value due to quota or error.", ValueType::Number) \
+    M(AICallResultCacheHits, "Number of AI function requests answered from the AI call result cache.", ValueType::Number) \
+    M(AICallResultCacheMisses, "Number of AI function requests not found in the AI call result cache.", ValueType::Number) \
+    M(AICallResultCacheEvictions, "Number of responses removed from the AI call result cache because it was full or because they were older than `ai_call_result_cache_ttl`.", ValueType::Number) \
     \
     M(YTsaurusLookupThrottled, "Number of lookup requests to YTsaurus that were throttled", ValueType::Number) \
     \

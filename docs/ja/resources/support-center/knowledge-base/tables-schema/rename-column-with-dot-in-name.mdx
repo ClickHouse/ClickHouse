@@ -1,0 +1,171 @@
+---
+title: 'ドットを含む名前のカラムをリネームする方法'
+sidebarTitle: 'ドットを含む名前のカラムのリネーム'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name
+description: 'ドットを含む列名に対して RENAME COLUMN が "Cannot rename column from nested struct to normal column and vice versa" で失敗する理由と、データを新しいカラムに移す方法。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['RENAME COLUMN', 'Nested', 'dot in column name', 'BAD_ARGUMENTS', 'MATERIALIZE COLUMN', 'share_nested_offsets']
+---
+
+`ALTER TABLE ... RENAME COLUMN` では、列名にドットを追加したり、列名からドットを取り除いたりすることはできません。ClickHouse は列名の最初のドットより前の部分を [`Nested`](/ja/reference/data-types/nested-data-structures/index) 構造の名前として解釈します。一方、リネームではカラムをこの構造の内側へ、または外側へ移動することは許可されていません。ドットを取り除くには、新しい名前のカラムを追加してデータをコピーし、古いカラムを削除してください。
+
+## エラーの内容 {#the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES (1, 'new'), (2, 'paid'), (3, 'shipped');
+
+ALTER TABLE events RENAME COLUMN `payload.status` TO payload_status;
+```
+
+```text
+Code: 36. DB::Exception: Cannot rename column from nested struct to normal column and vice versa. (BAD_ARGUMENTS)
+```
+
+## この問題が発生する理由 {#why-this-happens}
+
+ドットを含む列名は有効です。`Nested` カラムの要素はこの形式で保存されます (`payload Nested(status String)` は `Array(String)` 型のカラム `payload.status` になります) 。また、ネストされた JSON をフラット化するインジェストツールも、こうした名前を生成することがよくあります。そのため、`RENAME COLUMN` はカラムの型にかかわらず、`payload` をネストされた構造の名前として扱います。
+
+* 同じプレフィックス内でのリネームは成功します (例: `payload.status` から `payload.state` へ) 。
+* 別のプレフィックスへのリネームは、`Cannot rename column from one nested name to another` というエラーで失敗します。
+* ドットを含む名前とドットを含まない名前の間でリネームすると、上記のエラーで失敗します。
+
+詳しくは [`ALTER TABLE ... COLUMN` の制限事項](/ja/reference/statements/alter/column#limitations) を参照してください。
+
+## データを新しいカラムにコピーする {#copy-the-data-to-a-new-column}
+
+古いカラムを `DEFAULT` 式に指定して、新しいカラムを追加します。
+
+```sql
+ALTER TABLE events ADD COLUMN payload_status String DEFAULT `payload.status`;
+```
+
+この操作で変更されるのはテーブルのメタデータのみです。これ以降、`payload_status` を読み取ると `payload.status` の値が返されます。また、`payload.status` にのみ書き込む既存の `INSERT` を実行した場合も、両方のカラムに同じ値が格納されます。そのため、読み取り側と書き込み側を新しい名前に切り替える作業は、都合のよいタイミングで進められます。
+
+次に、新しいカラムの値を既存のパーツに書き込みます。
+
+```sql
+ALTER TABLE events MATERIALIZE COLUMN payload_status SETTINGS mutations_sync = 2;
+```
+
+[`MATERIALIZE COLUMN`](/ja/reference/statements/alter/column#materialize-column) はミューテーションです。すべてのパーツでカラムを書き換え、デフォルトではバックグラウンドで実行されます。[`mutations_sync = 2`](/ja/reference/settings/session-settings/mutations#mutations_sync) を指定すると、すべてのレプリカでミューテーションが完了するまでステートメントは戻りません。この設定を指定せずに実行した場合は、[`system.mutations`](/ja/reference/system-tables/mutations) で完了と表示されるまで待ってください。
+
+```sql
+SELECT command, is_done
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'events';
+```
+
+```text
+   ┌─command─────────────────────────────┬─is_done─┐
+1. │ (MATERIALIZE COLUMN payload_status) │       1 │
+   └─────────────────────────────────────┴─────────┘
+```
+
+<Warning>
+  ミューテーションが完了するまで、次の手順に進まないでください。データパーツが書き換えられるまでは、そのパーツ内の `payload_status` の値は `payload.status` に対する式としてのみ存在します。それより前に `DEFAULT` 式を削除すると、そのようなパーツの行では `payload_status` が空になります。
+</Warning>
+
+ミューテーションが完了し、古いカラムへの書き込みが発生しなくなったら、2 つのカラム間の依存関係を解除し、古いカラムを削除します。
+
+```sql
+ALTER TABLE events MODIFY COLUMN payload_status REMOVE DEFAULT;
+ALTER TABLE events DROP COLUMN `payload.status`;
+
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─payload_status─┐
+1. │  1 │ new            │
+2. │  2 │ paid           │
+3. │  3 │ shipped        │
+   └────┴────────────────┘
+```
+
+`REMOVE DEFAULT` ステップを実行しないと、`payload_status` が古いカラムにまだ依存しているため、`DROP COLUMN` は拒否されます (エラー `ILLEGAL_COLUMN`) 。
+
+## カラムが sorting key に含まれている場合 {#if-the-column-is-part-of-the-sorting-key}
+
+`ORDER BY`、`PRIMARY KEY`、または `PARTITION BY` の式で使用されているカラムは削除できないため、上記の手順の最後のステップは失敗します：
+
+```sql
+CREATE TABLE events_by_status
+(
+    `payload.status` String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (`payload.status`, id);
+
+INSERT INTO events_by_status VALUES ('new', 1), ('paid', 2), ('shipped', 3);
+
+ALTER TABLE events_by_status DROP COLUMN `payload.status`;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER DROP key `payload.status` column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+方法は2つあります。
+
+* [sorting key の一部であるカラムをリネームする方法](/ja/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column)で説明しているように、実際に格納されているカラムはそのまま残し、`ALIAS` カラムで別の名前を付けます。
+* 目的のカラム名を持つ新しいテーブルを作成し、`INSERT INTO ... SELECT` でデータをコピーしてから、[`EXCHANGE TABLES`](/ja/reference/statements/exchange) で2つのテーブルを入れ替えます：
+
+```sql
+CREATE TABLE events_by_status_new
+(
+    payload_status String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (payload_status, id);
+
+INSERT INTO events_by_status_new (payload_status, id)
+SELECT `payload.status`, id
+FROM events_by_status;
+
+EXCHANGE TABLES events_by_status AND events_by_status_new;
+
+SELECT * FROM events_by_status ORDER BY id;
+```
+
+```text
+   ┌─payload_status─┬─id─┐
+1. │ new            │  1 │
+2. │ paid           │  2 │
+3. │ shipped        │  3 │
+   └────────────────┴────┘
+```
+
+交換後、`events_by_status_new` には古いデータが格納されているため、削除して構いません。`INSERT INTO ... SELECT` の開始後に古いテーブルへ挿入された行はコピーされないため、交換後はこれから削除するテーブルにしか存在しなくなります。コピーを開始する前に書き込みを停止し、書き込みの再開は `EXCHANGE TABLES` の完了後まで待ってください。以降、このカラムを指定する `INSERT` では `payload_status` を使用する必要があります。
+
+## 新しいテーブルで問題を回避する {#avoid-the-problem-in-new-tables}
+
+インジェストパイプラインを管理している場合は、フラット化されたキーを `_` などの別の区切り文字で結合するように設定してください。
+
+バージョン 26.4 以降では、設定 [`share_nested_offsets = 0`](/ja/reference/settings/merge-tree-settings/other#share_nested_offsets) を指定して `MergeTree` テーブルを作成することもできます。このようなテーブルでは列名に含まれるドットに特別な意味はなく、リネームも正常に動作します。
+
+```sql
+CREATE TABLE events_plain_names
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS share_nested_offsets = 0;
+
+ALTER TABLE events_plain_names RENAME COLUMN `payload.status` TO payload_status;
+```
+
+この設定はテーブルの作成時にしか指定できません。既存のテーブルに対して `ALTER TABLE ... MODIFY SETTING share_nested_offsets = 0` を実行すると、`Setting 'share_nested_offsets' is readonly for storage 'MergeTree'` というエラーで失敗します。

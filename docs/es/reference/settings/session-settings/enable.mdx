@@ -26,17 +26,6 @@ Habilita el algoritmo adaptativo de `GROUP BY`: cada hilo agrega datos en su tab
 
 Se respetan las configuraciones de agregación externa (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`): al superar el umbral, un hilo escribe en disco sus registros preparados temporalmente y los libera, y la fusión los vuelve a leer bucket por bucket. Una tabla que aún no se ha congelado se escribe en disco, como en la agregación externa ordinaria, en cuanto ocupa suficiente memoria; una congelada, en cuanto sus estados de agregación, como los de `uniqExact` o `groupArray`, crecen lo suficiente. A continuación, el hilo empieza a rellenar una nueva tabla.
 
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "nueva configuración. Habilita el volcado adaptativo de datos en memoria al almacenamiento externo."}]}]} />
-
-Vuelca de forma adaptativa al almacenamiento externo los procesadores elegibles de agregación, ordenación, `DISTINCT` y unión hash cuando la consulta está bajo presión de memoria.
-Entre las uniones hash compatibles se incluyen `grace_hash` y la vía adaptativa `hash` / `parallel_hash`.
-
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -77,17 +66,19 @@ Solo surte efecto junto con `make_distributed_plan = 1`: esta configuración por
 
 <ExperimentalBadge />
 
-**Alias**: `allow_experimental_cleanup_old_data_files_compaction`
+**alias**: `allow_experimental_cleanup_old_data_files_compaction`
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "0"},{"label": "Nueva configuración"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Se añadió un alias para la configuración `allow_experimental_cleanup_old_data_files_compaction`."}]}]} />
 
-Permite limpiar los archivos de datos antiguos durante la compactación de Iceberg.
+Permite limpiar los archivos de datos antiguos de las tablas Iceberg mediante la compactación en segundo plano.
 
-La limpieza ejecuta `iceberg_compaction_data_cleanup` tras una compactación. Hace expirar las instantáneas que la compactación dejó obsoletas, del mismo
-modo que `expire_snapshots`: las elimina de la metadata de la tabla y borra los archivos a los que ya no hace referencia ninguna otra instantánea. En una tabla
-con la versión del formato 1 o gestionada mediante un catálogo transaccional, solo elimina los archivos, y las instantáneas permanecen en la metadata.
+Una tarea en segundo plano de la tabla hace expirar las instantáneas que fueron reemplazadas por otra más reciente hace más de `iceberg_compaction_data_cleanup`,
+salvo aquellas a las que hacen referencia ramas y etiquetas, del mismo modo que `expire_snapshots`: las elimina de la metadata de la tabla y borra
+los archivos a los que ya no hace referencia ninguna otra instantánea. También descarta del log de metadata los archivos de metadatos reemplazados con la misma antigüedad y los
+elimina, a menos que un catálogo transaccional escriba la metadata de la tabla. Las instantáneas que esté leyendo una consulta en cualquier réplica se conservan
+hasta una ejecución posterior. No tiene ningún efecto en una tabla con la versión del formato 1.
 
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
@@ -137,7 +128,7 @@ Habilita la optimización de consultas mediante la cual se analizan los resultad
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación de la integración experimental con Elasticsearch (el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`)."}]}]} />
 
 Activa la integración experimental con Elasticsearch: el motor de tabla `Elasticsearch` y la función de tabla `elasticsearch`.
 
@@ -185,6 +176,15 @@ La siguiente tabla muestra el comportamiento de esta configuración para varias 
 | `toStartOfMinute`         | Devuelve `DateTime`<br />*Nota: resultados incorrectos para valores fuera del rango 1970-2149* | Devuelve `DateTime` para entradas `Date`/`DateTime`<br />Devuelve `DateTime64` para entradas `Date32`/`DateTime64`                       |
 | `timeSlot`                | Devuelve `DateTime`<br />*Nota: resultados incorrectos para valores fuera del rango 1970-2149* | Devuelve `DateTime` para entradas `Date`/`DateTime`<br />Devuelve `DateTime64` para entradas `Date32`/`DateTime64`                       |
 
+## enable_fixed_and_packed_string_keys_in_aggregation {#enable_fixed_and_packed_string_keys_in_aggregation}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nueva configuración para usar una tabla hash dedicada en `GROUP BY` con claves de ancho fijo de hasta 16 bytes en total y una clave `String` que no admite valores NULL. Cuando está deshabilitada, se usa el método serializado."}]}]} />
+
+Usa una tabla hash dedicada en `GROUP BY` con claves de ancho fijo de hasta 16 bytes en total y una clave `String` que no admite valores NULL. Cualquiera de estas claves puede ser `LowCardinality`. Una clave con una cadena vacía se almacena únicamente mediante sus valores de ancho fijo, en celdas tan estrechas como las de las claves de ancho fijo; las demás claves se almacenan como los valores de ancho fijo más una referencia empaquetada a la cadena, que mantiene en línea las cadenas de hasta 11 bytes, o de hasta 15 bytes si los valores de ancho fijo ocupan como máximo 4 bytes. Un `GROUP BY` sin funciones de agregación almacena solo las claves, sin reservar espacio para estados de agregación, por lo que consume menos memoria.
+Cuando está deshabilitada, se usa el método serializado.
+
 ## enable_full_text_index {#enable_full_text_index}
 
 **Alias**: `allow_experimental_full_text_index`
@@ -208,13 +208,13 @@ Cuando está habilitada, se analizan las ramas no alcanzables de subconsultas es
 
 <ExperimentalBadge />
 
-**Aliases**: `allow_experimental_funnel_functions`
+**alias**: `allow_experimental_funnel_functions`
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "Se añadió un alias para el setting `allow_experimental_funnel_functions`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "Se añadió un alias para la configuración `allow_experimental_funnel_functions`."}]}]} />
 
-Habilita las funciones para el análisis de funnel.
+Habilita la función de agregación experimental `sequenceNextNode`, que se utiliza para el análisis de embudos. Si está deshabilitado, usar `sequenceNextNode` lanza una excepción.
 
 ## enable_gdeflate_codec {#enable_gdeflate_codec}
 
@@ -240,7 +240,7 @@ Propagar las sentencias WITH a las consultas UNION y a todas las subconsultas
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nueva configuración: `GROUP BY key [ORDER BY key] LIMIT n` publica el límite del montículo top-K en el paso de lectura de `MergeTree`, que lo usa para filtrar filas y omitir gránulos. Un valor de `compatibility` inferior a 26.10 lo deshabilita."}]}]} />
 
-Para [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/es/reference/settings/session-settings/enable#enable_group_by_top_k_optimization): cuando la primera clave de `GROUP BY` usada para la clasificación es una columna leída de una tabla `MergeTree`, la agregación publica el límite de su montículo top-K en el paso de lectura en cuanto el montículo contiene `LIMIT` claves. A partir de ese momento, el paso de lectura descarta las filas cuya clave queda fuera de ese límite antes de leer las demás columnas (`PREWHERE`) y omite gránulos completos que quedan fuera de él mediante la clave primaria o un índice de omisión de datos `minmax` sobre esa columna.
+Para [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/es/reference/settings/session-settings/enable#enable_group_by_top_k_optimization): cuando la primera clave de `GROUP BY` usada para la clasificación es una columna leída de una tabla `MergeTree`, la agregación publica el límite de su montículo top-K en el paso de lectura en cuanto el montículo contiene `LIMIT` claves. A partir de ese momento, el paso de lectura descarta las filas cuya clave queda fuera de ese límite antes de leer las demás columnas (`PREWHERE`) y omite gránulos completos que quedan fuera de él mediante la clave primaria o un índice de omisión de datos `minmax` sobre esa columna. Cuando la columna se lee de archivos `Parquet` (las funciones de tabla y los motores `file`, `s3`, `azureBlobStorage`, `hdfs` y de lago de datos), el propio lector descarta esas filas y, basándose en sus estadísticas, omite grupos de filas completos que quedan fuera del límite.
 
 Esto se aplica a `GROUP BY key ORDER BY key LIMIT n` y a `GROUP BY key LIMIT n` sin `ORDER BY`, donde cualquier conjunto de `n` grupos es una respuesta válida.
 
@@ -459,7 +459,9 @@ Permite usar el motor de tabla `MaterializedPostgreSQL`.
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-Activa la estrategia de fusión con límite de memoria para la agregación.
+Habilita la estrategia de fusión con límite de memoria para los resultados parciales de agregación en consultas distribuidas y en consultas con réplicas paralelas.
+
+Si la agregación en los servidores remotos se realiza en el orden de las claves de `GROUP BY` (consulte `optimize_aggregation_in_order`), los servidores remotos envían los resultados parciales ordenados por dichas claves y el initiator los fusiona en orden, por lo que solo mantiene en memoria una pequeña parte del estado de agregación en cada momento.
 
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
@@ -557,7 +559,7 @@ Hace que las uniones `hash`, `parallel_hash` y `grace_hash` sobre una única cla
 
 Al ser más pequeña la tabla hash, una unión tarda más en alcanzar `max_bytes_in_join` y `max_bytes_before_external_join`.
 
-Este parámetro de configuración no se aplica a claves `FixedString` ni `LowCardinality(Nullable(String))`, a tablas con el motor `Join` ni a `joinGet`. Una unión sobre una clave `LowCardinality(String)` puede usar, en su lugar, el diccionario de la clave. Tampoco se ve afectada una unión cuyo lado derecho se estime en menos filas que `min_rows_for_packed_string_keys_in_hash_join`.
+Este parámetro de configuración no se aplica a claves `FixedString` ni `LowCardinality(Nullable(String))`, a tablas con el motor `Join` ni a `joinGet`. Una unión sobre una clave `LowCardinality(String)` puede usar, en su lugar, el diccionario de la clave. Una unión conserva las claves exactas cuando su tabla hash cabe en la caché L2 de la CPU, así como cuando tendría que calcular el hash de cada clave del lado izquierdo y el lado derecho tiene menos filas que `min_rows_for_packed_string_keys_in_hash_join`. Con ese parámetro de configuración establecido en 0, todas las uniones se empaquetan, incluso aquellas cuya tabla hash cabe en la caché L2.
 
 ## enable_paimon_storage_engine {#enable_paimon_storage_engine}
 
@@ -623,6 +625,19 @@ La desventaja es un uso de memoria potencialmente mayor.
 
 Habilita PRQL, una alternativa a SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para controlar la disponibilidad del nuevo motor de tabla experimental `Pulsar`."}]}]} />
+
+Permite crear tablas con el motor de tabla `Pulsar`. Valores posibles:
+
+* 0 — el motor de tabla `Pulsar` está deshabilitado.
+* 1 — el motor de tabla `Pulsar` está habilitado.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />
@@ -673,7 +688,21 @@ Valores posibles:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste. En 26.10, las tablas hash de la unión `parallel_hash` usaban el modo Robin Hood cuando crecían, lo que ahorra memoria pero puede ralentizar las uniones grandes."}]}]} />
 
-Permite que las tablas hash de una unión hash que divide su tabla hash en partes (consulte `hash_join_layout`) pasen al modo Robin Hood cuando crecen, tal como hacen las tablas hash de agregación. Así, una tabla derecha con más de unos 8 millones de claves ocupa hasta la mitad de memoria para su tabla hash, aunque las búsquedas de la unión pueden ser más lentas, según las claves.
+Hace que las tablas hash de una unión hash que divide su tabla hash en partes (consulte `hash_join_layout`) pasen al modo Robin Hood cuando crecen, tal como hacen las tablas hash de agregación. Así, una tabla derecha con más de unos 8 millones de claves ocupa hasta la mitad de memoria para su tabla hash, aunque las búsquedas de la unión pueden ser más lentas, según las claves.
+
+Cuando está habilitado, `enable_robin_hood_hash_under_memory_pressure` no tiene efecto. En ese caso, una unión con una tabla derecha más pequeña vuelca a disco o falla, tal como lo haría sin el modo Robin Hood.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nuevo ajuste. Una unión hash cambia sus tablas hash al modo Robin Hood cuando hacerlas crecer provocaría un volcado a disco o superaría el memory limit. Al alcanzar su umbral de volcado a disco, las reconstruye en ese modo ocupando la mitad de memoria."}]}]} />
+
+Permite que una unión hash permanezca en memoria en los casos en que, de lo contrario, se volcaría a disco o fallaría con `MEMORY_LIMIT_EXCEEDED`, y que devuelva el mismo resultado. Se aplica a las uniones hash que dividen su tabla hash en partes (consulte `hash_join_layout`). Para ello, la unión cambia las partes al modo Robin Hood. En ese modo, una parte admite hasta aproximadamente 1.8 veces más claves en la misma memoria, aunque sus búsquedas pueden ser más lentas.
+
+Una parte cambia de modo en lugar de crecer cuando su crecimiento provocaría que la unión se volcara a disco (consulte `max_bytes_before_external_join` y `max_bytes_ratio_before_external_join`) o que superara el memory limit de la consulta (`max_memory_usage`, o el límite del usuario o del servidor). Si, aun así, la unión alcanza su umbral de volcado a disco, primero reconstruye sus partes en el modo Robin Hood ocupando la mitad de memoria, siempre que eso baste para permanecer en memoria. Las partes que no se reconstruyeron cambian de modo la próxima vez que crecen.
+
+No tiene efecto cuando `enable_robin_hood_hash_for_joins` está habilitado. Si ambos ajustes están deshabilitados, las partes nunca cambian al modo Robin Hood.
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 
@@ -770,6 +799,70 @@ Un servidor de una versión anterior no puede adjuntar una tabla con códecs de 
 
 Habilita el códec de compresión `SZ3`.
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste experimental para la resolución de identificadores de tabla con puntos teniendo en cuenta los espacios de nombres."}]}]} />
+
+Permite resolver identificadores de tabla con puntos teniendo en cuenta los espacios de nombres.
+
+Cuando el parámetro de configuración está habilitado, una ruta de tabla con puntos como `db.ns.table` en una expresión de tabla hace referencia a la tabla `ns.table`
+de la base de datos `db`, igual que el nombre entre comillas ``db.`ns.table` ``. Sin este parámetro de configuración, una consulta que lee de una
+expresión de tabla así se rechaza con `INVALID_IDENTIFIER` y es necesario usar el nombre entre comillas. La comprobación la realiza
+el analizador sobre la expresión de tabla tal como está escrita. Las sentencias que nombran directamente su tabla de destino (`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE` y similares) aceptan la ruta independientemente del parámetro de configuración. Las sentencias que
+el servidor reescribe antes del análisis, como `SHOW ... WHERE` o una mutación, también pueden aceptar la ruta.
+Una definición almacenada (la consulta de una vista o de una vista materializada, una restricción, una función SQL) se comprueba
+como una consulta, cada vez que se analiza y con los ajustes vigentes en ese momento: los del usuario que lee la vista,
+inserta en la tabla o llama a la función. El `TTL` de una tabla se analiza con los ajustes del servidor, y una vista materializada
+actualizable no se actualiza con los ajustes de la sesión que la creó, por lo que un ajuste de sesión no
+se aplica en estos casos. Para que una definición no dependa de estos ajustes, use el nombre entre comillas o añada
+`SETTINGS enable_table_namespaces = 1` a la consulta que contiene; la cláusula se ignora para un usuario
+con `readonly = 1`, mientras que el nombre entre comillas funciona para todos. Una definición se almacena con el nombre entre comillas, por lo que, una vez
+cargada a partir del texto almacenado (tras un reinicio o un `ATTACH`), una ruta en una de sus expresiones de tabla ya no necesita
+el parámetro de configuración.
+Cuando el parámetro de configuración está habilitado, el analizador además:
+
+* resuelve un nombre de dos partes `a.b` en una expresión de tabla como la tabla `b` de la base de datos `a`, y también como la tabla `a.b`
+  de la base de datos actual si esa base de datos admite espacios de nombres de tablas (un catálogo de lago de datos) y `a` no es
+  `system`. Falla con `AMBIGUOUS_IDENTIFIER` cuando ambas existen y el usuario tiene acceso a las dos;
+  si el usuario solo tiene acceso a una de ellas, se usa esa. La base de datos `a` debe existir;
+  si no existe, la consulta falla con `UNKNOWN_DATABASE` aunque exista la tabla `a.b`.
+  La interpretación con la base de datos actual no se aplica al SQL almacenado en definiciones (cuerpos de vistas y de vistas materializadas,
+  condiciones de políticas de filas, mutaciones, expresiones `DEFAULT` / `MATERIALIZED` / `ALIAS` de columnas,
+  consultas de origen de diccionarios `ClickHouse` ejecutadas en el mismo servidor, cuerpos de funciones SQL, las consultas
+  de entrada de una tabla `Executable` o `ExecutablePool`, el argumento de consulta de la función de tabla cuando
+  se crea una tabla con `CREATE TABLE ... AS f(...)` y cuando se lee), donde `a.b` siempre es
+  la tabla `b` de la base de datos `a`,
+  salvo en el argumento de consulta de las funciones de tabla `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain` y `executable` que dicho SQL invoca. Tampoco se aplica a una tabla que un motor lee
+  por su nombre almacenado: una tabla de una tabla `Merge` o de la función de tabla `merge`, la tabla que
+  la función de tabla `loop` lee por su nombre, y la tabla que
+  una tabla `Distributed` o las funciones de tabla `remote` / `cluster` leen de un segmento que el initiator
+  planifica por sí mismo (su réplica local con `prefer_localhost_replica`, o un segmento que recibe un plan de consulta
+  serializado). Un segmento que recibe la consulta como texto la interpreta con su propia base de datos actual. Un filtro
+  de `additional_table_filters` aplicado a dicha tabla también se interpreta tal como está escrito. En el caso de `loop`, ocurre lo mismo con
+  un filtro de `additional_result_filter`. Una tabla `Buffer` sobre
+  dicha tabla (por ejemplo, sobre una tabla `Distributed`) lee las filas que aún conserva mediante una consulta
+  generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  Una función de tabla de clúster (`s3Cluster`, `fileCluster`, `urlCluster` y similares) calcula su encabezado
+  a partir de una consulta generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  La tabla temporal de una subconsulta `GLOBAL IN` enviada a los segmentos con un filtro propagado toma su estructura
+  de una consulta generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  Cuando `parallel_distributed_insert_select` ejecuta un `INSERT ... SELECT` desde una tabla `Distributed` (o desde
+  `remote` / `cluster` con el nombre de una tabla) hacia una tabla `Distributed` en los segmentos, la tabla del segmento se lee
+  mediante una consulta reescrita. En la réplica local (con `prefer_localhost_replica`), los nombres de tablas de esa
+  consulta, incluidos los de sus subconsultas, también se interpretan tal como están escritos.
+  Las partes de la consulta que invoca que se resuelven dentro
+  del cuerpo de una función SQL también se interpretan tal como están escritas: una lambda pasada como argumento, una lambda `WITH` que el cuerpo
+  invoca y una CTE a la que hace referencia el cuerpo o dicha lambda. Dicha CTE se sigue interpretando tal como está escrita en sus usos
+  posteriores dentro de la misma consulta;
+* permite que un calificador de columna abarque las partes de dicho nombre de tabla, de modo que `ns.table.column` y
+  `db.ns.table.column` hacen referencia a una columna de la tabla `ns.table`.
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />
@@ -862,6 +955,16 @@ Deshabilitado de forma predeterminada.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.6"},{"label": "1"},{"label": "Volver a activar vertical final de forma predeterminada tras corregir el bug"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "1"},{"label": "Usar vertical final de forma predeterminada"}]}]} />
 
 Si está habilitado, elimina las filas duplicadas durante FINAL marcando las filas como eliminadas y filtrándolas después, en lugar de fusionarlas
+
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "nueva configuración para habilitar de forma individual el códec de compresión experimental `Wallaby`, sin necesidad de `allow_experimental_codecs`."}]}]} />
+
+Permite usar el códec de compresión experimental `Wallaby`.
 
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 

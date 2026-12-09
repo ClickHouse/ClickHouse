@@ -813,7 +813,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setSettings(session_context->getSettingsRef());
         if (const String database = session_context->getCurrentDatabase(); !database.empty())
             query_context->setCurrentDatabase(database);
-        query_context->addQueryParameters(session_context->getQueryParameters());
+        query_context->addQueryParameters(session_context->getQueryParametersCopy());
     }
 
     /// Query context is ready.
