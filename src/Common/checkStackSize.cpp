@@ -164,10 +164,13 @@ static NO_INLINE size_t getStackSize(void ** out_address)
                         used_stack_size, total_stack_size);
 }
 
-void checkStackSize()
+namespace detail
 {
-    const void * frame_address = __builtin_frame_address(0);
 
+constinit thread_local StackSizeCheckWindow stack_size_check_window;
+
+void checkStackSizeSlow(const void * frame_address)
+{
     if (const StackfulCoroutine * coroutine = StackfulCoroutine::getCurrentCoroutine())
     {
         const CoroutineStack::Bounds bounds = coroutine->getStackBounds();
@@ -220,7 +223,12 @@ void checkStackSize()
     size_t stack_size = int_stack_address + stack_bounds.max_size - int_frame_address;
     size_t max_stack_size_allowed = stack_bounds.max_size / STACK_SIZE_FREE_RATIO;
 
+    /// The next checks of the frames in the allowed part of the stack do not come here.
+    stack_size_check_window = {int_stack_address + stack_bounds.max_size - max_stack_size_allowed, max_stack_size_allowed};
+
     /// Just check if we have eat more than a STACK_SIZE_FREE_RATIO of stack size already.
     if (unlikely(stack_size > max_stack_size_allowed))
         throwTooDeepRecursion(stack_size, stack_bounds.max_size);
+}
+
 }
