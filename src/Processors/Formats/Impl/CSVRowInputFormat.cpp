@@ -175,7 +175,7 @@ size_t bomBytesInSpan(BomPrefix & bom, const char * span_start, const char * spa
 
 QuoteStart updateQuoteStart(
     const char * span_start, const char * pos, QuoteStart state, size_t bom_bytes,
-    char delimiter, char tuple_delimiter, bool whitespace_is_skipped)
+    char delimiter, char tuple_delimiter, bool whitespace_is_skipped, bool bom_is_skipped)
 {
     bool seen_ambiguous = false;
     for (const char * p = pos; p > span_start; --p)
@@ -184,7 +184,9 @@ QuoteStart updateQuoteStart(
         /// A BOM at the very start of the stream is skipped by readPrefix for some types and is field data for others.
         if (static_cast<size_t>(p - span_start) <= bom_bytes)
         {
-            seen_ambiguous = true;
+            /// `WithNames` formats always skip the BOM in readPrefix, so for them it is not ambiguous.
+            if (!bom_is_skipped)
+                seen_ambiguous = true;
             break;
         }
         if (c == delimiter)
@@ -267,10 +269,10 @@ void CSVFormatReader::skipRow()
                 /// Fast path, same result as updateQuoteStart: a span that ends right after a delimiter is a field start.
                 if (!bom_was_active && pos > span_start && *(pos - 1) == format_settings.csv.delimiter)
                     quote_start = QuoteStart::Yes;
-                else
+                else if (pos != span_start)
                     quote_start = updateQuoteStart(
                         span_start, pos, quote_start, bom_bytes,
-                        format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped);
+                        format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped, false);
             }
 
             if (pos == istr.buffer().end())
@@ -962,7 +964,8 @@ the types from input data will be compared with the types of the corresponding c
 )DOCS_MD"});
 }
 
-std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings)
+static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
+    ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings, bool bom_is_skipped)
 {
     char * pos = in.position();
     bool quotes = false;
@@ -1007,14 +1010,22 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
-            const size_t bom_bytes = bom.active
+            const bool bom_was_active = bom.active;
+            const size_t bom_bytes = bom_was_active
                 ? bomBytesInSpan(bom, span_start, pos, pos == in.buffer().end(), quote_start)
                 : 0;
             /// A span that ends at `\n` ends the row, and the row end resets the state below.
-            if (pos == in.buffer().end() || *pos != '\n')
-                quote_start = updateQuoteStart(
-                    span_start, pos, quote_start, bom_bytes,
-                    settings.csv.delimiter, settings.csv.tuple_delimiter, whitespace_is_skipped);
+            /// An empty span keeps the state, and a span that ends right after a delimiter is a field start:
+            /// both give the same result as updateQuoteStart without calling it for every field.
+            if ((pos == in.buffer().end() || *pos != '\n') && pos != span_start)
+            {
+                if (!bom_was_active && *(pos - 1) == settings.csv.delimiter)
+                    quote_start = QuoteStart::Yes;
+                else
+                    quote_start = updateQuoteStart(
+                        span_start, pos, quote_start, bom_bytes,
+                        settings.csv.delimiter, settings.csv.tuple_delimiter, whitespace_is_skipped, bom_is_skipped);
+            }
 
             if (pos == in.buffer().end())
                 continue;
@@ -1071,17 +1082,22 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     return {loadAtPosition(in, memory, pos), number_of_rows};
 }
 
+std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings)
+{
+    return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, false);
+}
+
 void registerFileSegmentationEngineCSV(FormatFactory & factory);
 void registerFileSegmentationEngineCSV(FormatFactory & factory)
 {
-    auto register_func = [&](const String & format_name, bool, bool)
+    auto register_func = [&](const String & format_name, bool with_names, bool)
     {
         static constexpr size_t min_rows = 3; /// Make it 3 for header auto detection (first 3 rows must be always in the same segment).
-        factory.registerFileSegmentationEngineCreator(format_name, [](const FormatSettings & settings) -> FormatFactory::FileSegmentationEngine
+        factory.registerFileSegmentationEngineCreator(format_name, [with_names](const FormatSettings & settings) -> FormatFactory::FileSegmentationEngine
         {
-            return [settings] (ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
+            return [settings, with_names] (ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
             {
-                return fileSegmentationEngineCSVImpl(in, memory, min_bytes, min_rows, max_rows, settings);
+                return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, with_names);
             };
         });
     };
