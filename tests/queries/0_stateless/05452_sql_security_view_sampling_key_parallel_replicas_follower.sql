@@ -34,6 +34,11 @@ SELECT count(), sum(id) FROM d_none_nested;
 SELECT count(), sum(id) FROM d_definer_nested;
 SELECT count(), sum(id) FROM d_none_nested SETTINGS analyzer_inline_views = 1;
 
+-- The custom key is not used in `sampling_key` mode: the body must not lose its slice when the query also has one.
+SELECT count(), sum(id) FROM d_none_sampling SETTINGS parallel_replicas_custom_key = 'id';
+SELECT count(), sum(id) FROM d_definer_sampling SETTINGS parallel_replicas_custom_key = 'id';
+SELECT count(), sum(id) FROM d_definer_nested SETTINGS parallel_replicas_custom_key = 'id';
+
 DROP TABLE d_none_sampling;
 DROP TABLE d_definer_sampling;
 DROP TABLE d_none_plain;
