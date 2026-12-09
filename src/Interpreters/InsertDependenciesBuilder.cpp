@@ -696,8 +696,14 @@ private:
         /// `LEFT ARRAY JOIN` under `array_join_use_nulls` makes the joined columns `Nullable`, which cannot be
         /// stored into the non-`Nullable` columns of the target table. Report it explicitly, like `StorageView`
         /// does for ordinary views.
-        if (hasLeftArrayJoinWithUseNulls(*select_query, local_context)
-            && changedNullabilityOneWay(pipeline.getHeader(), inner_metadata->getSampleBlock()))
+        /// A column that is `Nullable` regardless of the setting is converted as it always was.
+        auto analyze = [](const ASTPtr & query, const ContextPtr & analyze_context)
+        {
+            InterpreterSelectQueryAnalyzer analyze_interpreter(
+                query, analyze_context, SelectQueryOptions().ignoreAccessCheck().analyze(), analyze_context->getViewSource());
+            return *analyze_interpreter.getSampleBlock();
+        };
+        if (arrayJoinUseNullsChangedNullability(select_query, local_context, pipeline.getHeader(), inner_metadata->getSampleBlock(), analyze))
         {
             throw Exception(ErrorCodes::INCORRECT_QUERY,
                             "Query from materialized view {} returned Nullable column having not Nullable type in the target table {}. "

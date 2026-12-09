@@ -678,6 +678,30 @@ bool hasLeftArrayJoinWithUseNullsImpl(const IAST & ast, ContextPtr context)
     return false;
 }
 
+/// Sets `array_join_use_nulls` to `0` in every `SETTINGS` clause of the query, at any level of nesting.
+void disableArrayJoinUseNullsInSettingsClauses(IAST & ast)
+{
+    if (auto * set_query = ast.as<ASTSetQuery>())
+    {
+        for (auto & change : set_query->changes)
+        {
+            if (change.name == "array_join_use_nulls")
+                change.value = Field(false);
+        }
+    }
+    else if (auto * union_query = ast.as<ASTSelectWithUnionQuery>(); union_query && union_query->settings_ast)
+    {
+        /// The query-level clause of a `UNION` is not among its children.
+        disableArrayJoinUseNullsInSettingsClauses(*union_query->settings_ast);
+    }
+
+    for (const auto & child : ast.children)
+    {
+        if (child)
+            disableArrayJoinUseNullsInSettingsClauses(*child);
+    }
+}
+
 }
 
 /// `LEFT ARRAY JOIN` changes the nullability of the joined columns under `array_join_use_nulls`,
@@ -692,6 +716,47 @@ bool hasLeftArrayJoinWithUseNullsImpl(const IAST & ast, ContextPtr context)
 bool hasLeftArrayJoinWithUseNulls(const IAST & ast, const ContextPtr & context)
 {
     return hasLeftArrayJoinWithUseNullsImpl(ast, context);
+}
+
+bool arrayJoinUseNullsChangedNullability(
+    const ASTPtr & query,
+    const ContextPtr & context,
+    const Block & header,
+    const Block & expected_header,
+    const std::function<Block(const ASTPtr &, const ContextPtr &)> & analyze)
+{
+    if (!hasLeftArrayJoinWithUseNulls(*query, context))
+        return false;
+
+    /// The columns that are `Nullable` in the result of the query, but not in the expected structure.
+    NameSet mismatched;
+    for (const auto & col : expected_header)
+    {
+        if (isNullableOrLcNullable(col.type))
+            continue;
+        if (const auto * src = header.findByName(col.name); src && isNullableOrLcNullable(src->type))
+            mismatched.insert(col.name);
+    }
+    if (mismatched.empty())
+        return false;
+
+    /// A column can be `Nullable` regardless of the setting: it is `Nullable` in the source table, or it comes from
+    /// an array of a `Nullable` type, or the enabled `LEFT ARRAY JOIN` does not feed it at all. Such a column is
+    /// converted to the expected structure as it always was. Only the columns that become `Nullable` because of the
+    /// setting are reported, so analyze the query once more with the setting disabled everywhere.
+    auto query_without_use_nulls = query->clone();
+    disableArrayJoinUseNullsInSettingsClauses(*query_without_use_nulls);
+    auto context_without_use_nulls = Context::createCopy(context);
+    context_without_use_nulls->setSetting("array_join_use_nulls", Field(false));
+
+    const Block header_without_use_nulls = analyze(query_without_use_nulls, context_without_use_nulls);
+    for (const auto & name : mismatched)
+    {
+        const auto * col = header_without_use_nulls.findByName(name);
+        if (col && !isNullableOrLcNullable(col->type))
+            return true;
+    }
+    return false;
 }
 
 VirtualColumnsDescription StorageView::createVirtuals()
@@ -1024,10 +1089,13 @@ void StorageView::readImpl(
                                 "You may explicitly specify 'join_use_nulls' in 'CREATE VIEW' query to avoid this error",
                                 getStorageID().getFullTableName());
 
-        /// Only the nullability introduced by an enabled `array_join_use_nulls` is reported: with the setting
-        /// disabled, a `Nullable` output of `LEFT ARRAY JOIN` comes from a `Nullable` element type, and the
-        /// conversion below handles it as it always did.
-        if (hasLeftArrayJoinWithUseNulls(*select_with_union, view_context))
+        /// Only the nullability introduced by an enabled `array_join_use_nulls` is reported: a column that is
+        /// `Nullable` with the setting disabled too is converted below as it always was.
+        auto analyze = [](const ASTPtr & query, const ContextPtr & analyze_context)
+        {
+            return *InterpreterSelectQueryAnalyzer::getSampleBlock(query, analyze_context);
+        };
+        if (arrayJoinUseNullsChangedNullability(current_inner_query, view_context, *header, expected_header, analyze))
             throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                                 "Query from view {} returned Nullable column having not Nullable type in structure. "
                                 "If query from view has LEFT ARRAY JOIN, it may be caused by different values of 'array_join_use_nulls' setting. "
