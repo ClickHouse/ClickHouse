@@ -21,36 +21,77 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-PersistentRemovalQueue::PersistentRemovalQueue(DiskPtr disk_, const std::string & directory_, size_t compaction_threshold_)
-    : disk(std::move(disk_))
-    , directory(directory_)
-    , log_path((fs::path(directory_) / "blobs_to_remove.log").string())
-    , compaction_threshold(compaction_threshold_)
-    , log(getLogger("PersistentRemovalQueue"))
+namespace
 {
+
+enum Version : UInt32
+{
+    V0 = 0, /// initial binary format
+};
+
+constexpr Version CURRENT_VERSION = Version::V0;
+
+enum EntryType : UInt8
+{
+    ADD = 0,
+    REMOVED = 1,
+};
+
+/// Binary format (V0): entry_type (UInt8) | remote_path (binary string) | local_path (binary string) | bytes_size (UInt64 LE)
+void writeEntries(WriteBuffer & buf, EntryType entry_type, const StoredObjects & blobs)
+{
+    for (const auto & blob : blobs)
+    {
+        UInt8 type = entry_type;
+        writeBinaryLittleEndian(type, buf);
+        writeStringBinary(blob.remote_path, buf);
+        writeStringBinary(blob.local_path, buf);
+        writeBinaryLittleEndian(blob.bytes_size, buf);
+    }
 }
 
-void PersistentRemovalQueue::load()
+void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_type, const StoredObjects & blobs)
 {
-    std::lock_guard guard(mutex);
-    if (!disk->existsDirectory(directory))
-        disk->createDirectory(directory);
+    bool file_exists = disk.existsFile(log_path);
+    auto buf = disk.writeFile(log_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, /* settings */ {});
 
-    if (readLog())
-        compactLog();
+    if (!file_exists)
+    {
+        UInt32 version = CURRENT_VERSION;
+        writeBinaryLittleEndian(version, *buf);
+    }
 
-    LOG_INFO(log, "Loaded {} blobs pending removal from {}", queue.size(), log_path);
+    writeEntries(*buf, entry_type, blobs);
+    buf->finalize();
+    buf->sync();
 }
 
-bool PersistentRemovalQueue::readLog()
+/// Replaces the log with one that lists only `pending`.
+void writeLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
 {
-    auto buf = disk->readFileIfExists(log_path, ReadSettings{});
+    const auto tmp_path = log_path + ".tmp";
+
+    auto buf = disk.writeFile(tmp_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, /* settings */ {});
+
+    UInt32 version = CURRENT_VERSION;
+    writeBinaryLittleEndian(version, *buf);
+
+    writeEntries(*buf, EntryType::ADD, pending);
+    buf->finalize();
+    buf->sync();
+
+    disk.replaceFile(tmp_path, log_path);
+}
+
+/// Returns true if the log has to be rewritten: it is of an older version or ends with a truncated entry.
+bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, InMemoryRemovalQueue & queue, size_t & stale_entries)
+{
+    auto buf = disk.readFileIfExists(log_path, ReadSettings{});
     if (!buf)
         return false;
 
     bool needs_compaction = false;
 
-    /// Read version header.
     UInt32 version = 0;
     try
     {
@@ -72,7 +113,6 @@ bool PersistentRemovalQueue::readLog()
     {
         try
         {
-            /// Binary format (V0): entry_type (UInt8) | remote_path (binary string) | local_path (binary string) | bytes_size (UInt64 LE)
             UInt8 entry_type = 0;
             readBinaryLittleEndian(entry_type, *buf);
 
@@ -97,8 +137,6 @@ bool PersistentRemovalQueue::readLog()
         }
         catch (...)
         {
-            /// Truncated entry from a partial write (e.g. crash mid-append). Stop reading — everything
-            /// loaded so far is valid. Compaction will rewrite the file cleanly.
             LOG_WARNING(log, "Truncated entry in {}, stopping: {}", log_path, getCurrentExceptionMessage(false));
             needs_compaction = true;
             break;
@@ -106,6 +144,29 @@ bool PersistentRemovalQueue::readLog()
     }
 
     return needs_compaction;
+}
+
+}
+
+PersistentRemovalQueue::PersistentRemovalQueue(DiskPtr disk_, const std::string & directory_, size_t compaction_threshold_)
+    : disk(std::move(disk_))
+    , directory(directory_)
+    , log_path((fs::path(directory_) / "blobs_to_remove.log").string())
+    , compaction_threshold(compaction_threshold_)
+    , log(getLogger("PersistentRemovalQueue"))
+{
+}
+
+void PersistentRemovalQueue::load()
+{
+    std::lock_guard guard(mutex);
+    if (!disk->existsDirectory(directory))
+        disk->createDirectory(directory);
+
+    if (readLog(*disk, log_path, log, queue, stale_entries))
+        compactLog();
+
+    LOG_INFO(log, "Loaded {} blobs pending removal from {}", queue.size(), log_path);
 }
 
 void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
@@ -116,7 +177,7 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
     std::lock_guard guard(mutex);
     try
     {
-        appendToLog(EntryType::ADD, blobs);
+        appendToLog(/*removed=*/false, blobs);
     }
     catch (...)
     {
@@ -134,14 +195,7 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
         return 0;
 
     std::lock_guard guard(mutex);
-    /// Persist REMOVED entries to WAL before erasing from in-memory queue,
-    /// so that on WAL failure the blobs remain tracked and will be retried.
-    appendToLog(EntryType::REMOVED, blobs);
-
-    /// Erase from in-memory queue before compaction, so that `compactLog`
-    /// (which snapshots the queue via `takeFirst(0)`) does not re-add these blobs
-    /// as ADD entries in the compacted file — otherwise a restart after compaction
-    /// would resurrect them as zombie pending-removal entries.
+    appendToLog(/*removed=*/true, blobs);
     auto removed_count = queue.markAsRemoved(blobs);
 
     stale_entries += blobs.size();
@@ -151,7 +205,7 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
     return removed_count;
 }
 
-void PersistentRemovalQueue::appendToLog(EntryType entry_type, const StoredObjects & blobs)
+void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blobs)
 {
     if (log_needs_repair)
     {
@@ -161,7 +215,7 @@ void PersistentRemovalQueue::appendToLog(EntryType entry_type, const StoredObjec
 
     try
     {
-        appendToLogImpl(entry_type, blobs);
+        appendEntries(*disk, log_path, removed ? EntryType::REMOVED : EntryType::ADD, blobs);
     }
     catch (...)
     {
@@ -170,51 +224,9 @@ void PersistentRemovalQueue::appendToLog(EntryType entry_type, const StoredObjec
     }
 }
 
-void PersistentRemovalQueue::appendToLogImpl(EntryType entry_type, const StoredObjects & blobs)
-{
-    bool file_exists = disk->existsFile(log_path);
-    auto buf = disk->writeFile(log_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, /* settings */ {});
-
-    /// Write version header if this is a new file.
-    if (!file_exists)
-    {
-        UInt32 version = CURRENT_VERSION;
-        writeBinaryLittleEndian(version, *buf);
-    }
-
-    for (const auto & blob : blobs)
-    {
-        UInt8 type = entry_type;
-        writeBinaryLittleEndian(type, *buf);
-        writeStringBinary(blob.remote_path, *buf);
-        writeStringBinary(blob.local_path, *buf);
-        writeBinaryLittleEndian(blob.bytes_size, *buf);
-    }
-    buf->finalize();
-    buf->sync();
-}
-
 void PersistentRemovalQueue::compactLog()
 {
-    const auto tmp_path = log_path + ".tmp";
-
-    auto buf = disk->writeFile(tmp_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, /* settings */ {});
-
-    UInt32 version = CURRENT_VERSION;
-    writeBinaryLittleEndian(version, *buf);
-
-    for (const auto & blob : queue.takeFirst(0))
-    {
-        UInt8 type = EntryType::ADD;
-        writeBinaryLittleEndian(type, *buf);
-        writeStringBinary(blob.remote_path, *buf);
-        writeStringBinary(blob.local_path, *buf);
-        writeBinaryLittleEndian(blob.bytes_size, *buf);
-    }
-    buf->finalize();
-    buf->sync();
-
-    disk->replaceFile(tmp_path, log_path);
+    writeLog(*disk, log_path, queue.takeFirst(0));
     stale_entries = 0;
 }
 

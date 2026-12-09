@@ -28,23 +28,7 @@ public:
     [[nodiscard]] size_t size() const override { return queue.size(); }
 
 private:
-    enum Version : UInt32
-    {
-        V0 = 0, /// initial binary format
-    };
-
-    static constexpr Version CURRENT_VERSION = Version::V0;
-
-    enum EntryType : UInt8
-    {
-        ADD = 0,
-        REMOVED = 1,
-    };
-
-    /// Returns true if compaction is needed (version mismatch or truncated entries).
-    bool readLog() TSA_REQUIRES(mutex);
-    void appendToLog(EntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(mutex);
-    void appendToLogImpl(EntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(mutex);
+    void appendToLog(bool removed, const StoredObjects & blobs) TSA_REQUIRES(mutex);
     void compactLog() TSA_REQUIRES(mutex);
 
     const DiskPtr disk;
@@ -57,7 +41,6 @@ private:
 
     std::mutex mutex;
 
-    /// Number of REMOVED entries in the log that haven't been compacted yet.
     size_t stale_entries TSA_GUARDED_BY(mutex) = 0;
 
     bool log_needs_repair TSA_GUARDED_BY(mutex) = false;
