@@ -1,6 +1,6 @@
 ---
 description: 'curl インストールスクリプトを使用して ClickHouse をすばやくインストールします'
-keywords: ['ClickHouse', 'install', 'quick', 'curl', 'windows']
+keywords: ['ClickHouse', 'install', 'quick', 'curl']
 sidebarTitle: 'クイックインストール'
 slug: /install/quick-install
 title: 'クイックインストール'
@@ -40,28 +40,8 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
-    Windows では、コマンドプロンプトまたは PowerShell で、`sh` の代わりに `cmd` を使用して次のようにスクリプトを実行します。
-
-    ```powershell
-    curl.exe https://clickhouse.com/ | cmd
-    ```
-
-    `curl` ではなく、必ず `curl.exe` を使用してください。Windows PowerShell では、`curl` は別のコマンドの別名になっています。
-    Git Bash、MSYS2、Cygwin では、Linux と同様に `curl https://clickhouse.com/ | sh` を使用します。
-    どちらのコマンドも、`clickhouse.exe` を現在のディレクトリにダウンロードします。
-
     <Note>
       Mac ユーザー向け: バイナリの開発元を検証できないというエラーが表示される場合は、[こちら](/ja/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos)を参照してください。
-    </Note>
-
-    <Note>
-      Windows ユーザー向け: `clickhouse.exe` は Windows 向けの実験的な ClickHouse ネイティブビルドであり、移植はまだ完了していません。
-      これは `master` ブランチのビルドで、`clickhousectl` は含まれず、AVX2 対応の x86-64 プロセッサ向けです。ARM64 版の Windows 11 ではエミュレーションで動作します。
-      `clickhouse-local` と `clickhouse-client` は含まれていますが、サーバーは含まれておらず、ほとんどのインテグレーションも利用できません。
-      移植の状況については、[Build on Linux for Windows](/ja/resources/develop-contribute/build/build-cross-windows#current-state) を参照してください。
-      Windows で ClickHouseサーバーを実行するには、
-      [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about) で Linux 向けビルドを使用してください。
-      `wsl --install` を実行した後、WSL の端末で `curl https://clickhouse.com/ | sh` を実行します。
     </Note>
   </Step>
 
@@ -76,8 +56,6 @@ doc_type: 'guide'
     ```bash
     ./clickhouse
     ```
-
-    Windows では、コマンドは `.\clickhouse.exe` です。
   </Step>
 
   <Step title="clickhouse-server を起動する" id="start-clickhouse-server">
@@ -87,9 +65,6 @@ doc_type: 'guide'
     ```bash
     ./clickhouse server
     ```
-
-    Windows 向けのネイティブビルドにはサーバーが含まれていません。`.\clickhouse.exe client --host <host>` を使用すると、
-    別のマシン上のサーバーに接続できます。
   </Step>
 
   <Step title="clickhouse-client を起動する" id="start-clickhouse-client">

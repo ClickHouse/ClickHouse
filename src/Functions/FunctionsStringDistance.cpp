@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <bit>
 #include <climits>
-#include <base/sanitizer_defs.h>
 
 #ifdef __SSE4_2__
 #    include <nmmintrin.h>
@@ -44,10 +43,10 @@ struct FunctionStringDistanceImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
@@ -56,17 +55,17 @@ struct FunctionStringDistanceImpl
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             res[i] = Op::process(
-                haystack + haystack_offsets[static_cast<ssize_t>(i) - 1],
-                haystack_offsets[i] - haystack_offsets[static_cast<ssize_t>(i) - 1],
-                needle + needle_offsets[static_cast<ssize_t>(i) - 1],
-                needle_offsets[i] - needle_offsets[static_cast<ssize_t>(i) - 1]);
+                haystack + haystack_offsets[i - 1],
+                haystack_offsets[i] - haystack_offsets[i - 1],
+                needle + needle_offsets[i - 1],
+                needle_offsets[i] - needle_offsets[i - 1]);
         }
     }
 
     static void constantVector(
         const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
@@ -76,13 +75,13 @@ struct FunctionStringDistanceImpl
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             res[i] = Op::process(haystack_data, haystack_size,
-                needle + needle_offsets[static_cast<ssize_t>(i) - 1], needle_offsets[i] - needle_offsets[static_cast<ssize_t>(i) - 1]);
+                needle + needle_offsets[i - 1], needle_offsets[i] - needle_offsets[i - 1]);
         }
     }
 
     static void vectorConstant(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         const String & needle,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
@@ -161,7 +160,7 @@ struct ByteJaccardIndexImpl
     /// For byte strings (and ASCII chars of UTF8) use an array
     struct ScratchASCII
     {
-        using CalcType = UInt32;
+        using CalcType = UInt8;
         constexpr static size_t max_size = std::numeric_limits<unsigned char>::max() + 1;
         UInt8 haystack_set[max_size]{};
         UInt8 needle_set[max_size]{};
@@ -233,19 +232,10 @@ struct ByteJaccardIndexImpl
         }
         else
         {
-            /// A half sums to at most 128, so UInt8 partial sums keep the loop on 8-bit vector lanes.
-            constexpr size_t half = ScratchType::max_size / 2;
-            for (size_t begin = 0; begin < ScratchType::max_size; begin += half)
+            for (size_t i = 0; i < ScratchType::max_size; ++i)
             {
-                UInt8 half_intersection = 0;
-                UInt8 half_union = 0;
-                for (size_t i = begin; i < begin + half; ++i)
-                {
-                    half_intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
-                    half_union += (scratch.haystack_set[i] | scratch.needle_set[i]);
-                }
-                intersection += half_intersection;
-                union_size += half_union;
+                intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
+                union_size += (scratch.haystack_set[i] | scratch.needle_set[i]);
             }
         }
 
@@ -272,7 +262,6 @@ struct ByteEditDistanceMyersImpl
 
     using ScratchT = std::conditional_t<is_utf8, ScratchUTF8, ScratchASCII>;
 
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt32 distance(const SymbolT* __restrict haystack, UInt32 haystack_len, const SymbolT* __restrict needle, UInt32 needle_len)
     {
         ScratchT scratch;
@@ -404,8 +393,7 @@ struct BlockMyersEditDistance
     static constexpr size_t W = sizeof(Word) * 8;
 
     // Requires haystack_len and needle_len > 0
-    /// Myers' bit-parallel algorithm detects its carries from the wraparound of `Word`.
-    static UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW distance(
+    static UInt32 distance(
         const SymbolT * __restrict haystack, UInt32 haystack_len,
         const SymbolT * __restrict needle,   UInt32 needle_len)
     {
@@ -758,8 +746,6 @@ struct LongestCommonSubsequenceImpl
     static constexpr size_t W = sizeof(Word) * 8;
 
     /// Requires needle_len > 0
-    /// The bit-parallel algorithm adds multi-word integers with a carry, which wraps around on purpose.
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt32 length(const SymbolT * __restrict haystack, UInt32 haystack_len, const SymbolT * __restrict needle, UInt32 needle_len)
     {
         using PatternMasks = std::conditional_t<is_utf8,

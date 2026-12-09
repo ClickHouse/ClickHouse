@@ -584,9 +584,12 @@ class PerformanceSelection(Targeting):
                 "Changed files or setting default changes are unavailable"
             )
         snapshots, covered_tests, binary_sha = self.snapshot()
-        change_diff = self.get_change_diff()
-        base = change_diff["merge_base_sha"]
-        diff = change_diff["diff"]
+        metadata = self._github_get(f"pulls/{self.pr_number}").json()
+        if metadata["head"]["sha"] != self.info.sha:
+            raise ValueError("PR head changed before performance selection")
+        compare = f"compare/{metadata['base']['sha']}...{self.info.sha}"
+        base = self._github_get(compare).json()["merge_base_commit"]["sha"]
+        diff = self._github_get(compare, accept="application/vnd.github.diff").text
         self.fetch_revisions(base, binary_sha)
         # Added files have no old text. They are explicitly recorded as unmapped,
         # not attributed to arbitrary nearby code or a fabricated full-suite rule.

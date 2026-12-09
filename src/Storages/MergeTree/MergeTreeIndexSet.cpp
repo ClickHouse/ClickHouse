@@ -18,7 +18,6 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
-#include <Storages/VirtualColumnUtils.h>
 
 namespace DB
 {
@@ -117,9 +116,7 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     readBinary(rows_to_read, istr);
     if (rows_to_read == 0)
     {
-        /// Keep the columns: the reader reuses this object for the next granule of the part.
-        block = block.cloneEmpty();
-        set_hyperrectangle.clear();
+        block.clear();
         return;
     }
 
@@ -426,23 +423,6 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
     return isUseless();
 }
 
-/// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
-/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
-static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
-{
-    try
-    {
-        actions.execute(block);
-        return true;
-    }
-    catch (const Exception & e)
-    {
-        if (isQueryOuterGuardError(e.code()))
-            throw;
-        return false;
-    }
-}
-
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
@@ -458,8 +438,7 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx
         return false;
 
     Block result = granule.block;
-    if (!tryExecuteCondition(*actions, result))
-        return true;
+    actions->execute(result);
 
     const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
@@ -509,8 +488,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     /// Calculate the condition expression on top of every element of every set.
-    if (!tryExecuteCondition(*actions, block))
-        return whole_range();
+    actions->execute(block);
 
     /// This is the UInt8 mask of elements that passed the condition.
     const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
@@ -695,11 +673,8 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
 
     RPNBuilderTreeNode tree_node(node_to_check, context);
 
-    /// A deterministic function like `plus(blockSize(), 1)` passes the check above, but its name still does not
-    /// make it the key column with the same name.
     auto column_name = tree_node.getColumnName();
-    if (auto key_column_it = key_columns.find(column_name);
-        key_column_it != key_columns.end() && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+    if (auto key_column_it = key_columns.find(column_name); key_column_it != key_columns.end())
     {
         /// A name match does not imply a type match: the query-side node can carry a `Nullable` the
         /// granule does not.
@@ -868,7 +843,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     if (node.type == ActionsDAG::ActionType::FUNCTION)
     {
         auto column_name = tree_node.getColumnName();
-        if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+        if (key_columns.contains(column_name))
             return false;
 
         auto function_name = node.function_base->getName();
@@ -933,7 +908,7 @@ MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const In
     return std::make_shared<MergeTreeIndexSet>(std::move(metadata_snapshot), index, max_rows);
 }
 
-void setIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
+void setIndexValidator(const IndexDescription & index, bool /*attach*/, const MergeTreeSettings & /*settings*/)
 {
     if (!index.arguments || index.arguments->children.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index must have exactly one argument");

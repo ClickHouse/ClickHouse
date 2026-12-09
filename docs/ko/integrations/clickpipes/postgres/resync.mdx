@@ -11,25 +11,20 @@ integration:
 ---
 
 <div id="what-postgres-resync-do">
-  ### resync는 어떤 작업을 수행하나요? {#what-postgres-resync-do}
+  ### Resync는 어떤 작업을 수행하나요?
 </div>
 
-resync는 다음 작업을 순서대로 수행합니다:
+Resync는 다음 작업을 순서대로 수행합니다:
 
 1. 기존 ClickPipe가 삭제되고 새 &quot;resync&quot; ClickPipe가 시작됩니다. 따라서 resync를 수행하면 원본 테이블 구조의 변경 사항도 반영됩니다.
-2. resync ClickPipe는 원본 테이블과 이름은 같지만 `_resync` 접미사가 붙은 새 대상 테이블 세트를 생성(또는 교체)합니다.
-3. 파이프에 포함된 모든 테이블의 `_resync` 테이블에 대해 초기 적재가 수행됩니다. 테이블은 [병렬로 스냅샷할 테이블 수](/ko/integrations/clickpipes/postgres/parallel-initial-load#tables-parallel-pg-snapshot) 설정(기본값은 한 번에 1개)에 따라 로드되므로, 각 `_resync` 테이블은 자기 차례가 올 때까지 비어 있습니다.
-4. 모든 테이블이 로드되면 `_resync` 테이블이 원본 테이블과 스왑되고, 원본 테이블은 삭제됩니다. 원본 테이블에서 소프트 삭제된 행(`_peerdb_is_deleted = 1`)은 옮겨지지 않습니다. 스냅샷에는 소스에 존재하는 행만 포함되기 때문입니다.
-5. CDC가 활성화되어 있으면 스냅샷이 생성된 시점의 위치부터 모든 테이블에 대해 CDC가 시작되며, 해당 위치 이후 소스에서 커밋된 변경 사항을 재적용합니다. 그 이전에 커밋된 변경 사항은 이미 스냅샷에 포함되어 있으므로 재적용되지 않습니다.
+2. resync ClickPipe는 원래 테이블과 이름은 같지만 `_resync` 접미사가 붙은 새 대상 테이블 세트를 생성(또는 교체)합니다.
+3. `_resync` 테이블에 대해 초기 적재가 수행됩니다.
+4. 그런 다음 `_resync` 테이블이 원래 테이블과 스왑됩니다. 스왑 전에 원래 테이블의 소프트 삭제된 행이 `_resync` 테이블로 전송됩니다.
 
 원래 ClickPipe의 모든 설정은 resync ClickPipe에도 그대로 유지됩니다. 원래 ClickPipe의 통계는 UI에서 초기화됩니다.
 
-<Warning>
-  resync는 테이블 하나만 필요한 경우에도 파이프의 모든 테이블을 다시 로드합니다. 스왑 전까지 원본 테이블은 기존 데이터를 유지하며 변경 사항이 반영되지 않습니다. CDC가 활성화되어 있으면 Postgres는 resync가 진행되는 동안 새 replication slot을 위해 WAL을 계속 보존하므로, `max_slot_wal_keep_size`와 소스 스토리지가 모든 테이블을 다시 로드하는 데 걸리는 시간을 감당할 수 있는지 확인하십시오. 스냅샷 전용 파이프는 replication slot을 생성하지 않습니다. 스냅샷 중에는 파이프를 일시 중지할 수 없으므로 실행 중인 resync에서 테이블을 제거할 수 없습니다. 테이블 하나만 다시 로드하려면 [특정 테이블 resync](/ko/integrations/clickpipes/postgres/table-resync)를 참고하십시오.
-</Warning>
-
 <div id="use-cases-postgres-resync">
-  ### ClickPipe resync 사용 사례 {#use-cases-postgres-resync}
+  ### ClickPipe resync 사용 사례
 </div>
 
 다음과 같은 시나리오가 있습니다:
@@ -43,21 +38,27 @@ resync는 다음 작업을 순서대로 수행합니다:
   resync를 수행할 때 원본 데이터베이스에 가해지는 부하를 고려하십시오.
 </Note>
 
-### ClickPipe resync 가이드 {#guide-postgres-resync}
+<div id="guide-postgres-resync">
+  ### ClickPipe resync 가이드
+</div>
 
 1. **Data Sources** 탭에서 resync할 Postgres ClickPipe를 클릭합니다.
 2. **설정** 탭으로 이동합니다.
 3. **Resync** 버튼을 클릭합니다.
 
 <div className="ch-image-md">
-  <Frame>
-    ![](/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp)
-  </Frame>
+
+<Frame>
+
+![](/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp)
+
+</Frame>
+
 </div>
 
 4. 확인 대화 상자가 나타나면 **Resync**를 다시 클릭합니다.
 5. **메트릭** 탭으로 이동합니다.
 6. 약 5초 후(또는 페이지를 새로 고치면) 파이프 상태가 **Setup** 또는 **Snapshot**이어야 합니다.
 7. resync의 초기 적재는 **Tables** 탭의 **Initial Load Stats** 섹션에서 모니터링할 수 있습니다.
-8. 모든 테이블의 초기 적재가 완료되면 파이프는 원자적인 [`EXCHANGE TABLES`](/ko/reference/statements/exchange)를 사용하여 각 `_resync` 테이블을 원본 테이블과 한 번에 하나씩 스왑합니다. 스왑 중에 비어 있는 테이블은 없지만, 잠시 동안 일부 테이블에는 새 데이터가, 나머지 테이블에는 이전 데이터가 남아 있게 됩니다. 스왑 중 상태는 **Resync**입니다.
-9. 스왑이 완료되면 파이프는 CDC가 활성화된 경우 **Running** 상태가 되고, 스냅샷 전용 파이프인 경우 **Completed** 상태가 됩니다. CDC는 먼저 스냅샷 생성 이후 소스에서 커밋된 변경 사항을 재적용하므로, 이 백로그가 처리될 때까지 테이블은 소스보다 뒤처진 상태로 유지됩니다.
+8. 초기 적재가 완료되면 파이프가 `_resync` 테이블을 원래 테이블과 원자적으로 스왑합니다. 스왑 중 상태는 **Resync**입니다.
+9. 스왑이 완료되면 파이프는 **Running** 상태가 되며, 활성화된 경우 CDC를 수행합니다.

@@ -3,7 +3,6 @@
 import base64
 import gzip
 import http.client
-import io
 import json
 import time
 import uuid
@@ -36,7 +35,6 @@ node = cluster.add_instance(
         "configs/server.crt",
         "configs/server.key",
         "configs/dhparam.pem",
-        "configs/startup_scripts.xml",
     ],
     user_configs=["configs/users.xml"],
     env_variables=AWS_ENV,
@@ -73,11 +71,9 @@ CATALOG_PORT = 8182
 CATALOG_SECURE_PORT = 8183
 KEEPER_PARENT = "/clickhouse/iceberg_rest_catalog"
 KEEPER_ROOT = f"{KEEPER_PARENT}/my_warehouse"
-FORMAT_VERSION = 5
+FORMAT_VERSION = 3
 BUCKET = "warehouse"
 BASE_LOCATION = f"s3://{BUCKET}/my_warehouse"
-# The catalog puts each table at `<namespace location or base location>/<TABLES_DIRECTORY>/<table uuid>`.
-TABLES_DIRECTORY = "__clickhouse_tables"
 ROLE_SESSION_NAME = "miniorole"
 EXTERNAL_ID = "miniexternalid"
 CREDENTIAL = {
@@ -140,6 +136,12 @@ def stored_warehouse_definition(name, keeper_parent=KEEPER_PARENT):
 def keeper_store_root(keeper_parent=KEEPER_PARENT):
     warehouse_uuid = stored_warehouse_definition("my_warehouse", keeper_parent)["uuid"]
     return f"{keeper_parent}/my_warehouse/{warehouse_uuid}"
+
+
+# There is no drop-namespace endpoint yet. The tables must be dropped first.
+def remove_namespace_in_keeper(warehouse, ns):
+    warehouse_uuid = stored_warehouse_definition(warehouse)["uuid"]
+    get_keeper().delete(f"{KEEPER_PARENT}/{warehouse}/{warehouse_uuid}/namespaces/{ns}", recursive=True)
 
 
 @pytest.fixture(scope="module")
@@ -232,16 +234,6 @@ def update_namespace_properties(
     )
 
 
-def drop_namespace(name_levels, expected_code=204, auth=None):
-    namespace = "\x1f".join(name_levels)
-    return catalog_request(
-        "DELETE",
-        f"/v1/my_warehouse/namespaces/{namespace}",
-        expected_code=expected_code,
-        auth=auth,
-    )
-
-
 def load_namespace_properties(name_levels):
     namespace = "\x1f".join(name_levels)
     response = catalog_request("GET", f"/v1/my_warehouse/namespaces/{namespace}")
@@ -261,10 +253,10 @@ def tables_url(ns, table=None):
     return url
 
 
-def create_table(ns, name, schema=DEFAULT_SCHEMA, expected_code=200, auth=None, headers=None, **extra):
+def create_table(ns, name, schema=DEFAULT_SCHEMA, expected_code=200, auth=None, **extra):
     body = {"name": name, "schema": schema, **extra}
     return catalog_request(
-        "POST", tables_url(ns), json=body, expected_code=expected_code, auth=auth, headers=headers
+        "POST", tables_url(ns), json=body, expected_code=expected_code, auth=auth
     )
 
 
@@ -286,17 +278,6 @@ def drop_table(ns, table, expected_code=204, auth=None):
     )
 
 
-def location_node(location):
-    # Every table location has one node under `locations`. Create adds it, drop removes it.
-    # A Keeper node name cannot contain `/`, so the server encodes the location first.
-    # Same rule as `escapeForFileName`: ASCII letters, digits and `_` stay, every other byte becomes `%XX`.
-    escaped_location = "".join(
-        chr(b) if (b < 128 and chr(b).isalnum()) or b == ord("_") else f"%{b:02X}"
-        for b in location.encode()
-    )
-    return f"{keeper_store_root()}/locations/{escaped_location}"
-
-
 def rename_table(source_ns, source, dest_ns, dest, expected_code=204, auth=None):
     body = {
         "source": {"namespace": source_ns, "name": source},
@@ -304,24 +285,6 @@ def rename_table(source_ns, source, dest_ns, dest, expected_code=204, auth=None)
     }
     return catalog_request(
         "POST", "/v1/my_warehouse/tables/rename", json=body, expected_code=expected_code, auth=auth
-    )
-
-
-def register_table(ns, name, metadata_location, expected_code=200, auth=None, headers=None, **extra):
-    body = {"name": name, "metadata-location": metadata_location, **extra}
-    return catalog_request(
-        "POST",
-        f"/v1/my_warehouse/namespaces/{ns}/register",
-        json=body,
-        expected_code=expected_code,
-        auth=auth,
-        headers=headers,
-    )
-
-
-def unregister_table(ns, table, expected_code=200, auth=None):
-    return catalog_request(
-        "POST", tables_url(ns, table) + "/unregister", expected_code=expected_code, auth=auth
     )
 
 
@@ -339,14 +302,13 @@ def list_metadata_files(location):
     ]
 
 
-def commit_table(ns, table, requirements, updates, expected_code=200, auth=None, headers=None):
+def commit_table(ns, table, requirements, updates, expected_code=200, auth=None):
     return catalog_request(
         "POST",
         tables_url(ns, table),
         json={"requirements": requirements, "updates": updates},
         expected_code=expected_code,
         auth=auth,
-        headers=headers,
     )
 
 
@@ -397,14 +359,12 @@ def commit_transaction(changes, expected_code=204, auth=None):
     )
 
 
-def load_table(ns, table, auth=None, headers=None):
-    return catalog_request("GET", tables_url(ns, table), auth=auth, headers=headers).json()
+def load_table(ns, table):
+    return catalog_request("GET", tables_url(ns, table)).json()
 
 
-def stage_create_table(ns, name, schema=DEFAULT_SCHEMA, expected_code=200, headers=None, **extra):
-    return create_table(
-        ns, name, schema=schema, expected_code=expected_code, headers=headers, **{"stage-create": True, **extra}
-    )
+def stage_create_table(ns, name, schema=DEFAULT_SCHEMA, expected_code=200, **extra):
+    return create_table(ns, name, schema=schema, expected_code=expected_code, **{"stage-create": True, **extra})
 
 
 # The updates a client sends to finish a staged create.
@@ -441,7 +401,6 @@ def load_pyiceberg_catalog():
     )
 
 
-# `vended_credentials = 0` is needed to avoid logging the MinIO password on debug builds.
 def create_database_query():
     token = base64.b64encode(":".join(DEFAULT_AUTH).encode()).decode()
     return f"""
@@ -450,7 +409,7 @@ def create_database_query():
         CREATE DATABASE rest_tables_db
         ENGINE = DataLakeCatalog('http://localhost:{CATALOG_PORT}/v1', '{minio_access_key}', '{minio_secret_key}')
         SETTINGS catalog_type = 'rest', warehouse = 'my_warehouse',
-            storage_endpoint = 'http://minio1:9001/{BUCKET}', vended_credentials = 0,
+            storage_endpoint = 'http://minio1:9001/{BUCKET}',
             auth_header = 'Authorization: Basic {token}'
         """
 
@@ -470,7 +429,6 @@ def test_config(started_cluster):
         "POST /v1/{prefix}/namespaces",
         "GET /v1/{prefix}/namespaces/{namespace}",
         "HEAD /v1/{prefix}/namespaces/{namespace}",
-        "DELETE /v1/{prefix}/namespaces/{namespace}",
         "POST /v1/{prefix}/namespaces/{namespace}/properties",
         "GET /v1/{prefix}/namespaces/{namespace}/tables",
         "POST /v1/{prefix}/namespaces/{namespace}/tables",
@@ -478,8 +436,6 @@ def test_config(started_cluster):
         "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
         "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
-        "POST /v1/{prefix}/namespaces/{namespace}/register",
-        "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
     ]
 
@@ -501,7 +457,7 @@ def test_namespaces(started_cluster):
     ns = f"sales_{uuid.uuid4().hex[:8]}"
 
     # The location must be inside the warehouse bucket.
-    location = f"{BASE_LOCATION}/sales/"
+    location = f"s3://{BUCKET}/sales/"
     response = create_namespace([ns], properties={"location": location})
     result = response.json()
     assert result["namespace"] == [ns]
@@ -557,21 +513,6 @@ def test_namespace_location_with_embedded_bucket(started_cluster):
         f"s3://{BUCKET}/{ns}/s3://other/x",
     ):
         create_namespace([ns], properties={"location": location}, expected_code=400)
-
-
-def test_namespace_location_with_reserved_component(started_cluster):
-    # Tables of the namespace would land inside the directories that the catalog assigns.
-    ns = f"reserved_{uuid.uuid4().hex[:8]}"
-    for location in (
-        f"{BASE_LOCATION}/{TABLES_DIRECTORY}",
-        f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{uuid.uuid4()}",
-        f"{BASE_LOCATION}/{ns}/{TABLES_DIRECTORY}/x/y",
-    ):
-        response = create_namespace([ns], properties={"location": location}, expected_code=400)
-        assert "reserved path component" in response.json()["error"]["message"]
-
-    # The compare is exact.
-    create_namespace([ns], properties={"location": f"{BASE_LOCATION}/{ns}/{TABLES_DIRECTORY}_x"})
 
 
 def test_create_namespace_creates_parents(started_cluster):
@@ -635,15 +576,15 @@ def test_update_namespace_properties(started_cluster):
     )
     assert_error_shape(response, "NoSuchNamespaceException")
 
-    # The location must be inside the warehouse bucket and outside the catalog directories, same as on create.
-    for location in ["http://x", "s3://other-bucket/x", f"{BASE_LOCATION}/{TABLES_DIRECTORY}/x"]:
+    # The location must be inside the warehouse bucket, same as on create.
+    for location in ["http://x", "s3://other-bucket/x"]:
         response = update_namespace_properties(
             [ns], updates={"location": location}, expected_code=400
         )
         assert_error_shape(response, "BadRequestException")
     assert load_namespace_properties([ns]) == {"b": "2", "owner": "bob"}
 
-    location = f"{BASE_LOCATION}/props/"
+    location = f"s3://{BUCKET}/props/"
     update_namespace_properties([ns], updates={"location": location})
     assert load_namespace_properties([ns])["location"] == location
 
@@ -653,42 +594,6 @@ def test_update_namespace_properties(started_cluster):
         )
         assert response.status_code == 400, response.text
         assert_error_shape(response, "BadRequestException")
-
-
-def test_drop_namespace(started_cluster):
-    ns = f"drop_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_namespace([ns, "child"])
-    create_table(f"{ns}\x1fchild", "t")
-
-    response = drop_namespace([ns, "child"], expected_code=409)
-    assert_error_shape(response, "NamespaceNotEmptyException")
-    response = drop_namespace([ns], expected_code=409)
-    assert_error_shape(response, "NamespaceNotEmptyException")
-
-    drop_table(f"{ns}\x1fchild", "t")
-    drop_namespace([ns, "child"])
-    response = requests.head(catalog_url(f"/v1/my_warehouse/namespaces/{ns}\x1fchild"))
-    assert response.status_code == 404
-    assert list_namespaces(parent=ns) == []
-
-    ns_path = f"{keeper_store_root()}/namespaces/{ns}"
-    ns_uuid = get_keeper().get(ns_path)[0].decode()
-    drop_namespace([ns])
-    response = drop_namespace([ns], expected_code=404)
-    assert_error_shape(response, "NoSuchNamespaceException")
-    assert [ns] not in list_namespaces()
-    assert not get_keeper().exists(ns_path)
-
-    # Parents created implicitly stay until they are dropped explicitly.
-    create_namespace([ns, "a", "b"])
-    # A re-created name gets a new uuid, so a stale property update cannot reach it.
-    assert get_keeper().get(ns_path)[0].decode() != ns_uuid
-    drop_namespace([ns, "a", "b"])
-    response = requests.head(catalog_url(f"/v1/my_warehouse/namespaces/{ns}\x1fa"))
-    assert response.status_code == 204
-    drop_namespace([ns, "a"])
-    drop_namespace([ns])
 
 
 def test_malformed_create_namespace(started_cluster):
@@ -707,7 +612,7 @@ def test_malformed_create_namespace(started_cluster):
 
 def test_not_implemented(started_cluster):
     response = catalog_request(
-        "POST", "/v1/my_warehouse/namespaces/sales/tables/t/plan", expected_code=406
+        "POST", "/v1/my_warehouse/namespaces/sales/register", expected_code=406
     )
     assert_error_shape(response, "UnsupportedOperationException")
 
@@ -744,7 +649,7 @@ def test_error_response_keeps_connection_usable(started_cluster):
     try:
         for path, expected_code in [
             ("/v1/other_warehouse/namespaces/ns/tables", 404),
-            ("/v1/my_warehouse/namespaces/ns/tables/t/plan", 406),
+            ("/v1/my_warehouse/namespaces/ns/register", 406),
         ]:
             connection.request(
                 "POST", path, body=body, headers={"Content-Type": "application/json"}
@@ -809,36 +714,6 @@ def test_survives_server_restart(started_cluster):
     response = requests.head(catalog_url(f"/v1/my_warehouse/namespaces/{ns}%1Feu"))
     assert response.status_code == 204, response.text
 
-    zk = get_keeper()
-    ns_path = f"{keeper_store_root()}/namespaces/{ns}"
-    ns_uuid = zk.get(ns_path)[0].decode()
-    assert zk.get(f"{ns_path}/{ns_uuid}")[0] == b'{"owner":"asya"}'
-
-
-def test_startup_query_to_own_catalog(started_cluster):
-    # A startup script, like a refreshable view, can query a `DataLakeCatalog` database that points to the catalog
-    # of this server, before the server is ready. The catalog must answer by then, otherwise the startup waits
-    # for the timeouts of the catalog client.
-    ns = f"startup_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "events")
-    table = f"rest_tables_db.`{ns}.events`"
-
-    node.query(create_database_query())
-    try:
-        node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
-        # The script from `configs/startup_scripts.xml` runs while these tables exist.
-        node.query("CREATE TABLE own_catalog_startup_rows (rows UInt64) ENGINE = MergeTree ORDER BY ()")
-        node.query(f"CREATE VIEW own_catalog_events AS SELECT * FROM {table}")
-
-        restart_node()
-
-        assert node.query("SELECT rows FROM own_catalog_startup_rows") == "2\n"
-    finally:
-        node.query("DROP VIEW IF EXISTS own_catalog_events SYNC")
-        node.query("DROP TABLE IF EXISTS own_catalog_startup_rows SYNC")
-        node.query("DROP DATABASE IF EXISTS rest_tables_db")
-
 
 def test_authentication(started_cluster):
     # (basic auth, headers, is_ok)
@@ -889,8 +764,6 @@ def test_create_namespace_rejects_readonly(started_cluster):
             [ns], updates={"owner": "bob"}, auth=(user, ""), expected_code=403
         )
         assert_error_shape(response, "ForbiddenException")
-        response = drop_namespace([ns], auth=(user, ""), expected_code=403)
-        assert_error_shape(response, "ForbiddenException")
     assert load_namespace_properties([ns]) == {}
 
 
@@ -910,12 +783,6 @@ def test_table_ddl_rejects_readonly(started_cluster):
         response = drop_table(ns, "existing", auth=auth, expected_code=403)
         assert_error_shape(response, "ForbiddenException")
         response = rename_table([ns], "existing", [ns], "renamed", auth=auth, expected_code=403)
-        assert_error_shape(response, "ForbiddenException")
-        response = register_table(
-            ns, "forbidden", f"{BASE_LOCATION}/x/metadata/v1.metadata.json", auth=auth, expected_code=403
-        )
-        assert_error_shape(response, "ForbiddenException")
-        response = unregister_table(ns, "existing", auth=auth, expected_code=403)
         assert_error_shape(response, "ForbiddenException")
 
     response = commit_table(ns, "existing", [], [], auth=("readonly_user", ""), expected_code=403)
@@ -973,7 +840,7 @@ def test_clickhouse_rest_catalog_client(started_cluster):
     create_namespace([ns])
     create_table(ns, "events")
     level = "a b?#%41+/é&:;=@"
-    create_namespace([ns, level], properties={"location": f"{BASE_LOCATION}/{ns}_special"})
+    create_namespace([ns, level], properties={"location": f"s3://{BUCKET}/{ns}_special"})
     create_table(f"{ns}%1F{quote(level, safe='')}", "events")
     create_table(ns, "t?#x")
 
@@ -983,7 +850,7 @@ def test_clickhouse_rest_catalog_client(started_cluster):
         CREATE DATABASE rest_client_db
         ENGINE = DataLakeCatalog('http://localhost:{CATALOG_PORT}/v1', '{minio_access_key}', '{minio_secret_key}')
         SETTINGS catalog_type = 'rest', warehouse = 'my_warehouse',
-            storage_endpoint = 'http://minio1:9001/{BUCKET}', vended_credentials = 0
+            storage_endpoint = 'http://minio1:9001/{BUCKET}'
         """)
     try:
         tables = node.query("SHOW TABLES FROM rest_client_db").splitlines()
@@ -1010,10 +877,10 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
         f"client_location_q_{suffix}": "q?x%41y",
     }
     for ns, directory in directories.items():
-        create_namespace([ns], properties={"location": f"{BASE_LOCATION}/custom/{ns}/{directory}"})
+        create_namespace([ns], properties={"location": f"s3://{BUCKET}/custom/{ns}/{directory}"})
         create_table(ns, "events")
     encoded_ns = f"client_location_e_{suffix}"
-    create_namespace([encoded_ns], properties={"location": f"{BASE_LOCATION}/custom/{encoded_ns}/a%20b"})
+    create_namespace([encoded_ns], properties={"location": f"s3://{BUCKET}/custom/{encoded_ns}/a%20b"})
     create_table(encoded_ns, "events")
 
     node.query(f"""
@@ -1022,13 +889,13 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
         CREATE DATABASE rest_client_location_db
         ENGINE = DataLakeCatalog('http://localhost:{CATALOG_PORT}/v1', '{minio_access_key}', '{minio_secret_key}')
         SETTINGS catalog_type = 'rest', warehouse = 'my_warehouse',
-            storage_endpoint = 'http://minio1:9001/{BUCKET}', vended_credentials = 0
+            storage_endpoint = 'http://minio1:9001/{BUCKET}'
         """)
     try:
         for ns in directories:
             assert node.query(f"SELECT count() FROM rest_client_location_db.`{ns}.events`") == "0\n"
         # A location the catalog returns already encoded keeps its escape.
-        assert f"/custom/{encoded_ns}/a%20b/{TABLES_DIRECTORY}/" in node.query(
+        assert f"/custom/{encoded_ns}/a%20b/events" in node.query(
             f"SHOW CREATE TABLE rest_client_location_db.`{encoded_ns}.events`"
         )
     finally:
@@ -1045,7 +912,7 @@ def test_clickhouse_client_creates_table(started_cluster):
         CREATE DATABASE {db}
         ENGINE = DataLakeCatalog('http://localhost:{CATALOG_PORT}/v1', '{minio_access_key}', '{minio_secret_key}')
         SETTINGS catalog_type = 'rest', warehouse = 'my_warehouse',
-            storage_endpoint = 'http://minio1:9001/{BUCKET}', vended_credentials = 0
+            storage_endpoint = 'http://minio1:9001/{BUCKET}'
         """)
 
     def create_query(table, if_not_exists=False):
@@ -1062,7 +929,7 @@ def test_clickhouse_client_creates_table(started_cluster):
         result = catalog_request("GET", tables_url(ns, "events")).json()
         location = result["metadata"]["location"]
         table_uuid = result["metadata"]["table-uuid"]
-        assert location == f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{table_uuid}"
+        assert location == f"{BASE_LOCATION}/{ns}/events-{table_uuid}"
         assert result["metadata-location"] == f"{location}/metadata/v1-{table_uuid}.metadata.json"
 
         node.query(create_query("events", if_not_exists=True), settings=create_settings)
@@ -1119,34 +986,23 @@ def test_keeper_layout(started_cluster):
     stored = stored_warehouse_definition("my_warehouse")
     assert stored == warehouse_definition(BASE_LOCATION, stored["uuid"])
     store_root = keeper_store_root()
-    assert sorted(zk.get_children(store_root)) == ["locations", "namespaces", "tables_by_uuid"]
 
     # Levels are escaped like file names, so the tree stays walkable with a Keeper client.
     escaped = ns.replace("-", "%2D")
     parent_path = f"{store_root}/namespaces/{escaped}"
     child_path = f"{parent_path}/namespaces/eu%2Dwest"
-    # The uuid is in the path, so a property update cannot target a namespace re-created under the same name.
-    parent_uuid = zk.get(parent_path)[0].decode()
-    child_uuid = zk.get(child_path)[0].decode()
-    assert sorted(zk.get_children(parent_path)) == sorted(
-        ["namespaces", "tables", parent_uuid]
-    )
-    assert sorted(zk.get_children(child_path)) == sorted(
-        ["namespaces", "tables", child_uuid]
-    )
-    assert zk.get(f"{parent_path}/{parent_uuid}")[0] == b"{}"
-    assert zk.get(f"{child_path}/{child_uuid}")[0] == b'{"owner":"asya"}'
+    assert sorted(zk.get_children(parent_path)) == ["namespaces", "tables"]
+    assert sorted(zk.get_children(child_path)) == ["namespaces", "tables"]
+    assert zk.get(parent_path)[0] == b"{}"
+    assert zk.get(child_path)[0] == b'{"owner":"asya"}'
 
     # The guard child binds the name to the uuid, so a drop or rename cannot act on a table re-created under the same name.
     table_path = f"{child_path}/tables/my%2Etable"
     table_uuid = result["metadata"]["table-uuid"]
-    location = result["metadata"]["location"]
     assert zk.get_children(f"{child_path}/tables") == ["my%2Etable"]
-    assert json.loads(zk.get(table_path)[0]) == {"uuid": table_uuid, "location": location}
+    assert zk.get(table_path)[0] == table_uuid.encode()
     assert zk.get_children(table_path) == [table_uuid]
     assert zk.get(f"{store_root}/tables_by_uuid/{table_uuid}")[0] == result["metadata-location"].encode()
-
-    assert zk.exists(location_node(location))
 
     assert list_namespaces(parent=ns) == [[ns, "eu-west"]]
     assert list_tables(f"{ns}\x1feu-west") == ["my.table"]
@@ -1160,8 +1016,7 @@ def test_create_and_load_table(started_cluster):
     metadata = result["metadata"]
     table_uuid = metadata["table-uuid"]
     assert metadata["format-version"] == 2
-    # The directory name is the table uuid. Namespace and table names are not in the path.
-    assert metadata["location"] == f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{table_uuid}"
+    assert metadata["location"] == f"{BASE_LOCATION}/{ns}/events-{table_uuid}"
     assert metadata["schemas"][0]["fields"] == DEFAULT_SCHEMA["fields"]
     assert metadata["last-column-id"] == 2
     assert metadata["partition-specs"] == [{"spec-id": 0, "fields": []}]
@@ -1244,126 +1099,18 @@ def test_partition_spec_field_ids(started_cluster):
 
 def test_table_location(started_cluster):
     ns = f"location_{uuid.uuid4().hex[:8]}"
-    ns_location = f"{BASE_LOCATION}/custom/{ns}"
+    ns_location = f"s3://{BUCKET}/custom/{ns}"
     create_namespace([ns], properties={"location": ns_location + "/"})
 
     result = create_table(ns, "events").json()
     table_uuid = result["metadata"]["table-uuid"]
-    assert result["metadata"]["location"] == f"{ns_location}/{TABLES_DIRECTORY}/{table_uuid}"
+    assert result["metadata"]["location"] == f"{ns_location}/events-{table_uuid}"
     cluster.minio_client.stat_object(BUCKET, metadata_key(result["metadata-location"]))
 
-    # A client-chosen location is used as given, without the trailing slash.
-    explicit_location = f"{BASE_LOCATION}/explicit/{ns}"
-    result = create_table(ns, "explicit", location=explicit_location + "/").json()
-    assert result["metadata"]["location"] == explicit_location
-    assert result["metadata-location"].startswith(explicit_location + "/metadata/")
-    cluster.minio_client.stat_object(BUCKET, metadata_key(result["metadata-location"]))
-
-    # Creating the same table again reports the name conflict, not the overlap with its own location.
-    response = create_table(ns, "explicit", location=explicit_location, expected_code=409)
-    assert_error_shape(response, "TableAlreadyExistsException")
-
-    # The overlap check covers client-chosen locations too.
-    response = create_table(ns, "inside", location=f"{explicit_location}/data", expected_code=400)
+    # The catalog chooses every table path, so a client-chosen location is refused.
+    response = create_table(ns, "explicit", location=f"s3://{BUCKET}/explicit/{ns}", expected_code=400)
     assert_error_shape(response, "BadRequestException")
-    assert "overlaps location" in response.json()["error"]["message"]
-    assert not table_exists(ns, "inside")
-
-    # Directories under the reserved component belong to the catalog.
-    for reserved in [f"{explicit_location}/{TABLES_DIRECTORY}/x", f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{table_uuid}/data"]:
-        response = create_table(ns, "reserved", location=reserved, expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-        assert "reserved path component" in response.json()["error"]["message"]
-    assert not table_exists(ns, "reserved")
-
-    # The server has credentials for one bucket only.
-    response = create_table(ns, "foreign", location=f"s3://other-bucket/{ns}", expected_code=400)
-    assert_error_shape(response, "BadRequestException")
-    assert not table_exists(ns, "foreign")
-
-    # A table stays inside the base location of its warehouse.
-    response = create_table(ns, "outside", location=f"s3://{BUCKET}/outside/{ns}", expected_code=400)
-    assert "is outside base location" in response.json()["error"]["message"]
-
-
-def test_table_location_overlap(started_cluster):
-    ns = f"overlap_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    parent = f"{BASE_LOCATION}/overlap/{ns}"
-    outer = create_table(ns, "outer", location=f"{parent}/outer").json()["metadata"]["location"]
-
-    def assert_refused(table, location):
-        response = create_table(ns, table, location=location, expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-        assert f"Location {location} overlaps location {outer}" in response.json()["error"]["message"]
-        assert not table_exists(ns, table)
-
-    # Inside `outer`.
-    assert_refused("inner", f"{outer}/data")
-
-    # Equal to `outer`.
-    assert_refused("twin", outer)
-
-    # Above `outer`.
-    assert_refused("above", parent)
-
-    # The refused tables wrote nothing.
-    assert list(cluster.minio_client.list_objects(BUCKET, metadata_key(outer) + "/data/")) == []
-    assert list(cluster.minio_client.list_objects(BUCKET, metadata_key(parent) + "/metadata/")) == []
-
-    # Next to `outer`, under the same parent. Allowed.
-    create_table(ns, "sibling", location=f"{parent}/sibling")
-
-    # Same string prefix as `outer`, but another directory. Allowed.
-    create_table(ns, "same_prefix", location=f"{outer}_x")
-
-    # Other spellings of `outer` for clients that normalize paths.
-    name = outer.rsplit("/", 1)[1]
-
-    def assert_bad_segment(table, location):
-        response = create_table(ns, table, location=location, expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-        assert "path segment" in response.json()["error"]["message"]
-
-    assert_bad_segment("double_slash", f"{parent}//{name}/data")
-    assert_bad_segment("dot", f"{parent}/./{name}")
-    assert_bad_segment("dot_dot", f"{parent}/x/../{name}")
-
-
-def test_table_location_overlap_concurrent(started_cluster):
-    ns = f"overlap_concurrent_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "anchor")
-    parent = f"{BASE_LOCATION}/overlap/{ns}"
-    locations = {"outer": f"{parent}/race", "inner": f"{parent}/race/inner"}
-
-    # Both creates pass the overlap scan when they start together. One wins the Keeper transaction.
-    # The other hits the version check on `locations`, scans again, and is refused.
-    def create(table):
-        return requests.post(
-            catalog_url(tables_url(ns)),
-            json={"name": table, "schema": DEFAULT_SCHEMA, "location": locations[table]},
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        responses = dict(zip(locations, executor.map(create, locations)))
-    codes = {table: response.status_code for table, response in responses.items()}
-    assert sorted(codes.values()) == [200, 400], codes
-
-    winner = next(table for table, code in codes.items() if code == 200)
-    loser = next(table for table, code in codes.items() if code == 400)
-    assert_error_shape(responses[loser], "BadRequestException")
-    assert f"overlaps location {locations[winner]}" in responses[loser].json()["error"]["message"]
-
-    assert sorted(list_tables(ns)) == sorted(["anchor", winner])
-    zk = get_keeper()
-    assert zk.exists(location_node(locations[winner]))
-    assert not zk.exists(location_node(locations[loser]))
-
-    # Only the winner's metadata file is left under the shared root.
-    objects = cluster.minio_client.list_objects(BUCKET, metadata_key(locations["outer"]) + "/", recursive=True)
-    keys = [obj.object_name for obj in objects]
-    assert keys and all(key.startswith(metadata_key(locations[winner]) + "/metadata/") for key in keys), keys
+    assert not table_exists(ns, "explicit")
 
 
 def test_metadata_compression(started_cluster):
@@ -1421,8 +1168,6 @@ def test_list_and_exists_and_drop(started_cluster):
     assert list_tables(ns) == ["b_table"]
     # Files stay on object storage.
     cluster.minio_client.stat_object(BUCKET, metadata_key(result["metadata-location"]))
-    # Drop frees the location for other tables.
-    assert not get_keeper().exists(location_node(result["metadata"]["location"]))
 
     response = catalog_request("GET", tables_url(ns, "a_table"), expected_code=404)
     assert_error_shape(response, "NoSuchTableException")
@@ -1455,7 +1200,7 @@ def test_malformed_create_table(started_cluster):
         {"name": "t", "schema": numeric_type},
         {"name": "t", "schema": bad_element_type},
         {"name": "t", "schema": optional_identifier},
-        {"name": "t", "schema": DEFAULT_SCHEMA, "location": 42},
+        {"name": "t", "schema": DEFAULT_SCHEMA, "location": f"s3://{BUCKET}/explicit/t"},
         {"name": "t", "schema": DEFAULT_SCHEMA, "partition-spec": bad_spec},
         {"name": "t", "schema": DEFAULT_SCHEMA, "partition-spec": {"fields": [{"source-id": 1}]}},
         {"name": "t", "schema": DEFAULT_SCHEMA, "write-order": {"fields": [{"source-id": 1}]}},
@@ -1550,7 +1295,7 @@ def test_rename_keeps_commit_version(started_cluster):
     rename_table([ns], "a", [ns], "b")
     rename_table([ns], "b", [ns], "a")
     assert get_keeper().get(uuid_path)[1].version == 1
-    assert json.loads(get_keeper().get(f"{store_root}/namespaces/{ns}/tables/a")[0])["uuid"] == table_uuid
+    assert get_keeper().get(f"{store_root}/namespaces/{ns}/tables/a")[0] == table_uuid.encode()
 
     committed = commit_table(ns, "a", assert_main_at(100), append_updates(fake_snapshot(200, 2))).json()
     assert committed["metadata"]["current-snapshot-id"] == 200
@@ -1596,7 +1341,7 @@ def test_pyiceberg_client(started_cluster):
         NestedField(field_id=2, name="name", field_type=StringType(), required=False),
     )
     table = catalog.create_table(f"{ns}.events", schema=schema)
-    assert table.metadata_location.startswith(f"{BASE_LOCATION}/{TABLES_DIRECTORY}/")
+    assert table.metadata_location.startswith(f"{BASE_LOCATION}/{ns}/events-")
     assert table.schema().as_struct() == schema.as_struct()
     assert table.current_snapshot() is None
 
@@ -1615,18 +1360,6 @@ def test_pyiceberg_client(started_cluster):
     catalog.drop_table(f"{ns}.renamed")
     assert catalog.list_tables(ns) == []
     assert not catalog.table_exists(f"{ns}.renamed")
-
-    # The drop keeps the files, so the same metadata file can be registered again.
-    registered = catalog.register_table(f"{ns}.copy", table.metadata_location)
-    assert registered.metadata_location == table.metadata_location
-    assert registered.schema().as_struct() == schema.as_struct()
-    assert catalog.list_tables(ns) == [(ns, "copy")]
-
-    catalog.drop_table(f"{ns}.copy")
-    assert catalog.list_tables(ns) == []
-
-    catalog.drop_namespace(ns)
-    assert (ns,) not in catalog.list_namespaces()
 
 
 def test_names_with_slash(started_cluster):
@@ -1712,11 +1445,11 @@ def test_warehouse_discovery(started_cluster):
     assert response.json()["overrides"]["prefix"] == warehouse
     catalog_request("POST", namespaces_url, json={"namespace": ["ns"]})
     result = catalog_request("POST", f"{namespaces_url}/ns/tables", json={"name": "t", "schema": DEFAULT_SCHEMA}).json()
-    assert result["metadata"]["location"].startswith(f"s3://{BUCKET}/{warehouse}/{TABLES_DIRECTORY}/")
+    assert result["metadata"]["location"].startswith(f"s3://{BUCKET}/{warehouse}/ns/t-")
 
     # After the warehouse is deleted it is unknown again.
     catalog_request("DELETE", f"{namespaces_url}/ns/tables/t", expected_code=204)
-    catalog_request("DELETE", f"/v1/{warehouse}/namespaces/ns", expected_code=204)
+    remove_namespace_in_keeper(warehouse, "ns")
     delete_warehouse(warehouse)
     catalog_request("GET", "/v1/config", params=config_params, expected_code=404)
     response = catalog_request("GET", namespaces_url, expected_code=404)
@@ -1739,10 +1472,6 @@ def test_warehouse_management_crud(started_cluster):
 
     response = create_warehouse(warehouse, base_location, expected_code=409)
     assert_error_shape(response, "AlreadyExistsException")
-
-    # Base locations of two warehouses do not overlap.
-    response = create_warehouse(f"{warehouse}_inner", f"{base_location}/inner", expected_code=400)
-    assert "overlaps base location" in response.json()["error"]["message"]
 
     delete_warehouse(warehouse)
     response = catalog_request("GET", f"{WAREHOUSES_URL}/{warehouse}", expected_code=404)
@@ -1789,7 +1518,7 @@ def test_warehouse_delete_refuses_with_namespaces(started_cluster):
     # Nothing was removed. The warehouse still serves requests.
     assert catalog_request("GET", f"/v1/{warehouse}/namespaces").json()["namespaces"] == [["ns"]]
 
-    catalog_request("DELETE", f"/v1/{warehouse}/namespaces/ns", expected_code=204)
+    remove_namespace_in_keeper(warehouse, "ns")
     delete_warehouse(warehouse)
 
 
@@ -1824,7 +1553,7 @@ def test_warehouse_credential_rotation(started_cluster):
 
     for table in ["before", "after"]:
         catalog_request("DELETE", f"/v1/{warehouse}/namespaces/ns/tables/{table}", expected_code=204)
-    catalog_request("DELETE", f"/v1/{warehouse}/namespaces/ns", expected_code=204)
+    remove_namespace_in_keeper(warehouse, "ns")
     delete_warehouse(warehouse)
 
 
@@ -1865,15 +1594,7 @@ def test_bucket_root_base_location(started_cluster):
     result = requests.post(tables, json={"name": "events", "schema": DEFAULT_SCHEMA})
     assert result.status_code == 200, result.text
     metadata = result.json()["metadata"]
-    assert metadata["location"] == f"s3://{BUCKET}/{TABLES_DIRECTORY}/{metadata['table-uuid']}"
-
-    # A metadata file under the bucket root is inside the warehouse, so it registers again.
-    metadata_location = result.json()["metadata-location"]
-    assert requests.post(f"{tables}/events/unregister").status_code == 200
-    register = catalog_url(f"/v1/my_warehouse/namespaces/{ns}/register", node_aux)
-    result = requests.post(register, json={"name": "events2", "metadata-location": metadata_location})
-    assert result.status_code == 200, result.text
-    assert result.json()["metadata-location"] == metadata_location
+    assert metadata["location"] == f"s3://{BUCKET}/{ns}/events-{metadata['table-uuid']}"
 
 
 def test_auxiliary_keeper(started_cluster):
@@ -1929,126 +1650,6 @@ def test_commit_append(started_cluster):
     assert loaded["metadata-location"] == second["metadata-location"]
     assert loaded["metadata"] == second["metadata"]
     assert len(list_metadata_files(location)) == 3
-
-
-def test_register_and_unregister_table(started_cluster):
-    ns = f"register_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    created = create_table(ns, "t").json()
-    table_uuid = created["metadata"]["table-uuid"]
-    location = created["metadata"]["location"]
-    committed = commit_table(
-        ns,
-        "t",
-        [{"type": "assert-ref-snapshot-id", "ref": "main"}],
-        append_updates(fake_snapshot(100, 1)),
-    ).json()
-    loc1 = committed["metadata-location"]
-
-    # Unregister returns the final metadata and frees the location.
-    result = unregister_table(ns, "t").json()
-    assert result["metadata-location"] == loc1
-    assert result["metadata"]["current-snapshot-id"] == 100
-    assert not table_exists(ns, "t")
-    zk = get_keeper()
-    assert not zk.exists(location_node(location))
-
-    # Unregister kept the files, so the same file registers under a new name. The table keeps its uuid and history.
-    registered = register_table(ns, "t2", loc1).json()
-    assert registered["metadata-location"] == loc1
-    assert registered["metadata"]["table-uuid"] == table_uuid
-    assert_no_credentials(registered)
-    assert list_tables(ns) == ["t2"]
-    assert zk.exists(location_node(location))
-
-    # The registered table accepts commits like a created one.
-    second = commit_table(ns, "t2", assert_main_at(100), append_updates(fake_snapshot(200, 2))).json()
-    assert second["metadata"]["current-snapshot-id"] == 200
-
-    # Other writers omit optional fields or write null, as Iceberg Java does for the current snapshot of an empty table.
-    foreign = create_table(ns, "foreign").json()
-    unregister_table(ns, "foreign")
-    metadata = foreign["metadata"]
-    metadata["current-snapshot-id"] = None
-    for key in ["properties", "snapshots", "snapshot-log", "metadata-log", "refs"]:
-        del metadata[key]
-    data = json.dumps(metadata).encode()
-    foreign_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json"
-    cluster.minio_client.put_object(BUCKET, metadata_key(foreign_location), io.BytesIO(data), len(data))
-    register_table(ns, "foreign", foreign_location)
-    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(300, 1))).json()
-    assert committed["metadata"]["current-snapshot-id"] == 300
-    assert committed["metadata"]["metadata-log"][0]["metadata-file"] == foreign_location
-
-    # Some catalogs name the metadata file with a uuid only. A commit on top of it starts at version 0.
-    unregister_table(ns, "foreign")
-    # An all-digit first group of a uuid reads as a version. A leading letter prevents that.
-    uuid_location = f"{metadata['location']}/metadata/a{str(uuid.uuid4())[1:]}.metadata.json"
-    cluster.minio_client.put_object(BUCKET, metadata_key(uuid_location), io.BytesIO(data), len(data))
-    register_table(ns, "foreign", uuid_location)
-    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(400, 1))).json()
-    assert committed["metadata-location"].startswith(f"{metadata['location']}/metadata/v0-")
-
-    # Old tables have the gzip suffix after `.metadata.json`.
-    unregister_table(ns, "foreign")
-    gzip_data = gzip.compress(data)
-    gzip_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json.gz"
-    cluster.minio_client.put_object(BUCKET, metadata_key(gzip_location), io.BytesIO(gzip_data), len(gzip_data))
-    registered = register_table(ns, "foreign", gzip_location).json()
-    assert registered["metadata"]["table-uuid"] == metadata["table-uuid"]
-    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(500, 1))).json()
-    assert committed["metadata"]["current-snapshot-id"] == 500
-
-    response = unregister_table(ns, "missing", expected_code=404)
-    assert_error_shape(response, "NoSuchTableException")
-
-
-def test_register_table_rejects_bad_requests(started_cluster):
-    ns = f"register_bad_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    created = create_table(ns, "t").json()
-    loc1 = created["metadata-location"]
-
-    def assert_refused(metadata_location, message, error_type="BadRequestException", **extra):
-        response = register_table(ns, "t3", metadata_location, expected_code=400, **extra)
-        assert_error_shape(response, error_type)
-        assert message in response.json()["error"]["message"]
-
-    response = register_table(ns, "t", loc1, expected_code=409)
-    assert_error_shape(response, "TableAlreadyExistsException")
-
-    # The metadata file must be inside the warehouse, exist, and hold Iceberg metadata.
-    assert_refused(f"s3://{BUCKET}/outside/{ns}/metadata/v1.metadata.json", "is outside base location")
-    assert_refused(f"{BASE_LOCATION}/{ns}/missing/metadata/v1.metadata.json", "does not exist")
-    key = f"my_warehouse/{ns}/json/metadata/v1.metadata.json"
-    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(b'{"a": 1}'), 8)
-    assert_refused(f"s3://{BUCKET}/{key}", "table-uuid")
-
-    # Commits maintain version 2 metadata only, so other versions are refused.
-    data = json.dumps({**created["metadata"], "format-version": 3}).encode()
-    key = f"my_warehouse/{ns}/v3/metadata/v1.metadata.json"
-    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
-    assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2", error_type="UnsupportedOperationException")
-
-    # The table location in the file must be inside the warehouse and outside the reserved directory.
-    for name, location, message in [
-        ("outside", f"s3://{BUCKET}/outside/{ns}", "is outside base location"),
-        ("reserved", f"{BASE_LOCATION}/{ns}/{TABLES_DIRECTORY}/x", "contains reserved path component"),
-    ]:
-        data = json.dumps({**created["metadata"], "location": location}).encode()
-        key = f"my_warehouse/{ns}/{name}/metadata/v1.metadata.json"
-        cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
-        assert_refused(f"s3://{BUCKET}/{key}", message)
-
-    # Load and commit compute the table location from the metadata location, so the file must be in `<location>/metadata/`.
-    data = json.dumps({**created["metadata"], "location": f"{BASE_LOCATION}/{ns}/elsewhere"}).encode()
-    key = f"my_warehouse/{ns}/moved/metadata/v1.metadata.json"
-    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
-    assert_refused(f"s3://{BUCKET}/{key}", "is not in")
-
-    # Two tables cannot share a location, so the same file cannot be registered twice.
-    assert_refused(loc1, "overlaps")
-    assert_refused(loc1, "overwrite is not supported", error_type="UnsupportedOperationException", overwrite=True)
 
 
 def test_commit_empty(started_cluster):
@@ -2368,107 +1969,6 @@ def test_clickhouse_insert(started_cluster):
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
 
-def test_commit_remove_snapshots(started_cluster):
-    ns = f"commit_remove_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "events")
-    for snapshot_id, sequence_number in [(100, 1), (200, 2), (300, 3)]:
-        commit_table(ns, "events", [], append_updates(fake_snapshot(snapshot_id, sequence_number)))
-    tag = {"action": "set-snapshot-ref", "ref-name": "v1", "type": "tag", "snapshot-id": 200}
-    commit_table(ns, "events", [], [tag])
-
-    # A ref keeps its snapshot.
-    for snapshot_id in [200, 300]:
-        update = {"action": "remove-snapshots", "snapshot-ids": [100, snapshot_id]}
-        response = commit_table(ns, "events", [], [update], expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-    response = commit_table(ns, "events", [], [{"action": "remove-snapshots", "snapshot-ids": ["100"]}], expected_code=400)
-    assert_error_shape(response, "BadRequestException")
-
-    # The ref goes first, in the same commit, as expiration sends it. Snapshot 999 does not exist.
-    metadata = commit_table(
-        ns,
-        "events",
-        assert_main_at(300),
-        [
-            {"action": "remove-snapshot-ref", "ref-name": "v1"},
-            {"action": "remove-snapshots", "snapshot-ids": [200]},
-            {"action": "remove-snapshots", "snapshot-ids": [999]},
-        ],
-    ).json()["metadata"]
-    assert [s["snapshot-id"] for s in metadata["snapshots"]] == [100, 300]
-    assert metadata["refs"] == {"main": {"type": "branch", "snapshot-id": 300}}
-    assert metadata["current-snapshot-id"] == 300
-    assert metadata["last-sequence-number"] == 3
-    # History before the removed snapshot goes too.
-    assert [e["snapshot-id"] for e in metadata["snapshot-log"]] == [300]
-
-    # A commit can append and remove the previous snapshots at once.
-    updates = append_updates(fake_snapshot(400, 4)) + [{"action": "remove-snapshots", "snapshot-ids": [100, 300]}]
-    metadata = commit_table(ns, "events", assert_main_at(300), updates).json()["metadata"]
-    assert [s["snapshot-id"] for s in metadata["snapshots"]] == [400]
-    assert [e["snapshot-id"] for e in metadata["snapshot-log"]] == [400]
-    assert metadata["current-snapshot-id"] == 400
-
-
-def test_clickhouse_expire_snapshots(started_cluster):
-    ns = f"chexpire_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "events")
-    table = f"rest_tables_db.`{ns}.events`"
-
-    node.query(create_database_query())
-    try:
-        for _ in range(3):
-            node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a')")
-        snapshots = load_table(ns, "events")["metadata"]["snapshots"]
-        assert len(snapshots) == 3
-
-        expired = ", ".join(str(s["snapshot-id"]) for s in snapshots[:2])
-        node.query(
-            f"ALTER TABLE {table} EXECUTE expire_snapshots(snapshot_ids = [{expired}])",
-            settings={"allow_insert_into_iceberg": 1, "allow_expire_snapshots": 1},
-        )
-
-        metadata = load_table(ns, "events")["metadata"]
-        assert [s["snapshot-id"] for s in metadata["snapshots"]] == [snapshots[2]["snapshot-id"]]
-        assert metadata["current-snapshot-id"] == snapshots[2]["snapshot-id"]
-        assert node.query(f"SELECT count() FROM {table}") == "3\n"
-    finally:
-        node.query("DROP DATABASE IF EXISTS rest_tables_db")
-
-
-def test_clickhouse_create_table(started_cluster):
-    ns = f"chcreate_{uuid.uuid4().hex[:8]}"
-    ns_location = f"{BASE_LOCATION}/{ns}"
-    # The ClickHouse client sends no location. The catalog builds it from the namespace location.
-    create_namespace([ns], properties={"location": ns_location})
-    table = f"rest_tables_db.`{ns}.events`"
-
-    node.query(create_database_query())
-    try:
-        node.query(
-            f"CREATE TABLE {table} (id Int64, name String) ENGINE = Iceberg",
-            settings={"allow_experimental_database_iceberg": 1},
-        )
-        metadata = catalog_request("GET", tables_url(ns, "events")).json()["metadata"]
-        location = metadata["location"]
-        assert location == f"{ns_location}/{TABLES_DIRECTORY}/{metadata['table-uuid']}"
-        zk = get_keeper()
-        assert zk.exists(location_node(location))
-
-        node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
-        assert node.query(f"SELECT * FROM {table} ORDER BY id") == "1\ta\n2\tb\n"
-        pyiceberg_table = load_pyiceberg_catalog().load_table(f"{ns}.events")
-        assert pyiceberg_table.scan().to_arrow().num_rows == 2
-
-        node.query(f"DROP TABLE {table}")
-        assert not table_exists(ns, "events")
-        assert not zk.exists(location_node(location))
-    finally:
-        node.query("DROP DATABASE IF EXISTS rest_tables_db")
-
-
 def test_secure_port(started_cluster):
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     path = "/v1/config?warehouse=my_warehouse"
@@ -2501,7 +2001,7 @@ def test_stage_create(started_cluster):
     metadata = staged["metadata"]
     table_uuid = metadata["table-uuid"]
     location = metadata["location"]
-    assert location == f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{table_uuid}"
+    assert location == f"{BASE_LOCATION}/{ns}/events-{table_uuid}"
     assert metadata["partition-specs"][0]["fields"][0]["field-id"] == 1000
 
     # Nothing is stored.
@@ -2563,11 +2063,11 @@ def test_stage_create_conflicts(started_cluster):
     assert_error_shape(response, "TableAlreadyExistsException")
 
     # Someone created the table between staging and the commit.
-    raced = stage_create_table(ns, "raced").json()["metadata"]
-    create_table(ns, "raced")
-    response = commit_table(ns, "raced", ASSERT_CREATE, create_updates_from_metadata(raced), expected_code=409)
+    existing_location = f"{BASE_LOCATION}/{ns}/existing-{staged['table-uuid']}"
+    existing_updates = create_updates_from_metadata({**staged, "location": existing_location})
+    response = commit_table(ns, "existing", ASSERT_CREATE, existing_updates, expected_code=409)
     assert_error_shape(response, "CommitFailedException")
-    assert list_metadata_files(raced["location"]) == []
+    assert list_metadata_files(existing_location) == []
 
     # Requirements.
 
@@ -2617,46 +2117,6 @@ def test_stage_create_conflicts(started_cluster):
     assert list_metadata_files(staged["location"]) == []
 
 
-def test_stage_create_location(started_cluster):
-    ns = f"staged_location_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-
-    # Stage with a client-chosen location. It is used as given, without the trailing slash.
-    location = f"{BASE_LOCATION}/explicit/{ns}"
-    staged = stage_create_table(ns, "events", location=location + "/").json()["metadata"]
-    assert staged["location"] == location
-
-    # The commit creates the table at that location.
-    committed = commit_table(ns, "events", ASSERT_CREATE, create_updates_from_metadata(staged)).json()
-    assert committed["metadata"]["location"] == location
-    assert committed["metadata-location"].startswith(f"{location}/metadata/v1-")
-    assert get_keeper().exists(location_node(location))
-
-    # A stage inside the location of another table is refused.
-    inner = f"{location}/data"
-    response = stage_create_table(ns, "inner", location=inner, expected_code=400)
-    assert_error_shape(response, "BadRequestException")
-    assert f"Location {inner} overlaps location {location}" in response.json()["error"]["message"]
-
-    # Staging stores nothing, so the commit checks the overlap again. The client sends the location in the commit.
-    staged_inner = {**stage_create_table(ns, "inner").json()["metadata"], "location": inner}
-    response = commit_table(ns, "inner", ASSERT_CREATE, create_updates_from_metadata(staged_inner), expected_code=400)
-    assert_error_shape(response, "BadRequestException")
-    assert f"Location {inner} overlaps location {location}" in response.json()["error"]["message"]
-    assert not table_exists(ns, "inner")
-    assert list_metadata_files(inner) == []
-
-    # A commit cannot move a table into a catalog directory of another uuid.
-    staged = stage_create_table(ns, "moved").json()["metadata"]
-    foreign = f"{BASE_LOCATION}/{TABLES_DIRECTORY}/{uuid.uuid4()}"
-    for bad_location in [foreign, f"{foreign}/{TABLES_DIRECTORY}/{staged['table-uuid']}"]:
-        updates = create_updates_from_metadata({**staged, "location": bad_location})
-        response = commit_table(ns, "moved", ASSERT_CREATE, updates, expected_code=400)
-        assert_error_shape(response, "BadRequestException")
-        assert "reserved path component" in response.json()["error"]["message"]
-    assert not table_exists(ns, "moved")
-
-
 def test_pyiceberg_create_table_transaction(started_cluster):
     ns = f"pyiceberg_ctas_{uuid.uuid4().hex[:8]}"
     catalog = load_pyiceberg_catalog()
@@ -2687,142 +2147,3 @@ def test_pyiceberg_create_table_transaction(started_cluster):
         assert node.query(f"SELECT id, name FROM rest_tables_db.`{ns}.events` ORDER BY id") == "1\ta\n2\tb\n"
     finally:
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
-
-
-VENDING_HEADERS = {"X-Iceberg-Access-Delegation": "vended-credentials"}
-
-
-def assert_vended_credentials(result):
-    config = result["config"]
-    # The mock STS hands out the MinIO keys.
-    assert config["s3.access-key-id"] == minio_access_key
-    assert config["s3.secret-access-key"] == minio_secret_key
-    current_time_ms = time.time() * 1000
-    assert int(config["s3.session-token-expires-at-ms"]) > current_time_ms
-    # The credentials are for the table location.
-    assert result["storage-credentials"] == [{"prefix": result["metadata"]["location"], "config": config}]
-
-
-def assert_no_credentials(result):
-    assert "config" not in result
-    assert "storage-credentials" not in result
-
-
-# The mock STS ignores the session policy, so this test does not check the table scope.
-def test_vended_credentials(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-
-    # Create, stage-create and load give credentials.
-    assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json())
-    assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
-    assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS))
-
-    # A staged table at a location picked by the client gets credentials too.
-    custom = f"{BASE_LOCATION}/custom/{ns}"
-    assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json())
-
-    # A stage at the location of another table is refused, so no credentials cover that table.
-    outer = f"{BASE_LOCATION}/outer/{ns}"
-    create_table(ns, "outer", location=outer)
-    response = stage_create_table(ns, "inner", headers=VENDING_HEADERS, location=f"{outer}/data", expected_code=400)
-    assert_error_shape(response, "BadRequestException")
-    assert f"overlaps location {outer}" in response.json()["error"]["message"]
-
-    # The header can list several mechanisms.
-    headers = {"X-Iceberg-Access-Delegation": "remote-signing, vended-credentials"}
-    assert_vended_credentials(load_table(ns, "events", headers=headers))
-
-    # A commit response has no credentials.
-    committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
-    assert "config" not in committed
-    assert "storage-credentials" not in committed
-
-    # Register gives credentials, because clients use its response as a loaded table.
-    metadata_location = unregister_table(ns, "events").json()["metadata-location"]
-    assert_vended_credentials(register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json())
-
-
-def test_vended_credentials_need_header(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-
-    assert_no_credentials(create_table(ns, "events").json())
-    assert_no_credentials(stage_create_table(ns, "staged").json())
-    assert_no_credentials(load_table(ns, "events"))
-
-
-def set_sts_failure(enabled):
-    response = requests.post(f"http://{sts.ip_address}/fail", params={"enabled": int(enabled)})
-    assert response.status_code == 200, response.text
-
-
-def assert_vending_failed(response):
-    assert_error_shape(response, "ServiceFailureException")
-    # The STS message can name the identity of the server, so the client does not get it.
-    assert response.json()["error"]["message"] == "Storage request failed"
-    assert_no_credentials(response.json())
-
-
-def test_vended_credentials_sts_failure(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "events")
-
-    set_sts_failure(True)
-    try:
-        response = catalog_request("GET", tables_url(ns, "events"), headers=VENDING_HEADERS, expected_code=500)
-        assert_vending_failed(response)
-
-        # A failed create leaves no table behind.
-        assert_vending_failed(create_table(ns, "failed", headers=VENDING_HEADERS, expected_code=500))
-        assert not table_exists(ns, "failed")
-    finally:
-        set_sts_failure(False)
-
-
-def overwrite_metadata_file(metadata_location, metadata):
-    data = json.dumps(metadata).encode()
-    cluster.minio_client.put_object(BUCKET, metadata_key(metadata_location), io.BytesIO(data), len(data))
-
-
-def vended_prefix(ns, table):
-    result = load_table(ns, table, headers=VENDING_HEADERS)
-    (credential,) = result["storage-credentials"]
-    return credential["prefix"]
-
-
-# A client with write credentials can overwrite `location` in the metadata file.
-# Credentials must stay scoped to the table root that the catalog assigned.
-def test_vended_credentials_ignore_location_in_metadata_file(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    table = create_table(ns, "events").json()
-    table_root = table["metadata"]["location"]
-    bucket_root = f"s3://{BUCKET}"
-
-    # Client points `location` at the whole bucket.
-    overwrite_metadata_file(table["metadata-location"], {**table["metadata"], "location": bucket_root})
-    assert load_table(ns, "events")["metadata"]["location"] == bucket_root
-
-    # Load still vends for the table root.
-    assert vended_prefix(ns, "events") == table_root
-
-    # A commit writes the next metadata file under the table root.
-    committed = commit_table(ns, "events", [], append_updates(fake_snapshot(1, 1))).json()
-    assert committed["metadata-location"].startswith(f"{table_root}/metadata/v2-")
-    assert vended_prefix(ns, "events") == table_root
-
-
-def test_vended_credentials_readonly_user(started_cluster):
-    ns = f"vended_{uuid.uuid4().hex[:8]}"
-    create_namespace([ns])
-    create_table(ns, "events")
-    readonly_auth = ("readonly_user", "")
-
-    # A user who cannot write gets credentials on load.
-    assert_vended_credentials(load_table(ns, "events", auth=readonly_auth, headers=VENDING_HEADERS))
-
-    response = create_table(ns, "forbidden", auth=readonly_auth, headers=VENDING_HEADERS, expected_code=403)
-    assert_error_shape(response, "ForbiddenException")
-

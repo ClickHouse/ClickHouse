@@ -16,10 +16,7 @@
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
-#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
-#include <Interpreters/FileCache/FileCacheEfficiency.h>
-#include <Interpreters/FileCache/FileCacheSegmentSizes.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/FileCache/SplitFileCachePriority.h>
@@ -49,7 +46,6 @@ struct FileCacheReserveStat
         size_t evicting_count = 0;
         size_t moving_count = 0;
         size_t invalidated_count = 0;
-        size_t locked_key_count = 0;
 
         size_t candidates_iteration_steps = 0;
         size_t clients_iterated = 0;
@@ -63,7 +59,6 @@ struct FileCacheReserveStat
             evicting_count += other.evicting_count;
             moving_count += other.moving_count;
             invalidated_count += other.invalidated_count;
-            locked_key_count += other.locked_key_count;
             candidates_iteration_steps += other.candidates_iteration_steps;
             clients_iterated += other.clients_iterated;
             return *this;
@@ -87,7 +82,6 @@ struct FileCacheReserveStat
         Evicting,
         Moving,
         Invalidated,
-        LockedKey,
     };
     void update(size_t size, FileSegmentKind kind, State state);
 
@@ -236,9 +230,6 @@ public:
 
     size_t getReserveGranularity() const { return reserve_granularity.load(std::memory_order_relaxed); }
 
-    FileCacheEfficiency & getEfficiency() { return efficiency; }
-    FileCacheSegmentSizes & getSegmentSizes() { return segment_sizes; }
-
     bool tryReserve(
         FileSegment & file_segment,
         size_t size,
@@ -277,17 +268,16 @@ public:
 
     void freeSpaceRatioKeepingThreadFunc();
 
+    void backgroundCleanupTaskFunc();
+
+    void evictIdleClients();
+
+    /// Cleanup-task reschedule interval; recomputed from current (reloadable) settings.
+    UInt64 backgroundCleanupIntervalMs() const;
+
     const String & getName() const { return name; }
 
 private:
-    using MaintenanceTimePoint = FileCacheMaintenanceTask::TimePoint;
-
-    /// Evicts idle clients and asks to be called again after the check interval. A job of `maintenance_task`.
-    void runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
-
-    /// Removes the cache of every client which was not accessed for `ttl`.
-    void evictIdleClients(std::chrono::seconds ttl);
-
     void onSegmentEvicted(const FileSegment & segment, size_t disk_accounted_size, const String & user_id) const;
     IFileCachePriority::OnEvictCallback getOnBackgroundEvictCallback() const;
     void onSegmentEvictedInTheBackground(const FileSegment & segment, size_t disk_accounted_size, const String & user_id) const;
@@ -322,8 +312,12 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Must outlive `main_priority`, which keeps pointers into it, so it is declared first.
-    FileCacheMaintenanceTask maintenance_task;
+    /// Single background maintenance task: removes the priority's invalidated
+    /// queue entries and, on the same ticks, evicts idle clients.
+    BackgroundSchedulePoolTaskHolder background_cleanup_task;
+    const UInt64 invalidated_entries_cleanup_threshold;
+    const UInt64 invalidated_entries_cleanup_interval_ms;
+    const UInt64 invalidated_entries_cleanup_remove_batch;
 
     /// Per-client last-access timestamps live in the overcommit priority's
     /// `CacheUsage` (reached via `main_priority`). The TTL and check interval are
@@ -331,8 +325,8 @@ private:
     std::atomic<UInt64> idle_client_ttl_sec{0};
     std::atomic<UInt64> idle_client_check_interval_sec{0};
     const UInt64 idle_client_eviction_threads;
-    /// Empty if the cache policy does not track clients.
-    FileCacheMaintenanceTask::JobHandle idle_client_eviction_job;
+    /// Last idle sweep wall-clock; touched only from the cleanup task thread.
+    std::chrono::steady_clock::time_point last_idle_eviction;
     /// Decided in the constructor: only overcommit policies with per-user-id
     /// directories track per-client usage, so idle eviction is possible only then.
     bool client_tracking_possible = false;
@@ -345,8 +339,6 @@ private:
     const bool skip_cache_on_disk_failure;
     std::atomic<bool> expose_eviction_metrics;
     std::atomic<bool> expose_eviction_metrics_per_user;
-    FileCacheSegmentSizes segment_sizes;
-    FileCacheEfficiency efficiency;
 
     String name;
     LoggerPtr log;

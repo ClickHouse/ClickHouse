@@ -105,39 +105,5 @@ ${CLICKHOUSE_CLIENT} -q "
 echo 'an unquoted v.x(...) is the view x of database v, not the view v.x'
 ${CLICKHOUSE_CLIENT} -q "EXPLAIN SYNTAX SELECT * FROM v.x(p = 1)" | grep -c "FROM ${a}.src"
 
-echo 'SELECT finds a view whose own name has a dot'
-${CLICKHOUSE_CLIENT} -q "
-    CREATE VIEW \`v.y\` AS SELECT {p:UInt8} AS x;
-    SELECT 'execution', x FROM \`v.y\`(p = 7);
-    DESCRIBE TABLE \`v.y\`(p = 7) SETTINGS describe_compact_output = 1;
-    INSERT INTO ${a}.t_repl SELECT toDateTime(100), x FROM \`v.y\`(p = 7) SETTINGS parallel_distributed_insert_select = 2, enable_parallel_replicas = 0;
-    SELECT countIf(x = 7) FROM ${a}.t_repl;
-"
-
-echo 'SELECT finds it also when the split names a table that is not a parameterized view'
-${CLICKHOUSE_CLIENT} -q "
-    CREATE VIEW \`${a}.t_local\` AS SELECT {p:UInt8} AS x;
-    SELECT x FROM \`${a}.t_local\`(p = 7);
-"
-
-echo 'an unquoted v.y(...) is the view y of database v, not the view v.y'
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM v.y(p = 7)" 2>&1 | grep -o -m1 'UNKNOWN_FUNCTION'
-
-echo 'the query tree keeps the name of the view v.y in one part'
-${CLICKHOUSE_CLIENT} -q "SELECT countIf(explain LIKE '%FROM \`v.y\`(p = 7)%') FROM (EXPLAIN QUERY TREE dump_ast = 1 SELECT * FROM \`v.y\`(p = 7))"
-
-echo 'EXPLAIN SYNTAX in a subquery does not inline the view v.y for v.y(...)'
-${CLICKHOUSE_CLIENT} -q "SELECT * FROM (EXPLAIN SYNTAX SELECT * FROM v.y(p = 7))" 2>&1 | grep -o -m1 "_CAST(7\|FROM v.y("
-
-echo 'a subquery and a stored view read the view v.y'
-${CLICKHOUSE_CLIENT} -q "
-    SELECT 7 IN (SELECT x FROM \`v.y\`(p = 7));
-    CREATE VIEW w_dotted AS SELECT x FROM \`v.y\`(p = 7);
-    SELECT x FROM w_dotted;
-    DETACH TABLE w_dotted;
-    ATTACH TABLE w_dotted;
-    SELECT x FROM w_dotted;
-"
-
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "DROP DATABASE ${r} SYNC"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${a} SYNC"

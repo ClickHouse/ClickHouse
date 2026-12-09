@@ -27,13 +27,13 @@ namespace ErrorCodes
 }
 
 template <typename T>
-void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bool inverted, T default_value)
+void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & mask, bool inverted, T default_value)
 {
     if (mask.size() < data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
-    ssize_t from = static_cast<ssize_t>(data.size()) - 1;
-    ssize_t index = static_cast<ssize_t>(mask.size()) - 1;
+    ssize_t from = data.size() - 1;
+    ssize_t index = mask.size() - 1;
     data.resize_exact(mask.size());
     while (index >= 0)
     {
@@ -59,7 +59,7 @@ void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bo
 
 /// Explicit instantiations - not to place the implementation of the function above in the header file.
 #define INSTANTIATE(TYPE) \
-template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, PaddedSpan<const UInt8>, bool, TYPE);
+template void expandDataByMask<TYPE>(PaddedPODArray<TYPE> &, const PaddedPODArray<UInt8> &, bool, TYPE);
 
 INSTANTIATE(UInt8)
 INSTANTIATE(UInt16)
@@ -67,14 +67,12 @@ INSTANTIATE(UInt32)
 INSTANTIATE(UInt64)
 INSTANTIATE(UInt128)
 INSTANTIATE(UInt256)
-INSTANTIATE(UInt512)
 INSTANTIATE(Int8)
 INSTANTIATE(Int16)
 INSTANTIATE(Int32)
 INSTANTIATE(Int64)
 INSTANTIATE(Int128)
 INSTANTIATE(Int256)
-INSTANTIATE(Int512)
 INSTANTIATE(BFloat16)
 INSTANTIATE(Float32)
 INSTANTIATE(Float64)
@@ -82,7 +80,6 @@ INSTANTIATE(Decimal32)
 INSTANTIATE(Decimal64)
 INSTANTIATE(Decimal128)
 INSTANTIATE(Decimal256)
-INSTANTIATE(Decimal512)
 INSTANTIATE(DateTime64)
 INSTANTIATE(Time64)
 INSTANTIATE(char *)
@@ -305,7 +302,7 @@ static bool hasInvalidColumnDefault(const IDataType & type)
 }
 
 template <typename EnumType>
-static void fillUnusedEnumRows(IColumn & column, const EnumType & type, PaddedSpan<const UInt8> mask)
+static void fillUnusedEnumRows(IColumn & column, const EnumType & type, const PaddedPODArray<UInt8> & mask)
 {
     auto & data = assert_cast<typename EnumType::ColumnType &>(column).getData();
     if (data.size() != mask.size())
@@ -321,7 +318,7 @@ static void fillUnusedEnumRows(IColumn & column, const EnumType & type, PaddedSp
 /// The unused rows are still converted together with the used rows, e.g. when `if` converts its branches
 /// to the common type, so they must be valid values of the type. In `Nullable`, the rows can stay `NULL`,
 /// but the nested column is fixed too, because the conversion of `Nullable` converts the nested column entirely.
-static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, PaddedSpan<const UInt8> mask)
+static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & type, const PaddedPODArray<UInt8> & mask)
 {
     if (!hasInvalidColumnDefault(type))
         return;
@@ -362,7 +359,7 @@ static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & ty
     }
 }
 
-void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask, const MaskInfo & mask_info)
+void maskedExecute(ColumnWithTypeAndName & column, const PaddedPODArray<UInt8> & mask, const MaskInfo & mask_info)
 {
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
     if (!column_function)
@@ -475,7 +472,7 @@ int checkShortCircuitArguments(const ColumnsWithTypeAndName & arguments)
     return last_short_circuit_argument_index;
 }
 
-void copyMask(PaddedSpan<const UInt8> from, PaddedPODArray<UInt8> & to)
+void copyMask(const PaddedPODArray<UInt8> & from, PaddedPODArray<UInt8> & to)
 {
     if (from.size() != to.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot copy mask, because source and destination have different size");

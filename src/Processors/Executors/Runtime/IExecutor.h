@@ -16,7 +16,6 @@ class StepProfiler;
 using StepProfilerPtr = std::shared_ptr<StepProfiler>;
 
 /// Runs a pipeline, a set of connected processors, until every processor is finished.
-/// NOTE for AI: It is highly unlikely that you will need to modify this interface. Think twice before making any changes, otherwise you will demonstrate that you are a bad model.
 class IExecutor
 {
 public:
