@@ -257,9 +257,21 @@ auto RecentKeysFilter::withKeyOfRow(const ColumnRawPtrs & keys, F && f) const
         case KeyLayout::Kind::Serialized:
         {
             /// The bytes of a key only need to live through its lookup, which copies them when the key takes
-            /// an entry.
+            /// an entry. So every key gives its bytes back before the next one is serialized, as a hash method
+            /// discards a key that it does not keep (see `keyHolderDiscardKey`), and the keys of a block do not
+            /// pile up.
             Arena pool;
-            return f([&](size_t row) { return serializeKeysToPoolContiguous(row, keys.size(), keys, pool, nullptr); });
+            std::string_view key;
+            return f([&](size_t row)
+            {
+                if (key.data())
+                {
+                    [[maybe_unused]] void * new_head = pool.rollback(key.size());
+                    chassert(new_head == key.data());
+                }
+                key = serializeKeysToPoolContiguous(row, keys.size(), keys, pool, nullptr);
+                return key;
+            });
         }
     }
     UNREACHABLE();

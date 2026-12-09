@@ -20,6 +20,13 @@ SETTINGS log_comment = '06063_parallel_limit_by_key_and_sort_types/low_cardinali
 SELECT 'LowCardinality(String), two-byte indexes', count(), sum(cityHash64(k)) FROM (SELECT toLowCardinality(toString(number % 1000)) AS k FROM numbers_mt(20000) LIMIT 2 OFFSET 1 BY k);
 SELECT 'String, UInt64', count(), sum(cityHash64(s, n)) FROM (SELECT toString(number % 10) AS s, number % 13 AS n FROM numbers_mt(20000) LIMIT 2 OFFSET 1 BY s, n)
 SETTINGS log_comment = '06063_parallel_limit_by_key_and_sort_types/serialized';
+-- A serialized key gives its bytes back after its lookup, so the keys of a block do not pile up, also large ones
+-- that never take an entry.
+CREATE TABLE limit_by_large_key (s LowCardinality(String)) ENGINE = Memory;
+INSERT INTO limit_by_large_key VALUES (repeat('x', 100000));
+SELECT 'large serialized key', count() FROM (SELECT s, number % 2 AS k FROM numbers_mt(100000) CROSS JOIN limit_by_large_key LIMIT 1 BY s, k)
+SETTINGS max_memory_usage = '100M';
+DROP TABLE limit_by_large_key;
 
 -- A cache that drops too few rows pauses after it has filled its sets, and then it only looks up the keys of a
 -- sample of them, read as the active cache reads them.
