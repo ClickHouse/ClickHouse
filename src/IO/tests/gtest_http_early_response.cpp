@@ -268,6 +268,53 @@ TYPED_TEST(HTTPEarlyResponseTest, ErrorAfterAnInterimResponseStopsTheBody)
 }
 
 
+/// A server can send the status line of an error and then read the whole body before the rest of the
+/// header, as the ClickHouse server does to decide on keep-alive. The status line alone does not stop
+/// the body: the client sends all of it, and then receives the error.
+TYPED_TEST(HTTPEarlyResponseTest, StatusLineAloneDoesNotStopTheBody)
+{
+    auto body = this->send();
+    const std::string status_line = "HTTP/1.1 404 Not Found\r\n";
+    this->peer.sendBytes(status_line.data(), static_cast<int>(status_line.size()));
+    EXPECT_TRUE(this->session->socket().poll(socket_timeout, Poco::Net::Socket::SELECT_READ));
+
+    std::exception_ptr server_exception;
+    {
+        std::jthread server([&]
+        {
+            try
+            {
+                std::string buffer(64 * 1024, '\0');
+                size_t received = 0;
+                while (received < this->body_size)
+                {
+                    const int n = this->peer.receiveBytes(buffer.data(), static_cast<int>(buffer.size()));
+                    if (n <= 0)
+                        throw Poco::IOException("The request body ended early");
+                    received += static_cast<size_t>(n);
+                }
+                const std::string rest = "Content-Length: 0\r\n\r\n";
+                this->peer.sendBytes(rest.data(), static_cast<int>(rest.size()));
+            }
+            catch (...)
+            {
+                server_exception = std::current_exception();
+            }
+        });
+        DB::writeString(std::string(this->body_size, 'x'), *body);
+        body->finalize();
+    }
+    if (server_exception)
+        std::rethrow_exception(server_exception);
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(*this->session, response);
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+    EXPECT_FALSE(body->stoppedByResponse());
+    EXPECT_TRUE(this->session->isRequestBodyComplete());
+}
+
+
 /// A field longer than the read buffer of the session, but within its limit, is accepted also when
 /// it arrives while the body is sent.
 TYPED_TEST(HTTPEarlyResponseTest, LongFieldWithinItsLimit)

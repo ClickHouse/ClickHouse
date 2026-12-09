@@ -55,9 +55,11 @@ protected:
 
 private:
     void writeBody(const char * data, size_t size);
-    /// Gives the response bytes that have arrived to the parser. Returns true for an error status.
+    /// Gives the response bytes that have arrived to the parser. Returns true when the whole header of
+    /// an error response has arrived.
     bool checkResponse();
-    /// After a send error, reads what has arrived. Returns true for an error status.
+    /// After a send error, reads what has arrived. Returns true when the whole header of an error
+    /// response has arrived.
     bool checkResponseAfterSendError();
 
     Poco::Net::HTTPClientSession & session;

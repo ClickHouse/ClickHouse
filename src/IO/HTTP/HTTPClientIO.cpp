@@ -132,12 +132,15 @@ bool HTTPRequestBodyWriteBuffer::checkResponse()
 {
     feedHTTPResponseParser(session);
     const auto & parser = session.responseParser();
-    if (parser.statusLineComplete() && parser.response().getStatus() >= Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
+    /// Only the whole header decides. A server can send the status line and then read the body before the
+    /// rest of the header, as the ClickHouse server does to decide on keep-alive.
+    if (!parser.complete())
+        return false;
+    if (parser.response().getStatus() >= Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
         return true;
 
     /// The rest of a response that is not an error comes after the body: stop reading it now.
-    if (parser.complete())
-        response_header_complete = true;
+    response_header_complete = true;
     return false;
 }
 
