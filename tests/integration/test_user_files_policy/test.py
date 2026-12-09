@@ -868,6 +868,32 @@ def test_local_disk_glob_recursion_depth_guarded():
     assert "TOO_DEEP_RECURSION" in err, err
 
 
+def test_local_disk_glob_symlink_cycle_pruned():
+    """An in-root directory symlink cycle (`dir/loop -> .`) must not make the disk-backed
+    `**` glob walker descend until the path length limit and return every file once per
+    level; with two such links the walk would branch exponentially."""
+    node_local.exec_in_container(
+        [
+            "bash",
+            "-c",
+            "mkdir -p /test_user_files_disk1/cycle_glob/sub && "
+            "echo 1 > /test_user_files_disk1/cycle_glob/a.csv && "
+            "echo 2 > /test_user_files_disk1/cycle_glob/sub/b.csv && "
+            "ln -s . /test_user_files_disk1/cycle_glob/loop1 && "
+            "ln -s . /test_user_files_disk1/cycle_glob/loop2 && "
+            "ln -s .. /test_user_files_disk1/cycle_glob/sub/up",
+        ]
+    )
+    result = node_local.query(
+        "SELECT x FROM file('cycle_glob/**', 'CSV', 'x UInt64') ORDER BY x"
+    )
+    assert result.strip() == "1\n2", result
+    result = node_local.query(
+        "SELECT x FROM file('cycle_glob/**/b.csv', 'CSV', 'x UInt64') ORDER BY x"
+    )
+    assert result.strip() == "2", result
+
+
 def test_s3_truncate_then_insert():
     """`INSERT` after `TRUNCATE TABLE` must work on an S3-backed `File` table.
 
