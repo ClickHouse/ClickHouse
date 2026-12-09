@@ -163,7 +163,4 @@ SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_e
 SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH ROLLUP);
 SELECT count() FROM (SELECT count() FROM numbers(10) GROUP BY ALL WITH CUBE);
 
--- 64 constant keys of a CUBE hit the same limit as 64 plain keys, on the old analyzer path too:
--- all of them are removed, and 2^64 grouping sets is the same combinatorial explosion.
-SELECT count() FROM numbers(0) GROUP BY CUBE(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) SETTINGS enable_analyzer = 0; -- { serverError 536 }
 

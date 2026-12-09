@@ -224,7 +224,8 @@ Chunk RollupTransform::generate()
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
     else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
-             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
+             && !params->params.empty_result_for_aggregation_by_empty_set
+             && !params->params.overflow_row && !synthesis_done)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS` still reports one row per grouping set that aggregates without
@@ -234,6 +235,11 @@ Chunk RollupTransform::generate()
         /// state. Emit those rows once each, finest set first, with the set numbers they
         /// get in the non-empty flow. `WITH TOTALS` adds its own row on top of them, like
         /// it does for the levels of a non-empty input.
+        ///
+        /// With the aggregation overflow row (`WITH TOTALS` together with `max_rows_to_group_by`
+        /// and `group_by_overflow_mode = 'any'`) the empty set is the totals bucket: the
+        /// aggregation keeps it out of the main result and `TotalsHavingTransform` reports it as
+        /// the totals row, so nothing is synthesized here.
         if (!synthesizing)
         {
             synthesizing = true;

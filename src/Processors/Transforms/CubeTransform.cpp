@@ -74,7 +74,8 @@ Chunk CubeTransform::generate()
     }
 
     else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
-             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
+             && !params->params.empty_result_for_aggregation_by_empty_set
+             && !params->params.overflow_row && !synthesis_done)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS` still reports one row per grouping set that aggregates without
@@ -82,7 +83,13 @@ Chunk CubeTransform::generate()
         /// aggregate functions exist, so the set loses its key), and the empty set -- unless
         /// `empty_result_for_aggregation_by_empty_set` suppresses the without-key state.
         /// Emit those rows once each, in mask order, with the set numbers they get in the
-        /// non-empty flow.
+        /// non-empty flow. `WITH TOTALS` adds its own row on top of them, like it does for
+        /// the levels of a non-empty input.
+        ///
+        /// With the aggregation overflow row (`WITH TOTALS` together with `max_rows_to_group_by`
+        /// and `group_by_overflow_mode = 'any'`) the empty set is the totals bucket: the
+        /// aggregation keeps it out of the main result and `TotalsHavingTransform` reports it as
+        /// the totals row, so nothing is synthesized here.
         if (!synthesizing)
         {
             synthesizing = true;
