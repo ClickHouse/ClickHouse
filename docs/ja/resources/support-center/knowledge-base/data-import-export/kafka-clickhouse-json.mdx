@@ -92,26 +92,27 @@ FROM wiki_queue;
 ## ClickHouse で JSON データをクエリする {#querying-json-data-in-clickhouse}
 
 次に、`wiki` テーブルに対してクエリを実行できます。
+`json` カラム内のパスは `Dynamic` 型であり、デフォルトでは `GROUP BY` のキーとして使用できません。そのため、以下のクエリでは、グループ化に使用するパスを[型指定されたサブカラム](/ja/reference/data-types/newjson#reading-json-paths-as-sub-columns)として読み取ります。
 たとえば、変更をコミットしたボットの数を数えることができます：
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
 あるいは、`en.wikipedia.org` で最も多く編集しているユーザーを調べることもできます。
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -121,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │
