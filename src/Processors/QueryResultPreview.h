@@ -77,6 +77,11 @@ UInt64 getQueryResultPreviewSequenceNumber(const Chunk & chunk);
 /// The check is fail-close: an expression that it rejects keeps the preview emitters dormant.
 bool canEvaluateOnQueryResultPreviews(const ActionsDAG & expression);
 
+/// Whether an error on a preview is caused by the values of the preview, so that the preview can be
+/// dropped instead of failing the query: false for a cancellation of the query (`is_cancelled`) and
+/// for a logical error.
+bool canDropQueryResultPreviewOnError(const Exception & error, bool is_cancelled);
+
 /// Called from the `catch` block of a processor whose evaluation of a preview chunk threw `error`.
 /// Rethrows the error if it is not caused by the values of the preview: a cancellation of the
 /// query (`is_cancelled`), or a logical error. Otherwise disables the previews of the stage that

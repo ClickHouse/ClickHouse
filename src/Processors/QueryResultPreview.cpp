@@ -69,11 +69,16 @@ void onQueryResultPreviewEvaluationError(const Exception & error, const QueryRes
     onQueryResultPreviewEvaluationError(error, *preview.control, is_cancelled);
 }
 
-void onQueryResultPreviewEvaluationError(const Exception & error, QueryResultPreviewsControl & control, bool is_cancelled)
+bool canDropQueryResultPreviewOnError(const Exception & error, bool is_cancelled)
 {
     const auto code = error.code();
-    if (is_cancelled || code == ErrorCodes::LOGICAL_ERROR || code == ErrorCodes::QUERY_WAS_CANCELLED
-        || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT || code == ErrorCodes::ABORTED)
+    return !(is_cancelled || code == ErrorCodes::LOGICAL_ERROR || code == ErrorCodes::QUERY_WAS_CANCELLED
+        || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT || code == ErrorCodes::ABORTED);
+}
+
+void onQueryResultPreviewEvaluationError(const Exception & error, QueryResultPreviewsControl & control, bool is_cancelled)
+{
+    if (!canDropQueryResultPreviewOnError(error, is_cancelled))
         throw;
 
     control.disable();

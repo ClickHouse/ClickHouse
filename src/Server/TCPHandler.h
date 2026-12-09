@@ -116,6 +116,9 @@ struct QueryState
     bool stop_read_return_partial_result = false;
     bool stop_query = false;
 
+    /// The serialization of a `PreviewData` packet threw, so the next previews are not sent (see `sendPreviewData`).
+    bool query_result_previews_failed = false;
+
     /// Data was sent.
     bool sent_all_data = false;
     /// The result of a `SELECT` is being streamed to the client, so the client accepts `ProfileEvents`
@@ -367,7 +370,8 @@ private:
     void sendPreviewData(QueryState & state, const Block & block);
     /// Removes the bytes of a packet whose serialization threw from the output buffers, if they were not flushed yet,
     /// so that the `Exception` packet that follows does not land in the middle of an unfinished packet.
-    void rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out);
+    /// Returns whether all the bytes of the packet were removed, i.e. nothing of it reached the next buffer or the socket.
+    bool rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out);
     [[nodiscard]] bool shouldSendProfileEvents(const QueryState & state) const;
     void sendProfileEvents(QueryState & state) TSA_REQUIRES(callback_mutex) TSA_REQUIRES(callback_mutex);
     void sendSelectProfileEvents(QueryState & state) TSA_REQUIRES(callback_mutex);

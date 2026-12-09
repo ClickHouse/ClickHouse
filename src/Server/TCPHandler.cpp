@@ -76,6 +76,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryResultPreview.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -2063,6 +2064,9 @@ void TCPHandler::sendPreviewData(QueryState & state, const Block & block)
     /// `processOrdinaryQuery` does not enable query result previews in the executor for them.
     chassert(client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS);
 
+    if (state.query_result_previews_failed)
+        return;
+
     initBlockOutput(state, block);
 
     const size_t prev_bytes_written_out = out->count();
@@ -2079,10 +2083,28 @@ void TCPHandler::sendPreviewData(QueryState & state, const Block & block)
         out->finishChunk();
         /// The caller synchronizes `out` after the packet, the same way as for `Data` packets.
     }
-    catch (...)
+    catch (const Exception & e)
     {
         /// Serialization of a preview can throw in the middle of the packet, the same way as for `Data` packets:
         /// e.g. `NativeWriter` materializes constant columns, which can exceed the memory limit.
+        /// A preview is best-effort and must not fail the query, which would succeed without it: if the
+        /// unfinished packet is fully removed from the buffers, the preview is dropped and the next previews
+        /// are not sent, the same as the output formats do for HTTP (see `IOutputFormat::consumeQueryResultPreview`).
+        /// If a part of the packet was already flushed, the protocol cannot be kept consistent, and the error is rethrown.
+        const bool rolled_back = rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
+        if (!rolled_back || !canDropQueryResultPreviewOnError(e, state.stop_query))
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            throw;
+        }
+
+        state.query_result_previews_failed = true;
+        LOG_DEBUG(log,
+            "Serialization of a query result preview failed, the preview is dropped and the next previews are not sent: {}",
+            e.message());
+    }
+    catch (...)
+    {
         tryLogCurrentException(__PRETTY_FUNCTION__);
         rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
         throw;
@@ -2090,7 +2112,7 @@ void TCPHandler::sendPreviewData(QueryState & state, const Block & block)
 }
 
 
-void TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out)
+bool TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out)
 {
     /// In case of unsuccessful write, if the buffer with written data was not flushed,
     ///  we will rollback write to avoid breaking the protocol.
@@ -2098,16 +2120,24 @@ void TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_
     ///  as it will expect the continuation of the data).
     /// It looks like hangs on client side or a message like "Data compressed with different methods".
 
+    bool rolled_back = true;
+
     if (state.compression == Protocol::Compression::Enable)
     {
         auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
         if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
             state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
+        else
+            rolled_back = false;
     }
 
     auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
     if (out->offset() >= extra_bytes_written_out)
         out->position() -= extra_bytes_written_out;
+    else
+        rolled_back = false;
+
+    return rolled_back;
 }
 
 
