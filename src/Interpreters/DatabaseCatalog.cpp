@@ -891,14 +891,14 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
         for (const auto & the_table_from : tables_from)
         {
             view_dependencies.removeDependency(the_table_from, StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-            view_dependencies.addDependency(the_table_from, StorageID{new_name, table_name});
+            addViewDependencyUnlocked(the_table_from, StorageID{new_name, table_name});
         }
 
         auto views_from = view_dependencies.getDependencies(StorageID{old_name, table_name});
         for (const auto & view : views_from)
         {
             view_dependencies.removeDependency(StorageID{old_name, table_name}, view, /* remove_isolated_tables= */ true);
-            view_dependencies.addDependency(StorageID{new_name, table_name}, view);
+            addViewDependencyUnlocked(StorageID{new_name, table_name}, view);
         }
     }
 }
@@ -1205,6 +1205,12 @@ DatabasePtr DatabaseCatalog::getDatabase(const String & database_name, ContextPt
     return getDatabase(resolved_database);
 }
 
+void DatabaseCatalog::addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id)
+{
+    /// By name only, see the comment for `view_dependencies`.
+    view_dependencies.addDependency(StorageID{source_table_id.getQualifiedName()}, StorageID{view_id.getQualifiedName()});
+}
+
 void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, const StorageID & view_id)
 {
     std::lock_guard lock{databases_mutex};
@@ -1214,7 +1220,10 @@ void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, co
 std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & source_table_id) const
 {
     std::lock_guard lock{databases_mutex};
-    return view_dependencies.getDependencies(source_table_id);
+    auto views = view_dependencies.getDependencies(source_table_id);
+    /// See the comment for `view_dependencies`.
+    chassert(std::ranges::none_of(views, &StorageID::hasUUID));
+    return views;
 }
 
 std::vector<StorageID> DatabaseCatalog::takeSourceViewDependencies(const StorageID & source_table_id)
@@ -1232,7 +1241,7 @@ void DatabaseCatalog::addSourceViewDependencies(const StorageID & source_table_i
         return;
     std::lock_guard lock{databases_mutex};
     for (const auto & view_id : view_ids)
-        view_dependencies.addDependency(source_table_id, view_id);
+        addViewDependencyUnlocked(source_table_id, view_id);
 }
 
 std::vector<StorageID> DatabaseCatalog::getReadyDependentViews(const StorageID & source_table_id, const ContextPtr & query_context) const
@@ -1997,7 +2006,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            view_dependencies.addDependency(new_view_dependency, table_id);
+            addViewDependencyUnlocked(new_view_dependency, table_id);
     }
 }
 
@@ -2018,7 +2027,7 @@ void DatabaseCatalog::addDependencies(
     if (!new_view_dependencies.empty())
     {
         for (const auto & new_view_dependency : new_view_dependencies)
-            view_dependencies.addDependency(StorageID{new_view_dependency}, StorageID{table_name});
+            addViewDependencyUnlocked(StorageID{new_view_dependency}, StorageID{table_name});
     }
     view_dependencies.log();
 }
@@ -2035,7 +2044,7 @@ void DatabaseCatalog::addDependencies(
     for (auto & table_id : new_view_dependencies.getTables())
     {
         for (auto & dependency : new_view_dependencies.getDependencies(table_id))
-            view_dependencies.addDependency(table_id, dependency);
+            addViewDependencyUnlocked(table_id, dependency);
     }
 }
 
@@ -2105,7 +2114,8 @@ void DatabaseCatalog::updateDependencies(
     if (!new_view_dependencies.empty())
     {
         chassert(new_view_dependencies.size() == 1);
-        view_dependencies.addDependency(StorageID{*new_view_dependencies.begin()}, table_id);
+        /// `table_id` comes from `ALTER` and has the UUID of the view, unlike the ids of the other queries.
+        addViewDependencyUnlocked(StorageID{*new_view_dependencies.begin()}, table_id);
     }
 }
 
