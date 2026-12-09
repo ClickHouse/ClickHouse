@@ -20,8 +20,8 @@ struct MultiSearchAllPositionsImpl
     static constexpr auto name = Name::name;
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<UInt64> & vec_res,
         PaddedPODArray<UInt64> & offsets_res)
@@ -73,10 +73,10 @@ struct MultiSearchAllPositionsImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<UInt64> & vec_res,
         PaddedPODArray<UInt64> & offsets_res)
     {

@@ -1,6 +1,4 @@
 #include <Core/Settings.h>
-#include <AggregateFunctions/IAggregateFunction.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -13,8 +11,6 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/misc.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTExpressionList.h>
@@ -172,27 +168,6 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         validate_callback(*type_to_check);
 }
 
-void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
-{
-    forEachInTypeTree(*type, [&](const IDataType & data_type)
-    {
-        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
-            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
-    });
-}
-
-void markContextForStoredDefinition(const ContextMutablePtr & context)
-{
-    context->setCheckAggregateFunctionsAgainstSettings(false);
-}
-
-ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
-{
-    auto stored_context = Context::createCopy(context);
-    markContextForStoredDefinition(stored_context);
-    return stored_context;
-}
-
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
 {
     ParserColumnDeclarationList parser(true, true);
@@ -206,20 +181,14 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    auto * columns_list = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!columns_list)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
 
-    auto columns_list = make_intrusive<ASTColumns>();
-    columns_list->set(columns_list->columns, columns_list_raw);
     auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
     auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
-    {
         validateDataType(type, validation_settings);
-        /// Persistent table functions reparse their structure without a query context or as a stored definition, it was validated on creation.
-        if (context->shouldCheckAggregateFunctionsAgainstSettings())
-            validateAggregateFunctionTypes(type, context->getSettingsRef());
-    }
     return columns;
 }
 
@@ -245,7 +214,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
     if (!columns_list_raw)
         return false;
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    auto * columns_list = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!columns_list)
     {
         error = fmt::format("Invalid columns declaration list: \"{}\"", structure);
         return false;
@@ -253,16 +223,10 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
 
     try
     {
-        auto columns_list = make_intrusive<ASTColumns>();
-        columns_list->set(columns_list->columns, columns_list_raw);
         columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
-        {
             validateDataType(type, validation_settings);
-            if (context->shouldCheckAggregateFunctionsAgainstSettings())
-                validateAggregateFunctionTypes(type, context->getSettingsRef());
-        }
         return true;
     }
     catch (...)
@@ -333,57 +297,16 @@ void removeMisboundDefaultsFromStructureHint(
             removed.insert(name);
     }
 
-    for (const auto & name : removed)
-        structure_hint.modify(name, [](ColumnDescription & column) { column.default_desc = {}; });
-}
-
-String getStructureToSend(const ColumnsDescription & columns, const ColumnsDescription * insertion_columns)
-{
-    const auto names = columns.getAll().getNameSet();
-    std::unordered_map<String, NameSet> reads;
-    for (const auto & column : columns)
-    {
-        if (column.default_desc.kind != ColumnDefaultKind::Default || !column.default_desc.expression
-            || column.default_desc.expression->hasSecretParts())
-            continue;
-        reads.emplace(column.name, getStorageColumnsReadByDefault(columns, column));
-    }
-
-    /// The least fixed point, so cycles and self-reads are never sent.
-    NameSet sent;
-    for (bool changed = true; changed;)
+    for (bool changed = !removed.empty(); changed;)
     {
         changed = false;
         for (const auto & [name, required] : reads)
-        {
-            if (!sent.contains(name) && std::ranges::all_of(required, [&](const String & read)
-                    {
-                        if (names.contains(read))
-                            return !columns.hasDefault(read) || sent.contains(read);
-                        /// Not a column of the table the `DEFAULT`s come from either: the nodes resolve the name the same way as
-                        /// this server, as a function, dictionary, table or set.
-                        return !insertion_columns || !insertion_columns->hasColumnOrSubcolumn(GetColumnsOptions::All, read);
-                    }))
-                changed |= sent.insert(name).second;
-        }
+            if (!removed.contains(name) && std::ranges::any_of(required, [&](const String & read) { return removed.contains(read); }))
+                changed |= removed.insert(name).second;
     }
 
-    WriteBufferFromOwnString buf;
-    bool first = true;
-    for (const auto & column : columns)
-    {
-        if (!std::exchange(first, false))
-            writeCString(", ", buf);
-        writeBackQuotedString(column.name, buf);
-        writeChar(' ', buf);
-        writeString(column.type->getName(), buf);
-        if (sent.contains(column.name))
-        {
-            writeCString(" DEFAULT ", buf);
-            writeString(column.default_desc.expression->formatWithSecretsOneLine(), buf);
-        }
-    }
-    return buf.str();
+    for (const auto & name : removed)
+        structure_hint.modify(name, [](ColumnDescription & column) { column.default_desc = {}; });
 }
 
 }

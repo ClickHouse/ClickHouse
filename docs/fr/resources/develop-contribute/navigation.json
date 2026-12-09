@@ -8,12 +8,11 @@
       ]
     },
     {
-      "group": "Building",
+      "group": "Compilation",
       "pages": [
         "fr/resources/develop-contribute/build/build",
         "fr/resources/develop-contribute/build/build-osx",
         "fr/resources/develop-contribute/build/build-cross-osx",
-        "fr/resources/develop-contribute/build/build-cross-windows",
         "fr/resources/develop-contribute/build/build-cross-arm",
         "fr/resources/develop-contribute/build/build-cross-riscv",
         "fr/resources/develop-contribute/build/build-cross-s390x",
@@ -22,7 +21,7 @@
       ]
     },
     {
-      "group": "Native protocol",
+      "group": "Protocole natif",
       "pages": [
         "fr/resources/develop-contribute/native-protocol/protocol",
         "fr/resources/develop-contribute/native-protocol/format",
@@ -30,7 +29,7 @@
       ]
     },
     {
-      "group": "Contributing",
+      "group": "Contribuer",
       "pages": [
         "fr/resources/develop-contribute/contribute/tests",
         "fr/resources/develop-contribute/contribute/continuous-integration",
@@ -43,7 +42,7 @@
       ]
     },
     {
-      "group": "Integration development",
+      "group": "Développement d’intégrations",
       "pages": [
         "fr/resources/develop-contribute/integrations/index",
         "fr/resources/develop-contribute/integrations/building-integrations",
@@ -52,12 +51,13 @@
       ]
     },
     {
-      "group": "Roadmap",
+      "group": "Feuille de route",
       "pages": [
         "fr/resources/develop-contribute/roadmap"
       ]
     }
   ],
-  "item": "Development & contributing",
+  "icon": "/images/icons/icon-contribute.svg",
+  "item": "Développement et contributions",
   "root": "fr/resources/develop-contribute/index"
 }

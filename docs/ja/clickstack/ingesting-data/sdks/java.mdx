@@ -36,18 +36,32 @@ curl -L -O https://github.com/open-telemetry/opentelemetry-java-instrumentation/
 
 次に、OpenTelemetry Collector 経由でテレメトリーを ClickStack に送信するため、シェルで以下の環境変数を設定する必要があります。
 
-```shell
-export JAVA_TOOL_OPTIONS="-javaagent:PATH/TO/opentelemetry-javaagent.jar" \
-OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
-OTEL_EXPORTER_OTLP_HEADERS='authorization=<YOUR_INGESTION_API_KEY>' \
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
-OTEL_LOGS_EXPORTER=otlp \
-OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
-```
+<Tabs>
+  <Tab title="Managed ClickStack">
+    ```shell
+    export JAVA_TOOL_OPTIONS="-javaagent:PATH/TO/opentelemetry-javaagent.jar" \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+    OTEL_LOGS_EXPORTER=otlp \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+    ```
+  </Tab>
 
-*`OTEL_SERVICE_NAME` 環境変数は、ClickStack UI でサービスを識別するために使用されます。値には任意の名前を指定できます。*
+  <Tab title="ClickStack Open Source">
+    ```shell
+    export JAVA_TOOL_OPTIONS="-javaagent:PATH/TO/opentelemetry-javaagent.jar" \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
+    OTEL_EXPORTER_OTLP_HEADERS='authorization=<YOUR_INGESTION_API_KEY>' \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+    OTEL_LOGS_EXPORTER=otlp \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+    ```
+  </Tab>
+</Tabs>
 
-`OTEL_EXPORTER_OTLP_HEADERS` 環境変数には、ClickStack UI の `Team Settings → API Keys` で確認できる APIキーが含まれます。
+*`OTEL_SERVICE_NAME` 環境変数は、HyperDX アプリでサービスを識別するために使用されます。値には任意の名前を指定できます。*
+
+`OTEL_EXPORTER_OTLP_HEADERS` 環境変数には、HyperDX アプリの `Team Settings → API Keys` で確認できる APIキーが含まれます。
 
 ### OpenTelemetry Java agentを使用してアプリケーションを実行する {#run-the-application-with-otel-java-agent}
 

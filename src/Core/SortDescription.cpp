@@ -3,7 +3,6 @@
 #include <Core/SortDescription.h>
 #include <Analyzer/TableQualifiers.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
@@ -141,18 +140,6 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
     }
 
     return prefix;
-}
-
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
-{
-    for (const auto & column_description : description)
-    {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
-            return false;
-    }
-
-    return true;
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -344,13 +331,10 @@ bool isFillArithmeticValue(const Field & value)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
-        case Field::Types::UInt512:
-        case Field::Types::Int512:
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
         case Field::Types::Decimal256:
-        case Field::Types::Decimal512:
             return true;
         default:
             return false;

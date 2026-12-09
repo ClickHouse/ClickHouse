@@ -4,6 +4,9 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 
 
 namespace DB
@@ -134,25 +137,18 @@ bool TSKVRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ex
                     NullOutput sink;
                     readEscapedStringInto<NullOutput,false>(sink, *in);
                 }
-                else if (seen_columns[it->getMapped()])
-                {
-                    if (!format_settings.skip_duplicated_fields)
-                        throw Exception(
-                            ErrorCodes::INCORRECT_DATA,
-                            "Duplicate field found while parsing TSKV format: {}. You can enable setting input_format_skip_duplicated_fields to keep the first value of a repeated field",
-                            name_ref);
-
-                    NullOutput sink;
-                    readEscapedStringInto<NullOutput, false>(sink, *in);
-                }
                 else
                 {
                     index = it->getMapped();
+
+                    if (seen_columns[index])
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate field found while parsing TSKV format: {}", name_ref);
+
                     seen_columns[index] = read_columns[index] = true;
                     const auto & type = getPort().getHeader().getByPosition(index).type;
                     const auto & serialization = serializations[index];
                     if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
-                        read_columns[index] = SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(*columns[index], *in, format_settings, serialization, type.get());
+                        read_columns[index] = SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(*columns[index], *in, format_settings, serialization);
                     else
                         serialization->deserializeTextEscaped(*columns[index], *in, format_settings);
                 }
@@ -267,7 +263,6 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
     }
 
     NamesAndTypesList names_and_types;
-    NameSet row_field_names;
     std::string_view name_ref;
     String name_buf;
     String value;
@@ -277,13 +272,19 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
         String name = String(name_ref);
         if (has_value)
         {
-            /// The value path parses the original bytes, so inference must see the field undecoded.
-            readTSVField(value, in);
-            if (format_settings.skip_duplicated_fields && !row_field_names.insert(name).second)
-                continue;
+            const size_t bytes_before = in.count();
+            readEscapedString(value, in);
+            /// This reader decodes escape sequences while the value path parses the original bytes, so a
+            /// field whose escapes were decoded must not infer a number: the number readers would stop at
+            /// the backslash. A decoded escape always changes the byte count, and the one escape branch
+            /// that does not keeps the backslash in the value, which never infers a number.
+            const bool had_escape = (in.count() - bytes_before) != value.size();
 
-            names_and_types.emplace_back(
-                std::move(name), tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Escaped));
+            auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Escaped);
+            if (had_escape && type && isNumber(removeNullable(recursiveRemoveLowCardinality(type))))
+                type = std::make_shared<DataTypeString>();
+
+            names_and_types.emplace_back(std::move(name), std::move(type));
         }
         else
         {
@@ -300,11 +301,6 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
     return names_and_types;
 }
 
-void TSKVSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
-{
-    transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, FormatSettings::EscapingRule::Escaped);
-}
-
 void registerInputFormatTSKV(FormatFactory & factory);
 void registerInputFormatTSKV(FormatFactory & factory)
 {
@@ -315,7 +311,7 @@ void registerInputFormatTSKV(FormatFactory & factory)
         const FormatSettings & settings)
     {
         return std::make_shared<TSKVRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
-    }, /*supports_reset_parser=*/ true);
+    });
 
     factory.markFormatSupportsSubsetOfColumns("TSKV");
 

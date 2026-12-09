@@ -2,37 +2,34 @@
 title: CLI での CSV アップロード
 ---
 
-このページでは、[ClickHouse CLI](/ja/concepts/features/interfaces/cli) (`clickhousectl`) を使用して、コマンドラインからローカルファイル (例: CSV) を ClickHouse Cloud サービス上のテーブルにアップロードする方法を説明します。手順の流れはコンソールのファイルアップロードウィザードと同様で、ファイルのスキーマを確認し、宛先テーブルを作成し、クエリ API を使って HTTP 経由でファイルを 挿入 します。`clickhouse` binary もサービスの パスワード も必要ありません。
+このページでは、[ClickHouse CLI](/ja/products/cloud/features/cli) (`clickhousectl`) を使用して、コマンドラインからローカルファイル (例: CSV) を ClickHouse Cloud サービス上のテーブルにアップロードする方法を説明します。手順の流れはコンソールのファイルアップロードウィザードと同様で、ファイルのスキーマを確認し、宛先テーブルを作成し、Query API を使って HTTP 経由でファイルを insert します。`clickhouse` binary もサービスの password も必要ありません。
 
 ## 前提条件 {#cli-prerequisites}
 
 ClickHouse CLI をインストールします。
 
 ```bash
-curl -fsSL https://clickhouse.com/cli | sh
+curl https://clickhouse.com/cli | sh
 ```
 
-このスクリプトは `~/.local/bin/clickhousectl` と、その別名である `chctl` をインストールします。`~/.local/bin` が `PATH` に含まれていることを確認してください。
+また、`jq` も必要です。
 
-`jq` も必要です。
-
-書き込み操作を行うには、クエリ API エンドポイントを管理できるロールが割り当てられた [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です。ブラウザでのログイン (`clickhousectl cloud auth login`) では読み取り専用の操作しか行えません。必要なアクセス許可は `clickhousectl cloud clickhouse query --help` で確認できます。キーを使用してログインしてください。`--interactive` を指定するとキーとシークレットの入力を求められるため、シークレットがシェルの履歴に残りません。
+書き込み操作には [API キー認証](/ja/products/cloud/features/admin-features/api/openapi)が必要です。OAuth ログインは読み取り専用です:
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud auth login --api-key <YOUR_KEY> --api-secret <YOUR_SECRET>
 ```
 
-あるいは、`--api-key` と `--api-secret` を指定するか、環境変数 `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定することもできます。コーディングエージェントやスクリプトから実行する場合は、環境変数を使用してください。ログイン時にキーが検証され、そのアイデンティティが表示されます。現在有効な認証情報は、`clickhousectl cloud auth whoami` でいつでも確認できます。複数の組織に所属している場合は、このガイドの各 `cloud clickhouse` コマンドに `--org-id <org-id>`(または `--org-name <name>`)を追加してください。
+`clickhousectl cloud auth status` で確認してください。`read/write` の scope を持つエントリが表示されるはずです。
 
 ## サービスを選択する {#pick-a-service}
 
-このガイドは、すでにサービスがあることを前提としています。まだない場合は、CLI から作成する方法を [Cloud クイックスタート](/ja/get-started/setup/cloud) で確認してください。サービスの ID は、名前を指定して次のように調べます。
+このガイドは、すでに稼働中のサービスがあることを前提としています。まだない場合は、CLI から作成する方法を [Cloud クイックスタート](/ja/get-started/setup/cloud) で確認してください。サービスの ID は、名前を指定して次のように調べます。
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud service list --json \
+  | jq -r '.[] | select(.name=="my-service") | .id')
 ```
-
-アイドル状態のサービスは、最初のクエリを受けると自動的に起動します。一方、停止中のサービスは自動では起動しません。`clickhousectl cloud clickhouse start "$CH_ID"` で起動し、`clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state` が `running` を返すまで待ってください。
 
 ## ファイルの準備 {#prepare-the-file}
 
@@ -52,14 +49,14 @@ user_id,url,visited_at,duration_ms
 コンソールのウィザードでは各ソースフィールドの推論された型が表示されますが、CLI でこれに相当するのは、ファイルのサンプルをインラインで指定した [`format`](/ja/reference/functions/table-functions/format) テーブル関数に対する `DESCRIBE` です:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud service query --id "$CH_ID" --format PrettyCompact \
   --query "DESCRIBE format(CSVWithNames, '$(head -n 3 data.csv)')"
 ```
 
-最初の `query` 呼び出し時に、clickhousectl は使用中の APIキーをサービスのクエリ API エンドポイントに追加します (エンドポイントが存在しない場合は作成します) 。新しいキーは作成されません。この処理を行わずにエラーとするには、`--no-auto-enable` を指定してください。CLI がエンドポイントを変更した場合は、以下の 1 行目が stderr に出力されます:
+最初の `query` 呼び出し時に、Query API endpoint と、その service にスコープされた API キー が自動的にプロビジョニングされます:
 
 ```text
-Binding the authenticated API key to the Query API endpoint for service 'my-service'...
+Provisioning Query API endpoint + key for service 'my-service'...
    ┌─name────────┬─type───────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
 1. │ user_id     │ Nullable(Int64)    │              │                    │         │                  │                │
 2. │ url         │ Nullable(String)   │              │                    │         │                  │                │
@@ -75,7 +72,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 ウィザードの「Configure table」ステップで行えること — 推論された型、NULL 許容性、デフォルト値、除外するフィールド、テーブルエンジン、およびソートキー、パーティション化、主キーの式の調整 — は、ここではすべて通常の [`CREATE TABLE`](/ja/reference/statements/create/table) で表現できます。たとえば、推論された型をより厳密にし、ソートキーを指定する場合は次のようになります。
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud service query --id "$CH_ID" \
   --query "CREATE TABLE default.website_visits (
     user_id UInt32,
     url String,
@@ -85,7 +82,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
   ORDER BY (user_id, visited_at)"
 ```
 
-このコマンドは標準エラー出力に `OK` と出力します。代わりに既存のテーブルへ読み込む場合は、この手順をスキップしてください。
+このコマンドは `OK` と出力します。代わりに既存のテーブルへ読み込む場合は、この手順をスキップしてください。
 
 ## ファイルのアップロード {#upload-the-file}
 
@@ -93,7 +90,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud service query --id "$CH_ID"
 ```
 
 このコマンドは `OK` を出力します。
@@ -101,10 +98,10 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
 <Warning>
   **クエリとデータはまとめてパイプする**
 
-  `--query` で `INSERT` を渡し、ファイルを stdin にリダイレクトまたはパイプする方法 (`--query "INSERT ..." < data.csv`) は機能しません。`--query` は stdin を読み取らないため、データはどこにも渡されません。CLI は何も挿入しないまま黙って終了するのではなく、この組み合わせをはっきりと拒否します。終了コード `2` で終了し、何も送信せず、次のように出力されます:
+  `--query` で `INSERT` を渡し、ファイルを stdin にリダイレクトまたはパイプする方法 (`--query "INSERT ..." < data.csv`) は機能しません。`--query` は stdin を読み取らないため、データはどこにも渡されません。CLI は何も挿入しないまま黙って終了するのではなく、この組み合わせをはっきりと拒否します。終了コード `1` で終了し、行は挿入されず、次のように出力されます:
 
   ```text
-  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query <service-id>. Or read a whole statement from stdin with --queries-file -.
+  Error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud service query --id <id>. Or read a whole statement from stdin with --queries-file -.
   ```
 
   上記のように、クエリとデータは常に 1 つのストリームとして stdin から送信してください。`--query` と競合するのは実際にデータを伴う stdin のみであるため、stdin が端末ではないスクリプトやパイプラインでも `--query` を単独で使用できます。
@@ -113,7 +110,7 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
 行が挿入されたことを確認します:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud service query --id "$CH_ID" --json \
   --query "SELECT count() FROM default.website_visits"
 ```
 
@@ -122,7 +119,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 ```
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud service query --id "$CH_ID" --format PrettyCompact \
   --query "SELECT * FROM default.website_visits ORDER BY visited_at"
 ```
 
@@ -136,25 +133,13 @@ clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
    └─────────┴───────────────────────────────────┴─────────────────────┴─────────────┘
 ```
 
-## 大きなファイルのアップロード {#upload-large-files}
-
-クエリ API は約 30 秒で応答の待機を打ち切ります。タイムアウトした `INSERT` が実際には実行されている場合もあるため、再試行する前に行数を確認してください。大きなファイルの場合は、代わりに [`clickhouse client`](/ja/concepts/features/interfaces/client) を使用してネイティブプロトコル経由で挿入してください。`clickhousectl cloud clickhouse client` は、サービスのホストとポートを取得し、ネイティブ TLS 経由で `clickhouse client` を起動します。ブラウザ経由で Cloud ユーザーとしてサインインするため、サービスのパスワードは不要ですが、サインインは人が手動で完了する必要があります。ClickHouse 25.12 以降が必要です。`clickhousectl local use latest` を実行すると、最新バージョンがインストールされ、デフォルトとして設定されます。クライアントは `FROM INFILE` を使用して、お使いのマシンからファイルを読み取ります:
-
-```bash
-clickhousectl local use latest
-clickhousectl cloud clickhouse client "$CH_ID" \
-  --query "INSERT INTO default.website_visits FROM INFILE 'data.csv' FORMAT CSVWithNames"
-```
-
-直接接続は、サービスの IP Access List で許可されている必要があります。ブラウザからサインインできないスクリプトや CI ジョブでは、代わりに `default` ユーザーとそのパスワードを使用し、通常の `clickhouse client` で接続してください。
-
 ## その他のファイルフォーマット {#other-file-formats}
 
 同じパターンは、ClickHouse がサポートするあらゆる [入力フォーマット](/ja/reference/formats/index) で機能します。これには、コンソールのアップロードウィザードが受け付けるすべてのフォーマット (`CSV`、`JSONEachRow`、`TabSeparatedWithNames` など) が含まれます。別のフォーマットを使用する場合は、`DESCRIBE format(...)` によるスキーマ推論のステップと `INSERT ... FORMAT` ステートメントの両方でフォーマット名を一貫して変更し、そのフォーマットに合致するサンプルファイル (`TabSeparatedWithNames` なら TSV のサンプル、`JSONEachRow` なら JSON Lines のサンプルなど) を使用してください。たとえば、TSV ファイルのアップロード手順は次のようになります。
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat - data.tsv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud service query --id "$CH_ID"
 ```
 
 ## クリーンアップ {#cleanup}
@@ -162,6 +147,6 @@ printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat
 お試しでの実行だった場合は、テーブルを削除してインポートしたデータを取り除きます。
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud service query --id "$CH_ID" \
   --query "DROP TABLE default.website_visits"
 ```

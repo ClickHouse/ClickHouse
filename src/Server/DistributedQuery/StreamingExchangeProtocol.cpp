@@ -9,7 +9,6 @@
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
-#include <Formats/FormatSettings.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -21,7 +20,6 @@
 #include <Poco/Net/StreamSocket.h>
 
 #include <algorithm>
-#include <atomic>
 #include <climits>
 #include <cerrno>
 #include <cstddef>
@@ -39,7 +37,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int EXCHANGE_PEER_DISCONNECTED;
     extern const int NOT_IMPLEMENTED;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
@@ -47,12 +44,6 @@ namespace ErrorCodes
 
 namespace StreamingExchangeProtocol
 {
-
-namespace
-{
-    std::atomic<UInt64> socket_sndbuf{0};
-    std::atomic<UInt64> socket_rcvbuf{0};
-}
 
 UInt64 SourceHelloBody::readVersion(ReadBuffer & in)
 {
@@ -96,8 +87,7 @@ namespace
     }
 }
 
-size_t writeDataPacket(
-    const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec, NativeWriterTypeCache * type_cache)
+size_t writeDataPacket(const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec)
 {
     Stopwatch watch;
     const size_t packet_offset = out.count();
@@ -120,17 +110,11 @@ size_t writeDataPacket(
 
     if (chunk.getNumColumns() > 0)
     {
-        /// A chunk can be much smaller than the default buffer of 1 MiB, and a task can send thousands of such chunks.
-        /// The buffer starts at the size of the chunk plus room for the block header (the names and types of the columns),
-        /// so a chunk that fits is one compressed frame. The buffer grows if the serialized chunk is larger.
-        const size_t initial_buffer_size = chunk.bytes() + DBMS_DEFAULT_INITIAL_ADAPTIVE_BUFFER_SIZE;
         /// Every compressed frame names its codec, so the receiver decodes whatever codec the sender chose.
-        CompressedWriteBuffer compressed_buf(
-            out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
+        CompressedWriteBuffer compressed_buf(out, codec);
         try
         {
-            NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header, /*format_settings_=*/ std::nullopt,
-                /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
+            NativeWriter writer(compressed_buf, DBMS_TCP_PROTOCOL_VERSION, header);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
             /// results are transported for distributed/parallel reads.
@@ -216,7 +200,7 @@ DataPacketPrefix readDataPacketPrefix(const char * body, size_t body_size, const
     return prefix;
 }
 
-DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const String & stream_name, NativeReaderTypeCache * type_cache)
+DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const String & stream_name)
 {
     UInt64 flags = 0;
     readVarUInt(flags, body);
@@ -251,8 +235,7 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
-        NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION, /*format_settings_=*/ std::nullopt,
-            /*block_missing_values_=*/ nullptr, type_cache);
+        NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());
         packet.chunk = Chunk(block.getColumns(), num_rows);
@@ -370,39 +353,6 @@ void sendAll(Poco::Net::StreamSocket & socket, const char * buffer, size_t size,
             continue;
         throwSocketError(last_error, socket, "send " + description);
     }
-}
-
-void applySocketBufferSizes(Poco::Net::StreamSocket & socket)
-{
-    if (const UInt64 sndbuf = socket_sndbuf.load(std::memory_order_relaxed); sndbuf > 0)
-        socket.setSendBufferSize(static_cast<int>(sndbuf));
-    if (const UInt64 rcvbuf = socket_rcvbuf.load(std::memory_order_relaxed); rcvbuf > 0)
-        socket.setReceiveBufferSize(static_cast<int>(rcvbuf));
-}
-
-void validateSocketBufferSizes(UInt64 sndbuf, UInt64 rcvbuf)
-{
-    if (sndbuf > static_cast<UInt64>(INT_MAX) || rcvbuf > static_cast<UInt64>(INT_MAX))
-    {
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "`streaming_exchange_sndbuf` and `streaming_exchange_rcvbuf` must not exceed {}",
-            INT_MAX);
-    }
-}
-
-void setSocketBufferSizes(UInt64 sndbuf, UInt64 rcvbuf)
-{
-    socket_sndbuf.store(sndbuf, std::memory_order_relaxed);
-    socket_rcvbuf.store(rcvbuf, std::memory_order_relaxed);
-}
-
-SocketBufferSizes getSocketBufferSizes()
-{
-    SocketBufferSizes sizes;
-    sizes.sndbuf = socket_sndbuf.load(std::memory_order_relaxed);
-    sizes.rcvbuf = socket_rcvbuf.load(std::memory_order_relaxed);
-    return sizes;
 }
 
 }

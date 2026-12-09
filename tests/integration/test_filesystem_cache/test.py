@@ -645,9 +645,6 @@ def test_caches_with_the_same_configuration(cluster, node_name):
             """
         )
 
-    for table in ["test", "test2"]:
-        node.query(f"SYSTEM WAIT BLOBS CLEANUP '{table}'")
-
     size = int(
         node.query(
             "SELECT value FROM system.metrics WHERE name = 'FilesystemCacheSize'"
@@ -732,7 +729,7 @@ def test_custom_cached_disk(non_shared_cluster):
         DROP TABLE IF EXISTS test SYNC;
         CREATE TABLE test (a Int32)
         ENGINE = MergeTree() ORDER BY tuple()
-        SETTINGS disk = disk(type = cache, path = 'kek', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+        SETTINGS disk = disk(type = cache, path = 'kek', max_size = 10, disk = 'hdd_blob');
         """
     )
 
@@ -754,7 +751,7 @@ def test_custom_cached_disk(non_shared_cluster):
         """
     CREATE TABLE test (a Int32)
     ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = disk(type = cache, name = 'custom_cached', path = 'kek', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+    SETTINGS disk = disk(type = cache, name = 'custom_cached', path = 'kek', max_size = 10, disk = 'hdd_blob');
     """
     )
 
@@ -790,7 +787,7 @@ def test_custom_cached_disk(non_shared_cluster):
         """
     CREATE TABLE test2 (a Int32)
     ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = disk(type = cache, name = 'custom_cached2', path = 'kek2', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+    SETTINGS disk = disk(type = cache, name = 'custom_cached2', path = 'kek2', max_size = 10, disk = 'hdd_blob');
     """
     )
 
@@ -810,7 +807,7 @@ def test_custom_cached_disk(non_shared_cluster):
         """
     CREATE TABLE test3 (a Int32)
     ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = disk(type = cache, name = 'custom_cached3', path = 'kek3', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+    SETTINGS disk = disk(type = cache, name = 'custom_cached3', path = 'kek3', max_size = 10, disk = 'hdd_blob');
     """
     )
 
@@ -825,7 +822,7 @@ def test_custom_cached_disk(non_shared_cluster):
         """
     CREATE TABLE test4 (a Int32)
     ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = disk(type = cache, name = 'custom_cached4', path = '/kek4', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+    SETTINGS disk = disk(type = cache, name = 'custom_cached4', path = '/kek4', max_size = 10, disk = 'hdd_blob');
     """
     )
 
@@ -833,7 +830,7 @@ def test_custom_cached_disk(non_shared_cluster):
         """
     CREATE TABLE test4 (a Int32)
     ENGINE = MergeTree() ORDER BY tuple()
-    SETTINGS disk = disk(type = cache, name = 'custom_cached4', path = '/var/lib/clickhouse/custom_caches/kek4', max_size = 10, max_file_segment_size = 4, boundary_alignment = 4, disk = 'hdd_blob');
+    SETTINGS disk = disk(type = cache, name = 'custom_cached4', path = '/var/lib/clickhouse/custom_caches/kek4', max_size = 10, disk = 'hdd_blob');
     """
     )
 
@@ -1236,125 +1233,13 @@ SETTINGS disk = disk(type = cache,
     )
 
 
-def test_keep_up_size_ratio_remover_holds_key_lock(cluster):
-    node = cluster.instances["keep_up_push_fail"]
-    max_elements = 100
-    cache_name = "keep_up_size_ratio_remover_holds_key_lock"
-
-    def event(name):
-        return int(
-            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{name}'")
-        )
-
-    # The failpoints below are process-global, so no other cache on this node may have anything to evict.
-    node.query("DROP TABLE IF EXISTS test_push_fail SYNC")
-    for _ in range(60):
-        if int(node.query("SELECT count() FROM system.filesystem_cache")) == 0:
-            break
-        time.sleep(1)
-    assert int(node.query("SELECT count() FROM system.filesystem_cache")) == 0
-
-    # Keep the background job from evicting until the cache is filled.
-    node.query(
-        "SYSTEM ENABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
-    )
-    try:
-        node.query(
-            f"""
-DROP TABLE IF EXISTS test_remover_holds_key_lock;
-
-CREATE TABLE test_remover_holds_key_lock (a String)
-ENGINE = MergeTree() ORDER BY tuple()
-SETTINGS disk = disk(type = cache,
-            name = {cache_name},
-            max_size = '10Mi',
-            max_elements = {max_elements},
-            max_file_segment_size = 10,
-            boundary_alignment = 10,
-            path = "{cache_name}",
-            keep_free_space_size_ratio = 0.9,
-            keep_free_space_elements_ratio = 0.9,
-            keep_free_space_remove_batch = 2,
-            keep_free_space_eviction_threads = 1,
-            disk = hdd_blob),
-        min_bytes_for_wide_part = 10485760;
-    """
-        )
-        wait_for_cache_initialized(node, cache_name)
-
-        node.query(
-            "INSERT INTO test_remover_holds_key_lock SELECT randomString(1000) FROM numbers(500);"
-        )
-        node.query("SELECT * FROM test_remover_holds_key_lock FORMAT Null")
-
-        # keep_free_space_elements_ratio = 0.9 over max_elements = 100 -> target 10.
-        expected = max_elements // 10
-
-        # The data file is read last and has far more file segments than the cache can hold,
-        # so every cached file segment belongs to its key.
-        elements, keys = node.query(
-            f"SELECT count(), uniqExact(key) FROM system.filesystem_cache WHERE cache_name = '{cache_name}'"
-        ).split()
-        assert int(elements) > expected
-        assert int(keys) == 1
-
-        runs_before = event("FilesystemCacheFreeSpaceKeepingThreadRun")
-        skipped_before = event("FilesystemCacheEvictionSkippedLockedKeyFileSegments")
-
-        node.query(
-            "SYSTEM ENABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
-        )
-    finally:
-        node.query(
-            "SYSTEM DISABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
-        )
-
-    try:
-        # The remover of the first batch stops while it holds the lock of the only key,
-        # so the next collection skips every entry and finds nothing.
-        node.query("SYSTEM WAIT FAILPOINT file_cache_pause_eviction_with_locked_key PAUSE")
-        for _ in range(60):
-            if event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before:
-                break
-            time.sleep(1)
-        assert event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before
-    finally:
-        node.query(
-            "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
-        )
-
-    # `system.filesystem_cache` locks the key and the collector would skip it, so poll the metric.
-    # No other cache on this node has file segments: the metric counts this cache only.
-    for _ in range(60):
-        converged = int(
-            node.query(
-                "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheElements'"
-            )
-        )
-        if converged <= expected:
-            break
-        time.sleep(1)
-    assert converged <= expected
-
-    # The job waited for the removal in flight and went on, instead of giving up until the next run.
-    assert event("FilesystemCacheFreeSpaceKeepingThreadRun") == runs_before + 1
-
-    assert int(node.query("SELECT count() FROM test_remover_holds_key_lock")) == 500
-    assert node.query(
-        "SELECT sum(cityHash64(a)) FROM test_remover_holds_key_lock"
-    ) == node.query(
-        "SELECT sum(cityHash64(a)) FROM test_remover_holds_key_lock SETTINGS enable_filesystem_cache = 0"
-    )
-
-
 def test_proactive_invalidated_entries_cleanup(cluster):
     node = cluster.instances["node"]
     cache_name = "proactive_invalidated_cleanup"
     # keep_free_space_*_ratio are left at their defaults (disabled), so the only
     # thing that purges invalidated (lazily-removed) priority queue entries is the
-    # background maintenance task. max_size/max_elements are large enough to
+    # dedicated background cleanup task. max_size/max_elements are large enough to
     # hold everything, so no eviction happens (eviction would purge them itself).
-    # The interval is an hour, so only reaching the threshold can wake the task in time.
     node.query(
         f"""
 DROP TABLE IF EXISTS test_proactive_cleanup;
@@ -1369,7 +1254,7 @@ SETTINGS disk = disk(type = cache,
             boundary_alignment = 10,
             path = "test_proactive_invalidated_cleanup",
             invalidated_entries_cleanup_threshold = 5,
-            invalidated_entries_cleanup_interval_ms = 3600000,
+            invalidated_entries_cleanup_interval_ms = 500,
             disk = hdd_blob),
         min_bytes_for_wide_part = 10485760;
     """
@@ -1379,8 +1264,6 @@ SETTINGS disk = disk(type = cache,
 
     node.query("INSERT INTO test_proactive_cleanup SELECT randomString(2000);")
     node.query("SELECT * FROM test_proactive_cleanup FORMAT Null")
-    # The disk's access check file is removed in the background, and its cache entry with it.
-    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{cache_name}'")
 
     cached = int(
         node.query(
@@ -1390,13 +1273,13 @@ SETTINGS disk = disk(type = cache,
     # We need clearly more than the cleanup threshold of invalidated entries.
     assert cached > 5
 
-    def event_value(event):
-        return int(
-            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{event}'")
-        )
-
     def removed_count():
-        return event_value("FilesystemCacheBackgroundRemovedInvalidatedEntries")
+        return int(
+            node.query(
+                "SELECT sum(value) FROM system.events "
+                "WHERE event = 'FilesystemCacheBackgroundRemovedInvalidatedEntries'"
+            )
+        )
 
     before = removed_count()
 
@@ -1404,17 +1287,14 @@ SETTINGS disk = disk(type = cache,
     # (without taking the priority write lock), leaving them in the queue.
     node.query(f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}'")
 
-    # The drop invalidates entries while the cleanup runs, so fewer than the threshold of them may come after the
-    # last cleanup and stay until the interval passes.
-    expected = cached - 4
     removed = 0
     for _ in range(120):
         removed = removed_count() - before
-        if removed >= expected:
+        if removed >= cached:
             break
         time.sleep(0.5)
 
-    assert removed >= expected
+    assert removed >= cached
 
 
 cache_dynamic_resize_config = """
@@ -1424,7 +1304,6 @@ cache_dynamic_resize_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -1806,15 +1685,14 @@ cache_dynamic_resize_slru_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize_slru>
                 <type>cache</type>
                 <disk>hdd_blob</disk>
                 <max_size>{max_size}</max_size>
                 <max_elements>{max_elements}</max_elements>
-                <max_file_segment_size>4</max_file_segment_size>
-                <boundary_alignment>4</boundary_alignment>
+                <max_file_segment_size>10</max_file_segment_size>
+                <boundary_alignment>10</boundary_alignment>
                 <cache_policy>SLRU</cache_policy>
                 <allow_dynamic_cache_resize>1</allow_dynamic_cache_resize>
                 <path>./cache_dynamic_resize_slru/</path>
@@ -2171,8 +2049,6 @@ def test_reserve_granularity_reclaims_surplus_after_read(cluster):
         "SELECT value FROM test_reserve_granularity WHERE key = 0 SETTINGS max_read_buffer_size = 65536"
     )
 
-    node.query("SYSTEM WAIT BLOBS CLEANUP 'reserve_granularity_cache'")
-
     # The read buffer is destroyed and no background download is configured, so the touched
     # segment is completed and shrunk. `size` is the (boundary-aligned) segment range, while
     # `downloaded_size` is what was actually written; the segment must be partially downloaded
@@ -2220,7 +2096,6 @@ cache_dynamic_settings_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -2237,9 +2112,6 @@ cache_dynamic_settings_config = """
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
-                <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
-                <invalidated_entries_cleanup_interval_ms>{invalidated_entries_cleanup_interval_ms}</invalidated_entries_cleanup_interval_ms>
-                <invalidated_entries_cleanup_remove_batch>{invalidated_entries_cleanup_remove_batch}</invalidated_entries_cleanup_remove_batch>
                 <path>./cache_dynamic_reload/</path>
             </cache_dynamic_resize>
             <cache_dynamic_resize_disabled>
@@ -2271,9 +2143,6 @@ DYNAMIC_SETTINGS_BASELINE = {
     "idle_client_check_interval_sec": 0,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
-    "invalidated_entries_cleanup_threshold": 1000,
-    "invalidated_entries_cleanup_interval_ms": 10000,
-    "invalidated_entries_cleanup_remove_batch": 250,
 }
 
 DYNAMIC_SETTINGS_CHANGED = {
@@ -2286,9 +2155,6 @@ DYNAMIC_SETTINGS_CHANGED = {
     "idle_client_check_interval_sec": 7,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
-    "invalidated_entries_cleanup_threshold": 500,
-    "invalidated_entries_cleanup_interval_ms": 20000,
-    "invalidated_entries_cleanup_remove_batch": 7,
 }
 
 

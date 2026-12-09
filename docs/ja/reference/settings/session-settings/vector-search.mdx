@@ -35,19 +35,6 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ベクトル類似度索引から取得する最近傍候補数にこの値を掛けます。ほかのフィルタ条件とのポストフィルタリングを行う場合、または設定 &#39;vector&#95;search&#95;with&#95;rescoring = 1&#39; の場合にのみ適用されます。有効範囲: [1.0, 1000.0]。この範囲外の値は受け付けられません。
 
-## vector_search_quantized_codes_with_rescoring {#vector_search_quantized_codes_with_rescoring}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "量子化コードに対するベクトル検索の再スコアリングをスキップするための新しい設定。"}]}]} />
-
-量子化コードに対するベクトル検索で見つかった行を ClickHouse が再スコアリングするかどうかを指定します (`vector_search_use_quantized_codes` を参照) 。
-再スコアリングを行う場合、ClickHouse は候補行について完全精度のベクトルから正確な距離を計算します。
-再スコアリングを行わない場合、行はコードから計算された近似距離に基づいて並べ替えられます。
-この場合、クエリが別の用途で使用しない限り、完全精度のベクトルは読み込まれません。
-SELECT 句で指定した `L2Distance` または `cosineDistance` は近似距離を返し、`vector_search_index_fetch_multiplier` は無効になります。
-メソッド `rabitq` および `turboquant` は、`L2Distance` も、`Array(UInt8)` カラムに対する `cosineDistance` も推定できません。そのため、このようなクエリは再スコアリングなしでは例外をスローします。
-
 ## vector_search_use_quantized_codes {#vector_search_use_quantized_codes}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -57,7 +44,7 @@ SELECT 句で指定した `L2Distance` または `cosineDistance` は近似距�
 `Quantized` で圧縮されたカラムに対して、索引を使わない 2 段階の近似ベクトル検索 (総当たりスキャン) を有効にします。有効にすると、`Quantized(...)` コーデックでエンコードされたカラムに対する `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` は、次のように動作します。
 
 1. 量子化されたベクトルをスキャンして絞り込みます (この段階では `k * vector_search_index_fetch_multiplier` 件の結果が生成されます) 。
-2. 見つかったベクトルを、元の完全精度のベクトルに対して再スコアリングします (`vector_search_quantized_codes_with_rescoring = 0` の場合を除く) 。
+2. 見つかったベクトルを、元のフル精度ベクトルに対して再スコアリングします。
 
 ## vector_search_with_rescoring {#vector_search_with_rescoring}
 

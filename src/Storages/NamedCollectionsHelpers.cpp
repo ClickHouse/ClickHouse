@@ -105,7 +105,7 @@ namespace
         return normalized;
     }
 
-    /// The property of the Kafka client that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
+    /// The librdkafka property that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
     /// `KafkaConfigLoader` sets the properties from nested collection keys (`kafka.<property>`, `kafka.consumer.<property>`
     /// and `kafka.producer.<property>`, with `_` converted to `.`), and the non-empty flat settings overwrite them afterwards.
     struct KafkaProperty
@@ -138,7 +138,7 @@ namespace
                 continue;
 
             KafkaProperty property{String(key.substr(prefix.size())), false};
-            /// `log_level` is the only property of the Kafka client with an underscore.
+            /// `log_level` is the only librdkafka property with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
             return property;
@@ -177,7 +177,7 @@ namespace
                 return true;
         }
 
-        /// A flat `Kafka` setting and a nested collection key that set the same property of the Kafka client replace each other.
+        /// A flat `Kafka` setting and a nested collection key that set the same librdkafka property replace each other.
         const auto kafka_property = getKafkaProperty(key);
         const auto other_kafka_property = getKafkaProperty(other);
         if (kafka_property && other_kafka_property && kafka_property->name == other_kafka_property->name
@@ -372,7 +372,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 }
 
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool register_dependency)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -401,9 +401,6 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
 
-    if (!register_dependency)
-        return collection_copy;
-
     /// Register the dictionary that uses this named collection as a dependency,
     /// so that DROP NAMED COLLECTION is blocked while the dictionary exists.
     /// config_prefix is "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"),
@@ -430,7 +427,7 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
 {
     return {
         .positional_secret_slots = {password_slot},
-        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
+        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
         /// A first identifier is a named collection or an identifier host (`mysql(localhost, ...)`). Too few
         /// arguments to reach the password slot make it no valid explicit form, so the extra positionals are
         /// invalid overrides of a collection (`MySQL(creds, 'password')`), logged before validation: hide them.
