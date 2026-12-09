@@ -15632,7 +15632,10 @@ void MergeTreeData::Transaction::rollbackPartsToTemporaryState(DataPartsLock * a
     /// until `commit` clears it, so this is a no-op for a transaction that went through, and for
     /// one that did not it also restores the directories (`detached/attaching_...` for
     /// `ATTACH PARTITION`) that the state fixups below expect. Runs before the parts lock is taken.
-    undoPublishedRenames();
+    /// If a rename back fails, the rest of the journal is abandoned and the exception is rethrown at
+    /// the end, after the parts are taken out of the working set: otherwise they would stay
+    /// `PreActive` until the restart, because nothing retries the rollback.
+    const auto undo_exception = undoPublishedRenamesForRollback();
 
     if (!isEmpty())
     {
@@ -15651,6 +15654,9 @@ void MergeTreeData::Transaction::rollbackPartsToTemporaryState(DataPartsLock * a
     }
 
     clear();
+
+    if (undo_exception)
+        std::rethrow_exception(undo_exception);
 }
 
 TransactionID MergeTreeData::Transaction::getTID() const
@@ -15688,8 +15694,10 @@ MergeTreeData::Transaction::~Transaction()
 
 void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
 {
-    /// See `rollbackPartsToTemporaryState` for why the publish is taken back before anything else.
-    undoPublishedRenames();
+    /// See `rollbackPartsToTemporaryState` for why the publish is taken back before anything else, and
+    /// why a failure of it is rethrown only at the end. The abandoned parts are taken out of the working
+    /// set below without removing their directories (`isAbandonedPublishedPart`).
+    const auto undo_exception = undoPublishedRenamesForRollback();
 
     if (!isEmpty())
     {
@@ -15768,6 +15776,9 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
     clear();
 
     data.preactive_parts_cv.notify_all();
+
+    if (undo_exception)
+        std::rethrow_exception(undo_exception);
 }
 
 void MergeTreeData::Transaction::clear()
@@ -16006,6 +16017,21 @@ void MergeTreeData::Transaction::undoPublishedRenames()
 
     if (first_exception)
         std::rethrow_exception(first_exception);
+}
+
+std::exception_ptr MergeTreeData::Transaction::undoPublishedRenamesForRollback() noexcept
+{
+    try
+    {
+        undoPublishedRenames();
+        return nullptr;
+    }
+    catch (...)
+    {
+        auto exception = std::current_exception();
+        abandonPublishedParts("cannot rename the part back while rolling back the transaction");
+        return exception;
+    }
 }
 
 void MergeTreeData::Transaction::abandonPublishedRenames() noexcept

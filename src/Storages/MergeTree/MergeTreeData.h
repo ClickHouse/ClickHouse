@@ -572,6 +572,12 @@ public:
         bool retraction_outlived_lease = false;
 
         void abandonPublishedParts(std::string_view reason) noexcept;
+
+        /// `undoPublishedRenames` for the rollback paths. A failure to rename a part back does not stop the
+        /// rollback: the entries that remain in the journal are abandoned (left published, and the leadership
+        /// of the epoch of the publish ends), so the rollback can take the parts out of the working set, and
+        /// the exception is returned to be rethrown after that.
+        std::exception_ptr undoPublishedRenamesForRollback() noexcept;
     };
 
     using TransactionUniquePtr = std::unique_ptr<Transaction>;
