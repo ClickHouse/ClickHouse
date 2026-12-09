@@ -6,6 +6,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledQuota.h>
 #include <Columns/IColumn.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
 #include <Common/noexcept_scope.h>
@@ -1064,9 +1065,10 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
 
 String serializeQuery(const IAST & query, size_t max_length)
 {
-    return query.hasSecretParts()
-        ? query.formatForLogging(max_length)
-        : wipeSensitiveDataAndCutToLength(query.formatWithSecretsOneLine(), max_length, true);
+    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
+    String text = query.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
 }
