@@ -13,6 +13,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 namespace ErrorCodes
@@ -49,11 +50,6 @@ std::optional<String> tryGetConstantPath(const ColumnWithTypeAndName & argument)
     if (path.isNull())
         return std::nullopt;
     return path.safeGet<String>();
-}
-
-DataTypePtr getEmptyObjectType(const DataTypeObject & object_type)
-{
-    return std::make_shared<DataTypeObject>(object_type.getSchemaFormat(), object_type.getMaxDynamicPaths(), object_type.getMaxDynamicTypes());
 }
 
 String getLocationName(const JSONPathLocation & location)
@@ -100,27 +96,19 @@ JSONPathLocation locateJSONPathArgument(
     return location;
 }
 
-/// The type of the object `JSON_QUERY` returns for a location other than the root.
+/// The type of the object `JSON_QUERY` returns for a location other than the root: an object value, or the sub-object of
+/// the path in the innermost object.
 DataTypePtr getQueryResultType(const JSONPathLocation & location)
 {
+    if (location.kind != JSONPathLocation::Kind::Value && location.kind != JSONPathLocation::Kind::Path)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected location of a JSONPath for function JSON_QUERY");
+
+    if (location.kind == JSONPathLocation::Kind::Value && isObject(removeNullable(location.value_type)))
+        return location.crossesNullable() ? makeNullable(location.value_type) : location.value_type;
+
     const auto & object_type = assert_cast<const DataTypeObject &>(*location.object_type);
-    switch (location.kind)
-    {
-        case JSONPathLocation::Kind::Value:
-            if (isObject(removeNullable(location.value_type)))
-                return location.value_type;
-            if (location.steps.back().is_tuple_element)
-                return getEmptyObjectType(object_type);
-            return object_type.getSubcolumnType(DataTypeObject::getSubObjectSubcolumnName(location.path));
-        case JSONPathLocation::Kind::Path:
-            return object_type.getSubcolumnType(DataTypeObject::getSubObjectSubcolumnName(location.path));
-        case JSONPathLocation::Kind::Absent:
-            return getEmptyObjectType(object_type);
-        case JSONPathLocation::Kind::Root:
-        case JSONPathLocation::Kind::Inside:
-            break;
-    }
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected location of a JSONPath for function JSON_QUERY");
+    auto sub_object_type = object_type.getSubcolumnType(DataTypeObject::getSubObjectSubcolumnName(location.path));
+    return location.crossesNullable(location.object_steps) ? makeNullable(sub_object_type) : sub_object_type;
 }
 
 ColumnPtr combineNullMaps(const ColumnPtr & lhs, const ColumnPtr & rhs)
@@ -155,12 +143,14 @@ FunctionSQLJSONForObjectBase::FunctionSQLJSONForObjectBase(ContextPtr context, S
     , max_parser_depth(context->getSettingsRef()[Setting::max_parser_depth])
     , max_parser_backtracks(context->getSettingsRef()[Setting::max_parser_backtracks])
     , escape_dots_in_keys(context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
+    , skip_null_typed_paths(context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
 {
 }
 
 void FunctionSQLJSONForObjectBase::updateHash(SipHash & hash) const
 {
     hash.update(escape_dots_in_keys);
+    hash.update(skip_null_typed_paths);
 }
 
 DataTypePtr FunctionSQLJSONForObjectBase::getReturnTypeImpl(const DataTypes & arguments) const
@@ -202,7 +192,7 @@ DataTypePtr FunctionSQLJSONForObjectBase::getReturnTypeImpl(const ColumnsWithTyp
         if (location->kind == JSONPathLocation::Kind::Root)
             result_type = arguments[0].type;
         else
-            result_type = location->crossesNullable() ? makeNullable(getQueryResultType(*location)) : getQueryResultType(*location);
+            result_type = getQueryResultType(*location);
     }
     else if (arguments[1].column && isColumnConst(*arguments[1].column))
     {
@@ -248,14 +238,15 @@ ColumnPtr FunctionSQLJSONForObjectBase::executeImpl(const ColumnsWithTypeAndName
     if (kind == SQLJSONFunctionKind::Query && location.kind == Kind::Root)
         return makeNullableResult(argument_column, result_type, nullptr);
 
-    /// Follow the steps: the column of the value, the column of the object that holds the last step, and the rows where
-    /// a `Nullable` value on the way is NULL.
+    /// Follow the steps: the column of the value, the column of the innermost object, and the rows where a `Nullable`
+    /// value on the way to each of them is NULL.
     DataTypePtr type = object_type;
-    ColumnPtr parent_column = column;
+    ColumnPtr object_column = column;
+    ColumnPtr object_null_map;
     ColumnPtr inner_null_map;
-    for (const auto & step : location.steps)
+    for (size_t step_index = 0; step_index != location.steps.size(); ++step_index)
     {
-        parent_column = column;
+        const auto & step = location.steps[step_index];
         if (step.is_tuple_element)
         {
             column = assert_cast<const ColumnTuple &>(*column).getColumnPtr(step.tuple_position);
@@ -273,6 +264,12 @@ ColumnPtr FunctionSQLJSONForObjectBase::executeImpl(const ColumnsWithTypeAndName
             inner_null_map = combineNullMaps(inner_null_map, nullable_column.getNullMapColumnPtr());
             column = nullable_column.getNestedColumnPtr();
             type = removeNullable(type);
+        }
+
+        if (step_index + 1 == location.object_steps)
+        {
+            object_column = column;
+            object_null_map = inner_null_map;
         }
     }
 
@@ -295,22 +292,24 @@ ColumnPtr FunctionSQLJSONForObjectBase::executeImpl(const ColumnsWithTypeAndName
         }
         case SQLJSONFunctionKind::Query:
         {
-            ColumnPtr result;
-            if (location.kind == Kind::Path)
-                result = innermost_object_type.getSubcolumn(DataTypeObject::getSubObjectSubcolumnName(location.path), column);
-            else if (location.kind == Kind::Value && isObject(removeNullable(type)))
-                result = column;
-            else if (location.kind == Kind::Value && !location.steps.back().is_tuple_element)
-                result = innermost_object_type.getSubcolumn(DataTypeObject::getSubObjectSubcolumnName(location.path), parent_column);
-            else
-                result = getEmptyObjectType(innermost_object_type)->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
-            return makeNullableResult(result, result_type, combineNullMaps(inner_null_map, argument_null_map));
+            if (location.kind == Kind::Value && isObject(removeNullable(type)))
+                return makeNullableResult(column, result_type, combineNullMaps(inner_null_map, argument_null_map));
+
+            auto result = innermost_object_type.getSubcolumn(DataTypeObject::getSubObjectSubcolumnName(location.path), object_column);
+            return makeNullableResult(result, result_type, combineNullMaps(object_null_map, argument_null_map));
         }
         case SQLJSONFunctionKind::Exists:
         {
-            auto exists = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(location.kind != Kind::Absent));
+            auto exists = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
             auto & exists_data = exists->getData();
-            if (location.kind == Kind::Path)
+            const bool typed_path_value = location.kind == Kind::Value && !location.steps.back().is_tuple_element;
+            if (skip_null_typed_paths && (location.kind == Kind::Path || typed_path_value))
+            {
+                auto combined = innermost_object_type.extractCombinedSubcolumn(location.path, object_column, /*skip_null_typed_paths=*/ true);
+                for (size_t i = 0; i != input_rows_count; ++i)
+                    exists_data[i] = static_cast<UInt8>(!combined->isNullAt(i));
+            }
+            else if (location.kind == Kind::Path)
             {
                 auto combined = innermost_object_type.getSubcolumn(DataTypeObject::getCombinedSubcolumnName(location.path), column);
                 for (size_t i = 0; i != input_rows_count; ++i)
@@ -366,7 +365,7 @@ If the value exists in the JSON document, `1` will be returned.
 If the value does not exist, `0` will be returned.
 
 Since version 26.12, `json` can be a value of the [`JSON`](/reference/data-types/newjson) type, with a path of member accesses like `$.a.b`. The function then reads only the subcolumn of the path.
-It returns whether the path has a value or a non-empty object.
+It returns whether the path has a value or a non-empty object. A typed path counts as present even where its value is NULL, unless `type_json_skip_null_typed_paths` is enabled, as for `JSONHas`.
         )";
         FunctionDocumentation::Syntax syntax = "JSON_EXISTS(json, path)";
         FunctionDocumentation::Arguments arguments = {

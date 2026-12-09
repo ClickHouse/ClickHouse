@@ -43,7 +43,6 @@ public:
             Root,   /// No member: the value itself.
             Value,  /// The value of a typed path or of a `Tuple` element: `value_type`.
             Path,   /// The path `path` of the object `object_type`: a dynamic path, a path in the shared data, or no path.
-            Absent, /// A member of a value that has no such member inside a `Tuple` element.
             Inside, /// A member inside a typed value whose members can only be found per row (`value_type`: `Map`, `Variant`, ...).
         };
 
@@ -61,12 +60,16 @@ public:
         std::vector<Step> steps;
         /// The innermost object on the way, the one that `path` belongs to.
         DataTypePtr object_type;
-        /// `Path`: the path in `object_type` and its components. `Value` of a typed path: that typed path.
+        /// The number of leading `steps` that lead to `object_type`.
+        size_t object_steps = 0;
+        /// `Path` and `Value`: the path in `object_type` and its components (for a `Tuple` element, the path it is read as).
         String path;
         Strings path_components;
         DataTypePtr value_type;
 
-        bool crossesNullable() const;
+        /// Whether any of the first `step_count` steps is `Nullable`.
+        bool crossesNullable(size_t step_count) const;
+        bool crossesNullable() const { return crossesNullable(steps.size()); }
     };
 
     /// The keys are split into path components at `.`, or have their dots escaped when `escape_dots_in_keys`, at the

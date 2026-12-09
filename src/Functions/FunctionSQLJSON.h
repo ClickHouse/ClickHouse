@@ -905,6 +905,7 @@ private:
     const UInt64 max_parser_depth;
     const UInt64 max_parser_backtracks;
     const bool escape_dots_in_keys;
+    const bool skip_null_typed_paths;
 };
 
 template <typename Name>

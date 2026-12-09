@@ -1120,9 +1120,9 @@ ColumnPtr DataTypeObject::extractPathLiteralColumn(const String & path, const Co
     return extractLiteralColumn(assert_cast<const ColumnObject &>(*column), path, max_dynamic_types);
 }
 
-bool DataTypeObject::JSONPathLocation::crossesNullable() const
+bool DataTypeObject::JSONPathLocation::crossesNullable(size_t step_count) const
 {
-    return std::ranges::any_of(steps, [](const Step & step) { return step.nullable; });
+    return std::ranges::any_of(steps | std::views::take(step_count), [](const Step & step) { return step.nullable; });
 }
 
 namespace
@@ -1187,6 +1187,7 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
     Strings level_keys = keys;
     while (true)
     {
+        location.object_steps = location.steps.size();
         const auto & level_typed_paths = assert_cast<const DataTypeObject &>(*location.object_type).getTypedPaths();
 
         /// The components of the keys, each with the key it comes from and its position in that key.
@@ -1218,8 +1219,9 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
             return location;
         }
 
-        /// The typed paths that are proper prefixes of the path, shortest first. The first one whose value can have the
-        /// members decides; the flattened paths below a typed value without members stay readable, as for the accessors.
+        /// The typed paths that are proper prefixes of the path, shortest first. The first one whose value has the members
+        /// decides; the flattened paths below a value without them (a scalar, an array, a `Tuple` element) stay readable,
+        /// as for the accessors.
         String prefix;
         bool next_level = false;
         for (size_t prefix_size = 1; prefix_size < components.size() && !next_level; ++prefix_size)
@@ -1252,6 +1254,7 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
             if (access == MemberAccess::NoMember)
                 continue;
 
+            const size_t steps_before_prefix = location.steps.size();
             location.steps.push_back({.name = prefix, .nullable = nullable});
             if (access == MemberAccess::Inside)
             {
@@ -1282,14 +1285,16 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
                 {
                     location.kind = Kind::Value;
                     location.value_type = element_type;
+                    location.path = std::move(path);
+                    location.path_components = std::move(components);
                     return location;
                 }
 
                 auto [element_access, element_nullable] = getMemberAccess(element_type, keys_after.front());
                 if (element_access == MemberAccess::NoMember)
                 {
-                    location.kind = Kind::Absent;
-                    return location;
+                    location.steps.resize(steps_before_prefix);
+                    break;
                 }
                 if (element_access == MemberAccess::Inside)
                 {

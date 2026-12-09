@@ -6,13 +6,14 @@ DROP TABLE IF EXISTS t_sql_json_src;
 DROP TABLE IF EXISTS t_sql_json_mt;
 DROP TABLE IF EXISTS t_sql_json_mem;
 DROP TABLE IF EXISTS t_sql_json_nullable;
+DROP TABLE IF EXISTS t_sql_json_skip_null;
 DROP VIEW IF EXISTS v_sql_json;
 
 CREATE TABLE t_sql_json_src (id UInt64, j JSON(t Int64, ts String, tn Nullable(Int64), ta Array(Int64), tt Tuple(x Int64, y JSON, `d.e` Int64), tj JSON(x Int64), tnj Nullable(JSON(x Int64)), tnt Nullable(Tuple(x Int64)), tm Map(String, Int64), `p.q` Int64)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sql_json_src VALUES
     (1, '{"a":1, "A":"upper", "o":{"b":2, "c":"x"}, "arr":[1, 2], "objs":[{"k":1}], "bool":true, "nul":null, "select":5, "t":5, "ts":"s", "tn":7, "ta":[1, 2], "tt":{"x":3, "y":{"k":4}, "d.e":9}, "tj":{"x":1, "z":2}, "tnj":{"x":5, "o":{"q":1}}, "tnt":{"x":6}, "tm":{"k":1}, "p":{"q":8}}'),
     (2, '{"a":"str", "o":3, "tn":null, "tnj":null, "tnt":null}'),
-    (3, '{"t":5, "t.b":7, "tt.nope":3, "o.b":"dotted", "tn.null":11}');
+    (3, '{"t":5, "t.b":7, "tt.nope":3, "tt.x.y":7, "o.b":"dotted", "tn.null":11}');
 CREATE TABLE t_sql_json_mem AS t_sql_json_src ENGINE = Memory;
 INSERT INTO t_sql_json_mem SELECT * FROM t_sql_json_src;
 
@@ -70,7 +71,7 @@ SELECT 'remote', id, JSON_VALUE(j, '$.o.b'), JSON_QUERY(j, '$.o'), JSON_EXISTS(j
 SELECT 'remote', id, JSON_VALUE(j, '$.o.b'), JSON_QUERY(j, '$.o'), JSON_EXISTS(j, '$.o'), JSON_VALUE(j, '$.tnj.x'), JSON_VALUE(j, '$.t') FROM remote('127.0.0.{1,2}', currentDatabase(), t_sql_json_src) ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 
 SELECT '-- (c) the same values as the accessors';
-SELECT id, JSON_VALUE(j, '$.o.b'), j.o.b, JSON_QUERY(j, '$.o'), j.^o, JSON_EXISTS(j, '$.o'), isNotNull(j['o']), JSON_VALUE(j, '$.tj.x'), j.tj.x FROM t_sql_json_src ORDER BY id;
+SELECT id, JSON_VALUE(j, '$.o.b'), j.o.b, JSON_QUERY(j, '$.o'), j.^o, JSON_EXISTS(j, '$.o'), isNotNull(j['o']), JSON_VALUE(j, '$.tj.x'), j.tj.x, JSON_VALUE(j, '$.tt.x.y'), j.tt.x.y, JSON_QUERY(j, '$.tt.x'), j.^tt.x FROM t_sql_json_src ORDER BY id;
 
 SELECT '-- (b) not supported yet';
 SELECT JSON_VALUE(j, '$.tm.k') FROM t_sql_json_src; -- { serverError NOT_IMPLEMENTED }
@@ -101,12 +102,14 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.tnt.x') FROM t_s
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_QUERY(j, '$.tnj.o') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.tnj.^`o`,%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_QUERY(j, '$.tj') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.tj,%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_QUERY(j, '$.t') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.^`t`,%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.tt.x.y') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.tt.x.y,%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_QUERY(j, '$.tt.x') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.^`tt`.x,%';
 -- The results the type decides are constants.
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%CONSTANT id: %, constant_value: NULL, constant_value_type: Dynamic%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, (SELECT NULL::Nullable(String))) FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%CONSTANT id: %, constant_value: NULL, constant_value_type: Dynamic%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_EXISTS(j, '$.t') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%CONSTANT id: %, constant_value: UInt64_1, constant_value_type: UInt8%';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_EXISTS(j, '$.tt.x.y') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%CONSTANT id: %, constant_value: UInt64_0, constant_value_type: UInt8%';
-SELECT count() FROM (EXPLAIN header = 1 SELECT JSON_VALUE(j, '$'), JSON_EXISTS(j, '$.t'), JSON_EXISTS(j, '$.tt.x.y') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%Header: j%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_EXISTS(j, '$.tt.x.y') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%function_name: isNotNull%' OR explain ILIKE '%column_name: j.@`tt`.x.y,%';
+SELECT count() FROM (EXPLAIN header = 1 SELECT JSON_VALUE(j, '$'), JSON_EXISTS(j, '$.t') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%Header: j%';
 -- Not rewritten: `tn.null` is read as the null map of `tn` by the storage; strings would be parsed by the `_CAST` to `Dynamic`.
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.tn.null') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j,%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.ts') FROM t_sql_json_src SETTINGS optimize_functions_to_subcolumns = 1, cast_string_to_dynamic_use_inference = 1) WHERE explain ILIKE '%column_name: j,%';
@@ -143,6 +146,15 @@ SELECT toTypeName(JSON_VALUE(nj, '$.t')), toTypeName(JSON_QUERY(nj, '$.o')), toT
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(nj, '$.a'), JSON_QUERY(nj, '$.o') FROM t_sql_json_nullable SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: nj.a,%' OR explain ILIKE '%column_name: nj.^`o`,%';
 -- `nj.null` is the path `null`, so JSON_EXISTS reads the whole column.
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_EXISTS(nj, '$.o') FROM t_sql_json_nullable SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: nj,%';
+
+SELECT '-- (k) type_json_skip_null_typed_paths';
+CREATE TABLE t_sql_json_skip_null (id UInt64, j JSON(tn Nullable(Int64), `p.n` Nullable(Int64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sql_json_skip_null VALUES (1, '{"tn":1, "p":{"n":2}}'), (2, '{}'), (3, '{"tn.x":3, "p":{"m":4}}');
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 0, optimize_functions_to_subcolumns = 1;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_EXISTS(j, '$.tn'), JSONHas(j, 'tn'), JSON_EXISTS(j, '$.p'), JSONHas(j, 'p') FROM t_sql_json_skip_null ORDER BY id SETTINGS type_json_skip_null_typed_paths = 1, optimize_functions_to_subcolumns = 1;
+DROP TABLE t_sql_json_skip_null;
 
 SELECT '-- (j) String input is unchanged';
 SELECT JSON_VALUE(s, '$.a'), toTypeName(JSON_VALUE(s, '$.a')), JSON_QUERY(s, '$.a'), JSON_EXISTS(s, '$.a'), toTypeName(JSON_EXISTS(s, '$.a')) FROM (SELECT arrayJoin(['{"a":1}', NULL])::Nullable(String) AS s);

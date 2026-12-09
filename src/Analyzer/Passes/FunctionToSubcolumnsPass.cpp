@@ -71,6 +71,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 namespace
@@ -1266,18 +1267,24 @@ void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & 
         return;
     auto location = data_type_object->locateJSONPath(*keys, settings[Setting::json_type_escape_dots_in_keys]);
 
+    /// Under `type_json_skip_null_typed_paths` a typed path holding NULL is absent, but the type alone and `@` count it as present.
+    if (!is_value && !is_query && settings[Setting::type_json_skip_null_typed_paths])
+    {
+        const bool typed_path_value = location.kind == Kind::Value && !location.steps.back().is_tuple_element;
+        const bool path_with_typed_paths = location.kind == Kind::Path
+            && !assert_cast<const DataTypeObject &>(*location.object_type).getTypedPaths().empty();
+        if (typed_path_value || path_with_typed_paths)
+            return;
+    }
+
     /// The results the type decides. The `UInt8` and `JSON` ones depend on the rows where a `Nullable` value is NULL.
     const bool can_be_null_on_the_way = nullable_column || location.crossesNullable();
-    if (location.kind == Kind::Root || location.kind == Kind::Absent)
+    if (location.kind == Kind::Root)
     {
         if (is_value)
             make_constant(Field());
-        else if (can_be_null_on_the_way || (is_query && location.kind == Kind::Root))
-            return;
-        else if (is_query)
-            make_constant(Object());
-        else
-            make_constant(static_cast<UInt64>(location.kind == Kind::Root));
+        else if (!is_query && !can_be_null_on_the_way)
+            make_constant(static_cast<UInt64>(1));
         return;
     }
     if (location.kind == Kind::Inside)
@@ -1295,13 +1302,7 @@ void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & 
         auto value_type = removeLowCardinalityAndNullable(location.value_type);
         if (isTuple(value_type) || isMap(value_type) || isVariant(value_type) || isDynamic(value_type))
             return;
-        if (location.steps.back().is_tuple_element)
-        {
-            if (!can_be_null_on_the_way)
-                make_constant(Object());
-            return;
-        }
-        /// The sub-object of a typed value without members: on a `Nullable(JSON)` column it would need the null map.
+        /// The sub-object of a value without members: on a `Nullable(JSON)` column it would need the null map.
         if (nullable_column)
             return;
     }
@@ -1318,7 +1319,7 @@ void optimizeSQLJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & 
         expected_substreams.push_back({ISerialization::Substream::NullableElements, {}});
 
     const bool query_typed_value_sub_object = is_query && location.kind == Kind::Value && !value_is_object;
-    const size_t steps_in_name = location.steps.size() - (query_typed_value_sub_object ? 1 : 0);
+    const size_t steps_in_name = query_typed_value_sub_object ? location.object_steps : location.steps.size();
     String subcolumn_name;
     for (size_t i = 0; i != steps_in_name; ++i)
     {
