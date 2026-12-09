@@ -9,7 +9,7 @@
 #include <optional>
 #include <vector>
 
-/// Use MarkCache* for tests (to avoid introducing one more metric)
+/// Use `MarkCacheBytes` and `MarkCacheFiles` for tests (to avoid introducing one more metric)
 namespace CurrentMetrics
 {
     extern const Metric MarkCacheBytes;
@@ -49,6 +49,12 @@ struct IsStale
     bool operator()(const Key & key) const { return key.expires_at < now; }
 };
 
+/// An entry may be read by the user who wrote it
+struct IsAccessible
+{
+    bool operator()(const Key & key, const Key & entry_key) const { return key.user_id == entry_key.user_id; }
+};
+
 const UUID alice = UUID(UInt128(1));
 const UUID bob = UUID(UInt128(2));
 
@@ -58,7 +64,7 @@ public:
     using Base = CacheBase<Key, size_t, KeyHasher, Weight>;
 
     TTLCache(size_t max_size_in_bytes, size_t max_count)
-        : Base(std::make_unique<TTLCachePolicy<Key, size_t, KeyHasher, Weight, IsStale>>(
+        : Base(std::make_unique<TTLCachePolicy<Key, size_t, KeyHasher, Weight, IsStale, IsAccessible>>(
             CurrentMetrics::MarkCacheBytes, CurrentMetrics::MarkCacheFiles, std::make_unique<PerUserTTLCachePolicyUserQuota>()))
     {
         now = 0;
@@ -71,10 +77,10 @@ public:
         set(Key{.id = id, .user_id = user_id, .expires_at = expires_at}, std::make_shared<size_t>(size));
     }
 
-    /// Looks the entry up, which makes it the most recently used one.
-    bool use(int id)
+    /// Looks the entry up as the given user. If this is the user who wrote the entry, it makes the entry the most recently used one.
+    bool use(int id, std::optional<UUID> user_id = {})
     {
-        return get(Key{.id = id}) != nullptr;
+        return get(Key{.id = id, .user_id = user_id}) != nullptr;
     }
 
     [[nodiscard]] std::vector<int> ids() const
@@ -116,6 +122,26 @@ TEST(TTLCache, EvictsLeastRecentlyUsedEntryOnCount)
     ASSERT_TRUE(cache.contains(Key{.id = 3}));
     cache.put(6);
     ASSERT_EQ(cache.ids(), Ids({4, 5, 6}));
+}
+
+TEST(TTLCache, LookupWhichMayNotReadEntryIsNotUse)
+{
+    TTLCache cache(/*max_size_in_bytes*/ 100, /*max_count*/ 3);
+    cache.put(1, alice);
+    cache.put(2, alice);
+    cache.put(3, bob);
+
+    /// The lookups find the entry of another user (the keys are equal), but the entry stays the least recently used one.
+    ASSERT_TRUE(cache.use(1, bob));
+    ASSERT_TRUE(cache.use(1));
+    ASSERT_TRUE(cache.getWithKey(Key{.id = 1, .user_id = bob}).has_value());
+    cache.put(4, bob);
+    ASSERT_EQ(cache.ids(), Ids({2, 3, 4}));
+
+    /// A lookup of the user who wrote the entry is a use.
+    ASSERT_TRUE(cache.use(2, alice));
+    cache.put(5, bob);
+    ASSERT_EQ(cache.ids(), Ids({2, 4, 5}));
 }
 
 TEST(TTLCache, EvictsLeastRecentlyUsedEntriesOnSize)
@@ -201,7 +227,7 @@ TEST(TTLCache, EvictsLeastRecentlyUsedEntriesOfUserOnQuota)
 
     /// The quota of the user is exhausted. The least recently used entry of the user is evicted,
     /// the entries of other users are not touched although they have not been used for a longer time.
-    ASSERT_TRUE(cache.use(2));
+    ASSERT_TRUE(cache.use(2, alice));
     cache.put(5, alice);
     ASSERT_EQ(cache.ids(), Ids({1, 2, 4, 5}));
 
@@ -243,7 +269,7 @@ TEST(TTLCache, EvictsEntriesOfAnyUserOnCacheLimits)
 
     /// The quota of the user accounts for the entries which were evicted because the cache was full:
     /// the user has only one entry left, so only the cache limit applies and the entry of the other user is evicted.
-    ASSERT_TRUE(cache.use(4));
+    ASSERT_TRUE(cache.use(4, alice));
     cache.put(7, alice);
     ASSERT_EQ(cache.ids(), Ids({4, 6, 7}));
 }

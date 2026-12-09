@@ -173,6 +173,13 @@ private:
         bool operator()(const Key & key) const;
     };
 
+    /// May the user who looks up `key` read the entry which was written with `entry_key`? The keys are equal (same query), but
+    /// an entry which is not shared belongs to the user and the roles it was written with.
+    struct IsAccessible
+    {
+        bool operator()(const Key & key, const Key & entry_key) const;
+    };
+
 public:
     /// query --> query result
     using Cache = CacheBase<Key, Entry, KeyHasher, EntryWeight>;

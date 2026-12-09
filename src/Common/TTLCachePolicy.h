@@ -101,12 +101,17 @@ private:
 };
 
 
-/// TTLCachePolicy evicts entries for which IsStaleFunction returns true. If this does not free enough space for a new entry, it evicts
+/// `TTLCachePolicy` evicts entries for which `IsStaleFunction` returns true. If this does not free enough space for a new entry, it evicts
 /// the least recently used of the remaining entries. In other words: the time-to-live decides when an entry becomes invalid, and the
 /// recency of use decides which valid entries are dropped when the cache (or the quota of a user) is full.
 ///
+/// An entry is used when it is written and when it is looked up by someone who is allowed to read it. `IsAccessibleFunction` decides the
+/// latter: it gets the key of the lookup and the key of the found entry. The equality of keys does not say that: keys which belong to
+/// different users can be equal. Without this check, a user could keep entries of other users in the cache (and push other entries
+/// out of it) just by looking them up, even though the lookup returns nothing to that user.
+///
 /// The cache size (in bytes and number of entries) can be changed at runtime. It is expected to set both sizes explicitly after construction.
-template <typename Key, typename Mapped, typename HashFunction, typename WeightFunction, typename IsStaleFunction>
+template <typename Key, typename Mapped, typename HashFunction, typename WeightFunction, typename IsStaleFunction, typename IsAccessibleFunction>
 class TTLCachePolicy : public ICachePolicy<Key, Mapped, HashFunction, WeightFunction>
 {
 public:
@@ -204,7 +209,8 @@ public:
         auto it = cache.find(key);
         if (it == cache.end())
             return {};
-        markAsRecentlyUsed(it);
+        if (is_accessible_function(key, it->first))
+            markAsRecentlyUsed(it);
         return it->second.mapped;
     }
 
@@ -218,7 +224,8 @@ public:
         auto it = cache.find(key);
         if (it == cache.end())
             return std::nullopt;
-        markAsRecentlyUsed(it);
+        if (is_accessible_function(key, it->first))
+            markAsRecentlyUsed(it);
         return std::make_optional<KeyMapped>({it->first, it->second.mapped});
     }
 
@@ -279,6 +286,10 @@ public:
         /// If there are too many non-stale entries, evict the least recently used ones: the entries of the user until the quota of
         /// the user is satisfied, then the entries of any user until the limits of the cache are satisfied. Because of the checks
         /// above, both find enough space before they run out of entries to evict.
+        ///
+        /// The evictions are not rolled back if the insertion below fails with an exception (the indexes allocate memory, which is
+        /// subject to the memory limit). This is fine for a cache: the evicted entries were the least valuable ones, and the cache
+        /// stays consistent.
         if (key.user_id.has_value())
         {
             while (!sufficient_space_in_cache_for_user())
@@ -378,6 +389,7 @@ private:
 
     WeightFunction weight_function;
     IsStaleFunction is_stale_function;
+    IsAccessibleFunction is_accessible_function;
     /// TODO support OnRemoveEntryFunction callback
 
     /// Remove an entry from the cache + the expiry index + the LRU indexes.
