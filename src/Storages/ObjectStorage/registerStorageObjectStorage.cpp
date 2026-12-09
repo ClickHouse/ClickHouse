@@ -273,7 +273,7 @@ A [named collection](/concepts/features/configuration/server-config/named-collec
 <clickhouse>
     <named_collections>
         <azure_with_metadata>
-            <storage_account_url>https://myaccount.blob.core.windows.net</storage_account_url>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
             <container>mycontainer</container>
             <blob_path>data.csv</blob_path>
             <metadata>
