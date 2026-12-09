@@ -430,12 +430,6 @@ elseif (ENABLE_BUILD_PATH_MAPPING)
     set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${CMAKE_BINARY_DIR}/cargo/build-dir\"\n")
 endif()
 
-# The post-processing of the static library of the Rust workspace (`cmake/postprocess_rust_lib.sh`: localization and
-# stripping of symbols, ~7 s on the critical path) depends only on the library, the reference libraries, the tools and
-# the script, and keeps its results here under a hash of them, for other build directories (and CI runs that restore
-# the directory) with the same Rust library. Up to 4 results (~0.4 GiB each) are kept.
-set(RUST_POSTPROCESS_CACHE_DIR "" CACHE PATH "Directory where the post-processed Rust library is kept for other build directories to reuse (empty: no cache)")
-
 # We now prepare a custom config.toml with all the flags and add it to cargo via flags
 configure_file("config.toml.in" "config.toml" @ONLY)
 set(RUST_CONFIG_FILE "${CMAKE_CURRENT_BINARY_DIR}/config.toml" CACHE INTERNAL "Rust config")
@@ -500,9 +494,6 @@ endfunction()
 # machine is idle. (Running the step as a POST_BUILD command of the cargo target, in the edge of the copy, would delay all
 # these objects by its duration.) The command of cargo runs on every build, and so does the step, which then returns
 # at once when its input has not changed since its last run, and leaves its output untouched, so nothing is relinked.
-#
-# With RUST_POSTPROCESS_CACHE_DIR, the results are also kept there under a hash of all inputs, for other build
-# directories: the cargo build is deterministic, so a new build directory of the same sources gets the result at once.
 function(clickhouse_postprocess_rust_lib target_name)
     cmake_parse_arguments(ARG "" "STRIP" "" ${ARGN})
 
@@ -513,9 +504,6 @@ function(clickhouse_postprocess_rust_lib target_name)
     set(_depends "")
     if (ARG_STRIP)
         list(APPEND _args --strip "${ARG_STRIP}")
-    endif()
-    if (RUST_POSTPROCESS_CACHE_DIR)
-        list(APPEND _args --cache-dir "${RUST_POSTPROCESS_CACHE_DIR}")
     endif()
     if (_localize_refs)
         list(APPEND _args --localize ${_localize_refs})

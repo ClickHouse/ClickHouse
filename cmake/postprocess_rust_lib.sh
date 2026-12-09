@@ -38,15 +38,10 @@
 # ignores it (an error with --fatal-warnings). Without the table lld treats these objects conservatively, as it does
 # when it ignores the table.
 #
-# The result depends only on the input archive, the defined globals of the reference libraries, the tools and this
-# script, and is deterministic. With --cache-dir, it is kept there under a hash of all of them, so another build
-# directory (or a CI run that restores the directory) with the same Rust library gets it without redoing the work.
-#
 # When the inputs have not changed since the script last wrote <output.a> in this build directory, it leaves the output
 # untouched, so nothing is relinked.
 #
-# Usage: postprocess_rust_lib.sh <input.a> <output.a> <ar> <objcopy> <nm> [--strip <ld>] [--cache-dir <dir>]
-#            [--localize <ref>...]
+# Usage: postprocess_rust_lib.sh <input.a> <output.a> <ar> <objcopy> <nm> [--strip <ld>] [--localize <ref>...]
 #
 # <ref>... are the reference libraries whose defined symbols determine what to localize: libllvmlibc and
 # clang_rt_builtins (ClickHouse-built static archives) and the platform libm (a sysroot/toolchain static archive or
@@ -64,7 +59,7 @@ set -eu
 export LC_ALL=C
 
 usage() {
-    echo "Usage: $0 <input.a> <output.a> <ar> <objcopy> <nm> [--strip <ld>] [--cache-dir <dir>] [--localize <ref>...]" >&2
+    echo "Usage: $0 <input.a> <output.a> <ar> <objcopy> <nm> [--strip <ld>] [--localize <ref>...]" >&2
     exit 1
 }
 
@@ -76,13 +71,11 @@ OBJCOPY="$4"
 NM="$5"
 shift 5
 LD=""
-CACHE_DIR=""
 REF_LIBS=()
 LOCALIZE=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --strip) [ "$#" -ge 2 ] || usage; LD="$2"; shift 2 ;;
-        --cache-dir) [ "$#" -ge 2 ] || usage; CACHE_DIR="$2"; shift 2 ;;
         --localize) LOCALIZE=1; shift; REF_LIBS=("$@"); break ;;
         *) usage ;;
     esac
@@ -148,15 +141,11 @@ defined_globals() {
         | sed 's/@.*//'
 }
 
-# Start reading the input at once. The partial link needs the members extracted; the hash goes into the cache key.
+# Start extracting the members at once, for the partial link, while the reference libraries are read.
 if [ -n "$LD" ]; then
     mkdir "$WORK_DIR/objs"
     "$AR" x --output="$WORK_DIR/objs" "$INPUT" &
     EXTRACT_PID=$!
-fi
-if [ -n "$CACHE_DIR" ]; then
-    sha256sum < "$INPUT" > "$WORK_DIR/input.sha256" &
-    HASH_PID=$!
 fi
 
 # Defined globals from our own reference libraries: the set we are allowed to localize in the Rust archive.
@@ -174,38 +163,6 @@ if [ "$LOCALIZE" = 1 ]; then
     if [ ! -s "$WORK_DIR/ref_syms.txt" ]; then
         echo "Error: reference libraries produced no symbols; cannot localize Rust C symbols" >&2
         exit 1
-    fi
-fi
-
-# The cache key: everything the result depends on.
-KEY=""
-if [ -n "$CACHE_DIR" ]; then
-    wait "$HASH_PID"
-    KEY=$({
-        echo "postprocess_rust_lib v1 strip=${LD:+1} localize=$LOCALIZE"
-        sha256sum < "$SELF"
-        for tool in "${TOOLS[@]}"; do
-            "$tool" --version 2>&1 | head -n 5
-            sha256sum < "$(realpath "$tool")"
-        done
-        echo "reference symbols:"
-        sha256sum < "$WORK_DIR/ref_syms.txt"
-        echo "input:"
-        cat "$WORK_DIR/input.sha256"
-    } | sha256sum | cut -c1-40)
-    CACHED="$CACHE_DIR/$KEY.a"
-    if [ -f "$CACHED" ]; then
-        # Use the cached result: a hard link if possible, nothing ever writes to these files in place. When another build
-        # evicted it meanwhile, continue without it, with the extraction still running.
-        if ln -f "$CACHED" "$OUTPUT.tmp.$$" 2>/dev/null || cp "$CACHED" "$OUTPUT.tmp.$$" 2>/dev/null; then
-            if [ -n "$LD" ]; then
-                kill "$EXTRACT_PID" 2>/dev/null || true
-                wait "$EXTRACT_PID" 2>/dev/null || true
-            fi
-            touch "$CACHED" 2>/dev/null || true
-            install_output "$OUTPUT.tmp.$$"
-            exit 0
-        fi
     fi
 fi
 
@@ -297,18 +254,6 @@ else
     rm -f "$WORK_DIR/combined.o"
 
     "$AR" rcs "$RESULT" "$WORK_DIR/stripped.o"
-fi
-
-# Keep the result in the cache: under a temporary name, then linked into place, so that concurrent builds never see a
-# partial file. Keep the most recently used entries only.
-if [ -n "$KEY" ] && mkdir -p "$CACHE_DIR" 2>/dev/null; then
-    # A hard link when the cache is on the same file system: nothing writes to these files in place.
-    if ln "$RESULT" "$CACHED.tmp.$$" 2>/dev/null || cp "$RESULT" "$CACHED.tmp.$$" 2>/dev/null; then
-        ln "$CACHED.tmp.$$" "$CACHED" 2>/dev/null || true
-    fi
-    rm -f "$CACHED.tmp.$$"
-    # Names relative to the cache directory, which have no whitespace for xargs to split at, unlike the directory.
-    (cd "$CACHE_DIR" && ls -t -- *.a 2>/dev/null | tail -n +"$((${RUST_POSTPROCESS_CACHE_ENTRIES:-4} + 1))" | xargs -r rm -f --)
 fi
 
 install_output "$RESULT"
