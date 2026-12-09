@@ -38,7 +38,12 @@ public:
     std::string allocName(std::string_view suffix = {});
 
     /// Run a CREATE / INSERT / ALTER / OPTIMIZE / SYSTEM statement. Fail-close: false on any error.
+    /// A CREATE naming an allocated table runs only if the caller may also drop that table, so a
+    /// fixture never creates a table its destructor cannot clean up.
     bool execute(const std::string & sql, const SettingsOverlay & overlay = {});
+
+    /// As `execute`, but reports the error of a statement that ran and failed.
+    OracleExec::StatementOutcome tryExecute(const std::string & sql, const SettingsOverlay & overlay = {});
 
     /// Create an auxiliary object whose lifetime is bound to this fixture but which is not a table
     /// (a row policy, dictionary, view, etc.): `create_sql` runs now and, only if it succeeds,
@@ -61,6 +66,9 @@ private:
 
     /// If `sql` is a CREATE statement, arm the DROP of every allocated name it mentions.
     void armDropsForCreate(const std::string & sql);
+
+    /// False if `sql` is a CREATE naming an allocated table that the caller is not allowed to drop.
+    bool canDropCreatedTables(const std::string & sql) const;
 };
 
 }

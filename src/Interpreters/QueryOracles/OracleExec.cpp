@@ -216,6 +216,15 @@ bool OracleExec::executeStatement(
     const std::string & sql, const ContextMutablePtr & base_context,
     const SettingsOverlay & overlay)
 {
+    /// Fail-close: a fixture/DDL statement that cannot run means the oracle must not proceed.
+    return !tryExecuteStatement(sql, base_context, overlay).error_code;
+}
+
+OracleExec::StatementOutcome OracleExec::tryExecuteStatement(
+    const std::string & sql, const ContextMutablePtr & base_context,
+    const SettingsOverlay & overlay)
+{
+    StatementOutcome outcome;
     try
     {
         auto oracle_context = makeOracleContext(base_context);
@@ -232,14 +241,19 @@ bool OracleExec::executeStatement(
         /// With this flag the fixture DDL is checked against the caller's privileges; a missing grant
         /// makes the statement throw and this fail-close path skips the oracle (no table created).
         executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true, .user_initiated = true});
-        return true;
+    }
+    catch (const Exception & e)
+    {
+        outcome.error_code = e.code();
+        outcome.error_message = e.message();
     }
     catch (...)
     {
-        /// Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip.
-        /// Fail-close: a fixture/DDL statement that cannot run means the oracle must not proceed.
-        return false;
+        /// Ok: reported to the caller as a failure with an unknown code.
+        outcome.error_code = -1;
+        outcome.error_message = getCurrentExceptionMessage(false);
     }
+    return outcome;
 }
 
 bool OracleExec::isStable(

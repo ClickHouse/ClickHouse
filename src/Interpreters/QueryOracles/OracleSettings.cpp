@@ -100,6 +100,10 @@ std::span<const PinnedSetting> oraclePinnedSettings()
 
         /// A fixture seed INSERT routed to the async insert queue may not be committed before the reads.
         p.push_back({"async_insert", Field(false), "fixture seed INSERTs must commit before the reads"});
+        /// With `create_if_not_exists` a CREATE of a name that already exists succeeds without creating
+        /// anything, and the fixture would then take ownership of (and later drop) a table it did not
+        /// create, such as one `preserve()` left behind for triage.
+        p.push_back({"create_if_not_exists", Field(false), "a fixture CREATE must fail on an existing name"});
         /// A leaked drop-ignore probability (stress runner) would leave the fixture tables behind.
         p.push_back({"ignore_drop_queries_probability", Field(Float64(0)), "fixture cleanup DROP must not be ignored"});
 
