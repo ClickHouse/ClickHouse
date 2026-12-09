@@ -562,13 +562,11 @@ bool takeBackVersionHintWithoutETag(
     ///
     /// If the read fails, nothing is proven: another writer may already have advanced the hint and
     /// published a metadata file on top of ours, and removing either would break the table for every
-    /// reader. Everything stays, and the commit is kept published.
-    ///
-    /// The exception is an operation that knows no other writer can have built on its files yet
-    /// (`CREATE TABLE` right after the exclusive creates of the first metadata file and the hint).
-    /// There, keeping the files after a failed read would only wedge the location: a retry would
-    /// fail on the already existing first metadata file. Take both back before rethrowing. Nothing
-    /// references the first metadata file of a new table, so the error can propagate either way.
+    /// reader. Everything stays, and the operation is kept as it is. That holds for `CREATE TABLE` too:
+    /// once its first metadata file is published, a writer on another server that attached the same
+    /// location may already have committed on top of it and advanced the hint, and a failed read cannot
+    /// tell that apart from a hint nobody has touched. The worst outcome of keeping a hint without a tag
+    /// is that a later commit refuses to advance it, which is an explicit error rather than lost data.
     VersionHintState hint;
     try
     {
@@ -576,15 +574,6 @@ bool takeBackVersionHintWithoutETag(
     }
     catch (...)
     {
-        if (no_concurrent_writer)
-        {
-            /// Remove the hint first and the files it references only after that. If the hint cannot
-            /// be removed it may still point at the metadata file, so the files must stay.
-            if (removeObjectAndReconcile(object_storage, storage_version_hint_path) == RemovalOutcome::Removed)
-                for (const auto & path : files_to_take_back)
-                    removeObjectAndReconcile(object_storage, path);
-            throw;
-        }
         LOG_WARNING(
             getLogger("IcebergVersionHint"),
             "The newly created {} could not be checked for an ETag ({}). Keeping it; later commits may be "
@@ -625,9 +614,13 @@ bool takeBackVersionHintWithoutETag(
         return true;
     }
 
-    /// Nobody can have built on the files of this operation yet, so take all of them back. Remove the
-    /// hint first and the files it references only after that: if the hint cannot be removed it may
-    /// still point at the metadata file, and the files must stay.
+    /// The hint still holds the first version and has no tag, so no writer that uses the hint has built
+    /// on the first metadata file: it would refuse to advance a hint without a tag. A writer that
+    /// resolves the table by listing may have, but the first metadata file of a new table has no
+    /// snapshots, so a metadata file built on it inherits no manifests or data files from it and only
+    /// mentions it in its `metadata-log`. So take all of them back. Remove the hint first and the files
+    /// it references only after that: if the hint cannot be removed it may still point at the metadata
+    /// file, and the files must stay.
     if (removeObjectAndReconcile(object_storage, storage_version_hint_path) == RemovalOutcome::Removed)
         for (const auto & path : files_to_take_back)
             removeObjectAndReconcile(object_storage, path);
@@ -2487,11 +2480,16 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                     || !data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed))
             {
                 /// A hint that cannot be read leaves the scheme unknown, and guessing it here would
-                /// widen what a destructive caller may delete, so the read is allowed to throw.
+                /// widen what a destructive caller may delete, so the read is allowed to throw. A hint
+                /// that is known to be absent declares nothing, as without `iceberg_use_version_hint`:
+                /// a commit takes back a hint it created when the object storage reports no `ETag` for it.
                 StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
-                pointer_is_version_hint = true;
+                if (object_storage->exists(version_hint))
+                {
+                    auto buf = object_storage->readObject(version_hint, ReadSettings{});
+                    readString(pointer_content, *buf);
+                    pointer_is_version_hint = true;
+                }
             }
             else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
                 pointer_content = data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].value;
@@ -2830,17 +2828,27 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
             std::string metadata_file;
             StoredObject version_hint(version_hint_path);
-            auto buf = object_storage->readObject(version_hint, ReadSettings{});
-            readString(metadata_file, *buf);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
-            if (resolved.has_value())
+            /// A table without the hint is resolved by listing, as without `iceberg_use_version_hint`: a commit
+            /// takes back a hint it created when the object storage reports no `ETag` for it, and a writer
+            /// without the setting never creates one. A hint that is there but cannot be read still throws.
+            if (!object_storage->exists(version_hint))
             {
-                LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
-                ProfileEvents::increment(ProfileEvents::IcebergVersionHintUsed);
-                return getMetadataFileAndVersion(std::filesystem::path(table_path) / "metadata" / fs::path(*resolved).filename());
+                LOG_DEBUG(log, "Version hint file {} does not exist, falling back to listing", version_hint_path.string());
             }
-            LOG_WARNING(log, "Version hint content '{}' could not be resolved to a metadata file, falling back to listing", metadata_file);
+            else
+            {
+                auto buf = object_storage->readObject(version_hint, ReadSettings{});
+                readString(metadata_file, *buf);
+                auto resolved = resolveMetadataFilenameFromVersionHint(
+                    metadata_file, table_path, object_storage, known_compression_method, local_context);
+                if (resolved.has_value())
+                {
+                    LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
+                    ProfileEvents::increment(ProfileEvents::IcebergVersionHintUsed);
+                    return getMetadataFileAndVersion(std::filesystem::path(table_path) / "metadata" / fs::path(*resolved).filename());
+                }
+                LOG_WARNING(log, "Version hint content '{}' could not be resolved to a metadata file, falling back to listing", metadata_file);
+            }
             return getLatestMetadataFileAndVersion(
                 object_storage,
                 table_path,

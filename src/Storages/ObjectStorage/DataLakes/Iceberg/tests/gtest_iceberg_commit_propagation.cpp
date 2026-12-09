@@ -311,6 +311,13 @@ public:
         return object.remote_path.ends_with(metadata_file_name) && metadata_present;
     }
 
+    /// A metadata file that is already there, as the first one of `CREATE TABLE` is when its hint is checked.
+    void seedMetadataFile(const std::string & path)
+    {
+        EXPECT_TRUE(path.ends_with(metadata_file_name)) << path;
+        metadata_present = true;
+    }
+
     [[nodiscard]] bool hintPresent() const { return hint_present; }
     [[nodiscard]] bool metadataPresent() const { return metadata_present; }
     [[nodiscard]] bool metadataRemovalAttempted() const { return metadata_removal_attempted; }
@@ -804,6 +811,7 @@ TEST(IcebergCommitPropagation, CreatedVersionHintOfCreateThatCannotBeRemovedKeep
     /// The same for the hint of `CREATE TABLE`: nothing references the first metadata file yet, so
     /// the refusal propagates, but the metadata file stays while the hint may still point at it.
     auto object_storage = std::make_shared<ExistingVersionHintObjectStorage>("");
+    object_storage->seedMetadataFile("/table/metadata/v1.metadata.json");
     object_storage->hint_removal_failure = ExistingVersionHintObjectStorage::RemovalFailure::BeforeApplying;
 
     try
@@ -823,6 +831,59 @@ TEST(IcebergCommitPropagation, CreatedVersionHintOfCreateThatCannotBeRemovedKeep
     }
 
     EXPECT_TRUE(object_storage->removed.empty());
+    EXPECT_FALSE(object_storage->metadataRemovalAttempted());
+    EXPECT_TRUE(object_storage->metadataPresent());
+    EXPECT_TRUE(object_storage->hintPresent());
+}
+
+TEST(IcebergCommitPropagation, CreatedVersionHintOfCreateWithoutETagIsTakenBackWithItsMetadataFile)
+{
+    /// The hint of `CREATE TABLE` has no tag and can be removed: both it and the first metadata file
+    /// are taken back, and the refusal propagates.
+    auto object_storage = std::make_shared<ExistingVersionHintObjectStorage>("");
+    object_storage->seedMetadataFile("/table/metadata/v1.metadata.json");
+
+    try
+    {
+        Iceberg::takeBackVersionHintWithoutETag(
+            object_storage,
+            "/table/metadata/version-hint.text",
+            /*version=*/ 1,
+            {"/table/metadata/v1.metadata.json"},
+            getContext().context,
+            /*no_concurrent_writer=*/ true);
+        FAIL() << "Expected the refusal of a version hint without an ETag";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::UNSUPPORTED_METHOD) << e.message();
+    }
+
+    EXPECT_FALSE(object_storage->metadataPresent());
+    EXPECT_FALSE(object_storage->hintPresent());
+}
+
+TEST(IcebergCommitPropagation, CreatedVersionHintOfCreateIsKeptWhenItsCheckFails)
+{
+    /// The hint of `CREATE TABLE` cannot be read back. A writer on another server that attached the
+    /// same location may already have committed on top of the first metadata file and advanced the
+    /// hint, so nothing is removed, and the `CREATE` is kept.
+    auto object_storage = std::make_shared<ExistingVersionHintObjectStorage>("");
+    object_storage->seedMetadataFile("/table/metadata/v1.metadata.json");
+    object_storage->read_fails = true;
+
+    EXPECT_FALSE(Iceberg::takeBackVersionHintWithoutETag(
+        object_storage,
+        "/table/metadata/version-hint.text",
+        /*version=*/ 1,
+        {"/table/metadata/v1.metadata.json"},
+        getContext().context,
+        /*no_concurrent_writer=*/ true));
+
+    EXPECT_TRUE(object_storage->removed.empty());
+    EXPECT_FALSE(object_storage->metadataRemovalAttempted());
+    EXPECT_TRUE(object_storage->metadataPresent());
+    EXPECT_TRUE(object_storage->hintPresent());
 }
 
 TEST(IcebergCommitPropagation, CreatedVersionHintAdvancedByAnotherWriterIsLeftAlone)

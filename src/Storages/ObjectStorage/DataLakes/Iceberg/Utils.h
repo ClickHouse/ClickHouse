@@ -100,11 +100,11 @@ bool isUnknownCommitStatus();
 /// still holds `version`, the one this operation wrote. Otherwise the table would become
 /// uncommittable on its first later write, which refuses to advance a hint without a tag.
 /// With `no_concurrent_writer` (`CREATE TABLE`, whose files nobody can have built on yet), removes the
-/// hint and then, once it is known to be gone, `files_to_take_back`, and throws `UNSUPPORTED_METHOD`;
-/// a failed read takes the files back the same way before the error propagates.
+/// hint and then, once it is known to be gone, `files_to_take_back`, and throws `UNSUPPORTED_METHOD`.
 /// Without it (a commit whose metadata file is already visible to listing-based readers, which may
 /// have built on it), removes only the hint and returns normally, so the commit is kept without a
-/// hint; `files_to_take_back` is not used. A failed read leaves everything in place.
+/// hint; `files_to_take_back` is not used. In both modes a failed read leaves everything in place
+/// and returns `false`: it cannot prove that no other writer has built on the files.
 /// Returns whether the hint was taken back (or its removal was attempted), so the commit is kept without it.
 bool takeBackVersionHintWithoutETag(
     const DB::ObjectStoragePtr & object_storage,
