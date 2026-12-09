@@ -248,12 +248,16 @@ SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wid
 
 INSERT INTO pq_merge_default (c, id) SELECT 2 * intDiv(number, 20000), number FROM numbers(40000);
 ALTER TABLE pq_merge_default CLEAR COLUMN vec;
+SYSTEM STOP MERGES pq_merge_default;
 INSERT INTO pq_merge_default (c, id) SELECT 1, 100000 + number FROM numbers(20000);
 
+-- Read the codebook only from the part with vectors, so that no subcolumn is read from the cleared part.
 DROP TABLE IF EXISTS pq_merge_default_codebook;
 CREATE TABLE pq_merge_default_codebook ENGINE = Memory AS
-SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_merge_default WHERE c = 1;
+SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_merge_default
+WHERE _part = (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'pq_merge_default' AND active AND rows = 20000);
 
+SYSTEM START MERGES pq_merge_default;
 OPTIMIZE TABLE pq_merge_default FINAL;
 
 SELECT 'merge_default', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_merge_default_codebook)
