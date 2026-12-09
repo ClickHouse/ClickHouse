@@ -329,7 +329,7 @@ private:
         void extendNames(Names &) const;
 
         /// The columns of the source table that the row policy reads.
-        Names getRequiredColumnsNames() const;
+        [[nodiscard]] Names getRequiredColumnsNames() const;
 
         /// Use storage facilities to filter data
         ///  optimization
