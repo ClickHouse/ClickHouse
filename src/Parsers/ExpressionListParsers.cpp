@@ -4059,6 +4059,18 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. Only a bare word is
+    /// checked: it is always one identifier, so the token after it is read anyway.
+    bool maybe_qualified = true;
+    bool maybe_function = true;
+    if (pos->type == TokenType::BareWord)
+    {
+        auto next = pos;
+        ++next;
+        maybe_qualified = next->type == TokenType::Dot;
+        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
+    }
+
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
         ParseTimestampOperatorExpression(pos, tmp, expected) ||
         tuple_literal_parser.parse(pos, tmp, expected) ||
@@ -4066,9 +4078,9 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        qualified_asterisk_parser.parse(pos, tmp, expected) ||
+        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        qualified_columns_matcher_parser.parse(pos, tmp, expected))
+        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
@@ -4084,7 +4096,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         }
 
         old_pos = pos;
-        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));
