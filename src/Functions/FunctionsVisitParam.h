@@ -390,17 +390,17 @@ public:
             return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo &) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return getResultType(); }
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return getResultType(); }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return getResultType(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return getResultType(); }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         return ValueImpl::execute(arguments[0], input_rows_count);
     }
@@ -429,13 +429,13 @@ public:
     {
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     /// Raw is the accessor `arrayElement`, which handles `Nullable(JSON)` and a `Nullable` key itself.
-    bool useDefaultImplementationForNulls() const override { return !is_raw; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return !is_raw; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     void updateHash(SipHash & hash) const override
     {
@@ -443,13 +443,13 @@ public:
         hash.update(skip_null_typed_paths);
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if constexpr (is_raw)
             return accessor->build(arguments)->getResultType();
         else
         {
-            getObjectType(arguments[0]);
+            std::ignore = getObjectType(arguments[0]);
             if (!isString(arguments[1].type))
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -464,7 +464,7 @@ public:
         }
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if constexpr (is_raw)
         {
@@ -511,7 +511,7 @@ public:
     }
 
 private:
-    const DataTypeObject & getObjectType(const ColumnWithTypeAndName & argument) const
+    [[nodiscard]] const DataTypeObject & getObjectType(const ColumnWithTypeAndName & argument) const
     {
         const auto * object_type = checkAndGetDataType<DataTypeObject>(argument.type.get());
         if (!object_type)
@@ -520,7 +520,7 @@ private:
         return *object_type;
     }
 
-    String getKey(const ColumnWithTypeAndName & argument) const
+    [[nodiscard]] String getKey(const ColumnWithTypeAndName & argument) const
     {
         const auto * key_column = argument.column ? checkAndGetColumnConst<ColumnString>(argument.column.get()) : nullptr;
         if (!key_column)

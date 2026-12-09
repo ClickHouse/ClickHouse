@@ -445,7 +445,7 @@ void optimizeSimpleJSONFunction(QueryTreeNodePtr & node, FunctionNode & function
     if (!key)
         return;
 
-    const String function_name = function_node.getFunctionName();
+    const String & function_name = function_node.getFunctionName();
     if (function_name == "simpleJSONHas")
     {
         if (ctx.context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
