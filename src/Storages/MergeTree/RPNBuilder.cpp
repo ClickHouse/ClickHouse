@@ -266,7 +266,13 @@ bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG &
     if (derived_names)
     {
         const auto columns = getInputNames(expression);
-        auto is_read = [&](const ActionsDAG::Node * column) { return columns.contains(column->result_name); };
+        auto is_read = [&](const ActionsDAG::Node * column)
+        {
+            /// a subcolumn `c.x` is a read of the column `c`
+            const auto subcolumn_prefix = column->result_name + ".";
+            return columns.contains(column->result_name)
+                || std::ranges::any_of(columns, [&](const auto & name) { return name.starts_with(subcolumn_prefix); });
+        };
         if (!columns.empty() && !std::ranges::all_of(key_dag.getInputs(), is_read))
             return true;
     }
