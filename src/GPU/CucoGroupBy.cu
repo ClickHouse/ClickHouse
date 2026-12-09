@@ -26,7 +26,6 @@
 
 #include <cuda/atomic>
 #include <cuda/std/bit>
-#include <cuda/std/chrono>
 #include <cuda/std/inplace_vector>
 #include <cuda/std/type_traits>
 #include <cuda/stream>
@@ -656,7 +655,6 @@ struct CucoGroupBy::Impl
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
         table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), max_load, device_initial_states, stream);
-        memory_of_groups.table_bytes = table->bytes();
         grown.record(stream);
     }
 
@@ -765,17 +763,6 @@ struct CucoGroupBy::Impl
                 .chars_bytes = strings.chars.size()};
         }
         return slice(key_types[index], outputs[index], part);
-    }
-
-    /// Once the groups are gathered, which waits for every growth.
-    GroupByMemory memory() const
-    {
-        GroupByMemory memory = memory_of_groups;
-        cuda::std::chrono::nanoseconds elapsed{0};
-        for (const auto & [start, end] : growth_events)
-            elapsed += end - start;
-        memory.growth_microseconds = static_cast<size_t>(cuda::std::chrono::duration_cast<cuda::std::chrono::microseconds>(elapsed).count());
-        return memory;
     }
 
     DeviceColumnView value(size_t part, size_t index) const
@@ -985,14 +972,11 @@ private:
         const double load = needed > room_with_old && !through_host ? max_dense_load : max_load;
         const size_t requested = through_host ? wanted : std::min(wanted, room_with_old);
 
-        std::optional<cuda::timed_event> growth_start;
         if (through_host)
         {
             for (const auto & last_pass : last_passes)
                 if (last_pass)
                     stream.wait(*last_pass);
-            /// From where every lane is done with the old table, to where the new one takes batches.
-            growth_start.emplace(stream.record_timed_event());
             try
             {
                 growThroughHost(requested);
@@ -1012,8 +996,6 @@ private:
             for (const auto & last_pass : last_passes)
                 if (last_pass)
                     stream.wait(*last_pass);
-            /// The merge, while the lanes add their passes to the new table.
-            growth_start.emplace(stream.record_timed_event());
             mergeTableKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
                 bigger->ref(), bigger->states(), size.data(), table->ref(), table->states(), device_state_merges.data(), statesPerSlot());
             checkLaunch("Cannot launch the kernel that merges the old hash table of a `GROUP BY` into the new one");
@@ -1021,12 +1003,8 @@ private:
             table = std::move(bigger);
         }
         ++generation;
-        growth_events.emplace_back(std::move(*growth_start), stream.record_timed_event());
         if (through_host)
             grown.record(stream);
-        ++memory_of_groups.growths;
-        memory_of_groups.growths_through_host += through_host ? 1 : 0;
-        memory_of_groups.table_bytes = std::max(memory_of_groups.table_bytes, table->bytes());
     }
 
     /// The table copied to the host and gone from the device, and then into a new one of `requested` slots, a part of it
@@ -1220,10 +1198,6 @@ private:
     thrust::universal_host_pinned_vector<unsigned long long> host_long_counts;
     std::atomic<bool> long_rows_seen = false;
 
-    GroupByMemory memory_of_groups;
-    /// Of each growth, on `stream`.
-    std::vector<std::pair<cuda::timed_event, cuda::timed_event>> growth_events;
-
     bool finalized = false;
     size_t num_groups = 0;
     /// The parts of the groups of the table, before those of `long_strings`.
@@ -1319,11 +1293,6 @@ DeviceColumnView CucoGroupBy::key(size_t part, size_t index) const
 DeviceColumnView CucoGroupBy::value(size_t part, size_t index) const
 {
     return impl->value(part, index);
-}
-
-GroupByMemory CucoGroupBy::memory() const
-{
-    return impl->memory();
 }
 
 }

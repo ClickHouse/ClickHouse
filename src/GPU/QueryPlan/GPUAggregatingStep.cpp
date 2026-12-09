@@ -31,11 +31,6 @@ namespace ProfileEvents
     extern const Event GPUAggregationRows;
     extern const Event GPUAggregationBatches;
     extern const Event GPUAggregationMicroseconds;
-    extern const Event GPUAggregationHashTableBytes;
-    extern const Event GPUAggregationHashTableGrowths;
-    extern const Event GPUAggregationHashTableGrowthsThroughHost;
-    extern const Event GPUAggregationHashTableGrowthMicroseconds;
-    extern const Event GPUMemoryPoolPeakBytes;
 }
 
 namespace DB
@@ -44,29 +39,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-}
-
-namespace
-{
-
-/// From here, for `GPUMemoryPoolPeakBytes`: of the whole device, as the pool is.
-void resetMemoryPoolPeak()
-{
-    uint64_t no_peak = 0;
-    GPU::checkCuda(
-        cudaMemPoolSetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &no_peak),
-        "Cannot reset the most memory of the device in use from its pool");
-}
-
-void reportMemoryPoolPeak()
-{
-    uint64_t peak = 0;
-    GPU::checkCuda(
-        cudaMemPoolGetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &peak),
-        "Cannot get the most memory of the device in use from its pool");
-    ProfileEvents::increment(ProfileEvents::GPUMemoryPoolPeakBytes, peak);
-}
-
 }
 
 namespace
@@ -224,13 +196,6 @@ protected:
                 num_parts = data->group_by->finalize();
                 data->num_parts = num_parts;
                 ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
-
-                const GPU::GroupByMemory memory = data->group_by->memory();
-                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableBytes, memory.table_bytes);
-                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowths, memory.growths);
-                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthsThroughHost, memory.growths_through_host);
-                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthMicroseconds, memory.growth_microseconds);
-                reportMemoryPoolPeak();
             }
         }
         if (next_part == num_parts)
@@ -460,7 +425,6 @@ GPUAggregatingStep::GPUAggregatingStep(
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
-    resetMemoryPoolPeak();
     /// With keys, the parts of the groups are finalized in as many streams as aggregate them; without, the one group is one part.
     const size_t num_part_streams = keys.empty() ? 1 : num_streams;
 

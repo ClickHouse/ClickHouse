@@ -14,25 +14,10 @@ namespace DB::GPU
   * CUDA stream. A CUDA stream may be that of several lanes, and of other work, see `GPUDevice::nextStream`. Of plain
   * types, as both ClickHouse and the cuDF island include it.
   */
-/// The device memory of the groups of a `GROUP BY`, for its profile events.
-struct GroupByMemory
-{
-    /// The most bytes its table of groups took at once, apart from the memory of a growth.
-    size_t table_bytes = 0;
-    /// How many times the table grew, and of them, how many through the host, as the device had no room for both tables.
-    size_t growths = 0;
-    size_t growths_through_host = 0;
-    /// How long the growths took on the device: the merges of the old tables into the new ones.
-    size_t growth_microseconds = 0;
-};
-
 class IGroupByStrategy
 {
 public:
     virtual ~IGroupByStrategy() = default;
-
-    /// Of the strategies that keep a table of their own, after `finalize`.
-    virtual GroupByMemory memory() const { return {}; }
 
     /// Leaves out the rows that `kept` leaves out. The columns and the mask must stay alive until the next batch of `lane`,
     /// or its `finishLane`.
