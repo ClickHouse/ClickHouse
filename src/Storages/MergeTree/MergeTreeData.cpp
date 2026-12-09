@@ -370,7 +370,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_file_name_length;
     extern const MergeTreeSettingsUInt64 max_parts_in_total;
     extern const MergeTreeSettingsUInt64 max_projections;
-    extern const MergeTreeSettingsUInt64 max_shared_typed_paths_to_store_separately_in_compact_parts;
     extern const MergeTreeSettingsUInt64 max_table_size_rows;
     extern const MergeTreeSettingsUInt64 max_table_size_bytes_compressed;
     extern const MergeTreeSettingsUInt64 max_table_size_bytes_uncompressed;
@@ -14507,8 +14506,9 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
-    enumerate_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
-        = settings[MergeTreeSetting::max_shared_typed_paths_to_store_separately_in_compact_parts];
+    /// The SHARED typed paths of JSON are checked stored separately whatever the table's limit, so that the type stays
+    /// valid in every layout, as ordinary typed paths are.
+    enumerate_settings.max_shared_typed_paths_to_store_separately_in_compact_parts = std::numeric_limits<size_t>::max();
     enumerate_settings.data_part_type = data_part_type;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
@@ -14530,8 +14530,9 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
                 collision = StreamFileNameCollision{stream_name, full_stream_name, it->second, column, {}};
         };
 
+        /// With a column the streams are enumerated as a writer chooses them.
         auto serialization = column.type->getSerialization(serialization_settings);
-        auto substream_data = ISerialization::SubstreamData(serialization);
+        auto substream_data = ISerialization::SubstreamData(serialization).withType(column.type).withColumn(column.type->createColumn(*serialization));
         serialization->enumerateStreams(enumerate_settings, callback, substream_data);
 
         if (collision)
