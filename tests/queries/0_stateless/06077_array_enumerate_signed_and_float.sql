@@ -23,3 +23,16 @@ SELECT toTypeName(a), arrayEnumerateUniq(a), arrayEnumerateDense(a) FROM (SELECT
 SELECT toTypeName(a), arrayEnumerateUniq(a), arrayEnumerateDense(a) FROM (SELECT materialize(CAST([-5000000000, 5000000000, -5000000000] AS Array(Int64))) AS a);
 SELECT toTypeName(a), arrayEnumerateUniq(a), arrayEnumerateDense(a) FROM (SELECT materialize(CAST([-1.5, 2.5, -1.5, 2.5, -1.5] AS Array(Float32))) AS a);
 SELECT toTypeName(a), arrayEnumerateUniq(a), arrayEnumerateDense(a) FROM (SELECT materialize(CAST([-1e300, 2.5, -1e300] AS Array(Float64))) AS a);
+
+-- A constant array next to a materialized one. The default implementation for
+-- constant arguments only applies when every argument is constant
+-- (allArgumentsAreConstants in src/Functions/IFunction.cpp), so here the first
+-- argument stays a constant array and has to be expanded by the function
+-- itself. Two arguments enumerate the tuples of the elements at the same
+-- position: (-1,5), (-1,5), (2,7), so the second (-1,5) is the second
+-- occurrence of its value and the other two are first occurrences.
+SELECT arrayEnumerateUniq([-1, -1, 2], materialize(CAST([5, 5, 7] AS Array(Int8))));
+
+-- The expanded constant array takes part in the length check: a materialized
+-- second array of a different length is rejected.
+SELECT arrayEnumerateUniq([-1, -1, 2], materialize(CAST([5, 5] AS Array(Int8)))); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
