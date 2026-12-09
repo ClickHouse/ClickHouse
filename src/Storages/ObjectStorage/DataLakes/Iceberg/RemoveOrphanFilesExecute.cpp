@@ -2,11 +2,17 @@
 #if USE_AVRO
 
 #include <chrono>
+#include <optional>
 #include <filesystem>
 #include <unordered_map>
 #include <unordered_set>
 
 #include <Common/Exception.h>
+#include <Core/UUID.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteHelpers.h>
+#include <IO/WriteSettings.h>
+#include <fmt/format.h>
 #include <Common/logger_useful.h>
 
 #include <Core/ColumnsWithTypeAndName.h>
@@ -34,6 +40,7 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int TIMEOUT_EXCEEDED;
+extern const int ABORTED;
 }
 
 namespace Setting
@@ -45,6 +52,71 @@ extern const SettingsSeconds lock_acquire_timeout;
 
 namespace Iceberg
 {
+
+namespace
+{
+
+/// The markers of `OrphanCleanupLease` are in this directory under the table location.
+constexpr std::string_view lease_directory = "_orphan_cleanup_leases/";
+constexpr std::string_view add_files_lease_prefix = "add_files.";
+constexpr std::string_view cleanup_lease_prefix = "cleanup.";
+constexpr time_t lease_validity_seconds = 3600;
+
+}
+
+OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const String & table_path, Kind kind, const ContextPtr & context)
+    : object_storage(std::move(object_storage_))
+    , log(getLogger("IcebergOrphanCleanupLease"))
+{
+    const bool is_add_files = kind == Kind::ADD_FILES;
+    const auto own_prefix = is_add_files ? add_files_lease_prefix : cleanup_lease_prefix;
+    const auto other_prefix = is_add_files ? cleanup_lease_prefix : add_files_lease_prefix;
+
+    String directory = table_path;
+    if (!directory.ends_with('/'))
+        directory += '/';
+    directory += lease_directory;
+    marker_path = fmt::format("{}{}{}", directory, own_prefix, toString(UUIDHelpers::generateV4()));
+
+    auto buffer = object_storage->writeObject(
+        StoredObject(marker_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
+    buffer->write("1", 1);
+    buffer->finalize();
+
+    RelativePathsWithMetadata markers;
+    object_storage->listObjects(directory, markers, /* max_keys = */ 0);
+    const time_t now = time(nullptr);
+    for (const auto & marker : markers)
+    {
+        const String & path = marker->relative_path;
+        if (!std::filesystem::path(path).filename().string().starts_with(other_prefix))
+            continue;
+
+        auto metadata = marker->metadata.has_value() ? marker->metadata : object_storage->tryGetObjectMetadata(path, /* with_tags = */ false);
+        if (!metadata.has_value() || now - static_cast<time_t>(metadata->last_modified.epochTime()) >= lease_validity_seconds)
+            continue;
+
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+        throw Exception(ErrorCodes::ABORTED,
+            "Cannot run {} on the Iceberg table at '{}': a concurrent {} holds '{}'. It can be on another server; "
+            "a marker of a crashed command is ignored after {} seconds",
+            is_add_files ? "`add_files`" : "`remove_orphan_files`", table_path,
+            is_add_files ? "`remove_orphan_files`" : "`add_files`", path, lease_validity_seconds);
+    }
+}
+
+OrphanCleanupLease::~OrphanCleanupLease()
+{
+    try
+    {
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+    }
+    catch (...)
+    {
+        /// The marker expires by itself.
+        tryLogCurrentException(log, "Failed to remove the marker " + marker_path);
+    }
+}
 
 OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclusive, const ContextPtr & context)
 {
@@ -190,7 +262,7 @@ OrphanScanResult findOrphanFiles(
     {
         const String & path = file_ptr->relative_path;
 
-        if (is_reachable(path))
+        if (path.contains(lease_directory) || is_reachable(path))
             continue;
 
         std::optional<ObjectMetadata> fetched_metadata;
@@ -331,8 +403,12 @@ RemoveOrphanFilesResult removeOrphanFiles(
 
     /// Held from the scan to the last deletion, so that `add_files` cannot commit a file that the scan found orphaned.
     OrphanCleanupLock cleanup_lock;
+    std::optional<OrphanCleanupLease> cleanup_lease;
     if (!params.dry_run)
+    {
         cleanup_lock = acquireOrphanCleanupLock(persistent_table_components.table_path, /* exclusive */ true, context);
+        cleanup_lease.emplace(object_storage, persistent_table_components.table_path, OrphanCleanupLease::Kind::CLEANUP, context);
+    }
 
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
         object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);

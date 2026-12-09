@@ -2041,6 +2041,8 @@ Pipe executeAddFiles(
 
     /// Held from reading the files to the commit, so that `remove_orphan_files` cannot delete them in between.
     auto cleanup_lock = acquireOrphanCleanupLock(persistent_components.table_path, /* exclusive */ false, context);
+    /// The same exclusion against `remove_orphan_files` on other servers.
+    OrphanCleanupLease cleanup_lease(object_storage, persistent_components.table_path, OrphanCleanupLease::Kind::ADD_FILES, context);
     auto result = addFiles(
         paths, check_duplicates, allow_missing,
         context, object_storage, data_lake_settings, persistent_components,
