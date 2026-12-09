@@ -11,7 +11,7 @@ keywords: ['ClickStack', '演示日']
   ## 带评估历史的告警详情页 {#alert-detail-page-with-evaluation-history}
 </div>
 
-*由 [@wrn14897](https://github.com/wrn14897) 演示*
+*演示者：[@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/ZMdWe3-Oc7c" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -27,7 +27,11 @@ keywords: ['ClickStack', '演示日']
 
 跳过的桶会直观显示由此产生的积压。值为七表示错过了七个计划评估窗口，之后才进行了处理。
 
-**相关 PR：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型和 GET /alerts/:id/evaluations、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和 analytics、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史的告警详情页
+<Note>
+  评估历史可在告警详情页中查看。`GET /alerts/:id/evaluations` 端点仅供 UI 内部使用，不属于公开的 ClickStack API (`/api/v2`) ，也不会通过 ClickHouse Cloud API 对外提供。你无法使用 API key 通过此端点获取评估历史。
+</Note>
+
+**相关 PR：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型和 UI 内部端点、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和 analytics、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史的告警详情页
 
 <div id="measuring-metric-tool-adoption-in-the-mcp-with-evals">
   ## 使用 evals 衡量 MCP 中指标工具的采用情况 {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
