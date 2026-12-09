@@ -115,6 +115,64 @@ Poco::JSON::Object::Ptr lookupSchema(const Poco::JSON::Object::Ptr & metadata, I
     throw Exception(ErrorCodes::METADATA_MISMATCH, "Schema with id {} not found in table metadata", schema_id);
 }
 
+/// Metadata of format version 1 may carry only the legacy `schema` and `partition-spec`, which the readers accept.
+/// Give it the modern `schemas`, `current-schema-id`, `partition-specs` and `default-spec-id` (and `last-partition-id`),
+/// which the rest of this command and the snapshot writer work with; the snapshot writer rewrites the legacy
+/// fields from them on commit, so the two stay consistent. The metadata is a private copy of the cached object.
+void upgradeLegacyMetadata(const Poco::JSON::Object::Ptr & metadata)
+{
+    const bool has_modern_schemas = metadata->has(Iceberg::f_schemas) && metadata->has(Iceberg::f_current_schema_id);
+    const bool has_modern_specs = metadata->has(Iceberg::f_partition_specs) && metadata->has(Iceberg::f_default_spec_id);
+    if (has_modern_schemas && has_modern_specs)
+        return;
+
+    if (!has_modern_schemas)
+    {
+        if (!metadata->has(Iceberg::f_schema))
+            throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "add_files: the table metadata has neither `schemas` nor the legacy `schema`");
+        Poco::JSON::Object::Ptr schema = deepCopy(metadata->getObject(Iceberg::f_schema));
+        if (!schema->has(Iceberg::f_schema_id))
+            schema->set(Iceberg::f_schema_id, Int64(0));
+        Poco::JSON::Array::Ptr schemas = new Poco::JSON::Array;
+        schemas->add(schema);
+        metadata->set(Iceberg::f_current_schema_id, schema->getValue<Int64>(Iceberg::f_schema_id));
+        metadata->set(Iceberg::f_schemas, schemas);
+    }
+
+    if (!has_modern_specs)
+    {
+        /// A table without a `partition-spec` is unpartitioned.
+        Poco::JSON::Array::Ptr fields = new Poco::JSON::Array;
+        if (metadata->has(Iceberg::f_partition_spec))
+        {
+            const auto legacy_fields = metadata->getArray(Iceberg::f_partition_spec);
+            for (UInt32 i = 0; i < legacy_fields->size(); ++i)
+                fields->add(deepCopy(legacy_fields->getObject(i)));
+        }
+
+        /// The legacy fields may lack `field-id`: the specification assigns them from 1000 on.
+        Int64 last_partition_id = 999;
+        for (UInt32 i = 0; i < fields->size(); ++i)
+        {
+            auto field = fields->getObject(i);
+            if (!field->has(Iceberg::f_field_id))
+                field->set(Iceberg::f_field_id, Int64(1000 + i));
+            last_partition_id = std::max(last_partition_id, field->getValue<Int64>(Iceberg::f_field_id));
+        }
+
+        Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+        spec->set(Iceberg::f_spec_id, Int64(0));
+        spec->set(Iceberg::f_fields, fields);
+        Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+        specs->add(spec);
+        metadata->set(Iceberg::f_partition_specs, specs);
+        metadata->set(Iceberg::f_default_spec_id, Int64(0));
+        if (!metadata->has(Iceberg::f_last_partition_id))
+            metadata->set(Iceberg::f_last_partition_id, last_partition_id);
+    }
+}
+
 /// Walk a schema's fields array and return field-id -> raw Iceberg type string
 /// (e.g. "date", "timestamptz") for every leaf field, including nested struct members.
 std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array::Ptr schema_fields)
@@ -1415,16 +1473,9 @@ AddFilesResult addFiles(
             log,
             compression_method,
             persistent_components.table_uuid));
+        upgradeLegacyMetadata(metadata);
     };
     read_latest_metadata();
-
-    /// Metadata of format version 1 may carry only the legacy `schema` and `partition-spec`, which the readers accept.
-    /// Native writes need the modern fields too, and so does this command.
-    if (!metadata->has(Iceberg::f_schemas) || !metadata->has(Iceberg::f_current_schema_id)
-        || !metadata->has(Iceberg::f_partition_specs) || !metadata->has(Iceberg::f_default_spec_id))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "add_files requires the table metadata to have `schemas`, `current-schema-id`, `partition-specs` and `default-spec-id`, "
-            "which the legacy format version 1 metadata of this table lacks");
 
     const Int64 original_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
     const Int64 partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);

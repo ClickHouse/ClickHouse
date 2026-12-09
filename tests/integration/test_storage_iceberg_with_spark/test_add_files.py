@@ -667,6 +667,57 @@ def test_add_files_twice_into_format_version_1(started_cluster_iceberg_with_spar
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_timestamp_of_other_utc_adjustment(started_cluster_iceberg_with_spark, storage_type):
+    """Iceberg `timestamp` and `timestamptz` share the microsecond payload but differ in `isAdjustedToUTC`,
+    so a file of the other kind would be read with the wrong semantics."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_ts_kind",
+        schema="(d Nullable(DateTime64(6)))",
+    )
+    values = [1704103200000000 + i * 1000000 for i in range(3)]
+    env.write_parquet_arrow("data/import", "adjusted.parquet", pa.table({
+        "d": pa.array(values, type=pa.timestamp("us", tz="UTC")),
+    }))
+    error = env.add_files_error(env.table_path("data/import", "adjusted.parquet"))
+    assert "does not match the Iceberg type" in error, f"got {error}"
+    assert env.count() == 0
+
+    env.write_parquet_arrow("data/import", "naive.parquet", pa.table({
+        "d": pa.array(values, type=pa.timestamp("us")),
+    }))
+    counts = env.add_files(env.table_path("data/import", "naive.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
+    assert env.count() == 3
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_legacy_format_version_1_metadata(started_cluster_iceberg_with_spark, storage_type):
+    """Valid v1 metadata may have only the legacy `schema` and `partition-spec`, which the reader accepts."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_v1_legacy", format_version=1)
+    metadata_dir = f"{TABLE_PREFIX}/{env.table_name}/metadata"
+    latest = env.instance.exec_in_container(
+        ["bash", "-c", f"ls {metadata_dir} | grep -E '^v[0-9]+.*metadata.json$' | sort -V | tail -n 1"]
+    ).strip()
+    host_path = os.path.join(tempfile.gettempdir(), f"add_files_meta_{get_uuid_str()}.json")
+    env.instance.copy_file_from_container(f"{metadata_dir}/{latest}", host_path)
+    with open(host_path) as f:
+        metadata = json.load(f)
+    assert "schema" in metadata, "format version 1 metadata must carry the legacy `schema`"
+    for key in ("schemas", "current-schema-id", "partition-specs", "default-spec-id", "last-partition-id"):
+        metadata.pop(key, None)
+    with open(host_path, "w") as f:
+        json.dump(metadata, f)
+    env.instance.copy_file_to_container(host_path, f"{metadata_dir}/{latest}")
+    os.remove(host_path)
+
+    assert env.count() == 0
+    env.write_parquet("data/import", "one.parquet", "SELECT toInt32(1) AS x")
+    counts = env.add_files(env.table_path("data/import", "one.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
+    assert env.query(f"SELECT * FROM {env.table_name}") == "1\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_duplicate_detection_normalizes_local_paths(started_cluster_iceberg_with_spark, storage_type):
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_dup_spelling")
     env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x")

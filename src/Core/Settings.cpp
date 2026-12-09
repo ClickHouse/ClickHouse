@@ -11673,7 +11673,7 @@ Syntax: `ALTER TABLE t EXECUTE add_files(paths [, check_duplicate_files = 1] [, 
 
 Requirements: the setting `allow_insert_into_iceberg` must also be enabled, the table must be written in the `Parquet` format, and the command must be run on the table root. A file must have, for each table column that it has, the Parquet type that the Iceberg type requires, and field ids, if it has any, must agree with the table.
 
-Every file must belong to a single partition of the table, which is proven from the Parquet statistics: the `identity`, `truncate`, `year`, `month`, `day`, `hour` and `void` partition transforms are supported, the `bucket` transform is not. A file whose statistics cannot prove this is rejected.
+Every file must belong to a single partition of the table, which is proven from the Parquet statistics: the `identity`, `truncate`, `year`, `month`, `day`, `hour` and `void` partition transforms are supported, the `bucket` transform is not. The partition source column must be of an integer, date, timestamp or string type: a table partitioned by a `Bool`, `Float32` or `Float64` column is not supported. A file whose statistics cannot prove this is rejected.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to gate the experimental Iceberg command `ALTER TABLE ... EXECUTE add_files`."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(
