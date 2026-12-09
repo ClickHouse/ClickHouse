@@ -21,6 +21,7 @@
 #include <Columns/ColumnConst.h>
 #include <queue>
 #include <stack>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -1036,6 +1037,8 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
     }
 }
 
+static thread_local bool query_cancellation_check_enabled = false;
+
 void ExpressionActions::execute(
     Block & block,
     size_t & num_rows,
@@ -1044,6 +1047,12 @@ void ExpressionActions::execute(
     const std::atomic<bool> * is_cancelled,
     bool check_query_cancellation) const
 {
+    /// Lambda bodies are executed by nested `execute` calls, so the check has to reach them too.
+    const bool reset_query_cancellation_check = check_query_cancellation && !query_cancellation_check_enabled;
+    if (reset_query_cancellation_check)
+        query_cancellation_check_enabled = true;
+    SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
+
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1085,7 +1094,7 @@ void ExpressionActions::execute(
             throw;
         }
 
-        if (check_query_cancellation)
+        if (query_cancellation_check_enabled)
             CurrentThread::checkIfNotCancelled();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
