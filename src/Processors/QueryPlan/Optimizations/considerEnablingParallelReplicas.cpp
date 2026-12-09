@@ -1132,7 +1132,8 @@ void considerEnablingParallelReplicas(
     /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
     /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
     /// can only decline: a plan that goes parallel is matched again below, on the values.
-    const auto statistics_keys = calculateHashTableCacheKeys(root, optimization_settings.query_folded_constants.get());
+    const auto statistics_keys = calculateHashTableCacheKeys(
+        root, /*for_autopr_plan_matching=*/false, optimization_settings.query_folded_constants.get());
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
@@ -1278,10 +1279,9 @@ void considerEnablingParallelReplicas(
     /// analysis of the replicas plan folds `now()` to what the analysis of this plan did (see `QueryFoldedConstantsCache`),
     /// so the two agree on it. The statistics keys stay what the statistics and the boundary are stored under: the
     /// boundary remembered from them can only decline.
-    const auto nopr_matching_hashes
-        = calculateHashTableCacheKeys(root, /*folded_constants=*/nullptr, /*for_autopr_plan_matching=*/true);
-    const auto pr_node_hashes = calculateHashTableCacheKeys(
-        *plan_with_parallel_replicas->getRootNode(), /*folded_constants=*/nullptr, /*for_autopr_plan_matching=*/true);
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
+    const auto pr_node_hashes
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
     single_replica_plan_boundary
         = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)

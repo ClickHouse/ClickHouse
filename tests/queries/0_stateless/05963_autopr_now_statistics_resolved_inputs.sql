@@ -1,7 +1,6 @@
 -- Automatic parallel replicas key their statistics on a constant folded from `now64()` by the expression it was folded
 -- from. The constants that expression reads are part of it: an alias defined elsewhere must not make two windows of
--- different length share statistics. And a filter on the current time hoisted out of a lambda must not keep the
--- statistics from being reused.
+-- different length share statistics.
 
 DROP TABLE IF EXISTS t_autopr_now_inputs;
 
@@ -32,14 +31,6 @@ WITH 2 AS hours SELECT k % 10, count() FROM t_autopr_now_inputs WHERE ts >= (SEL
 FORMAT Null SETTINGS log_comment = 'inputs_scalar_2';
 WITH 48 AS hours SELECT k % 10, count() FROM t_autopr_now_inputs WHERE ts >= (SELECT now64(3) - toIntervalHour(hours)) GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'inputs_scalar_3';
-
--- `ts > now64(3) - INTERVAL 9 DAY` does not depend on `x`, so it is computed outside the lambda and captured.
-SELECT k % 10, count() FROM t_autopr_now_inputs WHERE arrayExists(x -> x > k AND ts > now64(3) - INTERVAL 9 DAY, [k + 1]) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'inputs_capture_1';
-SELECT k % 10, count() FROM t_autopr_now_inputs WHERE arrayExists(x -> x > k AND ts > now64(3) - INTERVAL 9 DAY, [k + 1]) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'inputs_capture_2';
-SELECT k % 10, count() FROM t_autopr_now_inputs WHERE arrayExists(x -> x > k AND ts > now64(3) - INTERVAL 10 DAY, [k + 1]) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'inputs_capture_3';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 

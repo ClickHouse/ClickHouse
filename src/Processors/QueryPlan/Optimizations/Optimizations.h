@@ -446,7 +446,7 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const 
 /// so the keys tell apart two plans that hold different values. The keys stored beyond the query do without.
 UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
 calculateHashTableCacheKeys(
-    const QueryPlan::Node & root, const QueryFoldedConstantsCache * folded_constants = nullptr, bool for_autopr_plan_matching = false);
+    const QueryPlan::Node & root, bool for_autopr_plan_matching = false, const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Stamp every AggregatingStep in the plan with a hash-table preallocation cache key derived from
 /// the query plan (the node's bottom-up hash from calculateHashTableCacheKeys), instead of from the
@@ -463,8 +463,8 @@ void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
-    const QueryFoldedConstantsCache * folded_constants = nullptr,
-    bool for_autopr_plan_matching = false);
+    bool for_autopr_plan_matching = false,
+    const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Per-side join-step hash used to derive HashTablesStatistics cache keys after join reorder.
 UInt64 calculateJoinStepCacheKeyContribution(

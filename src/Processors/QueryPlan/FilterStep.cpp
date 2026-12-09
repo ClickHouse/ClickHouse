@@ -667,7 +667,7 @@ void FilterStep::serialize(Serialization & ctx) const
     if (ctx.for_cache_key)
         writeIntBinary(
             actions_dag.getOutputIdentity(
-                filter_column_name, ctx.input_header, ctx.registry.folded_constants, ctx.registry.for_autopr_plan_matching),
+                filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
             ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);

@@ -172,7 +172,7 @@ void LimitRangeStep::serialize(Serialization & ctx) const
         if (ctx.for_cache_key)
             writeIntBinary(
                 conditions.getOutputIdentity(
-                    *start_column_name, ctx.input_header, ctx.registry.folded_constants, ctx.registry.for_autopr_plan_matching),
+                    *start_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
                 ctx.out);
         else
             writeStringBinary(*start_column_name, ctx.out);
@@ -182,7 +182,7 @@ void LimitRangeStep::serialize(Serialization & ctx) const
         if (ctx.for_cache_key)
             writeIntBinary(
                 conditions.getOutputIdentity(
-                    *end_column_name, ctx.input_header, ctx.registry.folded_constants, ctx.registry.for_autopr_plan_matching),
+                    *end_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
                 ctx.out);
         else
             writeStringBinary(*end_column_name, ctx.out);

@@ -245,7 +245,7 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
         if (ctx.for_cache_key)
             writeIntBinary(
                 element_filter->getOutputIdentity(
-                    element_filter_column_name, ctx.input_header, ctx.registry.folded_constants, ctx.registry.for_autopr_plan_matching),
+                    element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
                 ctx.out);
         else
             writeStringBinary(element_filter_column_name, ctx.out);

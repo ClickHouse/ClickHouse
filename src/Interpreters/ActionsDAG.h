@@ -53,7 +53,6 @@ class SortDescription;
 
 struct SerializedSetsRegistry;
 class QueryFoldedConstantsCache;
-struct LambdaCapture;
 struct DeserializedSetsRegistry;
 
 struct PartialEvaluationParameters
@@ -135,23 +134,23 @@ public:
         /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
         /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
         /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
-        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `folded_constants` and
-        /// `for_autopr_plan_matching`.
+        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `for_autopr_plan_matching` and
+        /// `folded_constants`.
         void updateHash(
             SipHash & hash_state,
             bool build_independent = false,
             const Block * input_header = nullptr,
             bool with_variable_size_constant_values = true,
-            const QueryFoldedConstantsCache * folded_constants = nullptr,
-            bool for_autopr_plan_matching = false) const;
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
         /// What `updateHash` mixes in for this node itself, without its children.
         void updateOwnHash(
             SipHash & hash_state,
             bool build_independent,
             const Block * input_header,
             bool with_variable_size_constant_values,
-            const QueryFoldedConstantsCache * folded_constants = nullptr,
-            bool for_autopr_plan_matching = false) const;
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     };
 
     /// NOTE: the list is an implementation detail.
@@ -186,20 +185,20 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    /// `folded_constants` is that serialization's (`SerializedSetsRegistry::folded_constants`), and
-    /// `for_autopr_plan_matching` is as for `updateHash`.
+    /// `for_autopr_plan_matching` is as for `updateHash`, and `folded_constants` is that serialization's
+    /// (`SerializedSetsRegistry::folded_constants`).
     UInt64 getOutputIdentity(
         const std::string & name,
         const Block * input_header = nullptr,
-        const QueryFoldedConstantsCache * folded_constants = nullptr,
-        bool for_autopr_plan_matching = false) const;
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
-    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `folded_constants` and
-    /// `for_autopr_plan_matching` are as for `updateHash`.
+    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `for_autopr_plan_matching` and
+    /// `folded_constants` are as for `updateHash`.
     [[nodiscard]] UInt64 getComputedOutputsHash(
         const Block & input_header,
-        const QueryFoldedConstantsCache * folded_constants = nullptr,
-        bool for_autopr_plan_matching = false) const;
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 
@@ -215,13 +214,7 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    /// `lambda_capture`: this is the body of that lambda, whose inputs a cache key with `registry.folded_constants`
-    /// identifies by what they bind to, see `getLambdaInputBinding`.
-    void serialize(
-        WriteBuffer & out,
-        SerializedSetsRegistry & registry,
-        const Block * input_header = nullptr,
-        const LambdaCapture * lambda_capture = nullptr) const;
+    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
@@ -721,8 +714,8 @@ public:
         bool build_independent = false,
         const Block * input_header = nullptr,
         bool with_variable_size_constant_values = true,
-        const QueryFoldedConstantsCache * folded_constants = nullptr,
-        bool for_autopr_plan_matching = false) const;
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
 
     friend class QueryPlanOptimizations::TextIndexDAGReplacer;
 
