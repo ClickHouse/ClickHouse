@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <system_error>
 #include <unistd.h>
 #include <vector>
 
@@ -29,8 +30,10 @@ struct TestPipe
     TestPipe()
     {
         std::array<int, 2> fds{};
+        /// Thrown before the members are assigned: on failure, `fds` stays zero, and the destructor
+        /// would close the standard input.
         if (0 != ::pipe2(fds.data(), O_CLOEXEC))
-            ADD_FAILURE() << "Cannot create a pipe: " << errno;
+            throw std::system_error(errno, std::generic_category(), "Cannot create a pipe");
         read_fd = fds[0];
         write_fd = fds[1];
     }
@@ -106,7 +109,8 @@ TEST(SelectFileDescriptors, Readiness)
 }
 
 /// The first argument of `select` is a bound for the descriptors, whatever their numbers are:
-/// the ones that are not below it are not looked at.
+/// the ones that are not below it are not looked at. A bound of at least `FD_SETSIZE` means all
+/// descriptors (no descriptor in a bitmap could reach it), so the bound below is less than that.
 TEST(SelectFileDescriptors, NumberOfDescriptors)
 {
     TestPipe pipe;
@@ -118,7 +122,7 @@ TEST(SelectFileDescriptors, NumberOfDescriptors)
     FD_ZERO(&read_set);
     FD_SET(pipe.read_fd, &read_set);
     timeval timeout{};
-    EXPECT_EQ(0, ::select(pipe.read_fd, &read_set, nullptr, nullptr, &timeout));
+    EXPECT_EQ(0, ::select(std::min(pipe.read_fd, FD_SETSIZE - 1), &read_set, nullptr, nullptr, &timeout));
 
     FD_ZERO(&read_set);
     FD_SET(pipe.read_fd, &read_set);
