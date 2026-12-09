@@ -179,7 +179,7 @@ SELECT uniqCombined64(number) FROM numbers(1e10);
         )",
         R"(
 ┌─uniqCombined64(number)─┐
-│             9998568925 │
+│             9999309963 │
 └────────────────────────┘
         )"
     },
@@ -189,15 +189,15 @@ SELECT uniqCombined64(number) FROM numbers(1e10);
 -- uniqCombined64 with large dataset
 SELECT uniqCombined64(number) FROM numbers(1e10);
 
--- uniqCombined with same dataset shows poor approximation
+-- uniqCombined with the same dataset
 SELECT uniqCombined(number) FROM numbers(1e10);
         )",
         R"(
 ┌─uniqCombined64(number)─┐
-│             9998568925 │
+│             9999309963 │
 └────────────────────────┘
 ┌─uniqCombined(number)─┐
-│           5545308725 │
+│           9989640109 │
 └──────────────────────┘
         )"
     }
