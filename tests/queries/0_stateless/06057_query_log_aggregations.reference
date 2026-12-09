@@ -10,7 +10,7 @@ Aggregating	1	1	0	0	1	['toUInt64(modulo(__table1.k, 1000_UInt16))']	['UInt64']	[
 key64	2	2	2	2	100	1	2000	1000
 key64	1	0	0	0
 -- external
-key64	1	1	1	1	1	1000
+key64	1	1	1	1	1000
 -- in order
 1		0	\N	100000	100000
 -- grouping sets
@@ -24,7 +24,7 @@ MergingAggregated	1	1	1	1	2000	1000
 -- distributed memory efficient
 key64_hash64	1	1	1000
 -- radix external
-radix_uniq_exact	1	1	1	1	1	1
+radix_uniq_exact	1	1	1	1	1
 -- uniqExact in order
 1		['uniqExact']	1	100000	1
 -- in subquery
@@ -35,5 +35,11 @@ without_key	[]	['sum']	100000	1
 ExceptionWhileProcessing	158	
 -- exception before start
 ExceptionBeforeStart	46	without_key	['sum']	1
+-- scalar subquery error
+ExceptionBeforeStart	395	without_key	['sum']	100000
+-- distributed plan error
+ExceptionWhileProcessing	395	MergingAggregated	2	1
 -- disabled
+0
+-- no aggregations in the rows of the start of the queries
 0

@@ -28,7 +28,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
-#include <Interpreters/AggregationLog.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -325,6 +325,8 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 io.pipeline.setNormalizedQueryHash(subquery_context->getNormalizedQueryHash());
             }
 
+            /// Before the executor, which must have stopped when the aggregations are collected.
+            QueryLogAggregationsPipelineScope aggregations_scope(io.pipeline, context);
             std::optional<PullingAsyncPipelineExecutor> executor;
             Chunk chunk;
 
@@ -408,7 +410,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             }
 
             logProcessorProfile(context, io.pipeline);
-            AggregationLogCollector::collectPipeline(io.pipeline, context);
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);

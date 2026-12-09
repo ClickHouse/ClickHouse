@@ -87,7 +87,7 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
-#include <Interpreters/AggregationLog.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -802,10 +802,9 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
         plan_log_capture->captureStatistics(query_pipeline);
 
     /// The aggregators and the processors that ran them are gone once the pipeline is reset.
-    std::shared_ptr<const AggregationLogElements> aggregation_log_elements;
-    if (auto aggregation_log_collector = context->getAggregationLogCollector())
-        aggregation_log_elements = std::make_shared<const AggregationLogElements>(
-            aggregation_log_collector->take(AggregationLog::collect(query_pipeline.getProcessors(), context)));
+    QueryLogAggregations aggregations;
+    if (auto aggregations_collector = context->getQueryLogAggregationsCollector())
+        aggregations = aggregations_collector->take(collectQueryLogAggregations(query_pipeline.getProcessors(), context));
 
     /// Reset pipeline before fetching profile counters
     query_pipeline.reset();
@@ -816,7 +815,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     return QueryPipelineFinalizedInfo{
         .result_progress = std::move(result_progress),
         .processors_profile_infos = std::move(processors_profile_infos),
-        .aggregation_log_elements = std::move(aggregation_log_elements)};
+        .aggregations = std::move(aggregations)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -1163,16 +1162,15 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
+                elem.aggregations = query_pipeline_finalized_info.aggregations;
                 query_log->add([&](QueryLogElement & e) { e = elem; });
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
-
-            if (query_pipeline_finalized_info.aggregation_log_elements)
-                AggregationLog::addElements(context, *query_pipeline_finalized_info.aggregation_log_elements, elem.normalized_query_hash, /* exception_code = */ 0, time);
         }
 
         /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
         elem.profile_counters.reset();
+        elem.aggregations = {};
     }
 
     if (query_span && query_span->isTraceEnabled())
@@ -1517,23 +1515,12 @@ void logExceptionBeforeStart(
                     " (the setting was changed for the query).");
 
             attachQueryPlan(context, elem);
-            query_log->add([&](QueryLogElement & e) { e = elem; });
-            logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
-
             /// The aggregations of the pipelines that ran before the failure, as the ones of scalar subqueries
             /// evaluated during the analysis of the query.
-            if (auto aggregation_log_collector = context->getAggregationLogCollector())
-            {
-                try
-                {
-                    AggregationLog::addElements(
-                        context, aggregation_log_collector->take({}), normalized_query_hash, elem.exception_code, query_end_time);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(getLogger("executeQuery"), "while writing aggregation_log");
-                }
-            }
+            if (auto aggregations_collector = context->getQueryLogAggregationsCollector())
+                elem.aggregations = aggregations_collector->take({});
+            query_log->add([&](QueryLogElement & e) { e = elem; });
+            logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
         }
         else if (!settings[Setting::log_queries])
         {
@@ -3761,9 +3748,9 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                /// The rows are written where the `system.query_log` row is, so without that row there is nothing to collect.
-                if (settings[Setting::log_aggregations] && settings[Setting::log_queries] && !internal && context->getAggregationLog())
-                    context->enableAggregationLog();
+                /// The aggregations are logged in the `system.query_log` row, so without that row there is nothing to collect.
+                if (settings[Setting::log_aggregations] && settings[Setting::log_queries] && !internal && context->getQueryLog())
+                    context->enableQueryLogAggregations();
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
@@ -4079,10 +4066,14 @@ static BlockIO executeQueryImpl(
                         my_quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
                 }
 
+                /// The aggregations that ran, for the `system.query_log` row of the exception.
+                elem.aggregations = collectQueryLogAggregationsOfFailedQuery(query_pipeline, context);
+
                 /// Also charges the quotas over profile events with what the failed query consumed.
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
+                elem.aggregations = {};
 
                 if (query_pipeline.initialized())
                 {
@@ -4097,28 +4088,6 @@ static BlockIO executeQueryImpl(
                         /// The message string and the logger are created before tryLogCurrentException takes its own lock
                         LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
                         tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
-
-                    /// Written where the `system.query_log` row of the exception is, see `logQueryException`.
-                    const auto & query_settings = context->getSettingsRef();
-                    if (auto aggregation_log_collector = context->getAggregationLogCollector(); aggregation_log_collector
-                        && elem.type >= query_settings[Setting::log_queries_min_type]
-                        && static_cast<Int64>(elem.query_duration_ms) >= query_settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
-                    {
-                        try
-                        {
-                            AggregationLog::addElements(
-                                context,
-                                aggregation_log_collector->take(AggregationLog::collect(query_pipeline.getProcessors(), context)),
-                                normalized_query_hash,
-                                elem.exception_code,
-                                std::chrono::system_clock::now());
-                        }
-                        catch (...)
-                        {
-                            LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                            tryLogCurrentException(getLogger("executeQuery"), "while writing aggregation_log");
-                        }
                     }
                 }
             };

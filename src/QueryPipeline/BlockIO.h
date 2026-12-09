@@ -3,6 +3,7 @@
 #include <functional>
 #include <Common/QueryScope.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <IO/Progress.h>
@@ -12,14 +13,13 @@ namespace DB
 {
 
 class ProcessListEntry;
-struct AggregationLogElement;
 
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
-    /// The rows of `system.aggregation_log`, collected from the pipeline before it is reset. Null when the query writes none.
-    std::shared_ptr<const VectorWithMemoryTracking<AggregationLogElement>> aggregation_log_elements;
+    /// The aggregations for the `aggregations` column of `system.query_log`, collected from the pipeline before it is reset.
+    QueryLogAggregations aggregations;
     /// See `BlockIO::result_progress_reported`.
     bool result_progress_reported = false;
 };

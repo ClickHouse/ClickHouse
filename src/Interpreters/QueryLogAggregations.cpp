@@ -1,20 +1,18 @@
-#include <Interpreters/AggregationLog.h>
+#include <Interpreters/QueryLogAggregations.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
+#include <Core/Names.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/Aggregator.h>
-#include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
@@ -27,14 +25,15 @@
 #include <Processors/Transforms/RadixUniqExactTransform.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <base/getFQDNOrHostName.h>
-#include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
+#include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/logger_useful.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/config_version.h>
 #include <Common/typeid_cast.h>
+
+#include <fmt/format.h>
 
 #include <string_view>
 
@@ -158,141 +157,146 @@ IProcessor::PortDataCounters countStepInput(const VectorWithMemoryTracking<IProc
     return counters;
 }
 
-}
-
-ColumnsDescription AggregationLogElement::getColumnsDescription()
+/// The fields of the tuple of an aggregation, in the order of `QueryLogAggregation::toTupleField`.
+struct TupleField
 {
-    auto lc_string = lowCardinalityString();
-    auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
-    auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
-    auto uint8 = std::make_shared<DataTypeUInt8>();
-    auto uint32 = std::make_shared<DataTypeUInt32>();
-    auto uint64 = std::make_shared<DataTypeUInt64>();
+    String name;
+    DataTypePtr type;
+    String description;
+};
 
-    return ColumnsDescription
+const VectorWithMemoryTracking<TupleField> & tupleFields()
+{
+    static const VectorWithMemoryTracking<TupleField> fields = []
     {
-        {"hostname", lc_string, "Hostname of the server executing the query."},
-        {"clickhouse_version", lc_string, "Version of the ClickHouse server that produced the row."},
-        {"system_processor", lc_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "The date when the query finished."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "The date and time when the query finished."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "The date and time with microseconds precision when the query finished."},
+        auto lc_string = lowCardinalityString();
+        auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
+        auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+        auto uint8 = std::make_shared<DataTypeUInt8>();
+        auto uint32 = std::make_shared<DataTypeUInt32>();
+        auto uint64 = std::make_shared<DataTypeUInt64>();
 
-        {"query_id", std::make_shared<DataTypeString>(), "ID of the query, as in `system.query_log`."},
-        {"initial_query_id", std::make_shared<DataTypeString>(), "ID of the initial query of a distributed query. Each server logs the aggregations it executed itself."},
-        {"is_initial_query", uint8, "1 for the query the client sent, 0 for a query that another server sent as a part of a distributed query, such as the partial aggregation on a shard."},
-        {"normalized_query_hash", uint64, "Hash of the query with literals replaced, as in `system.query_log`. Groups the aggregations of queries that differ only by their constants."},
-        {"plan_step", uint64, "ID of the aggregation step in the query plan, unique within the query. The same as `plan_step` in `system.processors_profile_log`."},
-        {"step", lc_string, "Name of the plan step that executed the aggregation: `Aggregating` for a `GROUP BY` or an aggregation without keys, `MergingAggregated` for merging the partially aggregated results of other servers or replicas."},
-        {"exception_code", std::make_shared<DataTypeInt32>(), "Code of the exception if the query failed, otherwise 0. The statistics of a failed query cover the part of the aggregation that ran."},
-
-        {"is_final", uint8, "1 if the aggregation produced the final values of the aggregate functions, 0 if it produced their states for another step or server to merge, as a shard of a distributed query does."},
-        {"in_order", uint8, "1 if the aggregation read its input in the order of its keys, see `optimize_aggregation_in_order`, and needed no hash table for it."},
-        {"only_merge", uint8, "1 if the aggregation merged states of aggregate functions instead of aggregating rows, as when merging the results of other servers or reading an aggregate projection."},
-        {"aggregators", uint32, "Number of aggregators of the step: one per grouping set, two for an aggregate projection read together with parts that do not have it. The columns that describe the keys and the method are those of the first aggregator that built a hash table, the counters are summed over all of them."},
-        {"keys", array_string, "Keys of the aggregation. String literals in key expressions are replaced with `?`, and `query_masking_rules` are applied."},
-        {"key_types", array_lc_string, "Types of the keys, in the same order as `keys`."},
-        {"aggregate_functions", array_lc_string, "Names of the aggregate functions, e.g. `count`, `sum`, `uniqExact`, `sumIf`."},
-
-        {"method", lc_string, "The aggregation method, which is how the keys are packed into the hash tables, e.g. `without_key`, `key8`, `key64`, `keys128`, `key_string`, `serialized`, `nullable_keys256`, `low_cardinality_key_string`, without the `_two_level` suffix of the two-level form. `radix_uniq_exact` for a `uniqExact` without keys computed by buckets. Empty for an aggregation in order or a merge that built no hash table."},
-        {"hash_tables", uint32, "Number of hash tables the aggregation built: one per thread that aggregated, and one per merge of the partially aggregated results."},
-        {"two_level_hash_tables", uint32, "Number of hash tables that were two-level when their threads finished aggregating, before the conversions to two-level that writing to disk or merging the tables does."},
-        {"two_level_conversions", uint32, "Number of hash tables that `group_by_two_level_threshold` or `group_by_two_level_threshold_bytes` converted to two-level while aggregating."},
-        {"group_by_two_level_threshold", uint64, "The `group_by_two_level_threshold` that applied to the aggregation. 0 when its tables could not become two-level, as with a single stream and no external aggregation, where nothing would merge the buckets in parallel."},
-        {"group_by_two_level_threshold_bytes", uint64, "The `group_by_two_level_threshold_bytes` that applied to the aggregation, 0 in the same cases as `group_by_two_level_threshold`."},
-        {"adaptive", uint8, "1 if the adaptive aggregation froze the hash table of some thread and staged rows instead of putting them into it, see `enable_adaptive_aggregator`."},
-        {"adaptive_staged_records", uint64, "Records the adaptive aggregation staged instead of putting them into the hash tables, merged into the result by buckets. Their keys are not in `keys_before_merge`."},
-
-        {"threads", uint32, "Number of threads that aggregated the input: the aggregating processors of the step, one per stream of the pipeline."},
-        {"input_rows", uint64, "Rows the aggregation read. For a merge, the rows of partially aggregated results, which are their keys."},
-        {"input_bytes", uint64, "Uncompressed bytes the aggregation read."},
-        {"keys_before_merge", nullable_uint64, "Sum of the keys of the hash tables when their threads finished aggregating, before the tables were merged. Compare with `output_rows` to see how many keys the threads shared. It does not include the keys already written to disk, see `spilled_keys`, or the records the adaptive aggregation staged, see `adaptive_staged_records`. NULL if no hash table was built."},
-        {"max_hash_table_keys", nullable_uint64, "The most keys one hash table had when its thread finished aggregating. Compare with `keys_before_merge` divided by `hash_tables` to see how evenly the keys were spread over the threads. NULL if no hash table was built."},
-        {"output_rows", uint64, "Rows the step produced: the keys of the result, with the totals of `WITH TOTALS` and the overflow row of `group_by_overflow_mode = 'any'` where the step produces them."},
-
-        {"peak_memory_usage", nullable_uint64, "Peak memory the aggregation state used over all threads: the hash tables, the keys and the aggregate states with what they allocate. NULL when it is not tracked, as for a merge of states that arrive already allocated."},
-        {"hash_tables_bytes", nullable_uint64, "Sum of the memory the hash tables used, with their keys and aggregate states, when their threads finished aggregating. NULL if no hash table was built."},
-        {"aggregate_state_bytes_per_key", uint64, "Size of the aggregate states of one key, without the memory that the states allocate on their own, as `uniqExact` or `groupArray` do."},
-
-        {"max_bytes_before_external_group_by", uint64, "The memory threshold for writing the aggregation to disk that applied to it, from `max_bytes_before_external_group_by` or `max_bytes_ratio_before_external_group_by`. 0 if the aggregation could not write to disk."},
-        {"spilled_parts", uint64, "Number of parts of hash tables written to temporary files, for `radix_uniq_exact` the spills of the buffered keys of its streams. The aggregation was external if it is not 0."},
-        {"spilled_keys", uint64, "Keys of the parts of hash tables written to temporary files, for `radix_uniq_exact` the buffered keys, which may repeat."},
-        {"spilled_bytes", uint64, "Compressed bytes the aggregation wrote to temporary files, including the rows the adaptive aggregation staged."},
-
-        {"aggregation_time_us", nullable_uint64, "Time the threads of the query spent aggregating the input into the hash tables, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
-        {"merge_time_us", nullable_uint64, "Time the threads of the query spent merging the hash tables or the partially aggregated results, the parts read from disk included, and converting the result to blocks, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
-    };
+        return VectorWithMemoryTracking<TupleField>
+        {
+            {"plan_step", uint64, "ID of the aggregation step in the query plan, unique within the query, the pipelines run apart from the main one included. The same as `plan_step` in `system.processors_profile_log`."},
+            {"step", lc_string, "Name of the plan step that executed the aggregation: `Aggregating` for a `GROUP BY` or an aggregation without keys, `MergingAggregated` for merging the partially aggregated results of other servers or replicas."},
+            {"is_final", uint8, "1 if the aggregation produced the final values of the aggregate functions, 0 if it produced their states for another step or server to merge, as a shard of a distributed query does."},
+            {"in_order", uint8, "1 if the aggregation read its input in the order of its keys, see `optimize_aggregation_in_order`, and needed no hash table for it."},
+            {"only_merge", uint8, "1 if the aggregation merged states of aggregate functions instead of aggregating rows, as when merging the results of other servers or reading an aggregate projection."},
+            {"aggregators", uint32, "Number of aggregators of the step: one per grouping set, two for an aggregate projection read together with parts that do not have it. The columns that describe the keys and the method are those of the first aggregator that built a hash table, the counters are summed over all of them."},
+            {"keys", array_string, "Keys of the aggregation. String literals in key expressions are replaced with `?`, and `query_masking_rules` are applied."},
+            {"key_types", array_lc_string, "Types of the keys, in the same order as `keys`."},
+            {"aggregate_functions", array_lc_string, "Names of the aggregate functions, e.g. `count`, `sum`, `uniqExact`, `sumIf`."},
+            {"method", lc_string, "The aggregation method, which is how the keys are packed into the hash tables, e.g. `without_key`, `key8`, `key64`, `keys128`, `key_string`, `serialized`, `nullable_keys256`, `low_cardinality_key_string`, without the `_two_level` suffix of the two-level form. `radix_uniq_exact` for a `uniqExact` without keys computed by buckets. Empty for an aggregation in order or a merge that built no hash table."},
+            {"hash_tables", uint32, "Number of hash tables the aggregation built: one per thread that aggregated, and one per merge of the partially aggregated results."},
+            {"two_level_hash_tables", uint32, "Number of hash tables that were two-level when their threads finished aggregating, before the conversions to two-level that writing to disk or merging the tables does."},
+            {"two_level_conversions", uint32, "Number of hash tables that `group_by_two_level_threshold` or `group_by_two_level_threshold_bytes` converted to two-level while aggregating."},
+            {"group_by_two_level_threshold", uint64, "The `group_by_two_level_threshold` that applied to the aggregation. 0 when its tables could not become two-level, as with a single stream and no external aggregation, where nothing would merge the buckets in parallel."},
+            {"group_by_two_level_threshold_bytes", uint64, "The `group_by_two_level_threshold_bytes` that applied to the aggregation, 0 in the same cases as `group_by_two_level_threshold`."},
+            {"adaptive", uint8, "1 if the adaptive aggregation froze the hash table of some thread and staged rows instead of putting them into it, see `enable_adaptive_aggregator`."},
+            {"adaptive_staged_records", uint64, "Records the adaptive aggregation staged instead of putting them into the hash tables, merged into the result by buckets. Their keys are not in `keys_before_merge`."},
+            {"threads", uint32, "Number of threads that aggregated the input: the aggregating processors of the step, one per stream of the pipeline."},
+            {"input_rows", uint64, "Rows the aggregation read. For a merge, the rows of partially aggregated results, which are their keys."},
+            {"input_bytes", uint64, "Uncompressed bytes the aggregation read."},
+            {"keys_before_merge", nullable_uint64, "Sum of the keys of the hash tables when their threads finished aggregating, before the tables were merged. Compare with `output_rows` to see how many keys the threads shared. It does not include the keys already written to disk, see `spilled_keys`, or the records the adaptive aggregation staged, see `adaptive_staged_records`. NULL if no hash table was built."},
+            {"max_hash_table_keys", nullable_uint64, "The most keys one hash table had when its thread finished aggregating. Compare with `keys_before_merge` divided by `hash_tables` to see how evenly the keys were spread over the threads. NULL if no hash table was built."},
+            {"output_rows", uint64, "Rows the step produced: the keys of the result, with the totals of `WITH TOTALS` and the overflow row of `group_by_overflow_mode = 'any'` where the step produces them."},
+            {"peak_memory_usage", nullable_uint64, "Peak memory the aggregation state used over all threads: the hash tables, the keys and the aggregate states with what they allocate. NULL when it is not tracked, as for a merge of states that arrive already allocated."},
+            {"hash_tables_bytes", nullable_uint64, "Sum of the memory the hash tables used, with their keys and aggregate states, when their threads finished aggregating. NULL if no hash table was built."},
+            {"aggregate_state_bytes_per_key", uint64, "Size of the aggregate states of one key, without the memory that the states allocate on their own, as `uniqExact` or `groupArray` do."},
+            {"max_bytes_before_external_group_by", uint64, "The memory threshold for writing the aggregation to disk that applied to it, from `max_bytes_before_external_group_by` or `max_bytes_ratio_before_external_group_by`. 0 if the aggregation could not write to disk."},
+            {"spilled_parts", uint64, "Number of parts of hash tables written to temporary files, for `radix_uniq_exact` the spills of the buffered keys of its streams. The aggregation was external if it is not 0."},
+            {"spilled_keys", uint64, "Keys of the parts of hash tables written to temporary files, for `radix_uniq_exact` the buffered keys, which may repeat."},
+            {"spilled_bytes", uint64, "Compressed bytes the aggregation wrote to temporary files, including the rows the adaptive aggregation staged."},
+            {"aggregation_time_us", nullable_uint64, "Time the threads of the query spent aggregating the input into the hash tables, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
+            {"merge_time_us", nullable_uint64, "Time the threads of the query spent merging the hash tables or the partially aggregated results, the parts read from disk included, and converting the result to blocks, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
+        };
+    }();
+    return fields;
 }
 
-NamesAndAliases AggregationLogElement::getNamesAndAliases()
+}
+
+DataTypePtr QueryLogAggregation::getDataType()
 {
-    auto nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
-    return
+    DataTypes types;
+    Names names;
+    for (const auto & field : tupleFields())
     {
-        {"two_level", std::make_shared<DataTypeUInt8>(), "two_level_hash_tables > 0"},
-        {"spilled", std::make_shared<DataTypeUInt8>(), "spilled_parts > 0"},
-        {"keys_ratio", nullable_float64, "output_rows / nullIf(input_rows, 0)"},
-    };
+        types.push_back(field.type);
+        names.push_back(field.name);
+    }
+    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
 }
 
-void AggregationLogElement::appendToBlock(MutableColumns & columns) const
+String QueryLogAggregation::getDescription()
 {
-    size_t i = 0;
-
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-
-    columns[i++]->insertData(query_id.data(), query_id.size());
-    columns[i++]->insertData(initial_query_id.data(), initial_query_id.size());
-    columns[i++]->insert(static_cast<UInt8>(is_initial_query));
-    columns[i++]->insert(normalized_query_hash);
-    columns[i++]->insert(plan_step);
-    columns[i++]->insert(step);
-    columns[i++]->insert(exception_code);
-
-    columns[i++]->insert(static_cast<UInt8>(is_final));
-    columns[i++]->insert(static_cast<UInt8>(in_order));
-    columns[i++]->insert(static_cast<UInt8>(only_merge));
-    columns[i++]->insert(aggregators);
-    columns[i++]->insert(toArray(keys));
-    columns[i++]->insert(toArray(key_types));
-    columns[i++]->insert(toArray(aggregate_functions));
-
-    columns[i++]->insert(method);
-    columns[i++]->insert(hash_tables);
-    columns[i++]->insert(two_level_hash_tables);
-    columns[i++]->insert(two_level_conversions);
-    columns[i++]->insert(group_by_two_level_threshold);
-    columns[i++]->insert(group_by_two_level_threshold_bytes);
-    columns[i++]->insert(static_cast<UInt8>(adaptive));
-    columns[i++]->insert(adaptive_staged_records);
-
-    columns[i++]->insert(threads);
-    columns[i++]->insert(input_rows);
-    columns[i++]->insert(input_bytes);
-    columns[i++]->insert(toField(keys_before_merge));
-    columns[i++]->insert(toField(max_hash_table_keys));
-    columns[i++]->insert(output_rows);
-
-    columns[i++]->insert(toField(peak_memory_usage));
-    columns[i++]->insert(toField(hash_tables_bytes));
-    columns[i++]->insert(aggregate_state_bytes_per_key);
-
-    columns[i++]->insert(max_bytes_before_external_group_by);
-    columns[i++]->insert(spilled_parts);
-    columns[i++]->insert(spilled_keys);
-    columns[i++]->insert(spilled_bytes);
-
-    columns[i++]->insert(toField(aggregation_time_us));
-    columns[i++]->insert(toField(merge_time_us));
+    String description
+        = "The aggregations the query executed on this server, one element per plan step that aggregates: a `GROUP BY`, an aggregation "
+          "without keys, or the merge of the partially aggregated results of other servers. Filled when `log_aggregations` is enabled "
+          "(the default), and empty for `QueryStart` rows. Each server of a distributed query logs the aggregations it executed itself "
+          "in its own row: a shard the partial aggregation, with `is_final = 0`, and the initiator the merge of the results, with "
+          "`step = 'MergingAggregated'`. The aggregations of the pipelines that the query runs apart from its main one, the scalar "
+          "subqueries and the `IN` subqueries whose sets are built for index analysis, are included. For a failed query, the "
+          "statistics cover the part of the aggregations that ran. The statistics come from counters updated once per hash table, "
+          "once per conversion to two-level and once per part written to disk, never per row or per block. Each element is a named "
+          "tuple: read a field of all the elements as a subcolumn, e.g. `aggregations.method`, or one element per row with "
+          "`ARRAY JOIN aggregations AS a` and `a.method`. The fields are:";
+    for (const auto & field : tupleFields())
+        description += fmt::format(" `{}` ({}): {}", field.name, field.type->getName(), field.description);
+    return description;
 }
 
-AggregationLogElements AggregationLog::collect(const Processors & processors, const ContextPtr & query_context)
+Field QueryLogAggregation::toTupleField() const
+{
+    Tuple tuple;
+    tuple.reserve(tupleFields().size());
+
+    tuple.emplace_back(plan_step);
+    tuple.emplace_back(step);
+
+    tuple.emplace_back(static_cast<UInt8>(is_final));
+    tuple.emplace_back(static_cast<UInt8>(in_order));
+    tuple.emplace_back(static_cast<UInt8>(only_merge));
+    tuple.emplace_back(aggregators);
+    tuple.emplace_back(toArray(keys));
+    tuple.emplace_back(toArray(key_types));
+    tuple.emplace_back(toArray(aggregate_functions));
+
+    tuple.emplace_back(method);
+    tuple.emplace_back(hash_tables);
+    tuple.emplace_back(two_level_hash_tables);
+    tuple.emplace_back(two_level_conversions);
+    tuple.emplace_back(group_by_two_level_threshold);
+    tuple.emplace_back(group_by_two_level_threshold_bytes);
+    tuple.emplace_back(static_cast<UInt8>(adaptive));
+    tuple.emplace_back(adaptive_staged_records);
+
+    tuple.emplace_back(threads);
+    tuple.emplace_back(input_rows);
+    tuple.emplace_back(input_bytes);
+    tuple.emplace_back(toField(keys_before_merge));
+    tuple.emplace_back(toField(max_hash_table_keys));
+    tuple.emplace_back(output_rows);
+
+    tuple.emplace_back(toField(peak_memory_usage));
+    tuple.emplace_back(toField(hash_tables_bytes));
+    tuple.emplace_back(aggregate_state_bytes_per_key);
+
+    tuple.emplace_back(max_bytes_before_external_group_by);
+    tuple.emplace_back(spilled_parts);
+    tuple.emplace_back(spilled_keys);
+    tuple.emplace_back(spilled_bytes);
+
+    tuple.emplace_back(toField(aggregation_time_us));
+    tuple.emplace_back(toField(merge_time_us));
+
+    chassert(tuple.size() == tupleFields().size());
+    return tuple;
+}
+
+QueryLogAggregations collectQueryLogAggregations(const Processors & processors, const ContextPtr & query_context)
 {
     /// Ordered by the step index, which is the order the plan was built in, bottom-up.
     MapWithMemoryTracking<UInt64, StepAggregation> steps;
@@ -360,13 +364,13 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
         return masked;
     };
 
-    AggregationLogElements result;
+    QueryLogAggregations result;
     for (const auto & [step_index, step] : steps)
     {
         if (step.params.empty() && !step.radix_state && !step.uniq_exact_in_order)
             continue;
 
-        AggregationLogElement element;
+        QueryLogAggregation element;
         element.plan_step = step_index + 1;
         element.step = step.processors.front()->getPlanStepName();
         element.in_order = step.in_order;
@@ -515,50 +519,13 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
     return result;
 }
 
-void AggregationLog::addElements(
-    const ContextPtr & query_context,
-    const AggregationLogElements & elements,
-    UInt64 normalized_query_hash,
-    Int32 exception_code,
-    std::chrono::system_clock::time_point time)
+void QueryLogAggregationsCollector::collectPipeline(const QueryPipeline & pipeline, const ContextPtr & context)
 {
-    if (elements.empty())
-        return;
-
-    auto aggregation_log = query_context->getAggregationLog();
-    if (!aggregation_log)
-        return;
-
-    const auto event_time = timeInSeconds(time);
-    const auto event_time_microseconds = timeInMicroseconds(time);
-    const auto query_id = query_context->getCurrentQueryId();
-    const auto & client_info = query_context->getClientInfo();
-    const auto initial_query_id = client_info.initial_query_id;
-    const bool is_initial_query = client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
-
-    for (const auto & element : elements)
-    {
-        aggregation_log->add([&](AggregationLogElement & e)
-        {
-            e = element;
-            e.event_time = event_time;
-            e.event_time_microseconds = event_time_microseconds;
-            e.query_id = query_id;
-            e.initial_query_id = initial_query_id;
-            e.is_initial_query = is_initial_query;
-            e.normalized_query_hash = normalized_query_hash;
-            e.exception_code = exception_code;
-        });
-    }
-}
-
-void AggregationLogCollector::collectPipeline(const QueryPipeline & pipeline, const ContextPtr & context)
-{
-    auto collector = context->getAggregationLogCollector();
+    auto collector = context->getQueryLogAggregationsCollector();
     if (!collector)
         return;
 
-    auto collected = AggregationLog::collect(pipeline.getProcessors(), context);
+    auto collected = collectQueryLogAggregations(pipeline.getProcessors(), context);
     if (collected.empty())
         return;
 
@@ -571,9 +538,9 @@ void AggregationLogCollector::collectPipeline(const QueryPipeline & pipeline, co
     }
 }
 
-AggregationLogElements AggregationLogCollector::take(AggregationLogElements last)
+QueryLogAggregations QueryLogAggregationsCollector::take(QueryLogAggregations last)
 {
-    AggregationLogElements result;
+    QueryLogAggregations result;
     {
         std::lock_guard lock(mutex);
         result = std::move(elements);
@@ -583,6 +550,49 @@ AggregationLogElements AggregationLogCollector::take(AggregationLogElements last
     for (auto & element : last)
         result.push_back(std::move(element));
     return result;
+}
+
+QueryLogAggregations collectQueryLogAggregationsOfFailedQuery(const QueryPipeline & pipeline, const ContextPtr & query_context)
+{
+    auto collector = query_context->getQueryLogAggregationsCollector();
+    if (!collector)
+        return {};
+
+    /// The query may have failed with MEMORY_LIMIT_EXCEEDED, which must stay the exception of the query.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+    try
+    {
+        return collector->take(
+            pipeline.initialized() ? collectQueryLogAggregations(pipeline.getProcessors(), query_context) : QueryLogAggregations{});
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("QueryLogAggregations"), "while collecting the aggregations of a failed query for query_log");
+        return {};
+    }
+}
+
+QueryLogAggregationsPipelineScope::QueryLogAggregationsPipelineScope(const QueryPipeline & pipeline_, ContextPtr context_)
+    : pipeline(pipeline_)
+    , context(std::move(context_))
+{
+}
+
+QueryLogAggregationsPipelineScope::~QueryLogAggregationsPipelineScope()
+{
+    if (!pipeline.initialized() || !context->getQueryLogAggregationsCollector())
+        return;
+
+    /// The scope may be left by an exception, such as MEMORY_LIMIT_EXCEEDED, which must not be replaced.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+    try
+    {
+        QueryLogAggregationsCollector::collectPipeline(pipeline, context);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("QueryLogAggregations"), "while collecting the aggregations of a pipeline for query_log");
+    }
 }
 
 }

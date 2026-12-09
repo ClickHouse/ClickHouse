@@ -26,6 +26,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Common/ClickHouseRevision.h>
@@ -182,6 +183,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"is_internal", std::make_shared<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
         {"query_plan", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+
+        {"aggregations", QueryLogAggregation::getDataType(), QueryLogAggregation::getDescription()},
     };
 }
 
@@ -435,6 +438,22 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
                 query_plan_column.insertDefault();
             }
+        }
+    }
+
+    {
+        auto & aggregations_column = *columns[i++];
+        if (!aggregations.empty())
+        {
+            Array array;
+            array.reserve(aggregations.size());
+            for (const auto & aggregation : aggregations)
+                array.push_back(aggregation.toTupleField());
+            aggregations_column.insert(array);
+        }
+        else
+        {
+            aggregations_column.insertDefault();
         }
     }
 }

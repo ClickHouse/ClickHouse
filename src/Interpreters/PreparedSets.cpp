@@ -10,7 +10,7 @@
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessorsProfileLog.h>
-#include <Interpreters/AggregationLog.h>
+#include <Interpreters/QueryLogAggregations.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -475,6 +475,9 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     pipeline.complete(std::make_shared<EmptySink>(std::make_shared<const Block>(Block())));
 
+    /// Before the executor, which must have stopped when the aggregations are collected.
+    QueryLogAggregationsPipelineScope aggregations_scope(pipeline, context);
+
     /// A callback that merely returns `true` stops the executor without throwing. Remember that
     /// cancellation so a source already consumed by `build` cannot leave an uncreated set behind.
     bool observed_cancel = false;
@@ -689,6 +692,9 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
         pipeline.complete(std::make_shared<EmptySink>(std::make_shared<const Block>(Block())));
 
+        /// Before the executor, which must have stopped when the aggregations are collected.
+        QueryLogAggregationsPipelineScope aggregations_scope(pipeline, context);
+
         /// A callback that merely returns `true` stops the executor without throwing. Remember that
         /// cancellation so a source already consumed by `build` cannot leave an uncreated set behind.
         bool observed_cancel = false;
@@ -725,7 +731,6 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
             return false;
 
         logProcessorProfile(context, pipeline);
-        AggregationLogCollector::collectPipeline(pipeline, context);
 
         /// Finalize write in query cache to save subquery result (no-op if no cache writers exist in the pipeline)
         pipeline.finalizeWriteInQueryResultCache();

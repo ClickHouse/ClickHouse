@@ -769,7 +769,7 @@ public:
     /// Merge several partially aggregated chunks into one.
     /// Precondition: for all chunks the is_overflows flag must be the same.
     /// (either all chunks are from overflow data or none are).
-    /// `record_table` counts the table of the merge in the counters of `system.aggregation_log` (see `recordFinishedTable`).
+    /// `record_table` counts the table of the merge in the counters of the `aggregations` column of `system.query_log` (see `recordFinishedTable`).
     AggregatedChunk mergeBlocks(
         AggregatedChunks & chunks,
         bool final,
@@ -799,7 +799,7 @@ public:
     /// arrive pre-allocated (merge-only aggregation) and cannot be tracked.
     std::optional<UInt64> getPeakMemoryUsage() const;
 
-    /// The counters of the aggregation for `system.aggregation_log`. They are updated once per table when its thread
+    /// The counters of the aggregation for the `aggregations` column of `system.query_log`. They are updated once per table when its thread
     /// finishes aggregating, once per conversion of a table to two-level and once per part written to disk, never per
     /// row or per block, so they are always kept.
     struct LogCounters

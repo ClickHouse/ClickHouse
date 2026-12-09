@@ -173,7 +173,6 @@ class AggregatedZooKeeperLog;
 class IcebergMetadataLog;
 class DeltaMetadataLog;
 class PredicateStatisticsLog;
-class AggregationLog;
 class SessionLog;
 class BackupsWorker;
 class TransactionsInfoLog;
@@ -812,8 +811,8 @@ protected:
 
     QueryMetadataCacheWeakPtr query_metadata_cache;
     QueryPlanLogCapturePtr query_plan_log_capture;
-    /// The rows of the aggregations of the query for `system.aggregation_log`, set when the query writes them.
-    AggregationLogCollectorPtr aggregation_log_collector;
+    /// The aggregations of the query for the `aggregations` column of `system.query_log`, set when the query logs them.
+    QueryLogAggregationsCollectorPtr query_log_aggregations_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -995,10 +994,10 @@ public:
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
-    /// Makes the query write a row to `system.aggregation_log` for every aggregation it executed. Call on the query context.
-    void enableAggregationLog();
-    /// The collector of the query this context belongs to, or nullptr when the query writes no `system.aggregation_log` rows.
-    AggregationLogCollectorPtr getAggregationLogCollector() const;
+    /// Makes the query log the aggregations it executed in the `aggregations` column of `system.query_log`. Call on the query context.
+    void enableQueryLogAggregations();
+    /// The collector of the query this context belongs to, or nullptr when the query does not log its aggregations.
+    QueryLogAggregationsCollectorPtr getQueryLogAggregationsCollector() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
@@ -2058,7 +2057,6 @@ public:
     std::shared_ptr<IcebergMetadataLog> getIcebergMetadataLog() const;
     std::shared_ptr<DeltaMetadataLog> getDeltaMetadataLog() const;
     std::shared_ptr<PredicateStatisticsLog> getPredicateStatisticsLog() const;
-    std::shared_ptr<AggregationLog> getAggregationLog() const;
 
     SystemLogs getSystemLogs() const;
 
