@@ -18,6 +18,7 @@
 #include <IO/UncompressedCache.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/S3Defines.h>
+#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
@@ -4139,7 +4140,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
-            {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getConfigRef().getDouble("workloads_server_memory_to_spill_ratio", 0.8)), ChangeableWithoutRestart::Yes}},
+            {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},

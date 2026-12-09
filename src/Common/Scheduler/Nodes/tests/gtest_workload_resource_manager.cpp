@@ -3396,7 +3396,7 @@ TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatio)
     EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
 }
 
-// A ratio outside [0, 1] is rejected and the implicit entities stay as they were.
+// A ratio outside [0, 1] is rejected and the implicit entities and their configuration stay as they were.
 TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioOutOfRange)
 {
     ResourceTest t;
@@ -3417,6 +3417,7 @@ TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioOutOfRange)
     EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
         "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
     EXPECT_EQ(getSoftLimit(t, String(IMPLICIT_MEMORY_RESOURCE_NAME), "/limit"), 800);
+    EXPECT_EQ(t.storage.getImplicitEntitiesConfig().memory_to_spill_ratio, 0.8);
 }
 
 // The root soft limit asks queries of any workload to spill once their aggregate reservation exceeds it.

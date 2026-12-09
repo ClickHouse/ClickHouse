@@ -124,6 +124,12 @@ void WorkloadEntityImplicitStorage::updateImplicitEntities(const ImplicitWorkloa
     replaceOwnEntities(lock, makeImplicitEntities(config));
 }
 
+ImplicitWorkloadEntitiesConfig WorkloadEntityImplicitStorage::getImplicitEntitiesConfig() const
+{
+    auto lock = getLock();
+    return config;
+}
+
 bool WorkloadEntityImplicitStorage::storeEntity(
     const ContextPtr & current_context,
     WorkloadEntityType entity_type,
