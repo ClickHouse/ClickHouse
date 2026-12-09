@@ -180,13 +180,17 @@ struct SortCursorHelper
 };
 
 
-struct SortCursor : SortCursorHelper<SortCursor>
+/// The generic cursor. With `nullable_sort_columns`, it orders the NULLs of `Nullable` sort columns itself and calls
+/// `compareAt` of the nested column: one virtual call per column instead of two.
+template <bool nullable_sort_columns>
+struct GenericSortCursor : SortCursorHelper<GenericSortCursor<nullable_sort_columns>>
 {
-    using SortCursorHelper<SortCursor>::SortCursorHelper;
+    using SortCursorHelper<GenericSortCursor>::SortCursorHelper;
+    using SortCursorHelper<GenericSortCursor>::impl;
 
     /// The specified row of this cursor is greater than the specified row of another cursor.
     template <bool consider_order = true>
-    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const GenericSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
 #if USE_EMBEDDED_COMPILER
         if (impl->desc.compiled_sort_description && rhs.impl->desc.compiled_sort_description)
@@ -215,21 +219,31 @@ struct SortCursor : SortCursorHelper<SortCursor>
         for (size_t i = 0; i < impl->sort_columns_size; ++i)
         {
             const auto & desc = impl->desc[i];
-            const auto & lhs_values = impl->sort_value_columns[i];
-            const auto & rhs_values = rhs.impl->sort_value_columns[i];
-            chassert(!lhs_values.null_map == !rhs_values.null_map);
-
             int res = 0;
-            if (lhs_values.null_map && unlikely(lhs_values.null_map[lhs_pos] || rhs_values.null_map[rhs_pos]))
+            if constexpr (nullable_sort_columns)
             {
-                bool lhs_is_null = lhs_values.null_map[lhs_pos];
-                bool rhs_is_null = rhs_values.null_map[rhs_pos];
-                res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
+                const auto & lhs_values = impl->sort_value_columns[i];
+                const auto & rhs_values = rhs.impl->sort_value_columns[i];
+                chassert(!lhs_values.null_map == !rhs_values.null_map);
+
+                if (lhs_values.null_map && unlikely(lhs_values.null_map[lhs_pos] || rhs_values.null_map[rhs_pos]))
+                {
+                    bool lhs_is_null = lhs_values.null_map[lhs_pos];
+                    bool rhs_is_null = rhs_values.null_map[rhs_pos];
+                    res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
+                }
+                else
+                    res = lhs_values.column->compareAt(lhs_pos, rhs_pos, *rhs_values.column, desc.nulls_direction);
+
+                res *= desc.direction;
             }
             else
-                res = lhs_values.column->compareAt(lhs_pos, rhs_pos, *rhs_values.column, desc.nulls_direction);
+            {
+                int direction = desc.direction;
+                int nulls_direction = desc.nulls_direction;
+                res = direction * impl->sort_columns[i]->compareAt(lhs_pos, rhs_pos, *(rhs.impl->sort_columns[i]), nulls_direction);
+            }
 
-            res *= desc.direction;
             if (res > 0)
                 return true;
             if (res < 0)
@@ -242,6 +256,9 @@ struct SortCursor : SortCursorHelper<SortCursor>
             return false;
     }
 };
+
+using SortCursor = GenericSortCursor<false>;
+using SortCursorWithNullable = GenericSortCursor<true>;
 
 
 /// For the case with a single column and when there is no order between different cursors.
@@ -427,6 +444,7 @@ template <typename Cursor>
 inline constexpr bool sort_cursor_compare_is_expensive = false;
 
 template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursor> = true;
+template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWithNullable> = true;
 template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWithCollation> = true;
 
 /// The runtime counterpart of `sort_cursor_compare_is_expensive` for code that always merges
@@ -898,6 +916,7 @@ public:
     {
         return std::holds_alternative<SortingQueueForCursor<SimpleSortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
             || std::holds_alternative<SortingQueueForCursor<SortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
+            || std::holds_alternative<SortingQueueForCursor<SortCursorWithNullable, SortingQueueStrategy::Default>>(default_queue_variants)
             || std::holds_alternative<SortingQueueForCursor<SortCursorWithCollation, SortingQueueStrategy::Default>>(default_queue_variants);
     }
 
@@ -982,6 +1001,7 @@ private:
 
         SortingQueueForCursor<SimpleSortCursor, strategy>,
         SortingQueueForCursor<SortCursor, strategy>,
+        SortingQueueForCursor<SortCursorWithNullable, strategy>,
         SortingQueueForCursor<SortCursorWithCollation, strategy>>;
 
     using DefaultQueueVariants = QueueVariants<SortingQueueStrategy::Default>;
