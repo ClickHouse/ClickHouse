@@ -5,7 +5,6 @@
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
-#include <IO/ReadHelpers.h>
 
 
 namespace DB
@@ -55,7 +54,7 @@ public:
     void skipHeaderRow();
     void skipNames() override { skipHeaderRow(); }
     void skipTypes() override { skipHeaderRow(); }
-    void skipFieldDelimiter() override { assertChar('\t', *buf); }
+    void skipFieldDelimiter() override;
     void skipRowEndDelimiter() override;
     void skipPrefixBeforeHeader() override;
 

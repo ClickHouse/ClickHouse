@@ -98,7 +98,7 @@ function createUser()
 
     elif [[ "${auth_type}" == "plaintext_password" ]]
     then
-        # The password is used as is.
+        # password="${password}"
         :
 
     elif [[ "${auth_type}" == "sha256_password" ]]

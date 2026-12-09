@@ -47,8 +47,7 @@ KafkaSource::KafkaSource(
     LoggerPtr log_,
     size_t max_block_size_,
     bool commit_in_suffix_,
-    std::optional<UInt64> cancel_epoch_,
-    std::optional<FormatSettings> format_settings_)
+    std::optional<UInt64> cancel_epoch_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -61,7 +60,6 @@ KafkaSource::KafkaSource(
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
     , handle_error_mode(storage.getStreamingHandleErrorMode())
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
-    , format_settings(std::move(format_settings_))
 {
 }
 
@@ -92,6 +90,19 @@ bool KafkaSource::checkTimeLimit() const
 
 Chunk KafkaSource::generateImpl()
 {
+    if (!consumer)
+    {
+        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
+        consumer = storage.popConsumer(timeout);
+
+        if (!consumer)
+            return {};
+
+        consumer->subscribe();
+
+        broken = true;
+    }
+
     if (is_finished)
         return {};
 
@@ -111,7 +122,7 @@ Chunk KafkaSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            format_settings,
+            std::nullopt,
             parser_shared_resources);
     };
 
@@ -135,7 +146,7 @@ Chunk KafkaSource::generateImpl()
                     result_columns[i]->rollback(*checkpoints[i]);
 
                     // all data columns will get default value in case of error
-                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
+                    result_columns[i]->insertDefault();
                 }
                 return 1;
             }
@@ -165,20 +176,6 @@ Chunk KafkaSource::generateImpl()
     };
 
     StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
-
-    /// Taken after the format is created: a format that cannot be created must not make the consumer rejoin its group.
-    if (!consumer)
-    {
-        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
-        consumer = storage.popConsumer(timeout);
-
-        if (!consumer)
-            return {};
-
-        consumer->subscribe();
-
-        broken = true;
-    }
 
     const auto storage_id = storage.getStorageID();
     const Field table_name = storage_id.getTableName();

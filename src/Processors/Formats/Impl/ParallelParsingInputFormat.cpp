@@ -21,8 +21,10 @@ bool isSegmentatorParsingFinished()
     return segmentator_parsing_finished && segmentator_parsing_finished->load();
 }
 
-void ParallelParsingInputFormat::segmentatorThreadFunction()
+void ParallelParsingInputFormat::segmentatorThreadFunction(ThreadGroupPtr thread_group)
 {
+    ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_PARSING_SEGMENTATOR);
+
     try
     {
         while (!parsing_finished)
@@ -185,7 +187,8 @@ Chunk ParallelParsingInputFormat::read()
             /// 'segmentator_thread' after it was joined.
             std::lock_guard finish_and_wait_lock(finish_and_wait_mutex);
             if (!finish_and_wait_called)
-                segmentator_thread = ThreadFromGlobalPool(attachedJob(ThreadName::PARALLEL_PARSING_SEGMENTATOR, [this] { segmentatorThreadFunction(); }));
+                segmentator_thread = ThreadFromGlobalPool(
+                    &ParallelParsingInputFormat::segmentatorThreadFunction, this, CurrentThread::getGroup());
         }
     }
 

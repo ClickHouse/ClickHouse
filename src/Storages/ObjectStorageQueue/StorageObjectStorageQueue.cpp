@@ -48,7 +48,6 @@
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/IKeeper.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -56,9 +55,12 @@
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
+#include <filesystem>
 #include <Poco/Event.h>
 
 #include <fmt/ranges.h>
+
+namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -74,7 +76,6 @@ namespace ProfileEvents
 namespace DimensionalMetrics
 {
     extern MetricFamily & ObjectStorageQueueFailures;
-    extern MetricFamily & ObjectStorageQueueLastPollTimestamp;
 }
 
 
@@ -394,8 +395,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER, "ObjectStorageQueue url must either end with '/' or contain globs");
     }
 
-    /// A stored definition is not validated again.
-    const bool is_attach = !isFreshDefinition(mode);
+    const bool is_attach = mode > LoadingStrictnessLevel::CREATE;
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
@@ -485,7 +485,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         &macro_info);
     if (macro_info.expanded_database)
         keeper_path_database_name = table_id_.database_name;
-    LOG_INFO(log, "Using zookeeper path: {}", zk_path);
+    LOG_INFO(log, "Using zookeeper path: {}", zk_path.string());
 
     if (strict_metadata_check && source.empty())
         throw Exception(
@@ -530,10 +530,6 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     for (size_t i = 0; i < task_count; ++i)
     {
         auto task = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, i]{ threadFunc(i); });
-        /// The task is activated in `startup`. Until then `SYSTEM START`/`SYSTEM REFRESH` must not run it:
-        /// if the table is created but `startup` throws or is never called, the storage is destroyed
-        /// without `shutdown`, and a running task would use the members already destroyed.
-        task->deactivate();
         streaming_tasks.emplace_back(std::move(task));
     }
     streaming_task_refresh_epochs.resize(task_count, 0);
@@ -542,16 +538,6 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         streaming_task_reschedule_intervals_ms.resize(task_count, polling_min_timeout_ms);
     }
     max_files_override.reset();
-}
-
-StorageObjectStorageQueue::~StorageObjectStorageQueue()
-{
-    /// Normally `shutdown` has already deactivated the streaming tasks. But a storage can be destroyed
-    /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
-    /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
-    /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
-    for (auto & task : streaming_tasks)
-        task->deactivate();
 }
 
 void StorageObjectStorageQueue::startup()
@@ -614,15 +600,6 @@ void StorageObjectStorageQueue::startup()
 
     /// Start background tasks.
     metadata->startup();
-
-    /// The value 0 means "not polled yet". It is set before the tasks start, because they set the real time.
-    DimensionalMetrics::set(
-        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {getStorageID().getDatabaseName(), getStorageID().getTableName()}, 0);
-    SCOPE_EXIT_SAFE({
-        if (!startup_finished)
-            removeGaugeMetrics(getStorageID(), nullptr);
-    });
-
     for (auto & task : streaming_tasks)
         task->activateAndSchedule();
 
@@ -686,31 +663,7 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
 
         ObjectStorageQueueMetadataFactory::instance().remove(zookeeper_name, zk_path, getStorageID(), is_drop, keep_data_in_keeper);
     }
-
-    /// The table does not consume anymore: remove its gauges, so they do not show stale values.
-    /// After a detach and attach the first poll sets them again.
-    removeGaugeMetrics(getStorageID(), metadata.get());
-
     LOG_TRACE(log, "Shut down storage");
-}
-
-void StorageObjectStorageQueue::removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata)
-{
-    /// The metadata can be shared with other tables and can outlive this one, so the watermarks of this table
-    /// are removed from it together with their gauges.
-    if (metadata)
-        metadata->removePipelineLagMetrics(storage_id);
-
-    DimensionalMetrics::remove(
-        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {storage_id.getDatabaseName(), storage_id.getTableName()});
-}
-
-void StorageObjectStorageQueue::setLastPollTimestamp(const StorageID & storage_id)
-{
-    DimensionalMetrics::set(
-        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp,
-        {storage_id.getDatabaseName(), storage_id.getTableName()},
-        static_cast<DimensionalMetrics::Value>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())));
 }
 
 void StorageObjectStorageQueue::scheduleStreamingTasksImpl()
@@ -734,8 +687,6 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     const auto prev_storage_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
-    /// The gauges of the old name are not removed here on purpose: they stay until the server restarts.
-    /// A running cycle still uses the old name, so a removal here would not be complete.
 }
 
 bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
@@ -838,13 +789,7 @@ void StorageObjectStorageQueue::read(
 
     auto this_ptr = std::static_pointer_cast<StorageObjectStorageQueue>(shared_from_this());
 
-    auto read_from_format_info = prepareReadingFromFormat(
-        column_names,
-        storage_snapshot,
-        local_context,
-        supportsSubsetOfColumns(local_context),
-        /*supports_tuple_elements*/ false,
-        PrepareReadingFromFormatHiveParams{file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+    auto read_from_format_info = prepareReadingFromFormat(column_names, storage_snapshot, local_context, supportsSubsetOfColumns(local_context));
 
     auto reading = std::make_unique<ReadFromObjectStorageQueue>(
         column_names,
@@ -1021,9 +966,6 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
 
                 metadata->registerActive(storage_id);
 
-                /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
-                setLastPollTimestamp(storage_id);
-
                 if (streamToViews(streaming_tasks_index, cycle_epoch))
                 {
                     /// Reset the reschedule interval.
@@ -1101,6 +1043,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
     auto queue_context = Context::createCopy(getContext());
     queue_context->makeQueryContext();
+    /// The files are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    queue_context->forbidExpressionsInInputData();
 
     /// Propagate the background schedule pool task's query_id (e.g. `BgSchPool::<uuid>`) to the
     /// insert into dependent tables. Without this, the insert pipeline runs with an empty query_id,
@@ -1145,9 +1089,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
     {
-        /// Set for every batch, so that it advances during a long backlog.
-        setLastPollTimestamp(table_id);
-
         /// All tasks share a single batch size override so that the halving
         /// converges regardless of which task encounters the bad file.
         const auto batch_size_override = max_files_override.get();
@@ -1344,7 +1285,6 @@ void StorageObjectStorageQueue::postProcess(
             type,
             object_storage,
             getName(),
-            getStorageID(),
             metadata.getTableMetadata(),
             after_processing_settings);
     }
@@ -1917,7 +1857,7 @@ void StorageObjectStorageQueue::alter(
         {
             String metadata_in_keeper;
             ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop(
-                [&] { metadata_in_keeper = getZooKeeper()->get(zkutil::joinZooKeeperPath(zk_path, "metadata")); });
+                [&] { metadata_in_keeper = getZooKeeper()->get(zk_path / "metadata"); });
             const auto table_metadata_in_keeper = ObjectStorageQueueTableMetadata::parse(metadata_in_keeper);
             return getSettings(&table_metadata_in_keeper);
         };
@@ -2140,9 +2080,9 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::mode] = table_metadata.mode;
     settings[ObjectStorageQueueSetting::after_processing] = table_metadata.after_processing;
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME)
-        settings[ObjectStorageQueueSetting::keeper_path] = zk_path;
+        settings[ObjectStorageQueueSetting::keeper_path] = zk_path.string();
     else
-        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path);
+        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path.string());
     settings[ObjectStorageQueueSetting::loading_retries] = table_metadata.loading_retries;
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
     settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts;
@@ -2264,7 +2204,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
             result_zk_path = configured_path;
         else
         {
-            const auto prefixed_path = zkutil::joinZooKeeperPath(zk_path_prefix, keeper_path);
+            const auto prefixed_path = (fs::path(zk_path_prefix) / keeper_path).string();
             if (has_keeper_prefix)
                 result_zk_path = keeper_name + ":" + prefixed_path;
             else
@@ -2276,7 +2216,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
         if (database_uuid == UUIDHelpers::Nil)
             database_uuid = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getUUID();
 
-        result_zk_path = zkutil::joinZooKeeperPath(zk_path_prefix, toString(database_uuid), toString(table_id.uuid));
+        result_zk_path = fs::path(zk_path_prefix) / toString(database_uuid) / toString(table_id.uuid);
     }
 
     if (context_ && result_zk_path.contains('{'))

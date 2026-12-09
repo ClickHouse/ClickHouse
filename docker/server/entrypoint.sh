@@ -250,72 +250,12 @@ function init_clickhouse_db() {
     fi
 }
 
-# The server adjusts some of its resource limits by itself, but it runs as an unprivileged user, which can only raise
-# a soft limit up to the hard one. Raising a hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run
-# --cap-add=SYS_RESOURCE`), and the server does not have it after the switch of the user, even if the container does.
-# The limits are inherited, so they are raised here, as far as this process is permitted to: without the capability
-# the hard limits stay as they are.
-function raise_resource_limits() {
-    # Pending signals (`ulimit -i`). The query profiler keeps a couple of timers for every thread of the server, and
-    # every timer takes a slot in the queue of pending signals of the user, which is shared by all the processes of
-    # the user on the host, including the ones in other containers. When the queue is full, the server cannot create
-    # the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads. The server raises this
-    # limit only if `pending_signals` is configured, so the soft limit is raised here as well.
-    if ! ulimit -i unlimited 2> /dev/null; then
-        local soft hard
-        soft="$(ulimit -S -i)"
-        hard="$(ulimit -H -i)"
-        if [ "$soft" != "$hard" ]; then
-            # The profiler is optional: the server starts even if a sandbox does not let it change the limit.
-            ulimit -S -i "$hard" || true
-        fi
-    fi
-
-    # Threads (`ulimit -u`), counted for the user on the whole host as well. The server raises the soft limit up to
-    # the hard one and warns if it is lower than 30000.
-    ulimit -u unlimited 2> /dev/null || true
-
-    # The size of a core dump (`ulimit -c`). The server sets the soft limit to `core_dump.size_limit`, so only the
-    # hard one is lifted.
-    ulimit -H -c unlimited 2> /dev/null || true
-
-    # Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
-    # is not set. So the hard limit is lifted only if `max_open_files` is set, in the configuration file or in the
-    # arguments of the server, and it is lifted up to the system maximum: the value is for the server to parse
-    # (e.g. `100K`). Without `max_open_files` the server would raise its soft limit up to that maximum as well, and
-    # the maximum can be two billion.
-    #
-    # The server takes a property from an argument with any number of leading dashes, as `--key=value` or
-    # `--key value`, and the last one wins. This way the arguments can also choose another configuration file
-    # (`-- --config-file=/etc/clickhouse-server/custom.xml`), and then it is the one to look into.
-    local config_file="$CLICKHOUSE_CONFIG" max_open_files="" arg previous=""
-    for arg in "$@"; do
-        if [[ "$arg" =~ ^-+config-file=(.*)$ ]]; then
-            config_file="${BASH_REMATCH[1]}"
-        elif [[ "$previous" =~ ^-+config-file$ && "$arg" != -* && "$arg" != *=* ]]; then
-            config_file="$arg"
-        elif [[ "$arg" =~ ^-+max_open_files(=|$) ]]; then
-            max_open_files="$arg"
-        fi
-        previous="$arg"
-    done
-    if [ -z "$max_open_files" ]; then
-        max_open_files="$(clickhouse extract-from-config --config-file "$config_file" --key=max_open_files --try || true)"
-    fi
-    if [ -n "$max_open_files" ] && [ -r /proc/sys/fs/nr_open ]; then
-        ulimit -H -n "$(< /proc/sys/fs/nr_open)" 2> /dev/null || true
-    fi
-}
-
 # if no args passed to `docker run` or first argument start with `--`, then the user is passing clickhouse-server arguments
 if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # Watchdog is launched by default, but does not send SIGINT to the main process,
     # so the container can't be finished by ctrl+c
     CLICKHOUSE_WATCHDOG_ENABLE=${CLICKHOUSE_WATCHDOG_ENABLE:-0}
     export CLICKHOUSE_WATCHDOG_ENABLE
-
-    # First of all: everything started below inherits the limits, including the temporary server of the initialization.
-    raise_resource_limits "$@"
 
     create_directory_and_do_chown "$DATA_DIR"
 

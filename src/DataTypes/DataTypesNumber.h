@@ -21,7 +21,7 @@ class DataTypeNumber final : public DataTypeNumberBase<T>
 public:
     DataTypeNumber() = default;
 
-    [[nodiscard]] bool equals(const IDataType & rhs) const override { return typeidEquals(typeid(rhs), typeid(*this)); }
+    [[nodiscard]] bool equals(const IDataType & rhs) const override { return typeid(rhs) == typeid(*this); }
 
     [[nodiscard]] bool canBeUsedAsVersion() const override { return true; }
     [[nodiscard]] bool isSummable() const override { return true; }

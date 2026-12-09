@@ -14,7 +14,7 @@ namespace DB
 static inline String formatString(const String & x)
 {
     WriteBufferFromOwnString wb;
-    writeJSONString(x, wb, getDefaultFormatSettings());
+    writeJSONString(x, wb, FormatSettings{});
     return wb.str();
 }
 

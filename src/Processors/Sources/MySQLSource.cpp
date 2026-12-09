@@ -119,7 +119,7 @@ void MySQLWithFailoverSource::onStart()
         {
             mysqlxx::PoolWithFailover::Entry entry = pool->get();
             mysqlxx::Connection & mysql_conn = entry;
-            mysql_connection_id = mysql_conn.getConnectionID();
+            mysql_connection_id = mysql_conn.getDriverThreadID();
             LOG_TEST(log, "Get data from database");
             connection = std::make_unique<Connection>(entry, query_str);
             break;
@@ -196,9 +196,8 @@ void MySQLWithFailoverSource::onCancel() noexcept
         {
             /// May run on a thread of the cancelled query, which would otherwise refuse to acquire a connection.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
-            /// The statement has no result set, so it is not run as a query of a source.
-            mysqlxx::PoolWithFailover::Entry cancel_entry = pool->get();
-            cancel_entry->query(kill_query).execute();
+            auto cancel_connection = std::make_unique<Connection>(pool->get(), kill_query);
+            cancel_connection->query.execute();
             LOG_DEBUG(log, "Successfully cancelled MySQL query with connection ID {}", connection_id);
         }
         catch (const mysqlxx::ConnectionFailed & e)
@@ -268,44 +267,44 @@ namespace
         std::visit([&](const auto & geometry)
         {
             using T = std::decay_t<decltype(geometry)>;
-            if constexpr (std::is_same_v<T, Geo::Point>)
+            if constexpr (std::is_same_v<T, CartesianPoint>)
             {
-                PointSerializer serializer;
+                PointSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Point";
             }
-            else if constexpr (std::is_same_v<T, Geo::LineString>)
+            else if constexpr (std::is_same_v<T, LineString<CartesianPoint>>)
             {
-                LineStringSerializer serializer;
+                LineStringSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "LineString";
             }
-            else if constexpr (std::is_same_v<T, Geo::MultiLineString>)
+            else if constexpr (std::is_same_v<T, MultiLineString<CartesianPoint>>)
             {
-                MultiLineStringSerializer serializer;
+                MultiLineStringSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiLineString";
             }
-            else if constexpr (std::is_same_v<T, Geo::Polygon>)
+            else if constexpr (std::is_same_v<T, Polygon<CartesianPoint>>)
             {
-                PolygonSerializer serializer;
+                PolygonSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Polygon";
             }
-            else if constexpr (std::is_same_v<T, Geo::MultiPolygon>)
+            else if constexpr (std::is_same_v<T, MultiPolygon<CartesianPoint>>)
             {
-                MultiPolygonSerializer serializer;
+                MultiPolygonSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPolygon";
             }
-            else if constexpr (std::is_same_v<T, Geo::MultiPoint>)
+            else if constexpr (std::is_same_v<T, MultiPoint<CartesianPoint>>)
             {
-                MultiPointSerializer serializer;
+                MultiPointSerializer<CartesianPoint> serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPoint";
@@ -333,7 +332,7 @@ namespace
         }
     }
 
-    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, mysqlxx::FieldType mysql_type, UInt32 max_wkb_geometry_elements)
+    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, enum enum_field_types mysql_type, UInt32 max_wkb_geometry_elements)
     {
         switch (type)
         {
@@ -351,7 +350,7 @@ namespace
                 break;
             case ValueType::vtUInt64:
             {
-                if (mysql_type == mysqlxx::FieldType::Bit)
+                if (mysql_type == enum_field_types::MYSQL_TYPE_BIT)
                 {
                     const size_t n = value.size();
                     assert_cast<ColumnUInt64 &>(column).insertValue(parseMySQLBitValue({value.data(), n}));
@@ -378,7 +377,7 @@ namespace
                 break;
             case ValueType::vtInt64:
             {
-                if (mysql_type == mysqlxx::FieldType::Time)
+                if (mysql_type == enum_field_types::MYSQL_TYPE_TIME)
                 {
                     String time_str(value.data(), value.size());
                     bool negative = time_str.starts_with("-");
@@ -412,11 +411,11 @@ namespace
                 read_bytes_size += 8;
                 break;
             case ValueType::vtEnum8:
-                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.getString()).safeGet<Int8>()));
+                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.data()).safeGet<Int8>()));
                 read_bytes_size += assert_cast<ColumnInt8 &>(column).byteSize();
                 break;
             case ValueType::vtEnum16:
-                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.getString()).safeGet<Int16>()));
+                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.data()).safeGet<Int16>()));
                 read_bytes_size += assert_cast<ColumnInt16 &>(column).byteSize();
                 break;
             case ValueType::vtString:
@@ -452,7 +451,7 @@ namespace
             case ValueType::vtDecimal256:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
-                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());
+                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, FormatSettings{});
                 read_bytes_size += column.sizeOfValueIfFixed();
                 break;
             }

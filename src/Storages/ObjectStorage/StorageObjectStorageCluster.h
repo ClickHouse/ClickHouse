@@ -45,12 +45,6 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
-    StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr context,
-        bool async_insert) override;
-
     bool isDataLake() const override { return configuration->isDataLakeConfiguration(); }
 
     bool isObjectStorage() const override { return true; }
@@ -58,14 +52,6 @@ public:
     bool supportsParallelInsert() const override;
 
     bool supportsDelete() const override;
-
-    bool supportsTruncate() const override;
-
-    void truncate(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr local_context,
-        TableExclusiveLockHolder &) override;
 
     bool optimize(
         const ASTPtr & query,

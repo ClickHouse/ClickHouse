@@ -150,8 +150,7 @@ BlockIO createHypotheticalIndex(
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
-        context,
-        /* validate_expressions = */ true);
+        context);
 
     /// Empirical estimation reads the index's columns, so require column-level
     /// SELECT — otherwise a user with table-level access could infer a restricted
