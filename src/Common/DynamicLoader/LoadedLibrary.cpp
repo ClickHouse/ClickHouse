@@ -119,7 +119,7 @@ namespace
     /// Branch target identification (BTI) on AArch64: the protection bit marking guarded pages, the hardware
     /// capability bit, and the GNU property that marks an object compiled with BTI landing pads.
     constexpr int PROTECTION_BRANCH_TARGET_IDENTIFICATION = 0x10;   /// PROT_BTI
-    constexpr unsigned long HARDWARE_CAPABILITY_2_BTI = 1UL << 17;  /// HWCAP2_BTI
+    constexpr uint64_t HARDWARE_CAPABILITY_2_BTI = 1ULL << 17;      /// HWCAP2_BTI
     constexpr uint32_t NOTE_GNU_PROPERTY_TYPE = 5;                  /// NT_GNU_PROPERTY_TYPE_0
     constexpr uint32_t GNU_PROPERTY_AARCH64_FEATURE_1_AND = 0xc0000000;
     constexpr uint32_t GNU_PROPERTY_AARCH64_FEATURE_1_BTI = 1U << 0;

@@ -19,6 +19,8 @@
 
 #include <base/scope_guard.h>
 
+#include <stdlib.h>
+
 /** These tests exercise the userspace dynamic loader by compiling tiny freestanding shared objects
   * (with -nostdlib, so they depend on nothing) at run time and loading them. If no C compiler is
   * available, or the platform is not supported, the tests skip rather than fail.
@@ -30,6 +32,35 @@ namespace
 namespace fs = std::filesystem;
 using DB::DynamicLinker::DynamicLoader;
 using DB::DynamicLinker::LoadedLibrary;
+
+/// A private directory for the fixtures of one test: created atomically with owner-only permissions and a unique
+/// name under the system temporary directory, so that neither another user nor a concurrent run of the same test
+/// can touch the files that get compiled and loaded. It is removed with everything in it at the end of the test.
+class TemporaryDirectory
+{
+public:
+    explicit TemporaryDirectory(const std::string & prefix)
+    {
+        std::string pattern = (fs::temp_directory_path() / (prefix + "_XXXXXX")).string();
+        if (::mkdtemp(pattern.data()) == nullptr)
+            throw std::runtime_error("cannot create a temporary directory");
+        directory = pattern;
+    }
+
+    ~TemporaryDirectory()
+    {
+        std::error_code error;
+        fs::remove_all(directory, error);
+    }
+
+    TemporaryDirectory(const TemporaryDirectory &) = delete;
+    TemporaryDirectory & operator=(const TemporaryDirectory &) = delete;
+
+    const fs::path & path() const { return directory; }
+
+private:
+    fs::path directory;
+};
 
 /// Run a shell command, discarding its output, and tell whether it succeeded.
 bool runCommand(const std::string & command)
@@ -92,9 +123,8 @@ TEST(DynamicLoader, SelfContainedLibrary)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_simple";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_simple");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         static const char * message = "hello";
@@ -126,9 +156,8 @@ TEST(DynamicLoader, DependencyResolution)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_deps";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_deps");
+    const fs::path & directory = temporary_directory.path();
 
     /// The provider exports a function (reached via JUMP_SLOT), a variable (GLOB_DAT), and an indirect
     /// function (IRELATIVE), so the consumer exercises all three cross-module relocation kinds.
@@ -178,9 +207,8 @@ TEST(DynamicLoader, ThreadLocalStorage)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_tls");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         __thread int counter = 100;
@@ -221,9 +249,8 @@ TEST(DynamicLoader, IndirectFunctionResolverSeesRelocatedProvider)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_ifunc_order";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_ifunc_order");
+    const fs::path & directory = temporary_directory.path();
 
     /// The resolver reads a table of function pointers: the table is filled by a relative relocation, and it is
     /// reached through the GOT (it is a preemptible global), which is filled by another relocation.
@@ -272,9 +299,8 @@ TEST(DynamicLoader, ProtectedSymbolIsNotPreempted)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_protected";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_protected");
+    const fs::path & directory = temporary_directory.path();
 
     /// Depending on the toolchain, the function may reach the protected variable without any symbolic relocation;
     /// the pointer to it in the data always needs one (`GLOB_DAT` or an absolute relocation against the symbol).
@@ -325,8 +351,8 @@ TEST(DynamicLoader, SameNameDependenciesInDifferentDirectories)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_same_name";
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_same_name");
+    const fs::path & directory = temporary_directory.path();
 
     for (const char * variant : {"1", "2"})
     {
@@ -371,10 +397,10 @@ TEST(DynamicLoader, FailedOpenIsRolledBack)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_rollback";
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_rollback");
+    const fs::path & directory = temporary_directory.path();
     fs::path dependencies_directory = directory / "dependencies";
     fs::create_directories(dependencies_directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
 
     recorded_events.clear();
 
@@ -431,9 +457,8 @@ TEST(DynamicLoader, DependentsAreFinalizedBeforeDependencies)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_teardown";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_teardown");
+    const fs::path & directory = temporary_directory.path();
 
     /// The dependency is named so that it sorts before its dependent by path.
     const std::string dependency_source = R"(
@@ -516,9 +541,8 @@ TEST(DynamicLoader, NestedOpenFromInitializerIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_reentrant";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_reentrant");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string dependency_source = "int dependency_value(void) { return 7; }";
     if (!compileSharedObject(compiler, directory, "reentrant_dependency", dependency_source, "-Wl,-soname,reentrant_dependency.so"))
@@ -564,9 +588,8 @@ TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_malformed";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_malformed");
+    const fs::path & directory = temporary_directory.path();
 
     if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
         GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
@@ -668,9 +691,8 @@ TEST(DynamicLoader, UnterminatedDynamicSectionIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_unterminated_dynamic";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_unterminated_dynamic");
+    const fs::path & directory = temporary_directory.path();
 
     if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
         GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
@@ -697,9 +719,8 @@ TEST(DynamicLoader, RelocationOutsideOfObjectIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bad_relocation";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_bad_relocation");
+    const fs::path & directory = temporary_directory.path();
 
     /// A pointer initialized with an address needs a relative relocation; keep them in the `RELA` table.
     const std::string source = R"(
@@ -749,9 +770,8 @@ TEST(DynamicLoader, ThreadLocalSymbolAddress)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls_symbol";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_tls_symbol");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         __thread int tls_variable = 100;
@@ -792,10 +812,10 @@ TEST(DynamicLoader, RunPathWithSeveralDirectories)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_run_path_list";
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_run_path_list");
+    const fs::path & directory = temporary_directory.path();
     fs::create_directories(directory / "first");
     fs::create_directories(directory / "second");
-    SCOPE_EXIT({ fs::remove_all(directory); });
 
     if (!compileSharedObject(compiler, directory / "second", "libvalue", "int value(void) { return 5; }", "-Wl,-soname,libvalue.so"))
         GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
@@ -824,9 +844,8 @@ TEST(DynamicLoader, VersionedReferenceIsNotBoundToAnotherVersion)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_versions";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_versions");
+    const fs::path & directory = temporary_directory.path();
 
     {
         std::ofstream(directory / "v1.map") << "V1 { global: versioned_value; local: *; };";
@@ -872,9 +891,8 @@ TEST(DynamicLoader, UnresolvedWeakThreadLocalReference)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_weak_tls";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_weak_tls");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         __attribute__((weak)) extern __thread int maybe;
@@ -901,9 +919,8 @@ TEST(DynamicLoader, AbsoluteSymbol)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_absolute";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_absolute");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string provider_source = R"(
         int provided_value(void) { return 1; }
@@ -945,9 +962,8 @@ TEST(DynamicLoader, IndirectFunctionResolverArgumentsOnAArch64)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_ifunc_arguments";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_ifunc_arguments");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         struct ifunc_arg { unsigned long size; unsigned long hwcap; unsigned long hwcap2; };
@@ -990,9 +1006,8 @@ TEST(DynamicLoader, ThreadLocalAccessorIsNotPreempted)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_tls_accessor";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_tls_accessor");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string shim_source = R"(
         void * __tls_get_addr(void * index) { (void) index; return 0; }
@@ -1029,9 +1044,8 @@ TEST(DynamicLoader, ThreadLocalOffsetOutsideOfBlockIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bad_tls_offset";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_bad_tls_offset");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         __thread int tls_value = 1;
@@ -1093,9 +1107,8 @@ TEST(DynamicLoader, HugeThreadLocalBlockIsRejected)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_huge_tls";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_huge_tls");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         __thread int tls_value = 1;
@@ -1125,9 +1138,8 @@ TEST(DynamicLoader, InitializerReceivesProcessArguments)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_initializer_arguments";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_initializer_arguments");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         extern void host_record(int);
@@ -1161,9 +1173,8 @@ TEST(DynamicLoader, RelocationTargetStaysLoadedWhileBoundObjectIsOpen)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_relocation_target";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_relocation_target");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string dependency_source = R"(
         int shared_value = 2;
@@ -1207,9 +1218,8 @@ TEST(DynamicLoader, SegmentAlignmentLargerThanPage)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_segment_alignment";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_segment_alignment");
+    const fs::path & directory = temporary_directory.path();
 
     constexpr uintptr_t alignment = 1 << 20;
     const std::string source = R"(
@@ -1244,9 +1254,8 @@ TEST(DynamicLoader, BranchTargetIdentificationOnAArch64)
     if (compiler.empty())
         GTEST_SKIP() << "no C compiler available";
 
-    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bti";
-    fs::create_directories(directory);
-    SCOPE_EXIT({ fs::remove_all(directory); });
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_bti");
+    const fs::path & directory = temporary_directory.path();
 
     const std::string source = R"(
         int value(void) { return 7; }
@@ -1265,7 +1274,7 @@ TEST(DynamicLoader, BranchTargetIdentificationOnAArch64)
         std::ifstream cpu_information("/proc/cpuinfo");
         std::string line;
         while (std::getline(cpu_information, line))
-            if (line.starts_with("Features") && (" " + line + " ").find(" bti ") != std::string::npos)
+            if (line.starts_with("Features") && (" " + line + " ").contains(" bti "))
                 system_supports_bti = true;
     }
 
@@ -1290,7 +1299,7 @@ TEST(DynamicLoader, BranchTargetIdentificationOnAArch64)
         if (in_mapping && line.starts_with("VmFlags:"))
         {
             found = true;
-            guarded = (line + " ").find(" bt ") != std::string::npos;
+            guarded = (line + " ").contains(" bt ");
             break;
         }
     }
