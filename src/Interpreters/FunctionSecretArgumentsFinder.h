@@ -34,7 +34,7 @@ public:
 
     /// Records the nested map `name(..)` (e.g. `headers(..)`), written at any position, so its values are
     /// hidden with the keys kept, except the values of `visible_keys`.
-    void maskNestedSecretMap(std::string_view name, std::vector<std::string> visible_keys = {});
+    void maskNestedSecretMap(std::string_view name, VectorWithMemoryTracking<std::string> visible_keys = {});
 
     /// The raw indexes of the arguments from `start` on that are not `key = value` pairs, in order. A
     /// positional argument after the first named one is hidden instead of listed: its slot is unknowable.
@@ -55,6 +55,10 @@ public:
     /// For an engine whose only positional argument is the name of a named collection (`NATS`, `RabbitMQ`):
     /// hides every other positional argument.
     void maskPositionalsAfterCollectionName();
+
+    /// Hides argument `index` (only the value of a `key = value` argument) when it calls a name that is
+    /// neither a table function nor a function.
+    void maskUnknownTableFunction(size_t index, bool argument_is_named = false);
 
     bool tryGetStringFromArgument(size_t arg_idx, String * res, bool allow_identifier = true) const;
     static bool tryGetStringFromArgument(const AbstractFunction::Argument & argument, String * res, bool allow_identifier = true);

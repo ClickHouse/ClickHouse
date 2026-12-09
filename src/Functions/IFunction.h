@@ -62,6 +62,12 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -109,6 +115,18 @@ protected:
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
+
+    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
+      * The default implementation computes the result as a full column and then inserts every row into a new
+      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
+      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
+      * Returns nullptr to use the default implementation.
+      */
+    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
+        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
+    {
+        return nullptr;
+    }
 
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
@@ -452,6 +470,10 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
+    /// A new resolver that builds this function with the same settings for other argument types,
+    /// or nullptr if the function does not support it.
+    virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
+
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
 };
@@ -472,6 +494,15 @@ public:
     virtual ~IFunctionOverloadResolver() = default;
 
     virtual FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
+
+    /// Checks the privileges required to use the function. `build` calls it before anything else.
+    /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
+    /// also only to read their properties (for example, `isDeterministic`), and this must not throw.
+    virtual void checkAccessOnBuild() const {}
+
+    /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
+    /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -643,6 +674,12 @@ protected:
       */
     virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
 
+    /** Controls the default `Dynamic` and `Variant` adaptors per argument. When it returns false, a `Dynamic` or `Variant`
+      * argument at `argument_index` does not make the function go through the adaptor: the function handles that argument
+      * itself, while another `Dynamic` or `Variant` argument still can go through the adaptor.
+      */
+    virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
+
 private:
 
     DataTypePtr getReturnTypeWithoutLowCardinality(const ColumnsWithTypeAndName & arguments) const;
@@ -660,6 +697,12 @@ public:
     virtual ~IFunction() = default;
 
     [[nodiscard]] virtual String getName() const = 0;
+
+    /// See the comment for the same method in `IFunctionOverloadResolver`.
+    virtual void checkAccessOnBuild() const {}
+
+    /// See the comment for the same method in `IFunctionOverloadResolver`.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
@@ -692,6 +735,17 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
+    /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
+    /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
+    /// for any argument types is reused as is.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
+
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
       */
@@ -713,6 +767,18 @@ public:
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
+
+    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
+      * The default implementation computes the result as a full column and then inserts every row into a new
+      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
+      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
+      * Returns nullptr to use the default implementation.
+      */
+    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
+        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
+    {
+        return nullptr;
+    }
 
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
@@ -738,6 +804,7 @@ public:
 
     [[nodiscard]] virtual bool useDefaultImplementationForVariant() const { return useDefaultImplementationForNulls(); }
     [[nodiscard]] virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
+    [[nodiscard]] virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
 
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
