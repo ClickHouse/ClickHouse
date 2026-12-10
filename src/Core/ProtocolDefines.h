@@ -161,6 +161,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// memory use and the last digits of floating-point results.
 /// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
+/// Version 22 also registers the `adaptive_aggregator_admit_hot_keys` plan setting; a peer below it never inserts into a frozen table.
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
@@ -245,6 +246,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_P
 /// First query-plan serialization version that knows the `adaptive_aggregator_combine_arg_min_max` plan setting
 /// name. Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX = 22;
+/// First query-plan serialization version that knows the `adaptive_aggregator_admit_hot_keys` plan setting name.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_ADMIT_HOT_KEYS = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_BLOBS_LIST_PARTS = 10;
 /// First query-plan serialization version that preserves plan-level `max_threads` and `concurrency_control`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS = 11;

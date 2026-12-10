@@ -305,7 +305,7 @@ bool Aggregator::adaptiveTableWorthSpilling(
     if (adaptive.isLearning())
         return result.memoryUsage() >= min_bytes && result.hasData();
 
-    /// A frozen table admits no new keys, so it grows only through states that keep growing after the freeze. A table
+    /// A frozen table admits only a bounded number of new keys, so it grows mostly through states that keep growing. A table
     /// that did not grow is never written: it would learn its keys again up to the same bounds, so the write frees
     /// nothing. The growth must pass the floor, so a table that was just written, learned its keys again and froze
     /// again is not written on every block while the query stays over the threshold. The growth shows in the table's
@@ -335,6 +335,21 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
     if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
         adaptive.count_bins.allocate();
     const size_t keys = result.sizeWithoutOverflowRow();
+    if (params.adaptive_aggregator_admit_hot_keys)
+    {
+        adaptive.admission_cap_keys = keys + adaptive_admission_bound_multiple * params.adaptive_aggregator_freeze_threshold;
+        adaptive.admission_cap_bytes = params.adaptive_aggregator_freeze_threshold_bytes
+            ? (1 + adaptive_admission_bound_multiple) * params.adaptive_aggregator_freeze_threshold_bytes
+            : 0;
+        const size_t num_partitions = adaptive.session->layout.numPartitions();
+        adaptive.records_at_check.resize(num_partitions);
+        adaptive.admission_growth.resize(num_partitions);
+        /// At most `num_partitions / adaptive_admission_hot_partition_factor` partitions grow that many times faster than the mean.
+        adaptive.admission_hot_partitions.reserve(num_partitions / adaptive_admission_hot_partition_factor + 1);
+        for (size_t partition = 0; partition < num_partitions; ++partition)
+            adaptive.records_at_check[partition] = adaptive.partitions->recordsOf(partition);
+        adaptive.staged_at_check = adaptive.total_staged_records;
+    }
     adaptive.freeze(result.usedArenaBytes(), result.memoryUsage());
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationLocalFreezes);
     LOG_TRACE(log, "Adaptive aggregation: local table frozen at {} keys", keys);
@@ -616,6 +631,7 @@ void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adapti
 {
     spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
     adaptive.tails.reset();
+    std::fill(adaptive.records_at_check.begin(), adaptive.records_at_check.end(), 0);
 }
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const

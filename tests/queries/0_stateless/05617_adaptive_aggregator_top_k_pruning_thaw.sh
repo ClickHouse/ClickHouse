@@ -41,7 +41,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The last block keeps the hash-table statistics on. A top-K run whose tables thaw records the verdict, so the
 # next run of the same query does not use the adaptive aggregator. The pruning and its limit are part of the
 # key of the statistics, so the same aggregation without the `LIMIT`, or with another limit, has a verdict of
-# its own: each of them uses the adaptive aggregator on its first run.
+# its own: each of them uses the adaptive aggregator on its first run. The admission of hot keys is part of the key
+# as well: the aggregation without the `LIMIT` with the admission on freezes on its first run, whatever the verdict of
+# the runs with it off.
 
 # Every query runs under a throw-mode `max_rows_to_group_by` far above the number of groups, as the server
 # profile of the tests sets it: the top-K pruning and the thaw both hold under such a limit.
@@ -49,6 +51,7 @@ SETTINGS="SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_b
     SET max_rows_to_group_by = 10000000000, group_by_overflow_mode = 'throw';
     SET adaptive_aggregator_freeze_threshold = 4096, adaptive_aggregator_freeze_threshold_bytes = 0;
     SET adaptive_aggregator_combine_arg_min_max = 0;
+    SET adaptive_aggregator_admit_hot_keys = 0;
     SET collect_hash_table_stats_during_aggregation = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
     SET optimize_aggregation_in_order = 0, optimize_injective_functions_in_group_by = 0;
     SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 1;"
@@ -103,9 +106,10 @@ LANE="SELECT multiIf(number < 4096, number, number < 154096, 1000000 + toUInt64(
     $top) AS k, number FROM numbers(304096)"
 FULL="SELECT toString(k) AS sk, count() AS c, min(number) AS m
     FROM ($LANE UNION ALL $LANE UNION ALL $LANE UNION ALL $LANE) GROUP BY sk"
-# Each array is [local freezes, thaws], taken after each of five runs. The checks, in order: the first top-K
+# Each array is [local freezes, thaws], taken after each of six runs. The checks, in order: the first top-K
 # run freezes and thaws; the second follows its verdict and does neither; the same aggregation without the
-# `LIMIT` freezes and thaws; its second run follows its own verdict; a top-K run with another limit freezes.
+# `LIMIT` freezes and thaws; its second run follows its own verdict; a top-K run with another limit freezes;
+# with the admission on, the aggregation without the `LIMIT` freezes on its first run.
 COUNTERS="SELECT groupArray(value) FROM (SELECT event, coalesce(sum(value), 0) AS value FROM system.events
     WHERE event IN ('AdaptiveAggregationLocalFreezes', 'AdaptiveAggregationThaws') GROUP BY event ORDER BY event)"
 
@@ -123,6 +127,9 @@ $FULL FORMAT Null;
 CREATE TEMPORARY TABLE c4 ENGINE = Memory AS $COUNTERS;
 $FULL ORDER BY c DESC LIMIT 20 FORMAT Null;
 CREATE TEMPORARY TABLE c5 ENGINE = Memory AS $COUNTERS;
+SET adaptive_aggregator_admit_hot_keys = 1;
+$FULL FORMAT Null;
+CREATE TEMPORARY TABLE c6 ENGINE = Memory AS $COUNTERS;
 
 SELECT 'Verdict of top-K runs',
     (SELECT * FROM c1)[1] > 0 AND (SELECT * FROM c1)[2] > 0,
@@ -130,4 +137,5 @@ SELECT 'Verdict of top-K runs',
     (SELECT * FROM c3)[1] > (SELECT * FROM c2)[1] AND (SELECT * FROM c3)[2] > (SELECT * FROM c2)[2],
     (SELECT * FROM c4) = (SELECT * FROM c3),
     (SELECT * FROM c5)[1] > (SELECT * FROM c4)[1];
+SELECT 'Verdict of runs with the admission', (SELECT * FROM c6)[1] > (SELECT * FROM c5)[1];
 "

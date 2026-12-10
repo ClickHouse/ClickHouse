@@ -5602,6 +5602,12 @@ With this setting, repeated staged keys do not thaw a table, and a remembered ve
 Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of the same key that arrive close together into one, when every aggregate function is `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` or `min` by the same integer, `Decimal32`, `Decimal64`, date, time, `Enum` or `IPv4` column, optionally with `any` and `count`. Deduplication queries such as `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` then use less memory and often run faster, most when the table is sorted by the key or by time. The results are the same, except which of several rows with an equal ordering value `argMax` or `argMin` returns, and which row `any` takes its value from: it may be the row that `argMax` or `argMin` selects. Parallel aggregation does not define either anyway.
 )", 0, \
         {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column."}) \
+    DECLARE(Bool, adaptive_aggregator_admit_hot_keys, true, R"(
+Lets a frozen local table of the adaptive aggregator (see `enable_adaptive_aggregator`) take new frequent keys. A thread watches how fast each hash partition of its staged records grows. When one grows at least 4 times faster than the average, the keys that repeat in its last chunk are inserted into the frozen table. Their later rows then update the table instead of being staged.
+
+A table takes at most `2 * adaptive_aggregator_freeze_threshold` keys beyond its size at the freeze, and no more keys once its hash-table buffer reaches `3 * adaptive_aggregator_freeze_threshold_bytes`. The thaw (see `adaptive_aggregator_disable_thaw`) is unchanged.
+)", 0, \
+        {"26.12", false, true, "New setting to let a frozen local table of the adaptive aggregator take new keys that repeat in its staged records, up to a bound."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \

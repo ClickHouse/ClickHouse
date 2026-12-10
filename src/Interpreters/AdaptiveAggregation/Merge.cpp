@@ -13,8 +13,10 @@
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/ProfileEvents.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
@@ -31,6 +33,7 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationPrunedRecords;
     extern const Event AdaptiveAggregationCountFirstUnits;
     extern const Event AdaptiveAggregationBucketsRetired;
+    extern const Event AdaptiveAggregationAdmittedKeys;
 }
 
 namespace DB
@@ -808,6 +811,196 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
     return walk.skipped;
 }
 
+namespace
+{
+
+struct HashedStagedRecord
+{
+    UInt64 hash;
+    const char * record;
+};
+
+struct HotKeyCandidate
+{
+    size_t records;
+    UInt64 hash;
+    const char * record;
+};
+
+/// Not templates: every instantiation of the admission shares one copy of each sort.
+void NO_INLINE sortByHash(VectorWithMemoryTracking<HashedStagedRecord> & records)
+{
+    std::sort(records.begin(), records.end(), [](const auto & a, const auto & b) { return a.hash < b.hash; });
+}
+
+void NO_INLINE sortMostRecordsFirst(VectorWithMemoryTracking<HotKeyCandidate> & candidates)
+{
+    std::sort(candidates.begin(), candidates.end(), [](const auto & a, const auto & b)
+    {
+        return a.records != b.records ? a.records > b.records : a.hash < b.hash;
+    });
+}
+
+/// The keys with at least two of `records` (sorted by hash), most records first. Equal hashes may hold distinct keys.
+template <typename Format>
+VectorWithMemoryTracking<HotKeyCandidate>
+repeatedStagedKeys(const Format & format, const VectorWithMemoryTracking<HashedStagedRecord> & records)
+{
+    using Key = std::decay_t<decltype(format.readKey(records[0].record, records[0].hash))>;
+    struct Group
+    {
+        Key key;
+        size_t records;
+        const char * first;
+    };
+    VectorWithMemoryTracking<Group> groups;
+    VectorWithMemoryTracking<HotKeyCandidate> candidates;
+    for (size_t run = 0; run < records.size();)
+    {
+        size_t run_end = run + 1;
+        while (run_end < records.size() && records[run_end].hash == records[run].hash)
+            ++run_end;
+        if (run_end - run >= 2)
+        {
+            groups.clear();
+            for (size_t i = run; i < run_end; ++i)
+            {
+                const Key key = format.readKey(records[i].record, records[i].hash);
+                auto group = std::find_if(groups.begin(), groups.end(), [&](const Group & g) { return g.key == key; });
+                if (group == groups.end())
+                    groups.push_back({key, 1, records[i].record});
+                else
+                    ++group->records;
+            }
+            for (const auto & group : groups)
+                if (group.records >= 2)
+                    candidates.push_back({group.records, records[run].hash, group.first});
+        }
+        run = run_end;
+    }
+    sortMostRecordsFirst(candidates);
+    return candidates;
+}
+
+}
+
+template <typename LocalMethod, typename SharedMethod>
+size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
+    LocalMethod & local_method,
+    std::type_identity<SharedMethod>,
+    Arena * pool,
+    const AdaptiveAggregationProducer & adaptive,
+    std::span<const size_t> hot_partitions,
+    MemoryTracker * local_memory_tracker) const
+{
+    auto & table = local_method.data;
+    using Table = std::decay_t<decltype(table)>;
+    size_t admitted = 0;
+    visitStagedRecordFormat<SharedMethod, /*multiplicity_from_layout=*/true>(
+        adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, [&]<typename Record>(const Record & format)
+    {
+        VectorWithMemoryTracking<HashedStagedRecord> records;
+        for (const size_t partition : hot_partitions)
+        {
+            const std::string_view chunk = adaptive.partitions->lastChunkRecords(partition);
+            for (const char * record = chunk.data(); record < chunk.data() + chunk.size(); record += format.bytes(record))
+                records.push_back({format.hash(table, record), record});
+        }
+        sortByHash(records);
+        const auto candidates = repeatedStagedKeys(format, records);
+
+        /// The spill decisions read the table's tracker, which must not see the scan.
+        std::optional<MemoryTrackerSwitcher> local_scope;
+        if (local_memory_tracker)
+            local_scope.emplace(local_memory_tracker);
+        for (const auto & candidate : candidates)
+        {
+            if (table.size() >= adaptive.admission_cap_keys
+                || (adaptive.admission_cap_bytes && table.getBufferSizeInBytes() >= adaptive.admission_cap_bytes))
+                break;
+            typename Table::LookupResult it;
+            bool inserted = false;
+            emplaceStagedKey</*copy_keys=*/true>(
+                table, pool, format.readKey(candidate.record, candidate.hash), candidate.hash, it, inserted);
+            if (!inserted)
+                continue;
+            ++admitted;
+            if constexpr (MapAggregationMethod<LocalMethod>)
+            {
+                if constexpr (Record::with_count)
+                    getInlineCountState(it->getMapped()) = 0;
+                else if (params.aggregates_size == 0)
+                    it->getMapped() = reinterpret_cast<AggregateDataPtr>(0x1);
+                else
+                {
+                    it->getMapped() = nullptr;
+                    AggregateDataPtr place = pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+                    createAggregateStates(place);
+                    it->getMapped() = place;
+                }
+            }
+        }
+    });
+    return admitted;
+}
+
+void Aggregator::admitAdaptiveHotKeys(
+    AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, MemoryTracker * local_memory_tracker) const
+{
+    const size_t num_partitions = adaptive.session->layout.numPartitions();
+    chassert(adaptive.records_at_check.size() == num_partitions);
+    if (adaptive.total_staged_records - adaptive.staged_at_check < adaptive_admission_check_records_per_partition * num_partitions)
+        return;
+
+    auto & growth = adaptive.admission_growth;
+    auto & hot_partitions = adaptive.admission_hot_partitions;
+    chassert(growth.size() == num_partitions);
+    hot_partitions.clear();
+    UInt64 total_growth = 0;
+    for (size_t partition = 0; partition < num_partitions; ++partition)
+    {
+        const UInt64 records = adaptive.partitions->recordsOf(partition);
+        UInt64 & at_check = adaptive.records_at_check[partition];
+        growth[partition] = records >= at_check ? records - at_check : records;
+        total_growth += growth[partition];
+        at_check = records;
+    }
+    adaptive.staged_at_check = adaptive.total_staged_records;
+
+    for (size_t partition = 0; partition < num_partitions; ++partition)
+        if (growth[partition] >= adaptive_admission_min_partition_records
+            && growth[partition] * num_partitions >= adaptive_admission_hot_partition_factor * total_growth)
+            hot_partitions.push_back(partition);
+    if (hot_partitions.empty() || result.sizeWithoutOverflowRow() >= adaptive.admission_cap_keys
+        || (adaptive.admission_cap_bytes && result.hashTableBufferBytes() >= adaptive.admission_cap_bytes))
+        return;
+
+    size_t admitted = 0;
+#define M(NAME) \
+    else if (result.type == AggregatedDataVariants::Type::NAME) \
+        admitted = admitAdaptiveHotKeysImpl( \
+            *result.NAME, \
+            std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, \
+            result.aggregates_pool, \
+            adaptive, \
+            hot_partitions, \
+            local_memory_tracker);
+
+    if (false) {} // NOLINT
+    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+#undef M
+    else
+        throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive aggregation.");
+
+    if (!admitted)
+        return;
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationAdmittedKeys, admitted);
+    auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+    frozen.sampled_hits = 0;
+    frozen.sampled_rows = 0;
+    frozen.bypass_local_probe = false;
+}
+
 template <typename Method, bool copy_keys, typename Table, typename Filter, typename UpdateCandidates>
 requires MapAggregationMethod<Method>
 size_t NO_INLINE Aggregator::countPartitionGroups(
@@ -952,7 +1145,8 @@ Aggregator::CountFirstSelection Aggregator::selectCountFirstBestGroups(
             group_count = count;
         else
             group_count += count;
-        if (top_k)
+        /// A key that a frozen table admitted may have no row in its cell yet (see `admitAdaptiveHotKeys`).
+        if (top_k && count)
             top_k->template update</*copy_key=*/false>(group_count, key, hash);
     });
     const auto update_candidates
@@ -1534,7 +1728,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         /// order it staged them and keeps only its latest ones in memory, so this order adds every thread's records to
         /// the states in the order the thread staged them, as the aggregation without staging adds each thread's rows:
         /// `groupArray` lists the values that a thread staged for a key in the order of that thread's rows, unless the
-        /// thread thawed and took the key into its table. A function that needs the rows of each state in order does
+        /// thread took the key into its table, by a thaw or an admission. A function that needs the rows of each state in order does
         /// not take the adaptive path at all (see `AggregateFunctionProperties::requires_ordered_rows_per_state`). The
         /// cells go first: a key a source holds is adopted with its state, so the records of that key update the
         /// adopted state instead of creating one. The states of the other sources that hold the key merge into it last,

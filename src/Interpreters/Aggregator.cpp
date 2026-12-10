@@ -482,6 +482,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
     bool adaptive_aggregator_combine_arg_min_max_,
+    bool adaptive_aggregator_admit_hot_keys_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -511,6 +512,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
     , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
+    , adaptive_aggregator_admit_hot_keys(adaptive_aggregator_admit_hot_keys_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -3126,6 +3128,14 @@ bool Aggregator::executeOnBlock(Columns columns,
         executeImpl(
             result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), no_more_keys, all_keys_are_const,
             overflow_row_ptr, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
+    }
+
+    /// Before the sizes and the memory below are read and the staged records may spill.
+    if (adaptive && adaptive->isFrozen() && params.adaptive_aggregator_admit_hot_keys)
+    {
+        std::optional<MemoryTrackerSwitcher> scope;
+        aggregator_scope(scope, /*table_may_freeze=*/false);
+        admitAdaptiveHotKeys(result, *adaptive, aggregator_tracker ? result.memory_tracker.get() : nullptr);
     }
 
     size_t result_size = result.sizeWithoutOverflowRow();

@@ -21,6 +21,8 @@ $CLICKHOUSE_LOCAL --query "
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 4096;
 SET adaptive_aggregator_freeze_threshold = 4096, adaptive_aggregator_freeze_threshold_bytes = 0;
 SET adaptive_aggregator_disable_thaw = 0;
+-- The admission would take the repeated key into the frozen table, so that the table does not thaw.
+SET adaptive_aggregator_admit_hot_keys = 0;
 SET group_by_two_level_threshold = 100000000, group_by_two_level_threshold_bytes = 500000000;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET collect_hash_table_stats_during_aggregation = 0, optimize_aggregation_in_order = 0;

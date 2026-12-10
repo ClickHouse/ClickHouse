@@ -1,0 +1,18 @@
+sum: admission on = adaptive off = admission off
+1
+count: admission on = adaptive off
+1
+key only: admission on = adaptive off
+1
+String key and String state: admission on = adaptive off
+1
+Analytic guard
+1
+Liveness
+06069_string_admit_on	1	1
+06069_sum_admit_off	1	0
+06069_sum_admit_on	1	1
+Effect
+1	1	1
+Bypass
+1	1	1	1

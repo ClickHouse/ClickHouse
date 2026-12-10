@@ -78,6 +78,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_admit_hot_keys;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -506,7 +507,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
     /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
     /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
-    /// `AggregationEntry`).
+    /// `AggregationEntry`). So does a run without the admission of hot keys, which changes which tables thaw.
     if (params.stats_collecting_params.isCollectionAndUseEnabled() && params.adaptiveMayThaw())
     {
         const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
@@ -1407,6 +1408,10 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
         settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
             = params.adaptive_aggregator_combine_arg_min_max;
 
+    /// The same for a later name: a peer that predates it never inserts into a frozen table.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_ADMIT_HOT_KEYS)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_admit_hot_keys] = params.adaptive_aggregator_admit_hot_keys;
+
     /// A peer predating the name keeps its own two-level decision: writing an unknown name would make it throw
     /// while reading the step settings (before version 21 the reader threw on an unknown name), which would break every distributed `GROUP BY` of a query that
     /// sets `use_aggregation_memory_tracker` or a `compatibility` below the release that fixes the regression.
@@ -1783,6 +1788,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max],
+        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_admit_hot_keys],
         ctx.version >=DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER
             ? bool(ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker])
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};

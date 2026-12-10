@@ -1,0 +1,16 @@
+<test>
+    <!-- First runs of aggregations whose hot keys change during the scan, so that the frozen tables of the adaptive
+         aggregator admit new hot keys (see `adaptive_aggregator_admit_hot_keys`) or thaw. -->
+    <settings>
+        <max_threads>16</max_threads>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+    </settings>
+    <query>SELECT UserID, SearchPhrase FROM hits_100m_single GROUP BY UserID, SearchPhrase FORMAT Null</query>
+    <!-- The date filter halves the scan of the slower queries, so that every run stays under the report's 2 s limit. -->
+    <query>SELECT Title, uniq(UserID) FROM hits_100m_single WHERE EventDate &lt; '2013-07-15' GROUP BY Title FORMAT Null</query>
+    <query>SELECT UserID, any(URL) FROM hits_100m_single WHERE EventDate &lt; '2013-07-15' GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, sum(Refresh), max(EventTime) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT Title, count() AS c, min(EventTime) FROM hits_100m_single WHERE EventDate &lt; '2013-07-15' GROUP BY Title ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, SearchPhrase, min(EventTime), max(EventTime) FROM hits_100m_single WHERE EventDate &lt; '2013-07-15' GROUP BY UserID, SearchPhrase FORMAT Null</query>
+</test>

@@ -15,6 +15,7 @@
 #include <Common/HyperLogLogCounter.h>
 #include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
@@ -181,6 +182,13 @@ constexpr size_t adaptive_thaw_min_state_bytes_per_key = 75;
 /// bins far below the top, stays frozen.
 constexpr size_t adaptive_thaw_min_pruned_bin_divisor = 8;
 constexpr size_t adaptive_thaw_pruned_share_inverse = 2;
+
+/// The hot-key admission of a frozen producer (see `Aggregator::admitAdaptiveHotKeys`): its check period in staged records
+/// per partition, the growth of a hot partition (absolute and relative to the mean), and its bound in freeze thresholds.
+constexpr size_t adaptive_admission_check_records_per_partition = 16;
+constexpr size_t adaptive_admission_min_partition_records = 8;
+constexpr size_t adaptive_admission_hot_partition_factor = 4;
+constexpr size_t adaptive_admission_bound_multiple = 2;
 
 struct AdaptiveAggregationSession
 {
@@ -666,6 +674,7 @@ struct AdaptiveAggregationProducer
     /// `keeps_null_key_slot`) is the exception: the table takes every row of that key into the slot, whether
     /// it holds the key yet or not. A staged record keeps the nested value as its key, so such a row has no
     /// record, and the slot never grows the table. The row takes no lookup, so it is neither a hit nor a miss.
+    /// Between blocks the table may also take new hot keys (see `Aggregator::admitAdaptiveHotKeys`).
     ///
     /// Carries the post-freeze hit-rate sampling: when the frozen table turns out to hold almost none of the
     /// stream's keys (a uniform high-cardinality distribution), probing it is pure overhead on every row;
@@ -804,6 +813,15 @@ struct AdaptiveAggregationProducer
     /// The producer's count bins when the aggregation prunes by the top-K, allocated by the first freeze and handed
     /// over at the finish.
     AdaptiveTopKCountBins count_bins;
+
+    /// The hot-key admission, set by every freeze: its bounds (0 bytes: no byte bound) and the records at the last check.
+    size_t admission_cap_keys = 0;
+    size_t admission_cap_bytes = 0;
+    VectorWithMemoryTracking<UInt64> records_at_check;
+    size_t staged_at_check = 0;
+    /// Sized by the freeze.
+    VectorWithMemoryTracking<UInt64> admission_growth;
+    VectorWithMemoryTracking<size_t> admission_hot_partitions;
 };
 
 }

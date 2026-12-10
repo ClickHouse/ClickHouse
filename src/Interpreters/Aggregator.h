@@ -178,6 +178,8 @@ public:
         /// Whether a frozen producer combines the misses of a key into one record, of their best row, when
         /// every aggregate selects one row by the same ordering column (see `AdaptiveRowSelection`).
         bool adaptive_aggregator_combine_arg_min_max = false;
+        /// Whether a frozen producer inserts new hot keys into its table (see `Aggregator::admitAdaptiveHotKeys`).
+        bool adaptive_aggregator_admit_hot_keys = false;
 
         bool use_aggregation_memory_tracker = true;
 
@@ -419,6 +421,7 @@ public:
             UInt64 adaptive_aggregator_freeze_threshold_bytes_,
             bool adaptive_aggregator_disable_thaw_,
             bool adaptive_aggregator_combine_arg_min_max_,
+            bool adaptive_aggregator_admit_hot_keys_,
             bool use_aggregation_memory_tracker_);
 
         /// Only parameters that matter during merge.
@@ -1201,6 +1204,20 @@ private:
 
     /// The thaw transition: the producer returns to the baseline path for good, keeping the records it staged.
     void thawAdaptive(const AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive) const;
+
+    /// Between blocks, inserts into a frozen table the keys that repeat in the last chunks of its fastest-growing
+    /// partitions, up to the admission bounds. The records of an admitted key stay staged: the merge adds them to its cell.
+    /// The cells and states of the admitted keys go to `local_memory_tracker` when it is given, the scan to the caller's tracker.
+    void admitAdaptiveHotKeys(
+        AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, MemoryTracker * local_memory_tracker) const;
+    template <typename LocalMethod, typename SharedMethod>
+    size_t admitAdaptiveHotKeysImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        Arena * pool,
+        const AdaptiveAggregationProducer & adaptive,
+        std::span<const size_t> hot_partitions,
+        MemoryTracker * local_memory_tracker) const;
 
     /// Merges the source states into their destinations, the state of `*source_slots[i]` into `places[i]`, then destroys
     /// the sources and clears their slots. The source tables keep ownership until all aggregates merged successfully. The
