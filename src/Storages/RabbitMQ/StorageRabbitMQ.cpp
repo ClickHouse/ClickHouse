@@ -29,6 +29,7 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -1100,10 +1101,13 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
         auto source = std::make_shared<RabbitMQSource>(
-            *this, storage_snapshot, new_context, Names{}, block_size,
+            *this, storage_snapshot, parsing_context, Names{}, block_size,
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
@@ -1133,6 +1137,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
+
+    /// The sources are created before the insert, which sets the insertion table that the input formats report errors for.
+    parsing_context->setInsertionTable(
+        new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
@@ -1233,6 +1241,8 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
+        String named_collection_name;
+        String definer_key_from_named_collection;
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
@@ -1241,7 +1251,15 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             /*complex_args=*/ nullptr,
             &args.table_id,
             args.storage_def->settings))
+        {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection,
+                *args.storage_def,
+                {"rabbitmq_host_port", "rabbitmq_address", "rabbitmq_vhost", "rabbitmq_exchange_name", "rabbitmq_routing_key_list",
+                 "rabbitmq_queue_base", "rabbitmq_format"});
+        }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
@@ -1267,7 +1285,12 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StorageRabbitMQ>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1281,6 +1304,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
@@ -1491,7 +1515,7 @@ The number of rows in one RabbitMQ message depends on whether the format is row-
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
 
-## Data durability on power loss {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("RabbitMQ(...)") + R"DOCS_MD(## Data durability on power loss {#data-durability}
 
 The `RabbitMQ` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer sends `basic.ack` to the broker, which lets the broker delete those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the broker has already dropped the messages and the consumer resumes past them on reconnect, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 

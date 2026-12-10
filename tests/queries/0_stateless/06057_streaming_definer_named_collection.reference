@@ -1,0 +1,11 @@
+-- S3Queue
+SQL SECURITY DEFINER cannot be used with `url` from the named collection
+SQL SECURITY DEFINER cannot be used with `format` from the named collection
+SQL SECURITY DEFINER cannot be used with `url` from the named collection
+1
+-- NATS
+SQL SECURITY DEFINER cannot be used with `nats_url` from the named collection
+SQL SECURITY DEFINER cannot be used with `nats_format` from the named collection
+-- RabbitMQ
+SQL SECURITY DEFINER cannot be used with `rabbitmq_host_port` from the named collection
+SQL SECURITY DEFINER cannot be used with `rabbitmq_exchange_name` from the named collection

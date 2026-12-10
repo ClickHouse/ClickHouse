@@ -64,6 +64,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/StorageProxy.h>
@@ -160,6 +161,7 @@ namespace Setting
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool data_type_default_nullable;
     extern const SettingsSQLSecurityType default_materialized_view_sql_security;
+    extern const SettingsSQLSecurityType default_streaming_table_sql_security;
     extern const SettingsSQLSecurityType default_normal_view_sql_security;
     extern const SettingsDefaultTableEngine default_table_engine;
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
@@ -189,6 +191,7 @@ namespace MergeTreeSetting
 namespace ServerSetting
 {
     extern const ServerSettingsBool ignore_empty_sql_security_in_create_view_query;
+    extern const ServerSettingsBool apply_default_sql_security_to_streaming_tables;
 }
 
 namespace FailPoints
@@ -2616,7 +2619,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.sql_security)
     {
-        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), create.is_materialized_view, mode);
+        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        /// Before the query is sent to the replicas of a `Replicated` database, and before `processSQLSecurityOption`
+        /// checks the grants of `NONE` and stores an ephemeral definer. A clause can't be combined with `AS`, so the
+        /// engine is already known.
+        if (StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create))
+            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, create.storage->engine->name);
+        processSQLSecurityOption(getContext(), sql_security, create.is_materialized_view, mode);
         sql_security_processed = true;
     }
 
@@ -2843,6 +2852,30 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+
+    /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`
+    /// or with a full `ATTACH`, and without the clause, gets `default_streaming_table_sql_security` only with
+    /// `apply_default_sql_security_to_streaming_tables`, because a server of version 26.11 or older can't load a table
+    /// with the clause. Otherwise it is stored without the clause and parses the data it consumes without a user.
+    /// The clause is added before the query is sent to the other hosts of `ON CLUSTER` or of a `Replicated` database.
+    /// A stored table without the clause, created before it existed, is loaded as is and keeps parsing without a user. So do
+    /// a definition without a user, which only a server of an older version sends, and a restored one.
+    /// Parsing without a user needs no grant: only literals are accepted where the format would evaluate an expression.
+    if (isFreshDefinition(mode) && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create) && !create.sql_security
+        && mode != LoadingStrictnessLevel::RESTORE && !getContext()->getUserName().empty()
+        && getContext()->getServerSettings()[ServerSetting::apply_default_sql_security_to_streaming_tables])
+    {
+        /// `NONE` stores no clause, so that a server of an older version can load the table.
+        const SQLSecurityType default_security = getContext()->getSettingsRef()[Setting::default_streaming_table_sql_security];
+        if (default_security != SQLSecurityType::NONE)
+        {
+            auto sql_security = make_intrusive<ASTSQLSecurity>();
+            sql_security->type = default_security;
+            sql_security->is_definer_current_user = default_security == SQLSecurityType::DEFINER;
+            processSQLSecurityOption(getContext(), *sql_security, /*is_materialized_view=*/ false, mode);
+            create.set(create.sql_security, sql_security);
+        }
+    }
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.

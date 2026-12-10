@@ -2,6 +2,7 @@
 
 #include "config.h"
 
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Access/KerberosInit.h>
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
@@ -1632,6 +1633,28 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadConsumerConfig(properties, params);
+
+    /// A table that parses the data it consumes as its definer must take the broker list from its own definition,
+    /// so that the definer's grants are only ever applied to the broker the definer chose. A SQL named collection
+    /// can override the broker list through a librdkafka property (`kafka.bootstrap_servers`, which librdkafka
+    /// aliases to `metadata.broker.list`, or `kafka.metadata_broker_list`). The create-time check does not see such
+    /// a property, and the collection is read again here every time a consumer is built, so `ALTER NAMED COLLECTION`
+    /// could point the table at another broker whose messages would then be parsed with the definer's grants.
+    /// Refuse to build the consumer rather than connect to a broker the definer did not choose. A collection defined
+    /// in the server configuration is immutable from SQL, so it is trusted the same as the server configuration.
+    if (const auto merged_broker_list = properties.getString("metadata.broker.list"); merged_broker_list != params.brokers)
+    {
+        const auto metadata_snapshot = storage.getInMemoryMetadataPtr(params.context, /*bypass_metadata_cache=*/ false);
+        if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && !params.collection_name.empty()
+            && NamedCollectionFactory::instance().get(params.collection_name)->getSourceId() != NamedCollection::SourceId::CONFIG)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The named collection `{}` sets the Kafka broker list, but the table parses the data it consumes as its "
+                "definer (SQL SECURITY DEFINER). Set the broker list in the table definition instead of the named "
+                "collection, or parse the data without a user with SQL SECURITY INVOKER.",
+                params.collection_name);
+    }
+
     const bool is_msk_iam = finishLoadingProperties(properties, storage, params, params.brokers);
 
     /// These cannot be changed: the engine commits the offsets itself, after a block is written.

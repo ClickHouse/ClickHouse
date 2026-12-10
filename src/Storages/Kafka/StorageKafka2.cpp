@@ -1,11 +1,9 @@
 #include <Storages/Kafka/StorageKafka2.h>
 
-#include <Access/DefinerDependencies.h>
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
-#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/EmptyReadBuffer.h>
@@ -21,7 +19,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSQLSecurity.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -45,7 +42,6 @@
 #include <base/scope_guard.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -161,10 +157,8 @@ StorageKafka2::StorageKafka2(
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
-    const ASTPtr & sql_security_,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_,
-    bool schema_from_named_collection_)
+    const String & collection_name_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , keeper(getContext()->getZooKeeper())
@@ -189,7 +183,6 @@ StorageKafka2::StorageKafka2(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
-    , schema_from_named_collection(schema_from_named_collection_)
     , active_node_identifier(toString(ServerUUID::get()))
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKafka2::StorageKafka2");
@@ -209,8 +202,6 @@ StorageKafka2::StorageKafka2(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(StorageKafkaUtils::createVirtuals(getHandleKafkaErrorMode()));
-    if (sql_security_)
-        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     auto task_count = thread_per_consumer ? num_consumers : 1;
@@ -231,9 +222,6 @@ StorageKafka2::StorageKafka2(
 
     activating_task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (activating task)", [this]() { activateAndReschedule(); });
     activating_task->deactivate();
-
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageKafka2::~StorageKafka2()
@@ -664,26 +652,8 @@ void StorageKafka2::shutdown(bool)
 
 void StorageKafka2::drop()
 {
+    IStreamingStorage::drop();
     dropReplica();
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
-}
-
-void StorageKafka2::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
-{
-    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
-}
-
-void StorageKafka2::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
-{
-    auto table_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
-    params.apply(new_metadata, local_context);
-    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
-    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
-    setInMemoryMetadata(new_metadata);
 }
 
 void StorageKafka2::parsePartitionAffinitySettings()
@@ -1612,10 +1582,12 @@ std::optional<size_t> StorageKafka2::streamFromConsumer(KeeperHandlingConsumer &
         /* async_insert */ false);
     auto block_io = interpreter.execute();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `modified_context`.
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    auto parsing_context = makeParsingContext(modified_context, *metadata_snapshot);
     const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, schema_from_named_collection);
-    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context, /*poll_max_block_size=*/0, format_settings);
+        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, takesDefinerKeyFromNamedCollection());
+    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, parsing_context, /*poll_max_block_size=*/0, format_settings);
 
     if (isConsumeCancelRequested(cycle_epoch))
     {

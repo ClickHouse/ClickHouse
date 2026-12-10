@@ -27,6 +27,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
@@ -929,6 +930,9 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
         return true;
     }
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `pulsar_context`.
+    auto parsing_context = makeParsingContext(pulsar_context, *metadata_snapshot);
+
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<PulsarSource>> sources;
     Pipes pipes;
@@ -944,7 +948,7 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
         auto source = std::make_shared<PulsarSource>(
             *this,
             storage_snapshot,
-            pulsar_context,
+            parsing_context,
             block_io.pipeline.getHeader().getNames(),
             block_size,
             log,
@@ -1063,6 +1067,8 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
+        String named_collection_name;
+        String definer_key_from_named_collection;
         if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
@@ -1102,6 +1108,9 @@ void registerStoragePulsar(StorageFactory & factory)
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection, *args.storage_def, {"pulsar_service_url", "pulsar_topic_list", "pulsar_format"});
         }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pulsar engine must have settings");
@@ -1261,7 +1270,12 @@ void registerStoragePulsar(StorageFactory & factory)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "`dead_letter_queue` mode of `pulsar_handle_error_mode` is not supported by the table engine");
 
-        return std::make_shared<StoragePulsar>(args.table_id, args.getContext(), args.columns, args.comment, std::move(pulsar_settings), args.mode);
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StoragePulsar>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(pulsar_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1270,6 +1284,7 @@ void registerStoragePulsar(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
@@ -1393,7 +1408,7 @@ Additional virtual columns when `pulsar_handle_error_mode = 'stream'`:
 
 Note: `_raw_message` and `_error` virtual columns are filled only in case of an exception during parsing; they are always empty when the message was parsed successfully.
 
-## Data durability {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("Pulsar(...)") + R"DOCS_MD(## Data durability {#data-durability}
 
 The `Pulsar` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer acknowledges those messages, which lets the subscription advance past them. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the messages are no longer redelivered to the subscription, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 

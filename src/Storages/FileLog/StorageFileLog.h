@@ -67,6 +67,9 @@ public:
 
     void drop() override;
 
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
+    void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
+
     const auto & getFormatName() const { return format_name; }
 
     enum class FileStatus : uint8_t

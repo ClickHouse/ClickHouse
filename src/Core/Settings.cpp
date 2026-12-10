@@ -10232,6 +10232,20 @@ Allows to set a default value for SQL SECURITY option when creating a materializ
 The default value is `DEFINER`.
 )", 0, \
         {"24.2", "DEFINER", "DEFINER", "Allows to set a default value for SQL SECURITY option when creating a materialized view"}) \
+    DECLARE(SQLSecurityType, default_streaming_table_sql_security, SQLSecurityType::DEFINER, R"(
+The default SQL SECURITY of a new table of a streaming engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`), which parses the data it consumes in the background with the rights of its definer. It applies only if the [`apply_default_sql_security_to_streaming_tables`](/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) server setting is enabled; otherwise a table created without the clause behaves as with `INVOKER`. [More about SQL security](/reference/statements/create/view#sql_security).
+
+A table can't have a definer if it takes the source of the data or the format from a [named collection](/reference/statements/create/named-collection). With the default `DEFINER`, `CREATE TABLE` of such a table fails; set this setting to `INVOKER` to create it, or set the source and the format in the table definition instead of the named collection.
+
+Possible values:
+
+- `DEFINER` — the table gets `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+- `INVOKER` — the table gets `SQL SECURITY INVOKER` and parses the data without a user, because nobody invokes the background consumption.
+- `NONE` — the table gets no `SQL SECURITY` clause. It parses the data as with `INVOKER`, as tables created before the clause existed, and servers of older versions can load it. The `SQL SECURITY NONE` clause itself is not supported by these engines.
+
+With `ON CLUSTER`, every host checks that the definer of the new table exists, so the query fails with `UNKNOWN_USER` on a host that doesn't have that user. This happens, for example, when the user is defined only in the `users.xml` of the host that runs the query. To avoid it, keep the users in replicated access storage or define them on every host, specify a `DEFINER` that exists on every host, or set the setting to `INVOKER` or `NONE`.
+)", 0, \
+        {"26.12", "DEFINER", "DEFINER", "New setting."}) \
     DECLARE(String, default_view_definer, "CURRENT_USER", R"(
 Allows to set default `DEFINER` option while creating a view. [More about SQL security](/reference/statements/create/view#sql_security).
 

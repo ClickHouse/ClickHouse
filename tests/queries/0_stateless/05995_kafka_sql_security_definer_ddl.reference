@@ -47,7 +47,12 @@ BAD_ARGUMENTS
 created
 BAD_ARGUMENTS
 BAD_ARGUMENTS
--- a named collection with the connection only
+-- the source or the format from the named collection
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+1
+-- a named collection without the source and the format
 1
 -- the collection sets the schema later: the table loads, the definer cannot be set again
 1

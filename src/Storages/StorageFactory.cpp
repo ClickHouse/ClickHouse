@@ -3,6 +3,7 @@
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
@@ -277,7 +278,7 @@ void StorageFactory::checkEngineFeatures(
     if (query.sql_security)
         check_feature(
             "SQL SECURITY clause",
-            [](StorageFeatures features) { return features.supports_sql_security; });
+            [](StorageFeatures features) { return features.supports_sql_security || features.parses_background_data_as_definer; });
 }
 
 
@@ -406,6 +407,9 @@ StoragePtr StorageFactory::get(
     }
     setCurrentQueryMemoryDriftExpected();
 
+    if (storages.at(name).features.parses_background_data_as_definer)
+        StreamingSQLSecurity::initialize(*res, query.sql_security);
+
     /// A replayed definition was checked when the table was created.
     if (!isReplayedTableDefinition(mode, query, local_context))
         for (const auto & column : columns)
@@ -451,6 +455,12 @@ const StorageFactory::StorageFeatures & StorageFactory::getStorageFeatures(const
     if (it == storages.end())
         throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}", storage_name);
     return it->second.features;
+}
+
+bool StorageFactory::parsesBackgroundDataAsDefiner(const String & storage_name) const
+{
+    auto it = storages.find(storage_name);
+    return it != storages.end() && it->second.features.parses_background_data_as_definer;
 }
 
 void StorageFactory::checkTemporaryTableEngine(const String & storage_name, const ContextPtr & context) const

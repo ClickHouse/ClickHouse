@@ -5,9 +5,12 @@
 #include <Interpreters/DatabaseCatalog.h>
 
 #include <atomic>
+#include <mutex>
 
 namespace DB
 {
+
+class ASTSQLSecurity;
 
 namespace ActionLocks
 {
@@ -21,6 +24,26 @@ public:
     using IStorage::IStorage;
 
     bool isStreamingStorage() const final { return true; }
+
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
+    void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
+
+    /// Releases the definer. An engine that overrides it must call it.
+    void drop() override;
+
+    /// Records that the table takes `key`, which decides what it consumes or how it parses it, from the named collection
+    /// `collection`, so that `ALTER NAMED COLLECTION` can't change what is parsed as the definer: `MODIFY SQL SECURITY`
+    /// can't set a definer then, and the data is parsed without it. The creator of the table refuses a fresh definition
+    /// with a definer with `StreamingSQLSecurity::checkDefinerNotFromNamedCollection`. Called before `startup`.
+    void setDefinerKeyFromNamedCollection(const String & collection, const String & key);
+
+    bool takesDefinerKeyFromNamedCollection() const { return !definer_key_from_named_collection.empty(); }
+
+    /// Throws if `sql_security` is `DEFINER` and the table takes a key from a named collection, see `setDefinerKeyFromNamedCollection`.
+    void checkDefinerNotFromNamedCollection(const ASTSQLSecurity & sql_security) const;
+
+    /// `StreamingSQLSecurity::makeParsingContext`, without the definer if the table takes a key from a named collection.
+    ContextMutablePtr makeParsingContext(const ContextMutablePtr & context, const StorageInMemoryMetadata & metadata) const;
 
     /// STOP/PAUSE: block future cycles
     ActionLock getActionLock(StorageActionBlockType action_type) override
@@ -63,6 +86,12 @@ protected:
     std::atomic<bool> shutdown_called{false};
 
 private:
+    String definer_named_collection;
+    String definer_key_from_named_collection;
+
+    /// Warn only once per load (per storage instance) that a stored definer is ignored, see `makeParsingContext`.
+    mutable std::once_flag definer_ignored_warning_flag;
+
     /// Schedule engine streaming task(s) for one out-of-order run, unless shutting down.
     void scheduleStreamingTasks()
     {

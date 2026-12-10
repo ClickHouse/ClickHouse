@@ -2,7 +2,6 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <Access/DefinerDependencies.h>
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Columns/ColumnString.h>
@@ -84,7 +83,6 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -807,16 +805,7 @@ StorageQueryRunner::StorageQueryRunner(
     if (sql_security_)
     {
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
-
-        if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        {
-            if (!storage_metadata.definer)
-                throw Exception(ErrorCodes::INCORRECT_QUERY,
-                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
-                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-                    getName(), table_id_.getNameForLogs());
-            DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-        }
+        storage_metadata.addDefinerDependency(table_id_);
     }
 
     setInMemoryMetadata(storage_metadata);
@@ -854,9 +843,8 @@ SinkToStoragePtr StorageQueryRunner::write(const ASTPtr & /*query*/, const Stora
 
 void StorageQueryRunner::drop()
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    metadata_handle->removeDefinerDependency(getStorageID());
 }
 
 

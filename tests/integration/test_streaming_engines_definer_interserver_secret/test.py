@@ -46,7 +46,7 @@ node1 = cluster.add_instance(
 )
 node2 = cluster.add_instance(
     "node2",
-    main_configs=["configs/remote_servers.xml"],
+    main_configs=["configs/remote_servers.xml", "configs/streaming_sql_security.xml"],
     user_configs=["configs/users.xml"],
 )
 
@@ -292,3 +292,41 @@ def test_rabbitmq(user):
         check_delivery(user, finished_before, denied_before)
     finally:
         drop_pipeline(user, "rabbitmq")
+
+
+def test_default_sql_security():
+    """With `apply_default_sql_security_to_streaming_tables`, which only `node2` has, a table without the clause
+    gets the creating user as its definer, also with `CREATE TABLE ... AS`."""
+    node2.query(
+        f"""
+        CREATE DATABASE defaults;
+        GRANT ALL ON defaults.* TO {TENANT};
+        GRANT TABLE ENGINE ON Kafka, KAFKA ON *.* TO {TENANT};
+        """
+    )
+    try:
+        node2.query(
+            """
+            CREATE TABLE defaults.kafka (key Int) ENGINE = Kafka
+            SETTINGS kafka_broker_list = 'kafka1:19092', kafka_topic_list = 't', kafka_group_name = 'g', kafka_format = 'JSONEachRow';
+            CREATE TABLE defaults.kafka_as AS defaults.kafka;
+            """,
+            **CREDENTIALS[TENANT],
+        )
+        for table in ("kafka", "kafka_as"):
+            assert f"DEFINER = {TENANT} SQL SECURITY DEFINER" in node2.query(f"SHOW CREATE TABLE defaults.{table}")
+
+        # A restored table without the clause stays as it was stored.
+        node2.query(
+            """
+            SET default_streaming_table_sql_security = 'NONE';
+            CREATE TABLE defaults.kafka_none (key Int) ENGINE = Kafka
+            SETTINGS kafka_broker_list = 'kafka1:19092', kafka_topic_list = 't', kafka_group_name = 'g', kafka_format = 'JSONEachRow';
+            BACKUP TABLE defaults.kafka_none TO Memory('kafka_none');
+            DROP TABLE defaults.kafka_none SYNC;
+            RESTORE TABLE defaults.kafka_none FROM Memory('kafka_none');
+            """
+        )
+        assert "SQL SECURITY" not in node2.query("SHOW CREATE TABLE defaults.kafka_none")
+    finally:
+        node2.query("DROP DATABASE defaults SYNC")

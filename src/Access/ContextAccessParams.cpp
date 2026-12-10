@@ -4,6 +4,8 @@
 #include <IO/Operators.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/IPAddress.h>
 
@@ -211,7 +213,7 @@ bool operator <(const ContextAccessParams & left, const ContextAccessParams & ri
 
 bool ContextAccessParams::dependsOnSettingName(std::string_view setting_name)
 {
-    return (setting_name == "readonly") || (setting_name == "allow_ddl") || (setting_name == "allow_introspection_functions");
+    return std::ranges::find(setting_names, setting_name) != std::end(setting_names);
 }
 
 }

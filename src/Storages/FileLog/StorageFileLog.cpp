@@ -26,7 +26,10 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/StringUtils.h>
@@ -545,6 +548,9 @@ void StorageFileLog::reduceStreams()
 
 void StorageFileLog::drop()
 {
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), /*bypass_metadata_cache=*/ false);
+    metadata_handle->removeDefinerDependency(getStorageID());
+
     try
     {
         disk->removeRecursive(metadata_base_path);
@@ -553,6 +559,18 @@ void StorageFileLog::drop()
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
+}
+
+void StorageFileLog::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*context*/) const
+{
+    StreamingSQLSecurity::checkAlter(commands, getName());
+}
+
+void StorageFileLog::alter(const AlterCommands & commands, ContextPtr local_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard)
+{
+    IStorage::alter(commands, local_context, table_lock_holder, ddl_guard);
+    const auto metadata_handle = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+    metadata_handle->updateDefinerDependency(getStorageID());
 }
 
 void StorageFileLog::startup()
@@ -945,6 +963,9 @@ bool StorageFileLog::streamToViews()
 
     auto block_io = interpreter.execute();
 
+    /// Parse the data with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = StreamingSQLSecurity::makeParsingContext(new_context, *metadata_snapshot);
+
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
     openFilesAndSetPos();
@@ -956,7 +977,7 @@ bool StorageFileLog::streamToViews()
         pipes.emplace_back(std::make_shared<FileLogSource>(
             *this,
             storage_snapshot,
-            new_context,
+            parsing_context,
             block_io.pipeline.getHeader().getNames(),
             getPollMaxBatchSize(),
             getPollTimeoutMillisecond(),
@@ -1081,6 +1102,7 @@ void registerStorageFileLog(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .has_builtin_setting_fn = FileLogSettings::hasBuiltin,
         },
@@ -1203,7 +1225,7 @@ Additional virtual columns when `handle_error_mode='stream'`:
 
 Note: `_raw_record` and `_error` virtual columns are filled only in case of exception during parsing, they are always `NULL` when message was parsed successfully.
 
-## Data durability {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("FileLog('path_to_logs', 'format')") + R"DOCS_MD(## Data durability {#data-durability}
 
 The `FileLog` engine records the offset it has consumed for a chunk before the insert that chunk belongs to has been committed, so an interrupted server can leave the recorded offset ahead of the data that reached the target table. On restart each log file resumes from the offset recorded in its metadata directory, so those rows are never re-read: they are lost with no error and `count()` is simply smaller. An ordinary process failure is enough to expose this, and it does not require a power loss, because the offset is recorded in a metadata file that is renamed into place while the target part is still being written.
 
