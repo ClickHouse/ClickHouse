@@ -1749,13 +1749,13 @@ See [Controlling behavior on server CPU overload](/concepts/features/configurati
 )", 0) \
     DECLARE(Float, distributed_cache_keep_up_free_connections_ratio, 0.1f, "Soft limit for number of active connection distributed cache will try to keep free. After the number of free connections goes below distributed_cache_keep_up_free_connections_ratio * max_connections, connections with oldest activity will be closed until the number goes above the limit.", 0) \
     DECLARE(Bool, enable_uuids_for_columns, false, R"(
-    Enables UUIDs for columns in Atomic databases.
+    Enables UUIDs for columns in databases that support table UUIDs (`Atomic`, `Replicated`, `Shared`).
 
-    If `enable_uuids_for_columns` is `true` then `uuid` field is visible in `system.columns`. UUIDs of columns are saved in table's metadata as `COLUMN_UUID`. It is not displayed in `SHOW CREATE TABLE`, `DESCRIBE TABLE` and in `create_table_query` of `system.tables`. UUIDs for columns are generated only for tables in Atomic databases. For other databases UUIDs are saved as `00000000-0000-0000-0000-000000000000`.
+    If `enable_uuids_for_columns` is `true` then the `uuid` column is visible in `system.columns`. UUIDs of columns are saved in the table's metadata as `COLUMN_UUID`. They are not displayed in `SHOW CREATE TABLE`, `DESCRIBE TABLE` and in the `create_table_query` column of `system.tables`. The UUID identifies a column, so it is preserved by `RENAME COLUMN` and `MODIFY COLUMN`. UUIDs for columns are generated only for tables in databases that support UUIDs. For other databases UUIDs are saved as `00000000-0000-0000-0000-000000000000`.
 
-    For ON CLUSTER queries like CREATE TABLE ON CLUSTER and ALTER TABLE ON CLUSTER ADD COLUMN the same UUID is created for each column on each host of cluster.
+    For ON CLUSTER queries like CREATE TABLE ON CLUSTER and ALTER TABLE ON CLUSTER ADD COLUMN the same UUID is created for each column on each host of the cluster.
 
-    If `enable_uuids_for_columns` is `false` then `uuid` field is not visible in `system.columns`.
+    If `enable_uuids_for_columns` is `false` then the `uuid` column is not visible in `system.columns`, and an explicit `COLUMN_UUID` in a query is rejected. Tables created with the setting enabled keep their column UUIDs in the metadata and get them back when the setting is enabled again.
     )", 0) \
     DECLARE(UInt64, distributed_cache_stuck_request_no_progress_timeout_ms, 10000, R"(Distributed cache server closes a connection whose request exchanged no data for this many milliseconds, not counting time spent waiting for the client. The value 0 disables this limit; the stuck-request scan stops only when `distributed_cache_max_request_processing_time_ms` is 0 as well.)", 0) \
     DECLARE(UInt64, distributed_cache_max_request_processing_time_ms, 60000, R"(Distributed cache server ends a request it has been processing for this many milliseconds since the request's last `StartRequest` or `ContinueRequest`, not counting time spent waiting for the client; a new read range starts a new budget. The request is ended as soon as the server can report it, and a request that never gets there has its connection closed `distributed_cache_stuck_request_scan_interval_ms` later. The value 0 means unbounded.)", 0) \

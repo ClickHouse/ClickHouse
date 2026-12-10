@@ -27,9 +27,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/Exception.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -256,10 +253,6 @@ protected:
                     res_columns[res_index++]->insert(table_name);
                 if (columns_mask[src_index++])
                     res_columns[res_index++]->insert(column.name);
-
-                if (context->getGlobalContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns] && columns_mask[src_index++])
-                    res_columns[res_index++]->insert(column.uuid);
-
                 if (columns_mask[src_index++])
                     res_columns[res_index++]->insert(column.type->getName());
                 if (columns_mask[src_index++])

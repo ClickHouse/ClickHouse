@@ -599,6 +599,10 @@ void ColumnsDescription::flattenNested()
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
             nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            /// The elements are distinct physical columns, so they must not share the UUID of the
+            /// `Nested` declaration (an identity has to be unique inside a table). A fresh `CREATE`
+            /// mints one for each of them later, in `InterpreterCreateQuery`.
+            nested_column.uuid = UUIDHelpers::Nil;
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a

@@ -143,7 +143,9 @@ private:
     BlockIO createTable(ASTCreateQuery & create);
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
-    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
+    /// `generate_column_uuids` mints a fresh UUID for every column that has none (see `generateColumnRandomUUIDs`),
+    /// including the columns that the normalization infers (`CREATE ... AS SELECT`) or copies (`CREATE ... AS table`).
+    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids);
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;

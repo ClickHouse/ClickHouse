@@ -926,7 +926,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
         if (col_decl.uuid != UUIDHelpers::Nil)
         {
-            if (isFreshDefinition(mode) && !is_restore_from_backup
+            if (mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup
+                && !context_->isDDLOrOnClusterInternal()
                 && !context_->getServerSettings()[ServerSetting::enable_uuids_for_columns])
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -1195,7 +1196,7 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
 }
 
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
-    ASTCreateQuery & create, LoadingStrictnessLevel mode)
+    ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids)
 {
     /// CLONE AS only makes sense with a source table: the partition-attach step performed after table
     /// creation needs real partitions to copy. Reject CLONE AS SELECT / CLONE AS table_function for a
@@ -1677,6 +1678,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 }
             }
         }
+    }
+
+    /// The columns of `CREATE ... AS SELECT` are inferred from the query and the ones of `CREATE ... AS table`
+    /// are copied, so the UUIDs must be minted on the final list, not on the declarations written in the query.
+    /// Done before `formatColumns` below, which writes them back into the AST: the metadata and the DDL query
+    /// sent to the other hosts carry the same identities.
+    if (generate_column_uuids)
+    {
+        Names columns_without_uuid;
+        for (const auto & column : properties.columns)
+            if (column.uuid == UUIDHelpers::Nil)
+                columns_without_uuid.push_back(column.name);
+
+        for (const auto & name : columns_without_uuid)
+            properties.columns.modify(name, [](ColumnDescription & column)
+            {
+                column.uuid = UUIDHelpers::generateV4();
+            });
     }
 
     ASTPtr new_columns = formatColumns(properties.columns);
@@ -2778,28 +2797,29 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
-    /// Column UUIDs are minted here, on the initiator, so that every host of an `ON CLUSTER` query
-    /// (and every replica of a `Replicated` database) gets the same ones. A stored definition
-    /// (`ATTACH`, `RESTORE`, a DDL replay) keeps the UUIDs it already carries, and a definition that
-    /// carries none keeps none, which is what makes tables created before this feature stay untouched.
-    if (!create.isTemporary() && create.columns_list)
-    {
-        DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(database_name);
-        if (!database || database->getUUID() == UUIDHelpers::Nil)
-        {
-            /// The database engine cannot keep column identities (and UUIDs may have been generated on
-            /// the initiator of an `ON CLUSTER` query), so they are dropped before the metadata is written.
-            create.resetColumnUUIDs();
-        }
-        else if (isFreshDefinition(mode) && !is_restore_from_backup
-            && getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns])
-        {
-            create.generateColumnRandomUUIDs();
-        }
-    }
+    /// Whether this execution creates a table from user input (as opposed to replaying a stored definition,
+    /// a DDL entry or a backup), which is the only case where fresh column UUIDs are minted.
+    const bool is_fresh_create = mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal();
+    const bool enable_column_uuids = getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+
+    DatabasePtr target_database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+    const bool database_supports_uuids = target_database && target_database->getUUID() != UUIDHelpers::Nil;
+
+    /// The database engine cannot keep column identities (and UUIDs may have been generated on the
+    /// initiator of an `ON CLUSTER` query), so they are dropped before the metadata is written.
+    if (!create.isTemporary() && create.columns_list && !database_supports_uuids)
+        create.resetColumnUUIDs();
+
+    /// The UUIDs are minted on the initiator, so that every host of an `ON CLUSTER` query (and every
+    /// replica of a `Replicated` database) gets the same ones. A stored definition (`ATTACH`, `RESTORE`,
+    /// a DDL replay) keeps the UUIDs it already carries, and a definition that carries none keeps none,
+    /// which is what makes tables created before this feature stay untouched.
+    const bool generate_column_uuids
+        = !create.isTemporary() && is_fresh_create && enable_column_uuids && database_supports_uuids;
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids);
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
