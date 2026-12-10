@@ -106,6 +106,9 @@ namespace Net
         void setSendDataHooks(const HTTPSessionDataHooksPtr & sendDataHooks = {});
         /// Sets data hooks that will be called on every sent to the socket.
 
+        const HTTPSessionDataHooksPtr & getSendDataHooks() const;
+        /// Returns the send data hooks, for a caller of `sendNow`.
+
         void setReceiveDataHooks(const HTTPSessionDataHooksPtr & receiveDataHooks = {});
         /// Sets data hooks that will be called on every receive from the socket.
 
@@ -190,7 +193,8 @@ namespace Net
         /// Throws `MessageException` if the socket stops accepting data.
 
         int sendNow(const char * buffer, std::streamsize length);
-        /// `SocketImpl::sendNow` with the send data hooks.
+        /// `SocketImpl::sendNow`, without the send data hooks: a non-blocking send only copies data into
+        /// the kernel, so the caller calls the hooks around the whole transfer, the waits included.
 
         void throwHeldSendError();
         /// Throws the held send error, and stores it in the session as a failed write does.
@@ -345,6 +349,11 @@ namespace Net
     inline void HTTPSession::setSendDataHooks(const HTTPSessionDataHooksPtr & sendDataHooks)
     {
         _sendDataHooks = sendDataHooks;
+    }
+
+    inline const HTTPSessionDataHooksPtr & HTTPSession::getSendDataHooks() const
+    {
+        return _sendDataHooks;
     }
 
     inline void HTTPSession::setReceiveDataHooks(const HTTPSessionDataHooksPtr & receiveDataHooks)

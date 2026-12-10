@@ -16,6 +16,7 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
+#include <Poco/Net/Throttler.h>
 #include <Poco/Timespan.h>
 
 #if USE_SSL
@@ -35,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -151,6 +153,37 @@ protected:
         return body;
     }
 
+    /// Reads the whole body on a server thread while `write_body` sends it, then sends `answer`.
+    void readBodyThenAnswer(const std::string & answer, const std::function<void()> & write_body)
+    {
+        std::exception_ptr server_exception;
+        {
+            std::jthread server([&]
+            {
+                try
+                {
+                    std::string buffer(64 * 1024, '\0');
+                    size_t received = 0;
+                    while (received < body_size)
+                    {
+                        const int n = peer.receiveBytes(buffer.data(), static_cast<int>(buffer.size()));
+                        if (n <= 0)
+                            throw Poco::IOException("The request body ended early");
+                        received += static_cast<size_t>(n);
+                    }
+                    peer.sendBytes(answer.data(), static_cast<int>(answer.size()));
+                }
+                catch (...)
+                {
+                    server_exception = std::current_exception();
+                }
+            });
+            write_body();
+        }
+        if (server_exception)
+            std::rethrow_exception(server_exception);
+    }
+
     /// Resets the connection from the server. Returns after the reset has arrived at the client.
     void reset()
     {
@@ -163,29 +196,38 @@ protected:
     }
 };
 
-/// Runs `answer` once, in the first send that starts after `armed` is set. The data hooks and the
-/// send throttler wait in the same place, before the send.
-struct AnswerBeforeSend : public Poco::Net::IHTTPSessionDataHooks
+/// Runs `answer` once, in the first send after `armed` that asks the throttler for budget. The send
+/// throttler runs right before the send, after the wait has found the socket writable.
+struct AnswerBeforeSend : public Poco::Net::Throttler
 {
     explicit AnswerBeforeSend(std::function<void()> answer_)
         : answer(std::move(answer_))
     {
     }
 
-    void atStart(int /*bytes*/) override
+    bool throttle(size_t /*amount*/, size_t /*max_block_ns*/) override
     {
         if (armed && !answered)
         {
             answered = true;
             answer();
         }
+        return false;
     }
-    void atFinish(int /*bytes*/) override {}
-    void atFail() override {}
 
     bool armed = false;
     bool answered = false;
     std::function<void()> answer;
+};
+
+/// Records the calls of the send data hooks.
+struct RecordingHooks : public Poco::Net::IHTTPSessionDataHooks
+{
+    void atStart(int bytes) override { calls.push_back("start " + std::to_string(bytes)); }
+    void atFinish(int bytes) override { calls.push_back("finish " + std::to_string(bytes)); }
+    void atFail() override { calls.push_back("fail"); }
+
+    std::vector<std::string> calls;
 };
 
 void sendSpaces(Poco::Net::StreamSocket & socket, int count)
@@ -278,34 +320,11 @@ TYPED_TEST(HTTPEarlyResponseTest, StatusLineAloneDoesNotStopTheBody)
     this->peer.sendBytes(status_line.data(), static_cast<int>(status_line.size()));
     EXPECT_TRUE(this->session->socket().poll(socket_timeout, Poco::Net::Socket::SELECT_READ));
 
-    std::exception_ptr server_exception;
+    this->readBodyThenAnswer("Content-Length: 0\r\n\r\n", [&]
     {
-        std::jthread server([&]
-        {
-            try
-            {
-                std::string buffer(64 * 1024, '\0');
-                size_t received = 0;
-                while (received < this->body_size)
-                {
-                    const int n = this->peer.receiveBytes(buffer.data(), static_cast<int>(buffer.size()));
-                    if (n <= 0)
-                        throw Poco::IOException("The request body ended early");
-                    received += static_cast<size_t>(n);
-                }
-                const std::string rest = "Content-Length: 0\r\n\r\n";
-                this->peer.sendBytes(rest.data(), static_cast<int>(rest.size()));
-            }
-            catch (...)
-            {
-                server_exception = std::current_exception();
-            }
-        });
         DB::writeString(std::string(this->body_size, 'x'), *body);
         body->finalize();
-    }
-    if (server_exception)
-        std::rethrow_exception(server_exception);
+    });
 
     Poco::Net::HTTPResponse response;
     auto response_body = DB::receiveHTTPResponse(*this->session, response);
@@ -357,24 +376,24 @@ TYPED_TEST(HTTPEarlyResponseTest, FieldLimitHoldsBeforeTheHeaderEnds)
 }
 
 /// The server answers and resets the connection after the socket was found writable, while the
-/// send waits in the data hooks. The send fails, but the answer that arrived before the reset is
+/// send waits in the send throttler. The send fails, but the answer that arrived before the reset is
 /// the result of the request.
 TYPED_TEST(HTTPEarlyResponseTest, AnswerBeforeTheResetThatFailsTheSend)
 {
-    auto hooks = std::make_shared<AnswerBeforeSend>([this]
+    auto throttler = std::make_shared<AnswerBeforeSend>([this]
     {
         const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
         this->peer.sendBytes(answer.data(), static_cast<int>(answer.size()));
         this->reset();
     });
-    this->session->setSendDataHooks(hooks);
+    this->session->setSendThrottler(throttler);
 
     auto body = this->send();
-    hooks->armed = true;
+    throttler->armed = true;
 
     DB::writeString(std::string(this->body_size, 'x'), *body);
     body->finalize();
-    EXPECT_TRUE(hooks->answered);
+    EXPECT_TRUE(throttler->answered);
     EXPECT_TRUE(body->stoppedByResponse());
 
     Poco::Net::HTTPResponse response;
@@ -421,4 +440,29 @@ TYPED_TEST(HTTPEarlyResponseTest, ResponseBytesDoNotExtendTheSendTimeout)
         },
         Poco::TimeoutException);
     EXPECT_FALSE(hooks->stopped_by_limit);
+}
+
+/// The workload scheduler gets one request for each write of the body, the waits included, as for a
+/// blocking write: its limits of requests and bytes in flight then hold for the whole upload.
+TYPED_TEST(HTTPEarlyResponseTest, OneSchedulerRequestForEachWriteOfTheBody)
+{
+    /// A small send buffer, so that the body leaves in many sends. The server reads all the time, so its
+    /// receive buffer keeps the default size: a small one would make the sender wait for window probes.
+    this->session->socket().setSendBufferSize(4096);
+    auto body = this->send();
+    auto hooks = std::make_shared<RecordingHooks>();
+    this->session->setSendDataHooks(hooks);
+
+    this->readBodyThenAnswer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", [&]
+    {
+        DB::writeString(std::string(this->body_size, 'x'), *body);
+        body->finalize();
+    });
+
+    const std::vector<std::string> expected{"start " + std::to_string(this->body_size), "finish " + std::to_string(this->body_size)};
+    EXPECT_EQ(hooks->calls, expected);
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(*this->session, response);
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
 }

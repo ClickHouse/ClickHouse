@@ -164,6 +164,29 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
     if (stopped)
         return;
 
+    /// One scheduler request covers the whole call, the waits included, as one blocking write did: the limits
+    /// of a write resource, such as `max_io_requests` and `max_bytes_inflight`, then hold for the upload.
+    const Poco::Net::HTTPSessionDataHooksPtr hooks = session.getSendDataHooks();
+    size_t sent = 0;
+    try
+    {
+        if (hooks)
+            hooks->atStart(static_cast<int>(size));
+        sent = sendBody(data, size);
+    }
+    catch (...)
+    {
+        if (hooks)
+            hooks->atFail();
+        throw;
+    }
+    if (hooks)
+        hooks->atFinish(static_cast<int>(sent));
+}
+
+size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
+{
+    const size_t total = size;
     constexpr int select_read = Poco::Net::SocketImpl::SELECT_READ;
     constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
     auto & socket = *session.socket().impl();
@@ -211,7 +234,7 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
             if (checkResponse())
             {
                 stopped = true;
-                return;
+                return total - size;
             }
         }
 
@@ -226,7 +249,7 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
             if (checkResponseAfterSendError())
             {
                 stopped = true;
-                return;
+                return total - size;
             }
             session.throwHeldSendError();
         }
@@ -236,6 +259,7 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
             size -= static_cast<size_t>(sent);
         }
     }
+    return total;
 }
 
 void HTTPRequestBodyWriteBuffer::nextImpl()

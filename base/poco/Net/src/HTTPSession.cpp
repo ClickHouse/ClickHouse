@@ -230,22 +230,10 @@ int HTTPSession::sendNow(const char* buffer, std::streamsize length)
 {
 	try
 	{
-		if (_sendDataHooks)
-			_sendDataHooks->atStart((int) length);
-		const int result = _socket.impl()->sendNow(buffer, (int) length);
-		if (_sendDataHooks)
-		{
-			if (result > 0)
-				_sendDataHooks->atFinish(result);
-			else
-				_sendDataHooks->atFail();
-		}
-		return result;
+		return _socket.impl()->sendNow(buffer, (int) length);
 	}
 	catch (Poco::Exception& exc)
 	{
-		if (_sendDataHooks)
-			_sendDataHooks->atFail();
 		setException(exc);
 		throw;
 	}

@@ -54,7 +54,11 @@ protected:
     void finalizeImpl() override;
 
 private:
+    /// Sends `data` with one request to the send data hooks, which the workload scheduler implements.
     void writeBody(const char * data, size_t size);
+    /// Sends without blocking while it watches for a response. Returns the bytes sent: fewer than `size`
+    /// when an error response stopped the body.
+    size_t sendBody(const char * data, size_t size);
     /// Gives the response bytes that have arrived to the parser. Returns true when the whole header of
     /// an error response has arrived.
     bool checkResponse();
