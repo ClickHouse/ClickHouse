@@ -13,7 +13,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 이 설정은 ClickHouse 서버 구성에 사용되며 ClickHouse 소스에서 자동 생성됩니다.
 
 <div id="dictionaries_config">
-  ## dictionaries_config
+  ## dictionaries_config {#dictionaries_config}
 </div>
 
 딕셔너리 구성 파일의 경로입니다.
@@ -33,8 +33,18 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 <dictionaries_config>*_dictionary.xml</dictionaries_config>
 ```
 
+## dictionaries_external_source_queries_select_only {#dictionaries_external_source_queries_select_only}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+`CREATE DICTIONARY`로 생성한 딕셔너리의 MySQL, PostgreSQL 또는 ODBC 소스가 데이터베이스로 보내는 쿼리(로드 쿼리, UPDATE 쿼리, `invalidate_query`)가 `SELECT` 쿼리인지 검사합니다.
+
+데이터베이스는 소스의 자격 증명으로 쿼리를 받으며, 이 자격 증명은 명명된 컬렉션에서 가져올 수도 있습니다. 또한 딕셔너리는 전역 컨텍스트로 로드됩니다. 따라서 이 검사가 없으면 딕셔너리 작성자가 해당 자격 증명으로 데이터베이스에서 어떤 SQL 문이든 실행할 수 있습니다.
+
+쿼리는 ClickHouse 파서로 검사하므로, ClickHouse 파서가 허용하지 않는 유효한 쿼리나 주석(Comment), Heredoc, 타이포그래피 따옴표, 인용 부호로 감싼 토큰 내 백슬래시, `INTO OUTFILE`, `FORMAT` 또는 `SETTINGS`가 포함된 쿼리도 거부됩니다. 이러한 딕셔너리를 이전처럼 검사 없이 로드하려면 이 설정을 비활성화하십시오. 단, 이 경우 검사에 따른 보호도 적용되지 않습니다. 서버 구성에 정의된 딕셔너리는 검사하지 않습니다.
+
 <div id="dictionaries_lazy_load">
-  ## dictionaries_lazy_load
+  ## dictionaries_lazy_load {#dictionaries_lazy_load}
 </div>
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
@@ -56,7 +66,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 ```
 
 <div id="dictionaries_lib_path">
-  ## dictionaries_lib_path
+  ## dictionaries_lib_path {#dictionaries_lib_path}
 </div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/dictionaries_lib/" changeable_without_restart="No" />`library` 딕셔너리 소스의 공유 라이브러리가 있는 디렉터리입니다. 이 설정은 더 이상 사용되지 않습니다. `library` 딕셔너리 소스는 제거되었습니다.
