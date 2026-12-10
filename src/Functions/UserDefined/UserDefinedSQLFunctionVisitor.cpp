@@ -20,6 +20,7 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -31,6 +32,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryNormalizer.h>
@@ -40,6 +42,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 max_ast_depth;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool skip_redundant_aliases_in_udf;
 }
 
@@ -53,21 +57,43 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Set
 {
     chassert(ast);
 
+    /// The budget refers to the root, and the root is replaced if it is a call of a SQL function itself.
+    ASTPtr root = ast;
+    const auto & settings = context_->getSettingsRef();
+    ExpandedASTBudget budget(settings[Setting::max_expanded_ast_elements].value, *root, "SQL user-defined functions");
+
+    /// The depth was checked when the query was parsed, and a replacement makes the query deeper.
+    /// A query without a replacement is not checked: it can be a stored definition that was created with other settings.
+    const size_t max_depth = settings[Setting::max_ast_depth];
+    if (visit(ast, context_, budget, expanded_functions) && max_depth)
+        ast->checkDepth(max_depth);
+}
+
+bool UserDefinedSQLFunctionVisitor::visit(
+    ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, SetWithMemoryTracking<String> * expanded_functions)
+{
+    /// A dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
+    /// where a string literal is SQL text.
+    if (ast->as<ASTDictionaryAttributeDeclaration>())
+        return false;
+
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
     const auto * create = expanded_functions ? ast->as<ASTCreateQuery>() : nullptr;
 
+    bool has_replacement = false;
+
     for (auto & child : ast->children)
     {
         if (!child)
-            return;
+            return has_replacement;
 
         if (ttl_element && child == ttl_element->recompression_codec)
             continue;
 
         auto * old_ptr = child.get();
         /// Only calls in the saved SELECT become dependencies of the view.
-        visit(child, context_, !create || child.get() == create->select ? expanded_functions : nullptr);
+        has_replacement |= visit(child, context_, budget, !create || child.get() == create->select ? expanded_functions : nullptr);
         auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
@@ -79,10 +105,15 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Set
     if (const auto * function = ast->template as<ASTFunction>())
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
-        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, expanded_functions);
+        auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget, expanded_functions);
         if (replace_result)
+        {
             ast = replace_result;
+            has_replacement = true;
+        }
     }
+
+    return has_replacement;
 }
 
 namespace
@@ -547,7 +578,8 @@ LambdaArguments::const_iterator findLambdaArgument(const ASTIdentifier & identif
     return it;
 }
 
-Replacement getReplacement(const ASTIdentifier & identifier, const LambdaArgumentsPtr & lambda_arguments, const Substitution & substitution)
+Replacement getReplacement(
+    const ASTIdentifier & identifier, const LambdaArgumentsPtr & lambda_arguments, const Substitution & substitution, ExpandedASTBudget & budget)
 {
     const auto & name = identifier.name();
 
@@ -574,7 +606,7 @@ Replacement getReplacement(const ASTIdentifier & identifier, const LambdaArgumen
     auto it = substitution.arguments.find(name);
     if (it == substitution.arguments.end())
         return {};
-    return {it->second.node->clone(), &it->second};
+    return {budget.clone(it->second.node), &it->second};
 }
 
 /// An argument of a call in the body of a SQL function that is a parameter of this function, whose argument is a lambda:
@@ -615,6 +647,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     const ASTFunction & function,
     UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
     ContextPtr context_,
+    ExpandedASTBudget & budget,
     SetWithMemoryTracking<String> * expanded_functions,
     const Scope * outer_scope)
 {
@@ -700,7 +733,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
             positions.push_back(i);
         }
 
-        replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_, expanded_functions);
+        replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_, budget, expanded_functions);
 
         for (size_t i = 0; i < positions.size(); ++i)
             function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
@@ -787,7 +820,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
                 if (auto alias = function_argument->tryGetAlias(); !alias.empty())
                 {
-                    argument.node = argument.node->clone();
+                    argument.node = budget.clone(argument.node);
                     argument.node->setAlias(alias);
                 }
             }
@@ -798,9 +831,13 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
     udf_in_replace_process.emplace(function.name);
 
-    auto function_body_to_update = function_core_expression->children.at(1)->clone();
+    const bool skip_redundant_aliases = context_->getSettingsRef()[Setting::skip_redundant_aliases_in_udf];
+    const auto & function_body = function_core_expression->children.at(1);
 
-    if (context_->getSettingsRef()[Setting::skip_redundant_aliases_in_udf])
+    /// The normalization puts copies of the aliased expressions into the body, so the body is counted after it.
+    auto function_body_to_update = skip_redundant_aliases ? function_body->clone() : budget.clone(function_body);
+
+    if (skip_redundant_aliases)
     {
         Aliases aliases;
         QueryAliasesVisitor(aliases).visit(function_body_to_update);
@@ -815,12 +852,14 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         NameSet source_columns;
         QueryNormalizer::Data normalizer_data(aliases, source_columns, true, QueryNormalizer::ExtractedSettings(context_->getSettingsRef()), true, false);
         QueryNormalizer(normalizer_data).visit(function_body_to_update);
+
+        budget.add(*function_body_to_update);
     }
 
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.emplace_back(std::move(function_body_to_update));
 
-    replaceInChildren(expression_list, Scope{substitution, nullptr}, udf_in_replace_process, context_, expanded_functions);
+    replaceInChildren(expression_list, Scope{substitution, nullptr}, udf_in_replace_process, context_, budget, expanded_functions);
 
     /// Not by an iterator: the calls of other SQL functions in the body have inserted their names in between,
     /// and an insertion can invalidate the iterators.
@@ -841,6 +880,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
     const Scope & scope,
     UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
     ContextPtr context_,
+    ExpandedASTBudget & budget,
     SetWithMemoryTracking<String> * expanded_functions)
 {
     /// Calls itself for the arguments of every call of a SQL function, so the depth is the depth of these calls.
@@ -865,7 +905,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
         {
             if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(child.get()))
             {
-                auto [replacement, argument] = getReplacement(*identifier, lambda_arguments, scope.substitution);
+                auto [replacement, argument] = getReplacement(*identifier, lambda_arguments, scope.substitution, budget);
                 if (!replacement)
                     continue;
 
@@ -899,10 +939,10 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 {
                     /// A call of a SQL function in the lambda is a call of the place where the lambda is written.
                     auto functions_in_replace_process = *lambda.functions_in_replace_process;
-                    replaceInChildren(child, scope_of_lambda, functions_in_replace_process, context_, expanded_functions);
+                    replaceInChildren(child, scope_of_lambda, functions_in_replace_process, context_, budget, expanded_functions);
                 }
                 else
-                    replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_, expanded_functions);
+                    replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_, budget, expanded_functions);
 
                 continue;
             }
@@ -918,7 +958,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 /// can contain a name of a parameter, which would be replaced once more.
                 Scope scope_of_call{scope.substitution, lambda_arguments_inside};
 
-                if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, expanded_functions, &scope_of_call))
+                if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, budget, expanded_functions, &scope_of_call))
                 {
                     replaceChild(*ast_node_to_update, child, std::move(replace_result));
                     continue;

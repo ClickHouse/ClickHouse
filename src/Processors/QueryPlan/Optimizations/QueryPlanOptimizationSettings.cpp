@@ -11,8 +11,10 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 
 #include <Common/SipHash.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
@@ -146,7 +148,7 @@ namespace Setting
     extern const SettingsString distributed_plan_force_exchange_kind;
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica;
+    extern const SettingsUInt64Auto automatic_parallel_replicas_min_bytes_per_replica;
     extern const SettingsFloat automatic_parallel_replicas_max_duplicated_read_ratio;
     extern const SettingsUInt64 automatic_parallel_replicas_max_counted_ranges;
     extern const SettingsFloat automatic_parallel_replicas_statistics_drift_ratio;
@@ -155,6 +157,7 @@ namespace Setting
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
+    extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
     extern const SettingsNonZeroUInt64 distributed_plan_min_rows_per_reader;
@@ -499,7 +502,17 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_threads = from[Setting::max_threads];
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
-    automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
+    const auto & min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    automatic_parallel_replicas_min_bytes_per_replica = min_bytes_per_replica.valueOr(0);
+    /// What a read has to give a replica grows with the threads the replica reads with: below about this much for
+    /// each of them, distributing the read costs more than it saves.
+    if (min_bytes_per_replica.is_auto && !automatic_parallel_replicas_ignore_thresholds)
+    {
+        const size_t per_thread = from[Setting::automatic_parallel_replicas_min_bytes_per_replica_thread];
+        if (common::mulOverflow(per_thread, std::max<size_t>(max_threads, 1), automatic_parallel_replicas_min_bytes_per_replica))
+            automatic_parallel_replicas_min_bytes_per_replica = std::numeric_limits<size_t>::max();
+    }
     automatic_parallel_replicas_max_duplicated_read_ratio = from[Setting::automatic_parallel_replicas_max_duplicated_read_ratio];
     automatic_parallel_replicas_max_counted_ranges = from[Setting::automatic_parallel_replicas_max_counted_ranges];
     automatic_parallel_replicas_statistics_drift_ratio = from[Setting::automatic_parallel_replicas_statistics_drift_ratio];
@@ -511,7 +524,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
     min_bytes_per_task_for_reading = from[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
-    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
 }
 
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)

@@ -12,12 +12,17 @@ use arrow_array::ffi::FFI_ArrowSchema;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
+use vortex::array::arrays::StructArray;
 use vortex::array::buffer::BufferHandle;
-use vortex::array::VortexSessionExecute;
+use vortex::array::builders::builder_with_capacity_in;
+use vortex::array::memory::BufferAllocatorRef;
+use vortex::array::scalar::Scalar;
+use vortex::array::{ArrayRef, IntoArray, VortexSessionExecute};
 use vortex::arrow::ArrowSessionExt;
 use vortex::buffer::{Alignment, Buffer, ByteBufferMut};
-use vortex::dtype::{FieldName, Nullability};
+use vortex::dtype::{FieldName, FieldPath, Nullability};
 use vortex::error::{vortex_err, VortexResult};
+use vortex::expr::stats::{Precision, Stat};
 use vortex::expr::{merge, pack, root, select, Expression};
 use vortex::file::{OpenOptionsSessionExt, VortexFile};
 use vortex::io::runtime::{Handle, Task};
@@ -261,6 +266,86 @@ pub unsafe extern "C" fn vortex_ffi_reader_schema(
             Ok(0)
         })
     }
+}
+
+/// Builds a split from the statistics in the file footer, without reading any data. Its rows are
+/// the minimum and the maximum of each of the given top-level columns and, if a column has nulls, a
+/// row with a null in such columns and the minimum in the others: each column has the minimum, the
+/// maximum and the nulls of the file. The bounds of floats skip NaN. Returns null without an error
+/// if the footer lacks the exact minimum and maximum of a column, or the exact null count of a
+/// nullable one. The caller reads the split with `vortex_ffi_split_next` and frees it with
+/// `vortex_ffi_split_free`.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_reader_min_max(
+    reader: *const FFI_VortexReader,
+    columns: *const *const c_char,
+    num_columns: u64,
+    error: *mut *mut c_char,
+) -> *mut FFI_VortexSplit {
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let reader = &*reader;
+            let columns = std::slice::from_raw_parts(columns, num_columns as usize)
+                .iter()
+                .map(|&column| CStr::from_ptr(column).to_str().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut ctx = reader.session.create_execution_ctx();
+            let Some(rows) =
+                min_max_rows(&reader.file, &columns, ctx.allocator()).map_err(|e| e.to_string())?
+            else {
+                return Ok(std::ptr::null_mut());
+            };
+            let dtype = rows.dtype().clone();
+            let root =
+                FFI_VortexColumn::batch(rows, &dtype, &mut ctx).map_err(|e| e.to_string())?;
+            Ok(Box::into_raw(Box::new(FFI_VortexSplit::new(root))))
+        })
+    }
+}
+
+/// The rows of `vortex_ffi_reader_min_max`, or `None` if the statistics lack them.
+fn min_max_rows(
+    file: &VortexFile,
+    columns: &[&str],
+    allocator: &BufferAllocatorRef,
+) -> VortexResult<Option<ArrayRef>> {
+    let Some(statistics) = file.file_stats() else {
+        return Ok(None);
+    };
+    let mut bounds = Vec::with_capacity(columns.len());
+    for &name in columns {
+        let Some((aggregates, dtype)) = statistics.get_by_path(&FieldPath::from_name(name)) else {
+            return Ok(None);
+        };
+        let stats = aggregates.to_stats_set();
+        let (Precision::Exact(min), Precision::Exact(max)) =
+            (stats.get(Stat::Min), stats.get(Stat::Max))
+        else {
+            return Ok(None);
+        };
+        let has_nulls = match stats.get(Stat::NullCount) {
+            _ if !dtype.is_nullable() => false,
+            Precision::Exact(count) => u64::try_from(&count)? > 0,
+            _ => return Ok(None),
+        };
+        bounds.push((name, dtype, min, max, has_nulls));
+    }
+
+    let null_row = bounds.iter().any(|(.., has_nulls)| *has_nulls);
+    let mut fields = Vec::with_capacity(bounds.len());
+    for (name, dtype, min, max, has_nulls) in bounds {
+        let min = Scalar::try_new(dtype.clone(), Some(min))?;
+        let mut builder = builder_with_capacity_in(dtype, 2 + usize::from(null_row), allocator);
+        builder.append_scalar(&min)?;
+        builder.append_scalar(&Scalar::try_new(dtype.clone(), Some(max))?)?;
+        if has_nulls {
+            builder.append_null();
+        } else if null_row {
+            builder.append_scalar(&min)?;
+        }
+        fields.push((name, builder.finish()));
+    }
+    Ok(Some(StructArray::from_fields(&fields)?.into_array()))
 }
 
 /// Frees the reader. Every scan created on it has to be freed first.

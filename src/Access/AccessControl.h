@@ -376,6 +376,7 @@ private:
         const String & destination_storage_name) TSA_REQUIRES(access_entities_mutex);
     bool removeImpl(const UUID & id, bool throw_if_not_exists) override;
     bool updateImpl(const UUID & id, const UpdateFunc & update_func, bool throw_if_not_exists) override;
+    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids) override;
 
     mutable std::mutex access_entities_mutex;
 

@@ -63,6 +63,12 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -465,6 +471,10 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
+    /// A new resolver that builds this function with the same settings for other argument types,
+    /// or nullptr if the function does not support it.
+    virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
+
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
 };
@@ -740,6 +750,17 @@ public:
       * override this when the function handles NULLs itself but still propagates them.
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
+    /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
+    /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
+    /// for any argument types is reused as is.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
