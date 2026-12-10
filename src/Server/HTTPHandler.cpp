@@ -71,6 +71,7 @@
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string_view>
