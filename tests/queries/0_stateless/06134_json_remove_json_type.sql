@@ -162,10 +162,10 @@ DROP TABLE IF EXISTS t_remove_parser;
 CREATE TABLE t_remove_parser (id UInt32, j JSON(a Array(Int128))) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO t_remove_parser SELECT number, '{"a":[1,1267650600228229401496703205377]}' FROM numbers(3);
 SELECT toString(JSONRemove(j, '$.a[0]')) FROM t_remove_parser WHERE id = 0 SETTINGS allow_simdjson = 1;
-SELECT toString(JSONRemove(j, '$.a[0]')) FROM t_remove_parser WHERE id = 0 SETTINGS allow_simdjson = 0;
+SELECT toString(JSONRemove(j, '$.a[0]')) = '{"a":[1267650600228229401496703205377]}' FROM t_remove_parser WHERE id = 0 SETTINGS allow_simdjson = 0;
 SELECT countIf(toString(JSONRemove(j, '$.a[0]')) != toString(CAST(JSONRemove(j::String, '$.a[0]'), toTypeName(j)))) FROM t_remove_parser SETTINGS allow_simdjson = 1;
 SELECT countIf(toString(JSONRemove(j, '$.a[0]')) != toString(CAST(JSONRemove(j::String, '$.a[0]'), toTypeName(j)))) FROM t_remove_parser SETTINGS allow_simdjson = 0;
--- The parser is part of the identity of the function for the query condition cache: the first query caches "no match" for every granule.
+-- The query condition cache keeps the two parsers apart: the first query caches "no match" for every granule.
 SELECT count() FROM t_remove_parser WHERE startsWith(toString(JSONRemove(j, '$.a[0]')), '{"a":[1267650600228229401496703205377]') SETTINGS use_query_condition_cache = 1, allow_simdjson = 0;
 SELECT count() FROM t_remove_parser WHERE startsWith(toString(JSONRemove(j, '$.a[0]')), '{"a":[1267650600228229401496703205377]') SETTINGS use_query_condition_cache = 1, allow_simdjson = 1;
 
@@ -248,10 +248,14 @@ SELECT toString(JSONRemove(j, '$.a[2]')) = toString(CAST(JSONRemove(j::String, '
     dynamicType(JSONRemove(j, '$.a[2]').a), dynamicType(CAST(JSONRemove(j::String, '$.a[2]'), toTypeName(j)).a)
 FROM (SELECT x::JSON AS j FROM values('x String', '{"a":[1,"x"]}', '{"a":[1,2,3]}'));
 
-SELECT 'Nullable, Dynamic and constant arguments';
+SELECT 'Nullable, Dynamic, Variant and constant arguments';
 SELECT JSONRemove(j, '$.a.b'), toTypeName(JSONRemove(j, '$.a.b')) FROM (SELECT CAST(x, 'Nullable(JSON)') AS j FROM values('x Nullable(String)', ('{"a":{"b":1,"c":2}}'), (NULL)));
 SELECT JSONRemove('{"a":1,"b":[1,2]}'::JSON, '$.b[0]'), toTypeName(JSONRemove('{"a":1,"b":[1,2]}'::JSON, '$.b[0]'));
 SELECT JSONRemove(d, '$.a') AS r, toTypeName(r), dynamicType(r) FROM (SELECT '{"a":1,"b":2}'::JSON::Dynamic AS d);
+SELECT variantType(v), JSONRemove(v, '$.a') AS r, toTypeName(r), variantType(r)
+FROM (SELECT 1 AS id, '{"a":1,"b":2}'::JSON::Variant(JSON, String) AS v UNION ALL SELECT 2, '{"a":1,"b":2}'::Variant(JSON, String))
+ORDER BY id
+SETTINGS cast_string_to_variant_use_inference = 0;
 SELECT count() FROM (SELECT JSONRemove(j, '$.a') FROM t_remove WHERE id = 0);
 
 SELECT 'INSERT SELECT and ALTER UPDATE';

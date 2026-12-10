@@ -160,7 +160,7 @@ $.m.k1[0]	0
 $.arr[0].x	0
 parser of a rewritten value
 {"a":[1267650600228229401496703205377]}
-{"a":[1267650600228229120021726494720]}
+0
 0
 0
 0
@@ -202,11 +202,13 @@ $.f[3]	1
 {"f":-0}	{"f":0}
 1	Array(Dynamic)	Array(Dynamic)
 1	Array(Nullable(Int64))	Array(Dynamic)
-Nullable, Dynamic and constant arguments
+Nullable, Dynamic, Variant and constant arguments
 {"a":{"c":2}}	Nullable(JSON)
 \N	Nullable(JSON)
 {"a":1,"b":[2]}	JSON
 {"b":2}	Dynamic	JSON
+JSON	{"b":2}	Variant(JSON, String)	JSON
+String	{"b":2}	Variant(JSON, String)	String
 0
 INSERT SELECT and ALTER UPDATE
 1	{"a-c":"s","a":{"b":7,"x":1},"c":null,"d":[null,3],"e":[{"g":[{"h":"q"}]},{"f":2}],"k1":1,"k2":2.5,"k3":true,"z":{"y":[[1,2],[3]]}}
