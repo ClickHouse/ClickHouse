@@ -7571,7 +7571,7 @@ bool ReadFromMergeTree::announceEmptyReadRangesToCoordinatorIfInitiator(std::opt
     return true;
 }
 
-void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns)
+void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns, const Names & added_columns)
 {
     index_read_tasks = std::move(text_index_read_tasks);
 
@@ -7582,6 +7582,12 @@ void ReadFromMergeTree::createReadTasksForTextIndex(IndexReadTasks text_index_re
     {
         auto it = std::ranges::find(all_column_names, column_name);
         all_column_names.erase(it);
+    }
+
+    for (const auto & column_name : added_columns)
+    {
+        if (!std::ranges::contains(all_column_names, column_name))
+            all_column_names.push_back(column_name);
     }
 
     /// We have to recreate virtual columns and storage snapshot to add new virtual columns for reading from text index.

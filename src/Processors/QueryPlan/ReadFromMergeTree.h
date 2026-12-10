@@ -574,8 +574,9 @@ public:
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }
 
     /// Sets the read tasks for text indexes and adds their virtual columns for reading.
-    /// Removes physical text columns that were eliminated by direct read from text index.
-    void createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns);
+    /// Removes physical text columns that were eliminated by direct read from text index,
+    /// and adds the subcolumns read instead of them, e.g. `s.null` to restore the NULLs of `s`.
+    void createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns, const Names & added_columns);
 
     const std::optional<Indexes> & getIndexes() const { return indexes; }
     struct PartsForPrewhere
