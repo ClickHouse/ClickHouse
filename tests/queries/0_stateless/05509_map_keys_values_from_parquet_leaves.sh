@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: long, no-fasttest, no-parallel-replicas
+# - long: takes about 3 minutes under sanitizers in the flaky check.
 # - no-parallel-replicas: parallel replicas read `file()` and Iceberg through -Cluster storages, which keep the whole-map read.
 # Map functions that need only the keys or only the values of a map (`has`, `mapKeys`, `mapContainsValue`, ...) read only
 # that side of the map from Parquet on `file()` and data lake tables. The results must not change.

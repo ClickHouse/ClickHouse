@@ -1,5 +1,7 @@
 -- Isolate from the default ratio threshold: the spill must be triggered only by the explicit settings.
 SET max_bytes_ratio_before_external_distinct = 0;
+-- Pin to default: a small `max_external_merge_fan_in` merges the spilled runs in many passes, which times out under MSan.
+SET max_external_merge_fan_in = 64;
 
 -- The final `DISTINCT` of a query with an `ORDER BY` expression runs above the sort, and its header carries
 -- the sort column as a non-key, non-constant column, which is written into the spilled runs (the first run,

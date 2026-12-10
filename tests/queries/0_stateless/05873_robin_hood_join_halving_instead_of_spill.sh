@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: long
+# - long: takes about 3 minutes under sanitizers in the flaky check.
 # Random settings limits: enable_robin_hood_hash_under_memory_pressure=(1, 1)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
