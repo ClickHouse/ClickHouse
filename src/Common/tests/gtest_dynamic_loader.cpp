@@ -1436,4 +1436,51 @@ TEST(DynamicLoader, ObjectWithImportsAndNoExports)
     }
 }
 
+
+/// An entry of `DT_INIT_ARRAY` is a relocated pointer, so ELF interposition may bind it to the code of another
+/// object of the scope: here the constructor of the dependency is interposed by a function of the same name in
+/// the object being opened, as the system dynamic linker does.
+TEST(DynamicLoader, InterposedInitializer)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_interposed_initializer");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string dependency_source = R"(
+        int init_count = 0;
+        __attribute__((constructor)) void initialize(void) { init_count = 2; }
+        int dependency_value(void) { return 7; }
+    )";
+    if (!compileSharedObject(compiler, directory, "interposed_dependency", dependency_source,
+            "-Wl,-soname,interposed_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string root_source = R"(
+        extern int init_count;
+        extern int dependency_value(void);
+        void initialize(void) { init_count = 1; }
+        int initialized(void) { return init_count; }
+        int root_value(void) { return dependency_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "interposed_root", root_source, "",
+            (directory / "interposed_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+    LoadedLibrary * library = loader.open((directory / "interposed_root.so").string());
+
+    auto root_value = loader.getSymbol<int (*)()>(library, "root_value");
+    auto initialized = loader.getSymbol<int (*)()>(library, "initialized");
+    ASSERT_NE(root_value, nullptr);
+    ASSERT_NE(initialized, nullptr);
+    EXPECT_EQ(root_value(), 7);
+    EXPECT_EQ(initialized(), 1);
+
+    loader.close(library);
+}
+
 #endif

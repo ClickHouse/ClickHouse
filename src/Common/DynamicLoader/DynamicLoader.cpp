@@ -423,8 +423,20 @@ LoadedLibrary * DynamicLoader::loadAndLink(const std::string & path, std::vector
     /// environment.
     for (LoadedLibrary * library : new_in_dependency_order)
         library->protectReadOnlyRelocations();
+    /// An entry of an initializer or finalizer array may be bound to the code of any object of the scope, or to
+    /// a function the host provides.
+    auto is_code_in_scope = [&](uint64_t address)
+    {
+        for (const LoadedLibrary * library : scope)
+            if (library->isExecutableAddress(address))
+                return true;
+        for (const auto & [_, provided] : provided_symbols)
+            if (reinterpret_cast<uint64_t>(provided) == address)
+                return true;
+        return false;
+    };
     for (LoadedLibrary * library : new_in_dependency_order)
-        library->runInitializers();
+        library->runInitializers(is_code_in_scope);
 
     /// The handle keeps the object loaded, and with it everything reachable from it, see `close`.
     root->incrementOpenCount();

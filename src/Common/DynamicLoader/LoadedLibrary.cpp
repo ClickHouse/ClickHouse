@@ -261,6 +261,13 @@ namespace
         return resolver(::getauxval(AT_HWCAP), nullptr);
 #endif
     }
+
+    /// The signed offset of `address` from `base` for an error message. A malformed address may be below the base,
+    /// and a plain subtraction would wrap around, which is fatal under UBSan.
+    std::string signedOffset(uint64_t address, uint64_t base)
+    {
+        return address >= base ? std::to_string(address - base) : "-" + std::to_string(base - address);
+    }
 }
 
 
@@ -494,8 +501,10 @@ void LoadedLibrary::mapSegments(
 
     uint64_t reservation_begin = reinterpret_cast<uint64_t>(reservation);
     /// The smallest address within the reservation that makes the load bias a multiple of the alignment.
-    /// The arithmetic is modulo 2^64, which is consistent because the alignment is a power of two.
-    uint64_t misalignment = (lowest_address - reservation_begin) & (max_alignment - 1);
+    /// It is computed from the residues so that nothing wraps around (an unsigned overflow is fatal under UBSan):
+    /// the result is `(lowest_address - reservation_begin) mod max_alignment`.
+    uint64_t alignment_mask = max_alignment - 1;
+    uint64_t misalignment = (max_alignment + (lowest_address & alignment_mask) - (reservation_begin & alignment_mask)) & alignment_mask;
     uint64_t aligned_begin = reservation_begin + misalignment;
     uint64_t reservation_end = reservation_begin + reservation_size;
     uint64_t aligned_end = aligned_begin + mapped_size;
@@ -639,7 +648,7 @@ void LoadedLibrary::checkMapped(uint64_t address, uint64_t size, bool writable, 
         return;
     throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
         "Shared object '{}' is malformed: {} ({} bytes at offset {} from the load address) is not within a {} loadable segment",
-        file_path, what, size, address - reinterpret_cast<uint64_t>(load_address), writable ? "writable" : "readable");
+        file_path, what, size, signedOffset(address, reinterpret_cast<uint64_t>(load_address)), writable ? "writable" : "readable");
 }
 
 
@@ -649,7 +658,7 @@ void LoadedLibrary::checkExecutable(uint64_t address, const char * what) const
         return;
     throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
         "Shared object '{}' is malformed: {} (at offset {} from the load address) is not within an executable loadable segment",
-        file_path, what, address - reinterpret_cast<uint64_t>(load_address));
+        file_path, what, signedOffset(address, reinterpret_cast<uint64_t>(load_address)));
 }
 
 
@@ -1367,20 +1376,27 @@ void LoadedLibrary::protectReadOnlyRelocations()
 }
 
 
-void LoadedLibrary::runInitializers()
+void LoadedLibrary::runInitializers(const std::function<bool(uint64_t)> & is_code_in_scope)
 {
     if (initializers_ran)
         return;
 
     /// The arrays hold relocated pointers, which are known only now. Every entry, including those of the finalizers
-    /// that run on `close`, must point into the code of this object, so that a malformed object is rejected by `open`
-    /// rather than called into.
+    /// that run on `close`, must point into code, so that a malformed object is rejected by `open` rather than
+    /// called into. Unlike `DT_INIT` and `DT_FINI`, an entry is not necessarily code of this object: a symbolic
+    /// relocation binds it to the first definition in the scope, which may be in another object (interposition).
+    /// Such an object stays loaded as long as this one, because the relocations of this one are bound to it.
+    auto check_entry = [&](uint64_t address, const char * what)
+    {
+        if (!isAccessible(address, 1, Access::Execute) && !is_code_in_scope(address))
+            checkExecutable(address, what);
+    };
     for (Initializer function : init_array)
         if (function != nullptr)
-            checkExecutable(reinterpret_cast<uint64_t>(function), "an initializer (DT_INIT_ARRAY)");
+            check_entry(reinterpret_cast<uint64_t>(function), "an initializer (DT_INIT_ARRAY)");
     for (Finalizer function : fini_array)
         if (function != nullptr)
-            checkExecutable(reinterpret_cast<uint64_t>(function), "a finalizer (DT_FINI_ARRAY)");
+            check_entry(reinterpret_cast<uint64_t>(function), "a finalizer (DT_FINI_ARRAY)");
 
     bool has_initializers = init_function != nullptr
         || std::ranges::any_of(init_array, [](Initializer function) { return function != nullptr; });

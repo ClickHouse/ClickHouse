@@ -106,8 +106,15 @@ public:
     /// The loader does not register the unwind tables of loaded objects, so an exception cannot propagate through
     /// a frame of a loaded object: it terminates the process. Initializers, finalizers, and every host function
     /// a loaded object calls (see `DynamicLoader::provideSymbol`) must not let an exception escape.
-    void runInitializers();
+    ///
+    /// The entries of `DT_INIT_ARRAY` and `DT_FINI_ARRAY` are relocated pointers, and ordinary ELF interposition can
+    /// bind them to the code of another object of the scope or to a function the host provides, so each entry
+    /// must be either within an executable segment of this object or accepted by `is_code_in_scope`.
+    void runInitializers(const std::function<bool(uint64_t)> & is_code_in_scope);
     void runFinalizers();
+
+    /// Whether `address` is within an executable loadable segment of this object.
+    [[nodiscard]] bool isExecutableAddress(uint64_t address) const { return isAccessible(address, 1, Access::Execute); }
 
     /// Look up a symbol defined by this object only (used both by dlsym and by the scope-wide resolver).
     ResolvedSymbol lookup(const char * name, const VersionRequirement & version) const;
