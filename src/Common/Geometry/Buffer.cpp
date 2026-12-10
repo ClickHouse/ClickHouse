@@ -344,12 +344,15 @@ enum class ParameterSet : UInt8
 
 void parseParameters(std::string_view text, ParameterSet set, BufferParameters & parameters)
 {
+    /// The text is not limited in length, and a parameter can be given many times: the characters are the steps
+    /// of the parse, so that a long text does not keep the query running after it has to stop.
     size_t pos = 0;
     while (pos < text.size())
     {
         /// The words are separated by spaces, and by nothing else.
         if (text[pos] == ' ')
         {
+            checkInterruptAtStep(pos);
             ++pos;
             continue;
         }
@@ -357,6 +360,7 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
         if (end == std::string_view::npos)
             end = text.size();
         const std::string_view word = text.substr(pos, end - pos);
+        checkInterrupt(word.size());
         pos = end;
 
         const size_t equals = word.find('=');
