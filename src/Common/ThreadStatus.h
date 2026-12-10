@@ -165,6 +165,10 @@ public:
     /// server total, in every thread of the group, unlike `MemoryTrackerBlockerInThread`.
     static ThreadGroupPtr createWithoutQueryMemoryTracker(ThreadGroupPtr parent);
 
+    /// For work a query hands over to its own copy of the query context (e.g. `BACKUP ... ASYNC`, which outlives the request): the threads
+    /// see `query_context_` as the query context, everything else is shared with the parent.
+    static ThreadGroupPtr createWithQueryContext(ThreadGroupPtr parent_thread_group, ContextPtr query_context_);
+
     /// For background work outside of any query (e.g. a system log flush): the threads of the group share its memory
     /// tracker, but get no query context and so none of the query settings (e.g. the profilers).
     static ThreadGroupPtr createWithoutQueryContext(ContextPtr global_context_);
@@ -199,7 +203,7 @@ private:
 
     static ThreadGroupPtr create(ContextPtr context, Int32 os_threads_nice_value);
 
-    explicit ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent = true);
+    explicit ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent = true, ContextPtr query_context_override = nullptr);
     ThreadGroup(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
     explicit ThreadGroup(const ContextWeakPtr & global_context_);
 };

@@ -35,10 +35,13 @@
 #include <Common/Macros.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/ThreadStatus.h>
 #include <Common/thread_local_rng.h>
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
@@ -761,11 +764,20 @@ std::pair<BackupOperationID, BackupStatus> BackupsWorker::startMakingBackup(cons
         }
         auto schedule = threadPoolCallbackRunnerUnsafe<void>(thread_pools->getThreadPool(thread_pool_id), thread_name);
 
-        schedule([starter]
+        /// An ASYNC backup outlives the request, whose context (the one of the request's group) has callbacks that refer to the request.
+        ThreadGroupPtr thread_group;
+        if (auto request_group = CurrentThread::getGroup(); request_group && starter->backup_settings.async)
+            thread_group = ThreadGroup::createWithQueryContext(request_group, starter->backup_context);
+
+        schedule([starter, thread_group]
             {
+                ThreadGroupSwitcher group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
                 auto component_guard = Coordination::setCurrentComponent("BackupStarter::doBackup");
                 try
                 {
+                    /// The switcher does not throw: when it could not attach, the thread is still in the request's group.
+                    if (thread_group && CurrentThread::getGroup() != thread_group)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot attach the thread of the backup to its thread group");
                     starter->doBackup();
                 }
                 catch (const std::exception &)
@@ -1328,10 +1340,19 @@ std::pair<BackupOperationID, BackupStatus> BackupsWorker::startRestoring(const A
         ThreadName thread_name = starter->is_internal_restore ? ThreadName::BACKUP_ASYNC_INTERNAL : ThreadName::BACKUP_ASYNC;
         auto schedule = threadPoolCallbackRunnerUnsafe<void>(thread_pools->getThreadPool(thread_pool_id), thread_name);
 
-        schedule([starter]
+        /// An ASYNC restore outlives the request, whose context (the one of the request's group) has callbacks that refer to the request.
+        ThreadGroupPtr thread_group;
+        if (auto request_group = CurrentThread::getGroup(); request_group && starter->restore_settings.async)
+            thread_group = ThreadGroup::createWithQueryContext(request_group, starter->restore_context);
+
+        schedule([starter, thread_group]
             {
+                ThreadGroupSwitcher group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
                 try
                 {
+                    /// The switcher does not throw: when it could not attach, the thread is still in the request's group.
+                    if (thread_group && CurrentThread::getGroup() != thread_group)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot attach the thread of the restore to its thread group");
                     starter->doRestore();
                 }
                 catch (const std::exception &)
