@@ -1377,6 +1377,8 @@ QValue columnToList(Call & call, const QValue & column)
     QValue result = QCompiler::scalar(call.compiler.collectColumn(call.compiler.columnForAggregation(column, call.scope)), 1);
     result.aggregated = true;
     result.qtype = column.qtype;
+    /// The items of a column of strings are strings: `exec count each distinct s from ([] s:("abc";"de"))` is `3 2`.
+    result.is_string = column.is_string;
     return result;
 }
 
@@ -1448,6 +1450,8 @@ QValue joinValues(Call & call)
     QValue result = QCompiler::scalar(fn("arrayConcat", a.ast, b.ast), depth);
     result.aggregated = a.aggregated || b.aggregated;
     result.qtype = a.qtype == b.qtype ? a.qtype : std::nullopt;
+    /// The items of the joined lists of strings are strings: `count each ("abc";"de"),("f";"gh")` is `3 2 1 2`.
+    result.is_string = a.is_string && b.is_string;
     return result;
 }
 
@@ -2644,7 +2648,8 @@ const std::unordered_map<String, Handler> & handlers()
         {
             return [descending](Call & c)
             {
-                return listFunction(c,
+                /// The grade is a list of indices, whatever the items of the list are.
+                QValue result = listFunction(c,
                     [&](ASTPtr list)
                     {
                         String index = c.compiler.newLambdaParameter();
@@ -2660,6 +2665,12 @@ const std::unordered_map<String, Handler> & handlers()
                         String position = c.compiler.newLambdaParameter();
                         return fn("arrayMap", makeLambda({position}, fn("minus", ident(position), one())), sorted);
                     });
+                if (result.depth > 0 || result.kind == QValueKind::Column)
+                {
+                    result.is_string = false;
+                    result.qtype = QType::Long;
+                }
+                return result;
             };
         };
         h["iasc"] = grade(false);
