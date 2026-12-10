@@ -3072,7 +3072,7 @@ static void finalizeMutatedPart(
 
     /// It's important to set index after index granularity.
     if (!new_data_part->storage.getPrimaryIndexCache())
-        new_data_part->setIndex(*source_part->getIndex());
+        new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
     /// Load rest projections which are hardlinked
     bool noop = false;
