@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 #include <Storages/IPartitionStrategy.h>
 
 namespace DB
@@ -19,5 +20,7 @@ struct StorageParsedArguments
     /// Set when a base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from a named
     /// collection, so that the resolved URL can be materialized back into the persisted engine args.
     String url_overridden_by_base_setting;
+    /// Positions of the positional engine arguments that `fromAST` keeps as written in the stored definition.
+    std::vector<size_t> positional_arguments_kept_as_written;
 };
 }

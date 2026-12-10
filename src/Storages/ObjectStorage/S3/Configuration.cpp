@@ -31,6 +31,7 @@
 #include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/IPartitionStrategy.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <IO/S3/URI.h>
 #include <IO/Archives/ArchiveUtils.h>
@@ -489,8 +490,11 @@ bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as credential name");
         auto arg_name = arg_name_value.safeGet<String>();
 
-        credential_args[1] = evaluateConstantExpressionOrIdentifierAsLiteral(credential_args[1], local_context);
-        auto arg_value = credential_args[1]->as<ASTLiteral>()->value;
+        auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(credential_args[1], local_context);
+        auto arg_value = value_literal->as<ASTLiteral>()->value;
+        /// A value that reads the server configuration stays as written, so the stored definition does not hold it.
+        if (!readsServerConfiguration(credential_args[1]))
+            credential_args[1] = value_literal;
         if (arg_value.getType() != Field::Types::Which::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as credential value");
         else if (arg_name == "role_arn")
@@ -565,6 +569,12 @@ bool looksLikeBoolArgument(const ASTPtr & arg)
 void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
     auto extra_credentials = extractExtraCredentials(args);
+
+    /// The positional arguments in the order `evalArgsAndCollectHeaders` leaves them in.
+    ASTs positional_as_written;
+    for (const auto & arg : args)
+        if (const auto * function = arg->as<ASTFunction>(); !function || (function->name != "headers" && function->name != "equals"))
+            positional_as_written.push_back(arg);
 
     size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
 
@@ -1016,6 +1026,17 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         {
             s3_settings->request_settings.setByName(name, value.value());
             explicit_request_settings[name] = value.value();
+        }
+    }
+
+    /// A credential that reads the server configuration stays as written, so the stored definition does not hold its value.
+    for (const auto & [name, idx] : engine_args_to_idx)
+    {
+        chassert(idx < positional_as_written.size());
+        if ((name == "access_key_id" || isS3SecretKey(name)) && readsServerConfiguration(positional_as_written[idx]))
+        {
+            args[idx] = positional_as_written[idx];
+            positional_arguments_kept_as_written.push_back(idx);
         }
     }
 

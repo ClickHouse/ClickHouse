@@ -24,6 +24,8 @@
 #include <Common/ObjectStorageKey.h>
 #include <base/pathToString.h>
 
+#include <algorithm>
+
 #include "config.h"
 #include <Databases/IDatabase.h>
 #if USE_AZURE_BLOB_STORAGE
@@ -255,6 +257,13 @@ ASTs::iterator getFirstKeyValueArgument(ASTs & args)
         }
     }
     return first_key_value_arg_it;
+}
+
+bool readsServerConfiguration(const ASTPtr & ast)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
+        return true;
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsServerConfiguration(child); });
 }
 
 std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context)

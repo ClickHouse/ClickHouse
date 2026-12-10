@@ -478,6 +478,9 @@ public:
     /// DDL does not depend on the setting at attach time.
     String url_overridden_by_base_setting;
 
+    /// Positions of the positional engine arguments that `fromAST` keeps as written in the stored definition.
+    std::vector<size_t> positional_arguments_kept_as_written;
+
     std::optional<String> source_disk_name;
 
 protected:

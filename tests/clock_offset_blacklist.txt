@@ -8,6 +8,7 @@
 02843_backup_use_same_s3_credentials_for_base_backup
 04327_backup_s3_base_credentials_metadata
 04627_object_storage_lazy_hive_partitioning
+06079_s3_credentials_from_server_configuration_as_written
 
     The modification times of the objects in SeaweedFS come from the real clock, decades before `now` of the server.
     These tests depend on them (removal of orphan files older than a cutoff, the metadata listing, caches).

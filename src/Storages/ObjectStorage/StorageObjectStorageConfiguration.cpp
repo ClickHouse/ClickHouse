@@ -589,5 +589,6 @@ void StorageObjectStorageConfiguration::initializeFromParsedArguments(const Stor
     partition_columns_in_data_file_was_set = parsed_arguments.partition_columns_in_data_file_was_set;
     partition_strategy = parsed_arguments.partition_strategy;
     url_overridden_by_base_setting = parsed_arguments.url_overridden_by_base_setting;
+    positional_arguments_kept_as_written = parsed_arguments.positional_arguments_kept_as_written;
 }
 }

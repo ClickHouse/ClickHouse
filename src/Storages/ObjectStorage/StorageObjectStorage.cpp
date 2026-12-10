@@ -1378,7 +1378,14 @@ bool hasPartitionStrategyArgument(const ASTs & args)
 
 void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const ContextPtr & context) const
 {
+    const ASTs as_written = args;
     configuration->addStructureAndFormatToArgsIfNeeded(args, "", configuration->format, context, /*with_structure=*/false);
+    /// Adding the inferred arguments evaluates every argument again; put back the ones `fromAST` keeps as written.
+    for (size_t i : configuration->positional_arguments_kept_as_written)
+    {
+        chassert(i < args.size() && i < as_written.size());
+        args[i] = as_written[i];
+    }
 
     if (configuration->partition_strategy_was_inferred
         && configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::NONE
