@@ -540,9 +540,14 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         chain_top_node = root.children.front()->children.front();
     }
 
-    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`. It can let more rows through
-    /// than the limit, and the lazy read reads all of them.
-    if (limit_step->withTies() && !(sorting_step && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
+    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`. It can let through more rows than
+    /// the limit, with no bound, and `LazyMaterializingTransform` keeps all of them before the lazy read. Only a full
+    /// sort keeps all its input rows too: `WITH TIES` gives it no limit. Then the lazy read keeps fewer rows, and fewer
+    /// columns of them. A sort that reads in order sends rows as it reads them, and the lazy read would keep a tie group
+    /// of any size where the read without it keeps one block. This pass runs after `optimizeReadInOrder`, so the type of
+    /// the sorting is final.
+    if (limit_step->withTies()
+        && !(sorting_step && sorting_step->getType() == SortingStep::Type::Full && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
         return false;
 
     const auto limit = limit_step->getLimit();

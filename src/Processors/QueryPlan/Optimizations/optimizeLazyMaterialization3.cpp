@@ -1477,6 +1477,13 @@ bool optimizeLazyMaterialization3(
     if (!limit_step)
         return false;
 
+    /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
+    /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows, but this pass
+    /// runs before `optimizeReadInOrder`, which can make the sorting read in order, also through a join. Then the read
+    /// without lazy materialization keeps one block, and the lazy reads would keep a tie group of any size.
+    if (limit_step->withTies())
+        return false;
+
     const auto limit = limit_step->getLimit();
     const auto max_limit = settings.max_limit_for_lazy_materialization;
     if (limit == 0 || (max_limit != 0 && limit > max_limit))
@@ -1495,19 +1502,6 @@ bool optimizeLazyMaterialization3(
 
         sorting_node = root.children.front();
         sorting_step = sorting;
-    }
-
-    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`, see `sort_key_positions`. It can
-    /// let more rows through than the limit, and the lazy reads read all of them.
-    if (limit_step->withTies())
-    {
-        if (!sorting_step)
-            return false;
-
-        const auto & sort_description = sorting_step->getSortDescription();
-        for (const auto & column : limit_step->getTiesDescription())
-            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
-                return false;
     }
 
     auto * chain_top = sorting_node ? sorting_node->children.front() : root.children.front();
