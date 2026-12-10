@@ -1,3 +1,6 @@
+-- Tags: long
+-- - long: takes 2-6 minutes under MSan, and over 3 minutes under sanitizers in the flaky check.
+
 -- Isolate from the default ratio threshold: the spill must be triggered only by the explicit settings.
 SET max_bytes_ratio_before_external_distinct = 0;
 -- Pin to default: a small `max_external_merge_fan_in` merges the spilled runs in many passes, which times out under MSan.
