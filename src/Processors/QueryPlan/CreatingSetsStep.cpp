@@ -122,7 +122,11 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// under the analyzer attaches it only at pipeline build time (see `ReadFromRemote`), after the optimization
     /// passes checked it, and pre-deduplication would change the table contents and what the
     /// `max_{rows,bytes}_to_transfer` limits count.
-    if ((preliminary_distinct || build_settings.creating_set_preliminary_distinct) && !usesExternalTable() && pipeline.getNumStreams() > 1)
+    /// Unlike disjoint streams, whose tables together hold each key once, the tables of any streams can each hold
+    /// any keys of the set. So `creating_set_preliminary_distinct` needs abandoning or the spill threshold to bound them.
+    const bool bounded_preliminary_distinct = build_settings.allow_preliminary_distinct_abandoning || max_bytes_before_external_set != 0;
+    if ((preliminary_distinct || (build_settings.creating_set_preliminary_distinct && bounded_preliminary_distinct))
+        && !usesExternalTable() && pipeline.getNumStreams() > 1)
     {
         /// With `transform_null_in = 0` the set fill skips rows with a NULL in any key component, so
         /// the preliminary deduplication drops them too instead of hashing and counting them.
@@ -138,10 +142,10 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                     return nullptr;
 
                 /// Deduplicate independently per stream. The set fill deduplicates anyway, so on
-                /// mostly-unique input the transform may abandon and pass rows through. It also frees its
-                /// table and passes rows through under the spill threshold of the set.
+                /// mostly-unique input the transform may abandon and pass rows through (`allow_preliminary_distinct_abandoning`).
+                /// It also frees its table and passes rows through when the query's memory reaches the spill threshold of the set.
                 return std::make_shared<DistinctTransform>(
-                    header, SizeLimits{}, 0, Names{}, /*allow_abandoning_=*/true, skip_null_keys,
+                    header, SizeLimits{}, 0, Names{}, build_settings.allow_preliminary_distinct_abandoning, skip_null_keys,
                     max_bytes_before_external_set, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 0,
                     /*allow_spilling_=*/ true);
             });
