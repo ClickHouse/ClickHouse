@@ -413,8 +413,10 @@ SELECT id, s FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_
 # So a subcolumn read alone, the same subcolumn taken from the whole column, and the one read together with the whole
 # column are equal: `NULL` or an empty array in the rows of that data file (`id` 1, 2 and 3 are read through the
 # mapping, `id` 4 has field ids). A filter by the subcolumn sees these values, in `WHERE` and in `PREWHERE`.
-# The element of a list and the value of a map are read with the list and the map, because these are taken by
-# position, but no field in them is a field of the table.
+# The element of a list and the value of a map that the mapping gives no field id are absent from the file as well:
+# the list keeps its sizes and the map its keys, and every element and value is `NULL` (for a struct, the defaults of
+# its fields). See also 06134_iceberg_name_mapping_list_map_members and
+# 06135_iceberg_name_mapping_absent_list_map_members_subcolumns.
 echo 'fields in a field that is not in the table'
 for version in 00020-no-id-s 00020-no-id-l 00020-no-id-m 00020-no-id-element 00020-no-id-value 00021-other-ids
 do
