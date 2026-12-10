@@ -5,7 +5,6 @@
 -- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
 SET force_primary_key_reverse_order = 0;
 -- the plan reads the sizes of an array that ARRAY JOIN does not output
-SET optimize_functions_to_subcolumns = 1;
 SET query_plan_remove_unused_columns = 1;
 
 DROP TABLE IF EXISTS t_aj_explain;

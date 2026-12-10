@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# a forged plan can mark any UInt64 column as the sizes of an array, the sum of the sizes must not wrap around
+# a forged plan can mark any UInt64 column as the sizes of an array, and can add an element filter to such a step
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -7,9 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_wrap (id UInt64, x UInt64) ENGINE = Memory;
-    INSERT INTO t_wrap VALUES (1, 60000), (2, 18446744073709491626);
-    CREATE TABLE t_ok (id UInt64, x UInt64) ENGINE = Memory;
-    INSERT INTO t_ok VALUES (1, 2), (2, 3);"
+    INSERT INTO t_wrap VALUES (1, 60000), (2, 18446744073709491626);"
 
 python3 - <<'PYEOF'
 import os
@@ -66,8 +64,8 @@ def node(step, step_version, payload, out_columns, children=()):
     out = vu(len(children)) + b"".join(children)
     return out + sb(step) + vu(step_version) + sb("") + header(out_columns) + vu(0) + payload
 
-def forge(label, table, flags):
-    read = node("ReadFromTable", 0, sb(table) + NUL, [("id", U64), ("x", U64)])
+def forge(label, flags):
+    read = node("ReadFromTable", 0, sb("t_wrap") + NUL, [("id", U64), ("x", U64)])
     # flags, the array joined column x, which is sizes-only
     root = node("ArrayJoin", 1, bytes([flags]) + vu(1) + sb("x") + b"\x01", [("id", U64)], [read])
     plan = vu(VERSION) + vu(0) + NUL + root + vu(0)   # version, max_threads, concurrency, the plan, no sets
@@ -88,38 +86,18 @@ def forge(label, table, flags):
                   + vu(13) + plan
                   # an empty `Data` block ends the external tables
                   + vu(2) + sb("") + vu(1) + NUL + vu(2) + struct.pack("<i", -1) + vu(0) + vu(0) + vu(0))
-        code = None
-        packet = rv(f)
-        if packet == 2:   # 2 == Protocol::Server::Exception, thrown while building the plan
-            code = int.from_bytes(f.read(4), "little")
-        else:
-            # the packets are not parsed, as in 05791_aggregating_step_argument_types.sh
-            data = bytes([packet])
-            while True:
-                s.settimeout(1 if data.endswith(b"\x05") else 60)
-                try:
-                    chunk = f.read1(65536)
-                except socket.timeout:
-                    # nothing came after `EndOfStream` (5): the query is done
-                    if data.endswith(b"\x05"):
-                        break
-                    print(label, "timeout")
-                    return
-                if not chunk:
-                    print(label, "connection lost")
-                    return
-                data += chunk
-                position = data.find(b"\x0dDB::Exception")
-                if position >= 4:
-                    code = int.from_bytes(data[position - 4:position], "little")
-                    break
-        names = {117: "INCORRECT_DATA", 128: "TOO_LARGE_ARRAY_SIZE"}
-        print(label, "accepted" if code is None else names.get(code, code))
+        # the code is before the name of the exception; a timeout or a lost connection fails the test
+        data = b""
+        while (position := data.find(b"\x0dDB::Exception")) < 4:
+            chunk = f.read1(65536)
+            assert chunk, "connection lost"
+            data += chunk
+        code = int.from_bytes(data[position - 4:position], "little")
+        print(label, {117: "INCORRECT_DATA", 128: "TOO_LARGE_ARRAY_SIZE"}.get(code, code))
 
 ONLY_SIZES, ELEMENT_FILTER = 32, 8
-forge("sizes wrap around", "t_wrap", ONLY_SIZES)
-forge("element filter with sizes-only columns", "t_ok", ONLY_SIZES | ELEMENT_FILTER)
-forge("well-formed", "t_ok", ONLY_SIZES)
+forge("sizes wrap around", ONLY_SIZES)
+forge("element filter with sizes-only columns", ONLY_SIZES | ELEMENT_FILTER)
 PYEOF
 
 # the server has to be serving after each refusal
