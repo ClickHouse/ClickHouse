@@ -110,6 +110,33 @@ void charge(CancellationBudget * cancellation, size_t units)
         cancellation->chargeUnits(units);
 }
 
+/// Sorts in parts that cancellation can stop between, then merges them.
+template <typename T>
+void sortCancellable(Vector<T> & values, CancellationBudget * cancellation)
+{
+    constexpr size_t part = CancellationBudget::units_per_check;
+    for (size_t begin = 0; begin < values.size(); begin += part)
+    {
+        charge(cancellation, part);
+        std::sort(values.begin() + begin, values.begin() + std::min(begin + part, values.size()));
+    }
+    if (values.size() <= part)
+        return;
+    Vector<T> merged(values.size());
+    for (size_t width = part; width < values.size(); width *= 2)
+    {
+        for (size_t begin = 0; begin < values.size(); begin += 2 * width)
+        {
+            const auto first = values.begin() + begin;
+            const auto middle = values.begin() + std::min(begin + width, values.size());
+            const auto last = values.begin() + std::min(begin + 2 * width, values.size());
+            charge(cancellation, last - first);
+            std::merge(first, middle, middle, last, merged.begin() + begin);
+        }
+        values.swap(merged);
+    }
+}
+
 IntPoint toIntPoint(const Point & point)
 {
     constexpr Float64 max_coordinate = 2147483648.0; /// 2^31
@@ -239,11 +266,13 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
     };
     auto same_key = [](const auto & left, const auto & right) { return left.first == right.first; };
 
-    charge(cancellation, segments.size());
     Vector<std::pair<UInt64, UInt32>> keys(segments.size());
     for (UInt32 i = 0; i < segments.size(); ++i)
+    {
+        charge(cancellation, 1);
         keys[i] = {intHashCRC32(line_of(segments[i]), ~0ULL), i};
-    std::sort(keys.begin(), keys.end());
+    }
+    sortCancellable(keys, cancellation);
 
     Vector<UInt8> replaced;
     Vector<Segment> parts;
@@ -253,11 +282,13 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
     {
         if (same_hash.size() == 1)
             continue;
-        charge(cancellation, same_hash.size() * 4);
         group.clear();
         for (const auto & [hash, i] : same_hash)
+        {
+            charge(cancellation, 1);
             group.emplace_back(line_of(segments[i]), i);
-        std::sort(group.begin(), group.end());
+        }
+        sortCancellable(group, cancellation);
         for (auto same_line : group | std::views::chunk_by(same_key))
         {
             if (same_line.size() == 1)
@@ -267,17 +298,19 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
             ends.clear();
             for (const auto & [line, i] : same_line)
             {
+                charge(cancellation, 1);
                 ends.push_back(segments[i].a);
                 ends.push_back(segments[i].b);
                 replaced[i] = 1;
             }
             /// On one line, the order of points is their order along it. The coverage changes parity at every point that
             /// is the end of an odd number of segments.
-            std::sort(ends.begin(), ends.end());
+            sortCancellable(ends, cancellation);
             bool covered = false;
             IntPoint part_begin;
             for (auto same_point : ends | std::views::chunk_by(std::equal_to<>()))
             {
+                charge(cancellation, same_point.size());
                 if (same_point.size() % 2 == 0)
                     continue;
                 if (covered)
@@ -398,6 +431,23 @@ struct Chains
     }
 };
 
+/// Whether at most `max_pairs` pairs of chains have intersecting boxes.
+bool fewPairs(const Chains & chains, size_t max_pairs, CancellationBudget * cancellation)
+{
+    size_t pairs = 0;
+    for (UInt32 chain = 0; chain < chains.size(); ++chain)
+    {
+        charge(cancellation, 1);
+        if (chains.index.anyOfBoxesIntersecting(chains.boxes[chain], [&](size_t other)
+            {
+                charge(cancellation, 1);
+                return other > chain && ++pairs > max_pairs;
+            }))
+            return false;
+    }
+    return true;
+}
+
 /// 1. The hot pixels: the vertices and the rounded crossings, sorted, without repetitions. Returns false without them if
 /// more than `max_pairs` pairs of chains have intersecting boxes.
 bool findHotPixels(
@@ -441,29 +491,7 @@ bool findHotPixels(
             }))
             return false;
     }
-    /// There can be many more crossings than segments: the sort is done in parts that cancellation can stop between.
-    constexpr size_t part = CancellationBudget::units_per_check;
-    for (size_t begin = 0; begin < hot_pixels.size(); begin += part)
-    {
-        charge(cancellation, part);
-        std::sort(hot_pixels.begin() + begin, hot_pixels.begin() + std::min(begin + part, hot_pixels.size()));
-    }
-    if (hot_pixels.size() > part)
-    {
-        Vector<IntPoint> merged(hot_pixels.size());
-        for (size_t width = part; width < hot_pixels.size(); width *= 2)
-        {
-            for (size_t begin = 0; begin < hot_pixels.size(); begin += 2 * width)
-            {
-                const auto first = hot_pixels.begin() + begin;
-                const auto middle = hot_pixels.begin() + std::min(begin + width, hot_pixels.size());
-                const auto last = hot_pixels.begin() + std::min(begin + 2 * width, hot_pixels.size());
-                charge(cancellation, last - first);
-                std::merge(first, middle, middle, last, merged.begin() + begin);
-            }
-            hot_pixels.swap(merged);
-        }
-    }
+    sortCancellable(hot_pixels, cancellation);
     hot_pixels.erase(std::unique(hot_pixels.begin(), hot_pixels.end()), hot_pixels.end());
     checkSize(hot_pixels.size(), "vertices");
     return true;
@@ -1073,10 +1101,20 @@ void snapRoundRings(const Vector<Ring> & rings, MultiPolygon & result, Cancellat
     Chains chains(segments);
     Vector<IntPoint> hot_pixels;
     /// Long parallel segments have boxes that overlap even if the segments are far apart. In a frame along their
-    /// direction the boxes are thin.
-    if (!findHotPixels(segments, chains, 32 * static_cast<size_t>(chains.size()) + 1024, cancellation, hot_pixels))
+    /// direction the boxes are thin, but the boxes of other segments can get wider. If there are many pairs, they are
+    /// counted in both frames with a growing limit, so the search costs about as much as in the better one.
+    const size_t max_pairs = 32 * static_cast<size_t>(chains.size()) + 1024;
+    if (!findHotPixels(segments, chains, max_pairs, cancellation, hot_pixels))
     {
-        chains = Chains(segments, mainDirection(segments));
+        Chains rotated(segments, mainDirection(segments));
+        for (size_t limit = max_pairs * 4; !fewPairs(chains, limit, cancellation); limit *= 4)
+        {
+            if (fewPairs(rotated, limit, cancellation))
+            {
+                chains = std::move(rotated);
+                break;
+            }
+        }
         (void)findHotPixels(segments, chains, std::numeric_limits<size_t>::max(), cancellation, hot_pixels);
     }
     Vector<UInt64> pieces = findPathPieces(segments, chains, hot_pixels, cancellation);

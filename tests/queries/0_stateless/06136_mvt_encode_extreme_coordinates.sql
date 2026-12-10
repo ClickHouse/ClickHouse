@@ -8,3 +8,4 @@ SELECT length(MVTEncode('l')(MVTEncodeGeom([[(0., 0.), (1., -70.), (1., 70.)]]::
 
 -- A line clipped to a window of the largest extent and buffer ends on the edges of the window.
 SELECT length(MVTEncode('l', 2147481599)(MVTEncodeGeom([(15., 0.), (-15., 0.)]::LineString, 32, 2147483648, 2147483648, 2147481599, 1024)));
+SELECT length(MVTEncode('l', 2147482623)(MVTEncodeGeom([(180., 0.), (-179.99999991618103, 0.)]::LineString, 32, 1, 2147483648, 2147482623, 512)));

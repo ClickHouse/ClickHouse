@@ -54,16 +54,22 @@ inline bool clipSegment(const Box & box, Point & p1, Point & p2, bool & clipped1
         clipped1 = t1 > 0;
         clipped2 = t2 < 1;
 
-        /// The rounding error of a long segment can put the moved end outside the box.
-        auto move_to = [&](Point & p, Float64 t)
-        {
-            p.x = std::clamp(p1.x + t * dx, box.min_corner.x, box.max_corner.x);
-            p.y = std::clamp(p1.y + t * dy, box.min_corner.y, box.max_corner.y);
-        };
         if (clipped2)
-            move_to(p2, t2);
+        {
+            p2.x = p1.x + t2 * dx;
+            p2.y = p1.y + t2 * dy;
+        }
         if (clipped1)
-            move_to(p1, t1);
+        {
+            p1.x = p1.x + t1 * dx;
+            p1.y = p1.y + t1 * dy;
+        }
+        /// The rounding errors of a long segment can put an end outside the box, even one that `t` does not move.
+        for (Point * p : {&p1, &p2})
+        {
+            p->x = std::clamp(p->x, box.min_corner.x, box.max_corner.x);
+            p->y = std::clamp(p->y, box.min_corner.y, box.max_corner.y);
+        }
         return true;
     }
     return false;
