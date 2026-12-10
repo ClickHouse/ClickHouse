@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
+# Tag no-random-detach: a reattachment of `queue` interrupts the processing cycle started by `SYSTEM REFRESH`, and
+#   the next one starts only after the polling timeout of one hour
 
 # With the file-count commit limit disabled and a row limit of one row, every batch has one file.
 # A batch which processed files must continue the consumption cycle instead of ending it

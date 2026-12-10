@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: deadlock, no-debug, no-parallel
+# Tags: deadlock, no-debug, no-parallel, no-random-detach
+# Tag no-random-detach: several clients create, select from and drop the same tables at once, and a query can
+#   find a table detached by another client
 
 # NOTE: database = $CLICKHOUSE_DATABASE is unwanted
 

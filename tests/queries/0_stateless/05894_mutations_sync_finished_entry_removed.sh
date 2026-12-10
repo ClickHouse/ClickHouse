@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, zookeeper
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, zookeeper, no-random-detach
 # no-parallel, no-fasttest: the fail points are server-wide and pause the first query that reaches them.
 # no-replicated-database: a mutation of a MergeTree table goes through the DDL queue of the database there,
 # so the query paused on the fail point blocks the queue, and the next mutation cannot be started.
 # no-shared-merge-tree: the test is about the queries waiting for mutations in MergeTree and ReplicatedMergeTree,
 # and it relies on the fail points inside them.
+# Tag no-random-detach: `SYSTEM STOP MERGES` does not survive a reattachment, and the `ALTER` queries parked on the
+#   fail points in the background hold the tables while the reattachment before a query of another client waits for them
 
 # A query that waits for a mutation (`mutations_sync`) must not take a mutation that is finished,
 # and whose entry is already removed by the cleanup thread, for a killed one.
