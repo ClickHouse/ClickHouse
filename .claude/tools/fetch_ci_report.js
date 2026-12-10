@@ -284,15 +284,15 @@ function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
 }
 
 /**
- * Return the workflow-index row of the job report jobJson fetched from jobJsonUrl, or null when there is
- * none to compare with. The workflow report sits in the same directory: its name is that directory in
+ * Return { row, workflowStart } for the job report jobJson fetched from jobJsonUrl: its workflow-index row
+ * and the start time of the workflow run, or null when there is none to compare with. The workflow report sits in the same directory: its name is that directory in
  * the master layout, and in the flat layout it is whichever known workflow report lists the job.
  */
 async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
   // Only the workflow report carries the run header (`commit_sha`, `report_url`, ...).
   if (jobJson.ext && jobJson.ext.commit_sha) return null;
   const url = new URL(jobJsonUrl);
-  const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json$/i);
+  const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json(?:\.zst)?$/i);
   if (!m) return null;
   const dir = url.origin + m[1] + (m[2] ? `/${m[2]}` : '');
   const tokens = m[2] ? [m[2]] : WORKFLOW_INDEX_LIST.map(normalizeTaskName);
@@ -305,8 +305,9 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
       if (e.statusCode === 403 || e.statusCode === 404) continue;
       throw e;
     }
-    const row = (JSON.parse(text).results || []).find(r => r.name === jobJson.name);
-    if (row) return row;
+    const workflowJson = JSON.parse(text);
+    const row = (workflowJson.results || []).find(r => r.name === jobJson.name);
+    if (row) return { row, workflowStart: workflowJson.start_time };
   }
   console.log(`Note: no workflow report in ${dir} lists '${jobJson.name}', so a rerun in progress cannot be detected.\n`);
   return null;
@@ -314,15 +315,16 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
 
 /**
  * Return the workflow row when it describes a newer attempt than the job report, else null. A rerun sets
- * the row when it starts and the job report only when it publishes one. A row without a start time is
- * an attempt that never started (reset to PENDING by a workflow rerun, or finalized as ERROR/DROPPED),
- * so a differing job report is older. Within one attempt both share the start time.
+ * the row when it starts and the job report only when it publishes one; within one attempt both share
+ * the start time. A row without one has not started in the current workflow run, whose report gets a
+ * fresh start time, so a job report from before that run is older and one from after it is newer.
  */
-function newerRow(row, jobJson) {
-  if (!row || row.status === jobJson.status) return null;
-  const newer = !row.start_time || !jobJson.start_time || row.start_time > jobJson.start_time;
+function newerRow(row, workflowStart, jobJson) {
+  if (!row) return null;
+  const rowStart = row.start_time || workflowStart;
+  const newer = rowStart && jobJson.start_time ? rowStart > jobJson.start_time : row.status !== jobJson.status;
   if (!newer) return null;
-  console.log(`Note: the workflow report says '${row.name}' is ${row.status}, but its job report, from an earlier attempt, says ${jobJson.status}; showing the workflow row.\n`);
+  console.log(`Note: the workflow report has a newer attempt of '${row.name}' (${row.status}) than its job report (${jobJson.status}); showing the workflow row.\n`);
   return row;
 }
 
@@ -1021,7 +1023,8 @@ async function fetchReport(inputUrl, options = {}) {
       }
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
-      targetData = newerRow(await findWorkflowRow(inputUrl, jsonData, options.credentials), jsonData) || jsonData;
+      const found = await findWorkflowRow(inputUrl, jsonData, options.credentials);
+      targetData = (found && newerRow(found.row, found.workflowStart, jsonData)) || jsonData;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
@@ -1095,7 +1098,8 @@ async function fetchReport(inputUrl, options = {}) {
 
       jsonData = JSON.parse(fetchResults[0]);
       // name_0 may be a job rather than a workflow.
-      const name0Row = newerRow(await findWorkflowRow(json0.url, jsonData, options.credentials), jsonData);
+      const found = await findWorkflowRow(json0.url, jsonData, options.credentials);
+      const name0Row = found && newerRow(found.row, found.workflowStart, jsonData);
       if (name0Row) {
         if (nameParams.length > 1 && isUnfinishedStatus(name0Row.status)) {
           throw new Error(`'${nameParams[0]}' is not finished (${name0Row.status}), so '${nameParams[1]}' has no results yet`);
@@ -1109,7 +1113,7 @@ async function fetchReport(inputUrl, options = {}) {
       if (nameParams.length > 1) {
         const job1 = fetchResults[1] && JSON.parse(fetchResults[1]);
         const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
-        if (job1 && !newerRow(row, job1)) {
+        if (job1 && !newerRow(row, jsonData.start_time, job1)) {
           targetData = job1;
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
