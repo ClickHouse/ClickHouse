@@ -5,8 +5,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
-#include <Common/UnorderedSetWithMemoryTracking.h>
-
 namespace DB
 {
 
