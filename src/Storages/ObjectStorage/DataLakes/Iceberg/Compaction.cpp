@@ -1056,8 +1056,13 @@ void compactIcebergTable(
                     object_storage, persistent_table_components, context, log, manifest_file, current_schema_id);
                 if (manifest_file.content_type == ManifestFileContentType::DELETE)
                 {
-                    if (!files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty())
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Compaction of Iceberg tables with equality deletes is not supported");
+                    if (const auto & equality_deletes = files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE);
+                        !equality_deletes.empty())
+                        throw Exception(
+                            ErrorCodes::NOT_IMPLEMENTED,
+                            "Iceberg compaction does not support equality deletes, but the table has a live equality delete file {}. "
+                            "The table is left unchanged.",
+                            equality_deletes.front()->parsed_entry->file_path_key.serialize());
                     for (const auto & delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
                     {
                         if (delete_file->parsed_entry->isDeletionVector())

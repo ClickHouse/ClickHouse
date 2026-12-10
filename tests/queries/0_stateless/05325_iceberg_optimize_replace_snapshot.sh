@@ -174,7 +174,7 @@ eq_history() { ${EQ} --query "SELECT count() FROM system.iceberg_history WHERE d
 HISTORY_BEFORE=$(eq_history)
 ERR=$(${OPTIMIZE} --enable_parallel_replicas=0 --query "OPTIMIZE TABLE t_eq" 2>&1)
 grep -oF NOT_IMPLEMENTED <<< "${ERR}" | head -n1
-grep -oF 'equality deletes is not supported' <<< "${ERR}" | head -n1
+grep -oF 'does not support equality deletes' <<< "${ERR}" | head -n1
 echo "history unchanged: $([[ "$(eq_history)" == "${HISTORY_BEFORE}" ]] && echo 1 || echo 0)"
 ${EQ} --query "SELECT count() FROM t_eq"
 ${EQ} --query "DROP TABLE t_eq"

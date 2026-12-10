@@ -47,6 +47,6 @@ data files: 1, delete files: 0
 [2]
 --- equality deletes are refused
 NOT_IMPLEMENTED
-equality deletes is not supported
+does not support equality deletes
 history unchanged: 1
 881
