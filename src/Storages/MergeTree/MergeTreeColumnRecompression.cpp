@@ -10,6 +10,7 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/CompressionInfo.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -43,6 +44,7 @@ namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int TOO_LARGE_SIZE_COMPRESSED;
 }
 
 namespace MergeTreeSetting
@@ -112,6 +114,14 @@ private:
 void writeCompressedBlock(WriteBuffer & out, const ICompressionCodec & codec, const char * data, UInt32 size, PODArray<char> & scratch)
 {
     UInt32 reserve = codec.getCompressedReserveSize(size);
+
+    /// A reader does not accept a larger block, so it must not be written (the same check as in `CompressedWriteBuffer`).
+    /// The size of a block is limited by `maxBlockSizeForCodec`, so this is not expected to happen.
+    if (reserve > DBMS_MAX_COMPRESSED_SIZE)
+        throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED,
+            "Cannot write a compressed block: {} bytes may compress to {} bytes, the maximum is {}",
+            size, reserve, DBMS_MAX_COMPRESSED_SIZE);
+
     scratch.resize(reserve);
     UInt32 compressed_size = codec.compress(data, size, scratch.data());
 
@@ -119,6 +129,30 @@ void writeCompressedBlock(WriteBuffer & out, const ICompressionCodec & codec, co
     writeBinaryLittleEndian(checksum.low64, out);
     writeBinaryLittleEndian(checksum.high64, out);
     out.write(scratch.data(), compressed_size);
+}
+
+/// The largest size of a block of whole values, not above `limit`, that `codec` cannot compress to more than
+/// `DBMS_MAX_COMPRESSED_SIZE` bytes, which is what a reader accepts. A chain of expanding codecs (e.g. `FPC`)
+/// can exceed it, and `CompressedWriteBuffer` limits the size of its blocks for the same reason.
+/// The size grows from one value by doubling. The reserve of a codec grows about linearly with the size,
+/// so the codec is only asked about sizes whose reserve is at most about twice the accepted one,
+/// far below the 4 GiB at which a codec chain refuses to compress a block.
+size_t maxBlockSizeForCodec(const ICompressionCodec & codec, size_t value_size, size_t limit)
+{
+    auto fits = [&](size_t size)
+    {
+        return codec.getCompressedReserveSize(static_cast<UInt32>(size)) <= DBMS_MAX_COMPRESSED_SIZE;
+    };
+
+    size_t size = value_size;
+    while (size * 2 <= limit && fits(size * 2))
+        size *= 2;
+
+    /// The loop has not been stopped by the codec, so `limit` itself, which is below `size * 2`, may fit as well.
+    if (size * 2 > limit && fits(limit))
+        size = limit;
+
+    return size;
 }
 
 /// Reads every compressed block of `bin_name` from `source_storage`, recompresses it with
@@ -159,8 +193,13 @@ MergeTreeDataPartChecksum recompressBinFile(
     /// cap the compressed block size), and with a weaker codec its compressed size could exceed the
     /// limit of the reader. Split such blocks into chunks of whole values bounded by the size limit of
     /// the writer; the marks are remapped through positions, so changed block boundaries are fine.
-    const size_t max_block_size = std::max(
-        value_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE - MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE % value_size);
+    /// A chain of expanding codecs can exceed the limit of the reader even for a block of an ordinary size,
+    /// so the chunks are also bounded by the worst case of the new codec.
+    const size_t max_block_size = maxBlockSizeForCodec(
+        new_codec,
+        value_size,
+        std::max(
+            value_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE - MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE % value_size));
 
     auto emit_block = [&](const char * data, size_t size)
     {
