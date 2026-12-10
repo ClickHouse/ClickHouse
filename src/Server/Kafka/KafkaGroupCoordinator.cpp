@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/quoteString.h>
+#include <Common/thread_local_rng.h>
 #include <Core/Block.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
@@ -23,6 +24,26 @@ namespace
 /// The waits are split into slices to notice the shutdown of the server.
 constexpr auto max_wait_slice = std::chrono::milliseconds(1000);
 
+/// The prefix of a generated member id is limited, so that the member id fits into a non-flexible Kafka string (at most 32767 bytes),
+/// even if the client id or the group instance id from the request is that long.
+constexpr size_t max_member_id_prefix_size = 1000;
+
+String makeMemberId(std::string_view prefix)
+{
+    if (prefix.size() > max_member_id_prefix_size)
+    {
+        prefix = prefix.substr(0, max_member_id_prefix_size);
+        /// Do not cut a UTF-8 sequence in the middle.
+        size_t continuation_bytes = 0;
+        while (continuation_bytes < 3 && continuation_bytes < prefix.size()
+            && (static_cast<UInt8>(prefix[prefix.size() - 1 - continuation_bytes]) & 0xC0) == 0x80)
+            ++continuation_bytes;
+        if (continuation_bytes < prefix.size() && (static_cast<UInt8>(prefix[prefix.size() - 1 - continuation_bytes]) & 0xC0) == 0xC0)
+            prefix.remove_suffix(continuation_bytes + 1);
+    }
+    return fmt::format("{}-{}", prefix, toString(UUIDHelpers::generateV4()));
+}
+
 }
 
 GroupCoordinator & GroupCoordinator::instance()
@@ -31,10 +52,13 @@ GroupCoordinator & GroupCoordinator::instance()
     return coordinator;
 }
 
-GroupCoordinator::GroupCoordinator()
-    /// The producer ids are unique across restarts of the server, because the batches are deduplicated by them.
-    : next_producer_id(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count())
+GroupCoordinator::GroupCoordinator() = default;
+
+Int64 GroupCoordinator::allocateProducerId()
 {
+    /// 63 random bits: the probability that two of a million producers get the same id is about 5e-8.
+    /// The producer ids are not negative in the Kafka protocol.
+    return static_cast<Int64>(thread_local_rng() >> 1);
 }
 
 const char * GroupCoordinator::stateName(State state)
@@ -267,7 +291,7 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
     {
         /// The restarted static member gets a new member id and keeps the state of the previous one, including its assignment.
         /// The requests with the previous member id are fenced from now on, see `checkMember`.
-        member_id = fmt::format("{}-{}", *request.group_instance_id, toString(UUIDHelpers::generateV4()));
+        member_id = makeMemberId(*request.group_instance_id);
         auto node = group.members.extract(replaced_member_id);
         node.key() = member_id;
         node.mapped().member_id = member_id;
@@ -281,7 +305,7 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
     }
     else if (member_id.empty())
     {
-        member_id = fmt::format("{}-{}", request.client_id.empty() ? "member" : request.client_id, toString(UUIDHelpers::generateV4()));
+        member_id = makeMemberId(request.client_id.empty() ? "member" : request.client_id);
         group.members[member_id].member_id = member_id;
     }
 

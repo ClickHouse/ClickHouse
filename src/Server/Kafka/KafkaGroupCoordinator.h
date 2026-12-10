@@ -3,7 +3,6 @@
 #include <Server/Kafka/KafkaProtocol.h>
 #include <Server/Kafka/KafkaTopics.h>
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -121,7 +120,9 @@ public:
 
     GroupDescription describeGroup(const String & group_id);
 
-    Int64 allocateProducerId() { return next_producer_id.fetch_add(1); }
+    /// The producer ids are random, so that the servers that expose the same replicated table, or a server after a restart,
+    /// do not give the same id to different producers: the batches of idempotent producers are deduplicated by the id.
+    static Int64 allocateProducerId();
 
 private:
     GroupCoordinator();
@@ -200,8 +201,6 @@ private:
     std::mutex mutex;
     std::condition_variable cv;
     Groups groups;
-
-    std::atomic<Int64> next_producer_id;
 };
 
 struct CommittedOffset
