@@ -1,0 +1,31 @@
+2
+2
+3
+2
+true	[1]	[-1.5,-1,0,0.5,1.2,1.25,2]
+false	[0]
+SimpleAggregateFunction	[1]
+Int8 1	[1]
+Int8 -1	[-1]
+Decimal(9, 1)	[1.2]
+Decimal(18, 4)	[1.25]
+transform_null_in	[1]
+Nullable	[1]
+two columns	[1]
+Tuple	[1]
+Array	[1]
+Map	[1]
+Variant	[1]
+Set	[1]
+QBit	[1]
+1
+1
+1
+7
+1
+1
+constants	0	0	1
+UInt256	0	1
+Int512	0	1
+DateTime64	0	1
+Float32	1

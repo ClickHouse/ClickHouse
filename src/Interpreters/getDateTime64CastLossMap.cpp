@@ -2,12 +2,15 @@
 #include <Interpreters/castColumn.h>
 #include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
@@ -86,6 +89,38 @@ static ColumnPtr getDateTime64ToScalarLossMap(
         return getDateTime64RoundTripLossMap(source, to_type, cache);
 
     return {};
+}
+
+/// Marks the values of a `Decimal` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
+/// zero and one, and an integer or a type with a smaller scale drops the digits below its scale. A float compares with
+/// the value as a float (see `floatValuesMissKeyValues`), and any other type holds the value exactly or not at all.
+template <typename DecimalType>
+static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & column, const DataTypePtr & to_type)
+{
+    using NativeType = typename DecimalType::NativeType;
+    const UInt32 scale = column.getScale();
+    const auto & values = column.getData();
+
+    if (isBool(to_type) || isSimpleAggregateFunctionOfBool(*to_type))
+    {
+        const NativeType one = DecimalUtils::scaleMultiplier<NativeType>(scale);
+        auto result = ColumnUInt8::create(values.size());
+        auto & loss_map = result->getData();
+        for (size_t row = 0; row < values.size(); ++row)
+            loss_map[row] = values[row].value != 0 && values[row].value != one;
+        return result;
+    }
+
+    const auto to_scale = isInteger(to_type) ? std::optional<UInt32>(0) : tryGetDecimalScale(*to_type);
+    if (!to_scale || *to_scale >= scale)
+        return {};
+
+    const NativeType dropped = DecimalUtils::scaleMultiplier<NativeType>(scale - *to_scale);
+    auto result = ColumnUInt8::create(values.size());
+    auto & loss_map = result->getData();
+    for (size_t row = 0; row < values.size(); ++row)
+        loss_map[row] = values[row].value % dropped != 0;
+    return result;
 }
 
 ColumnPtr getDateTime64CastLossMap(
@@ -202,11 +237,16 @@ ColumnPtr getDateTime64CastLossMap(
 
     if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
     {
+        DataTypePtr to_element_type;
         if (const auto * to_array = typeid_cast<const DataTypeArray *>(to_type.get()))
+            to_element_type = to_array->getNestedType();
+        else if (const auto * to_qbit = typeid_cast<const DataTypeQBit *>(to_type.get()))
+            to_element_type = to_qbit->getElementType();
+        if (to_element_type)
         {
             const auto & array = assert_cast<const ColumnArray &>(*column);
             auto element_loss = getDateTime64CastLossMap(
-                {array.getDataPtr(), from_array->getNestedType(), source.name}, to_array->getNestedType(), cache);
+                {array.getDataPtr(), from_array->getNestedType(), source.name}, to_element_type, cache);
             if (!element_loss)
                 return {};
 
@@ -219,6 +259,18 @@ ColumnPtr getDateTime64CastLossMap(
                     rows[row] |= values[element];
             return result;
         }
+    }
+
+    if (isDecimal(from_type))
+    {
+        ColumnPtr loss_map;
+        callOnBasicType<void, false, false, true, false>(from_type->getTypeId(), [&](const auto & types)
+        {
+            using DecimalType = typename std::decay_t<decltype(types)>::RightType;
+            loss_map = getDecimalToScalarLossMap(assert_cast<const ColumnDecimal<DecimalType> &>(*column), to_type);
+            return true;
+        });
+        return loss_map;
     }
 
     if (!typeid_cast<const DataTypeDateTime64 *>(from_type.get()))
