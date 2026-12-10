@@ -111,6 +111,7 @@ Limits of the function:
 - It returns one row for every stream of a column in every part. A `Nullable` or `String` column has more than one stream. For one row per column, group by `column` and use `sumMap(codec_block_counts)`.
 - It names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`.
 - It returns no counts for `Compact` parts.
+- It does not list projections. Selection works inside them too. The sizes of their columns are in [`system.projection_parts_columns`](/reference/system-tables/projection_parts_columns) (for `Wide` parts only).
 - Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
 
 ## Worked example: Cell Towers {#worked-example}
