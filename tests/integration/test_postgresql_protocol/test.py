@@ -2945,7 +2945,7 @@ def test_array_type_oids_in_row_description(started_cluster):
         " CAST(['a', 'b'], 'Array(String)') AS text_arr,"
         " CAST([[1], [2]], 'Array(Array(Int64))') AS int8_arr,"
         " CAST([1.5], 'Array(Float64)') AS float8_arr,"
-        " CAST([toDateTime('2020-01-02 03:04:05', 'UTC')], 'Array(DateTime(\\'UTC\\'))') AS datetime_arr"
+        " CAST([toDateTime('2020-01-02 03:04:05', 'UTC')], 'Array(DateTime(''UTC''))') AS datetime_arr"
     )
     assert [d.type_code for d in cur.description] == [1007, 1009, 1016, 1022, 1009]
     assert cur.fetchall() == [

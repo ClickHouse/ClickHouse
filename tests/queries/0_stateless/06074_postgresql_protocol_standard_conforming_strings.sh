@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: Requires postgresql-client
+
+# The PostgreSQL wire reports `standard_conforming_strings = on`, so a client escapes a value by doubling
+# its quotes and keeps backslashes as they are. The server must read string constants and quoted
+# identifiers by the same rules: a value never ends its constant early.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The user name must be unique per test run: the flaky check runs this test many times concurrently.
+PG_USER="postgresql_user_06074_${CLICKHOUSE_DATABASE}"
+
+${CLICKHOUSE_CLIENT} -q "
+DROP USER IF EXISTS ${PG_USER};
+CREATE USER ${PG_USER} HOST IP '127.0.0.1' IDENTIFIED WITH no_password;
+CREATE TABLE items (owner String, name String) ENGINE = Memory;
+CREATE TABLE other (s String) ENGINE = Memory;
+CREATE TABLE written (s String) ENGINE = Memory;
+INSERT INTO items VALUES ('alice', 'item of alice');
+INSERT INTO other VALUES ('row of other');
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${PG_USER};
+GRANT INSERT ON ${CLICKHOUSE_DATABASE}.written TO ${PG_USER};
+"
+
+function run_psql()
+{
+    psql --host 127.0.0.1 --port "${CLICKHOUSE_PORT_POSTGRESQL}" "${CLICKHOUSE_DATABASE}" --user "${PG_USER}" \
+        --no-psqlrc --no-align --quiet --pset footer=off "$@" 2>&1 | sed -E 's/^ERROR: .*/ERROR/; s/^DB::Exception: //'
+}
+
+# Each line is one simple-query message. Inline rows after `INSERT ... FORMAT <name>` are rejected:
+# rows go through `COPY ... FROM STDIN`, `VALUES` rows are SQL literals.
+while IFS= read -r query; do
+    echo "> ${query}"
+    run_psql -c "${query}"
+done <<'SQL'
+SELECT name FROM items WHERE owner = '\'' UNION ALL SELECT s FROM other --'
+SELECT name FROM items WHERE owner = '\''; SELECT s FROM other -- '
+SELECT 'a\b' AS s, length('a\b') AS len, 'it''s' AS q, '\' AS bs, 'x -- y /* z */' AS c
+SELECT E'a\tb' = concat('a', char(9), 'b') AS tab, E'it\'s' AS q, E'\\' AS bs, E'\q' AS other, E'\x41\101\u0042\U00000043' AS abcd, E'\uD83D\uDE00' = char(0xF0, 0x9F, 0x98, 0x80) AS pair
+SELECT 1 AS "a\b", 2 AS "x""y", "a\b" FROM (SELECT 3 AS "a\b")
+SELECT $$a\b'c$$ AS d, $tag$x$$y$tag$ AS t, length($$\$$) AS len
+SELECT 'x`y' AS backtick, '‘q’ “w”' AS unicode_quotes, length('#!') AS hash
+COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL '\N')
+COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL E'\\N')
+COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL '\\N')
+SELECT U&'d\0061t'
+SELECT 'unterminated
+SELECT $1$x$1$
+INSERT INTO written FORMAT JSONEachRow {"s":"x\ny"}
+INSERT INTO written FORMAT TSV z
+INSERT INTO written FORMAT JSONEachRow {"s":"a\"; SELECT 'not executed' AS x; --"}
+EXPLAIN INSERT INTO written FORMAT CSV z
+INSERT INTO written FORMAT Values ('values row')
+SQL
+
+echo "> PREPARE and EXECUTE"
+run_psql <<'SQL'
+PREPARE p AS SELECT concat($1, 'x\y') AS v;
+EXECUTE p('a\b');
+DEALLOCATE p;
+SQL
+
+echo "> INSERT VALUES"
+run_psql -c "INSERT INTO written VALUES ('a\b'), (E'c\td'), ('e''f'), (\$\$g\\h\$\$)"
+${CLICKHOUSE_CLIENT} -q "SELECT s, length(s) FROM written ORDER BY s"
+
+${CLICKHOUSE_CLIENT} -q "DROP USER ${PG_USER}"

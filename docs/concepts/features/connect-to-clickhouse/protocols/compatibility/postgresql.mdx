@@ -66,6 +66,18 @@ And that's it! You now have a PostgreSQL client connected to ClickHouse, and all
 The PostgreSQL protocol currently only supports plain-text passwords.
 </Note>
 
+## String constants and quoted identifiers {#string-constants}
+
+The server reports `standard_conforming_strings = on`, and it reads queries by the PostgreSQL rules:
+
+- In `'...'` and `"..."`, a backslash is an ordinary character. Write a quote as two quotes: `'it''s'`.
+- `E'...'` supports the PostgreSQL backslash escapes, for example `E'a\tb'` and `E'it\'s'`.
+- Dollar-quoted strings such as `$$a\b$$` and `$tag$...$tag$` are supported.
+- `U&'...'` and `U&"..."` are not supported.
+- Inline data after `INSERT ... FORMAT <name>` is not supported. Send rows with [`COPY ... FROM STDIN`](#copy). `INSERT ... VALUES` is supported.
+
+For example, `SELECT 'a\nb'` returns four characters, and `SELECT E'a\nb'` returns `a`, a newline, and `b`.
+
 ## COPY {#copy}
 
 Introduced in: v25.8.0
