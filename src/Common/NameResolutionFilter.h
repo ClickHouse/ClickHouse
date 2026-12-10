@@ -40,7 +40,8 @@ namespace DB
 ///   consult them;
 /// - endpoints registered with `addInternalEndpoint` are exempt in `getaddrinfo` as well, but only together with
 ///   their port. This is for the hosts that a library resolves in a thread which no `InternalScope` reaches:
-///   the raft peers, resolved by a thread of `asio` inside NuRaft;
+///   the raft peers, resolved by a thread of `asio` inside NuRaft, and the listen addresses of the gRPC and
+///   Arrow Flight servers, resolved by a thread of gRPC;
 /// - endpoints registered with `addInternalEndpointWithoutHost` are exempt only together with their port,
 ///   in the resolver of the server as well: the name node of an HDFS disk, whose data nodes may share its host.
 ///

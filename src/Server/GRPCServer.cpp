@@ -2245,11 +2245,10 @@ void GRPCServer::start()
     builder.SetDefaultCompressionLevel(default_transport_compression.level);
 
     queue = builder.AddCompletionQueue();
-    {
-        /// gRPC resolves the address to listen on, which comes from the server configuration.
-        NameResolutionFilter::InternalScope internal_scope;
-        grpc_server = builder.BuildAndStart();
-    }
+    /// gRPC resolves the address to listen on, which comes from the server configuration, in a thread of its own
+    /// that an `InternalScope` does not reach: register it as an internal endpoint, exempt together with its port.
+    NameResolutionFilter::addInternalEndpoint(address_to_listen.host().toString(), address_to_listen.port());
+    grpc_server = builder.BuildAndStart();
     if (nullptr == grpc_server)
     {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Can't start grpc server, there is a port conflict");
