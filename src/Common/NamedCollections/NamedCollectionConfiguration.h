@@ -1,8 +1,7 @@
 #pragma once
 #include <queue>
 #include <set>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Poco/AutoPtr.h>
+#include <Core/Field.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
@@ -48,7 +47,7 @@ void removeConfigValue(
     const std::string & path);
 
 ConfigurationPtr createConfiguration(
-    const std::string & root_name, const SettingsChanges & settings, const UnorderedMapWithMemoryTracking<std::string, bool> & overridability);
+    const std::string & root_name, const SettingsChanges & settings, const std::unordered_map<std::string, bool> & overridability);
 
 /// Enumerate keys paths of the config recursively.
 /// E.g. if `enumerate_paths` = {"root.key1"} and config like

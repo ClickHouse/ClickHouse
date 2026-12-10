@@ -12,8 +12,6 @@
 #include <Columns/ColumnString.h>
 #include <Parsers/IAST_fwd.h>
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 
 namespace DB
 {
@@ -95,8 +93,8 @@ struct NormalizeNFKCCasefoldImpl
 template<typename NormalizeImpl>
 struct NormalizeUTF8Impl
 {
-    static void vector(ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+    static void vector(const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -173,7 +171,7 @@ struct NormalizeUTF8Impl
         res_data.resize(current_to_offset);
     }
 
-    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function normalizeUTF8 to fixed string.");
     }
@@ -257,12 +255,12 @@ Normalizes a UTF-8 string according to the [NFKC normalization form](https://en.
         "Usage example",
         R"(
 SELECT
-    '① ② ③' AS original,                           -- Circled number characters
-    normalizeUTF8NFKC('① ② ③') AS nfkc_normalized  -- Converts to 1 2 3
+    '① ② ③' AS original,                            -- Circled number characters
+    normalizeUTF8NFKC('① ② ③') AS nfkc_normalized;  -- Converts to 1 2 3
     )",
         R"(
 ┌─original─┬─nfkc_normalized─┐
-│ ① ② ③    │ 1 2 3           │
+│ ① ② ③  │ 1 2 3           │
 └──────────┴─────────────────┘
     )"
     }
@@ -282,8 +280,8 @@ Normalizes a UTF-8 string according to the [NFKD normalization form](https://en.
         "Usage example",
         R"(
 SELECT
-    'H₂O²' AS original,                           -- H + subscript 2 + O + superscript 2
-    normalizeUTF8NFKD('H₂O²') AS nfkd_normalized  -- Converts to H 2 O 2
+    'H₂O²' AS original,                            -- H + subscript 2 + O + superscript 2
+    normalizeUTF8NFKD('H₂O²') AS nfkd_normalized;  -- Converts to H 2 O 2
         )",
         R"(
 ┌─original─┬─nfkd_normalized─┐
@@ -312,9 +310,9 @@ SELECT
     normalizeUTF8NFKCCasefold('Ä ① Hello') AS nfkc_cf_normalized;
         )",
         R"(
-┌─original──┬─nfkc_cf_normalized─┐
-│ Ä ① Hello │ ä 1 hello          │
-└───────────┴────────────────────┘
+┌─original───┬─nfkc_cf_normalized─┐
+│ Ä ① Hello │ ä 1 hello           │
+└────────────┴────────────────────┘
         )"
     }
     };
@@ -329,7 +327,5 @@ SELECT
 }
 
 }
-
-#pragma clang diagnostic pop
 
 #endif

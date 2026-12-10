@@ -1,8 +1,6 @@
 #include <Storages/System/StorageSystemKafkaConsumers.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
-#include <Databases/IDatabase.h>
 
-#if USE_KAFKA
+#if USE_RDKAFKA
 
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnNullable.h>
@@ -50,7 +48,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"num_rebalance_assignments", std::make_shared<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
         {"is_currently_used", std::make_shared<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
         {"last_used", std::make_shared<DataTypeDateTime64>(6), "The last time this consumer was in use."},
-        {"rdkafka_stat", std::make_shared<DataTypeString>(), "The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds)."},
+        {"rdkafka_stat", std::make_shared<DataTypeString>(), "Library internal statistic. Set statistics_interval_ms to 0 disable, default is 3000 (once in three seconds)."},
         {"dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Transitive database dependencies."},
         {"missing_dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Missing transitive database dependencies."},
     };
@@ -181,9 +179,6 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
         for (const auto & consumer : safe_consumers.consumers)
         {
-            /// `StorageKafka2` may have empty slots when consumer creation failed in `startup`.
-            if (!consumer)
-                continue;
             auto consumer_stat = consumer->getStat();
 
             database.insertData(database_str.data(), database_str.size());
@@ -287,9 +282,5 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 }
 
 }
-
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemKafkaConsumers) }
 
 #endif

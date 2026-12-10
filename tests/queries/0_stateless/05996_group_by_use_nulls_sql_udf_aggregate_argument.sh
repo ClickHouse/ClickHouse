@@ -14,7 +14,7 @@ f_array="${CLICKHOUSE_DATABASE}_array"
 
 $CLICKHOUSE_CLIENT -q "
 CREATE FUNCTION ${f_sum} AS x -> sum(x);
-CREATE FUNCTION ${f_both} AS x -> (x, sum(x), grouping(x));
+CREATE FUNCTION ${f_both} AS x -> (x, sum(x));
 CREATE FUNCTION ${f_nested} AS x -> ${f_sum}(x) + 1;
 CREATE FUNCTION ${f_array} AS x -> arraySort(groupArray(arrayMap(y -> y + 1, x)));
 "
