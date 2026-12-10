@@ -219,6 +219,8 @@ public:
     /// It is here, next to the other flags, to keep the object small: there is one for every command of an `ALTER`.
     bool replace = true;
 
+    bool on_local_group = false; /// for `MODIFY SETTING ... ON LOCAL GROUP`
+
     DataDestinationType move_destination_type{}; /// option for MOVE PART/PARTITION
 
     String move_destination_name;             /// option for MOVE PART/PARTITION
