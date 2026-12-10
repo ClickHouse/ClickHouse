@@ -282,29 +282,30 @@ function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
 }
 
 /**
- * Return the workflow-index row of the job whose report is at jobJsonUrl, or null when the URL is not
- * an S3 report path. The workflow report sits in the same directory: its name is that directory in
- * the master layout, and in the flat layout it is whichever workflow report lists the job.
+ * Return the workflow-index row of the job report jobJson fetched from jobJsonUrl, or null when there is
+ * none to compare with. The workflow report sits in the same directory: its name is that directory in
+ * the master layout, and in the flat layout it is whichever known workflow report lists the job.
  */
-async function findWorkflowRow(jobJsonUrl, jobName, credentials) {
+async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
+  // Only the workflow report carries the run header (`commit_sha`, `report_url`, ...).
+  if (jobJson.ext && jobJson.ext.commit_sha) return null;
   const url = new URL(jobJsonUrl);
   const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json$/i);
   if (!m) return null;
   const dir = url.origin + m[1] + (m[2] ? `/${m[2]}` : '');
   const tokens = m[2] ? [m[2]] : WORKFLOW_INDEX_LIST.map(normalizeTaskName);
-  const errors = [];
   for (const token of tokens) {
-    const workflowUrl = `${dir}/result_${token}.json`;
+    let text;
     try {
-      const workflowJson = JSON.parse(await fetchUrlCached(workflowUrl, credentials));
-      const row = (workflowJson.results || []).find(r => r.name === jobName);
-      if (row) return row;
-      errors.push(`  ${workflowUrl}\n    -> no job '${jobName}'`);
+      text = await fetchUrlCached(`${dir}/result_${token}.json`, credentials);
     } catch (e) {
-      errors.push(`  ${workflowUrl}\n    -> ${e.message}`);
+      continue;
     }
+    const row = (JSON.parse(text).results || []).find(r => r.name === jobJson.name);
+    if (row) return row;
   }
-  throw new Error(`Cannot tell whether job '${jobName}' is still running: no workflow report lists it. Tried:\n${errors.join('\n')}`);
+  console.log(`Note: no workflow report in ${dir} lists '${jobJson.name}', so a rerun in progress cannot be detected.\n`);
+  return null;
 }
 
 /**
@@ -988,6 +989,8 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Check if this is a direct JSON URL or an HTML URL with parameters
     const isDirectJsonUrl = inputUrl.includes('.json') || !inputUrl.includes('?');
+    // The URL of a job report that was fetched without reading its workflow report.
+    let jobJsonUrl = null;
 
     if (isDirectJsonUrl) {
       // Direct JSON URL - fetch it directly
@@ -1003,9 +1006,7 @@ async function fetchReport(inputUrl, options = {}) {
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
       targetData = jsonData;
-      // A rerun updates the workflow row when it starts, but the job report only when it ends.
-      const row = await findWorkflowRow(inputUrl, jsonData.name, options.credentials);
-      if (row && isUnfinishedStatus(row.status)) targetData = row;
+      jobJsonUrl = inputUrl;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
@@ -1081,6 +1082,7 @@ async function fetchReport(inputUrl, options = {}) {
 
       // Resolve target data: use dedicated name_1 JSON if available, fall back to navigating name_0.results
       targetData = jsonData;
+      if (nameParams.length === 1) jobJsonUrl = json0.url;
       if (nameParams.length > 1) {
         const json1Text = fetchResults[1];
         // A rerun updates the workflow row when it starts, but the job report only when it ends.
@@ -1106,7 +1108,9 @@ async function fetchReport(inputUrl, options = {}) {
         // Resolve deeper names (name_2+) by walking results
         for (let i = 2; i < nameParams.length; i++) {
           if (!targetData.results) {
-            throw new Error(`Task not found: ${nameParams[i]}`);
+            throw new Error(isUnfinishedStatus(targetData.status)
+              ? `'${nameParams[i - 1]}' is not finished (${targetData.status}), so '${nameParams[i]}' has no results yet`
+              : `Task not found: ${nameParams[i]}`);
           }
           const found = targetData.results.find(r => r.name === nameParams[i]);
           if (!found) {
@@ -1115,6 +1119,12 @@ async function fetchReport(inputUrl, options = {}) {
           targetData = found;
         }
       }
+    }
+
+    // A rerun updates the workflow row when it starts, but the job report only when it ends.
+    if (jobJsonUrl) {
+      const row = await findWorkflowRow(jobJsonUrl, jsonData, options.credentials);
+      if (row && isUnfinishedStatus(row.status)) targetData = row;
     }
 
     // Parse test results
