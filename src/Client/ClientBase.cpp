@@ -994,6 +994,38 @@ void ClientBase::adjustQueryEnd(
 }
 
 
+/// The client has no temporary data storage, so the expressions it evaluates in the data it parses (inserted data,
+/// external tables) must not spill, also with the `SETTINGS` of a subquery. The query and its settings have already
+/// been sent to the server.
+static ContextMutablePtr createContextWithoutSpilling(const ContextPtr & context)
+{
+    const SettingsChanges no_spilling{
+        {"max_bytes_before_external_sort", 0},
+        {"max_bytes_ratio_before_external_sort", 0},
+        {"max_bytes_before_external_group_by", 0},
+        {"max_bytes_ratio_before_external_group_by", 0},
+        {"max_bytes_before_external_distinct", 0},
+        {"max_bytes_ratio_before_external_distinct", 0},
+        {"max_bytes_before_external_limit_by", 0},
+        {"max_bytes_ratio_before_external_limit_by", 0},
+        {"max_bytes_before_external_set", 0},
+        {"max_bytes_ratio_before_external_set", 0},
+        {"max_bytes_before_external_join", 0},
+        {"max_bytes_ratio_before_external_join", 0},
+        /// A partial merge join goes to disk at this size when `max_rows_in_join` and `max_bytes_in_join` are not set.
+        {"default_max_bytes_in_join", std::numeric_limits<UInt64>::max()},
+    };
+
+    auto constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*context->getSettingsConstraintsAndCurrentProfiles());
+    for (const auto & change : no_spilling)
+        constraints->constraints.set(change.name, {}, {}, {}, SettingConstraintWritability::CONST);
+
+    auto result = Context::createCopy(context);
+    result->applySettingsChanges(no_spilling);
+    result->setSettingsConstraintsAndCurrentProfiles(std::move(constraints));
+    return result;
+}
+
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
@@ -1007,10 +1039,11 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
 
     Scalars scalars;
     std::vector<ExternalTableDataPtr> tables;
+    const auto data_context = has_external_data ? createContextWithoutSpilling(client_context) : client_context;
     for (auto & table : external_tables)
-        tables.emplace_back(table.getData(client_context));
+        tables.emplace_back(table.getData(data_context));
     for (auto & table : external_scalars)
-        scalars[table.name] = table.getScalar(client_context);
+        scalars[table.name] = table.getScalar(data_context);
 
     if (!scalars.empty())
         connection->sendScalarsData(scalars);
@@ -3120,37 +3153,6 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
     }
 }
 
-
-/// The client has no temporary data storage, so the expressions it evaluates in the inserted data must not spill, also
-/// with the `SETTINGS` of a subquery. The query and its settings have already been sent to the server.
-static ContextMutablePtr createContextWithoutSpilling(const ContextPtr & context)
-{
-    const SettingsChanges no_spilling{
-        {"max_bytes_before_external_sort", 0},
-        {"max_bytes_ratio_before_external_sort", 0},
-        {"max_bytes_before_external_group_by", 0},
-        {"max_bytes_ratio_before_external_group_by", 0},
-        {"max_bytes_before_external_distinct", 0},
-        {"max_bytes_ratio_before_external_distinct", 0},
-        {"max_bytes_before_external_limit_by", 0},
-        {"max_bytes_ratio_before_external_limit_by", 0},
-        {"max_bytes_before_external_set", 0},
-        {"max_bytes_ratio_before_external_set", 0},
-        {"max_bytes_before_external_join", 0},
-        {"max_bytes_ratio_before_external_join", 0},
-        /// A partial merge join goes to disk at this size when `max_rows_in_join` and `max_bytes_in_join` are not set.
-        {"default_max_bytes_in_join", std::numeric_limits<UInt64>::max()},
-    };
-
-    auto constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*context->getSettingsConstraintsAndCurrentProfiles());
-    for (const auto & change : no_spilling)
-        constraints->constraints.set(change.name, {}, {}, {}, SettingConstraintWritability::CONST);
-
-    auto result = Context::createCopy(context);
-    result->applySettingsChanges(no_spilling);
-    result->setSettingsConstraintsAndCurrentProfiles(std::move(constraints));
-    return result;
-}
 
 void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_description, ASTPtr parsed_query)
 {

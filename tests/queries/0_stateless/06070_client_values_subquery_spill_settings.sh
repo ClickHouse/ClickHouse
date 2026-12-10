@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# `clickhouse-client` parses inline `VALUES` and `FROM INFILE` data itself and evaluates a scalar subquery there. The
-# client has no temporary data storage, so it evaluates such a subquery without spilling, whatever the spill settings are.
+# `clickhouse-client` parses inline `VALUES`, `FROM INFILE` and external data itself and evaluates a scalar subquery
+# there. The client has no temporary data storage, so it evaluates such a subquery without spilling, whatever the spill
+# settings are.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -61,6 +62,14 @@ DATA_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.values"
 echo "(13, (SELECT number * 7 % 10 AS y FROM numbers(10) ORDER BY y DESC LIMIT 1))" > "$DATA_FILE"
 $CLICKHOUSE_CLIENT --async_insert 0 --max_bytes_before_external_sort 1 --max_bytes_ratio_before_external_sort 0 --max_block_size 3 \
     --query "INSERT INTO t_client_values_spill FROM INFILE '$DATA_FILE' FORMAT Values"
+
+# External data, as a table and as a scalar.
+echo "((SELECT number * 7 % 10 AS y FROM numbers(10) ORDER BY y DESC LIMIT 1))" > "$DATA_FILE"
+SPILL_SORT=(--max_bytes_before_external_sort 1 --max_bytes_ratio_before_external_sort 0 --max_block_size 3)
+$CLICKHOUSE_CLIENT "${SPILL_SORT[@]}" --query "SELECT 14, x FROM ext" \
+    --external --file "$DATA_FILE" --name ext --structure 'x UInt64' --format Values
+$CLICKHOUSE_CLIENT "${SPILL_SORT[@]}" --query "SELECT 15, __getScalar('ext')" \
+    --external --scalar --file "$DATA_FILE" --name ext --structure 'x UInt64' --format Values
 rm -f "$DATA_FILE"
 
 $CLICKHOUSE_CLIENT --query "SELECT n, x FROM t_client_values_spill ORDER BY n; DROP TABLE t_client_values_spill;"
