@@ -96,10 +96,7 @@ namespace DB
     M(KEEPER_READ, "KeeperRead") \
     M(KEEPER_TTL_GARBAGE_COLLECTOR, "KeeperTTLGC") \
     M(KEEPER_CONTAINER_GARBAGE_COLLECTOR, "KeeperCntrGC") \
-    M(KAFKA_BACKGROUND, "KafkaBackgrd") \
-    M(KAFKA_BROKER, "KafkaBroker") \
     M(KAFKA_CLEANUP, "KafkaClnup") \
-    M(KAFKA_MAIN, "KafkaMain") \
     M(LOAD_MARKS, "LoadMarksThread") \
     M(LOCAL_SERVER_PTY, "LocalServerPty") \
     M(MEMORY_WORKER, "MemoryWorker") \
@@ -151,6 +148,7 @@ namespace DB
     M(READER_POOL, "Reader") \
     M(READ_TASK_ITERATOR, "ReadTaskIteratr") \
     M(READ_THREAD_POOL, "ThreadPoolRead") \
+    M(REATTACH_TABLES, "ReattachTables") \
     M(REMOTE_FS_READ_THREAD_POOL, "VFSRead") \
     M(REMOTE_FS_WRITE_THREAD_POOL, "VFSWrite") \
     M(RESTORE_COORDINATION, "RestoreCoord") \

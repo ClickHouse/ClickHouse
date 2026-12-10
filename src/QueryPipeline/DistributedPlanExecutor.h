@@ -241,6 +241,10 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
 /// Makes the next `getObjectStorageForTemporaryFiles` create the object storage from the current config.
 void resetObjectStorageForTemporaryFiles();
 
+/// The query context of a task of a distributed plan that runs in the process of the query, made from the
+/// context of the query's in-process executor.
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context);
+
 struct ITemporaryFileLookup;
 using TemporaryFileLookupPtr = std::shared_ptr<ITemporaryFileLookup>;
 
