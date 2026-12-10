@@ -334,6 +334,10 @@ IMPLEMENT_SETTING_ENUM(ORCCompression, ErrorCodes::BAD_ARGUMENTS,
      {"zlib", FormatSettings::ORCCompression::ZLIB},
      {"lz4", FormatSettings::ORCCompression::LZ4}})
 
+IMPLEMENT_SETTING_ENUM(VortexCompression, ErrorCodes::BAD_ARGUMENTS,
+    {{"default", FormatSettings::VortexCompression::DEFAULT},
+     {"compact", FormatSettings::VortexCompression::COMPACT}})
+
 IMPLEMENT_SETTING_ENUM(ObjectStorageQueueMode, ErrorCodes::BAD_ARGUMENTS,
                        {{"ordered", ObjectStorageQueueMode::ORDERED},
                         {"unordered", ObjectStorageQueueMode::UNORDERED},
@@ -388,6 +392,10 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
     {{"DEFINER", SQLSecurityType::DEFINER},
      {"INVOKER", SQLSecurityType::INVOKER},
      {"NONE", SQLSecurityType::NONE}})
+
+IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
+    {{"opaque", SQLSecurityViewIsolation::OPAQUE},
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP}})
 
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,

@@ -2,6 +2,9 @@
 
 #include <Functions/GatherUtils/ArraySinkVisitor.h>
 #include <Common/Exception.h>
+#include <base/demangle.h>
+
+#include <typeinfo>
 
 namespace DB
 {
