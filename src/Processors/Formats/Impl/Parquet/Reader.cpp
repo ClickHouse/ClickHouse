@@ -5891,7 +5891,7 @@ void Reader::lookUpFilteredColumns(const RowGroup & row_group, RowSubgroup & row
         /// An entry holds the file's values, which any read may take.
         const PrimitiveColumnInfo & pc = primitive_columns[i];
         if (columns_cache_writes_possible && canWriteToColumnsCache() && !pc.string_value_filter && !pc.decode_dictionary_as_replicated
-            && cache.shouldAdmit())
+            && cache.shouldAdmit(/*rows_of_filter=*/ true))
             subchunk.filtered_cache_identity = identity;
     }
 

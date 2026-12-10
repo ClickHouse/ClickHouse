@@ -272,7 +272,9 @@ public:
     /// admitted: while most of the admitted entries go unused, the admission probability is
     /// halved (down to 1/64), and while most of them are used, or nothing is evicted, it is
     /// doubled back. A cache that holds its working set is not affected: nothing is evicted.
-    bool shouldAdmit();
+    /// The entries of the rows a filter kept (`ColumnsCacheEntry::rows_span`) are admitted by their own count: only a read
+    /// of the same rows finds one, so how often they are found says nothing about the other entries.
+    bool shouldAdmit(bool rows_of_filter = false);
 
     /// Current invalidation token for a table. Advances each time removeTable is
     /// called (a metadata change that can remap column names) and each time
@@ -485,11 +487,16 @@ private:
     /// 2^-admission_log2.
     static constexpr size_t ADMISSION_WINDOW = 1024;
     static constexpr UInt64 MAX_ADMISSION_LOG2 = 6;
-    std::atomic<size_t> recent_admitted{0};
-    std::atomic<size_t> recent_evicted_unused{0};
-    std::atomic<UInt64> admission_log2{0};
+    struct Admission
+    {
+        std::atomic<size_t> recent_admitted{0};
+        std::atomic<size_t> recent_evicted_unused{0};
+        std::atomic<UInt64> admission_log2{0};
+    };
+    /// Indexed by whether the entries hold the rows a filter kept.
+    Admission admission[2];
 
-    void accountAdmitted(size_t admitted);
+    void accountAdmitted(Admission & state, size_t admitted);
 
     void setShardsMaxSize(size_t total_max_size_in_bytes);
 

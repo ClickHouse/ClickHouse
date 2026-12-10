@@ -243,19 +243,22 @@ std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const UInt128 & colum
     return result;
 }
 
-bool ColumnsCache::shouldAdmit()
+bool ColumnsCache::shouldAdmit(bool rows_of_filter)
 {
     if (effective_max_size_in_bytes.load(std::memory_order_relaxed) == 0)
         return false;
 
-    const UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
+    const UInt64 log2 = admission[rows_of_filter].admission_log2.load(std::memory_order_relaxed);
     if (log2 == 0)
         return true;
     return (thread_local_rng() & ((UInt64(1) << log2) - 1)) == 0;
 }
 
-void ColumnsCache::accountAdmitted(size_t admitted)
+void ColumnsCache::accountAdmitted(Admission & state, size_t admitted)
 {
+    auto & recent_admitted = state.recent_admitted;
+    auto & recent_evicted_unused = state.recent_evicted_unused;
+    auto & admission_log2 = state.admission_log2;
     const size_t total_admitted = recent_admitted.fetch_add(admitted, std::memory_order_relaxed) + admitted;
     const size_t total_evicted_unused = recent_evicted_unused.load(std::memory_order_relaxed);
     if (total_admitted + total_evicted_unused < ADMISSION_WINDOW)
@@ -526,16 +529,18 @@ size_t ColumnsCache::setManyImpl(
     }
 
     size_t bytes_admitted = 0;
-    size_t entries_admitted = 0;
+    size_t entries_admitted[2] = {0, 0};
     for (size_t i = 0; i < keys.size(); ++i)
     {
         if (resident[i])
         {
             bytes_admitted += weights[i];
-            ++entries_admitted;
+            ++entries_admitted[to_store[i]->rows_span != 0];
         }
     }
-    accountAdmitted(entries_admitted);
+    for (size_t rows_of_filter = 0; rows_of_filter < 2; ++rows_of_filter)
+        if (entries_admitted[rows_of_filter])
+            accountAdmitted(admission[rows_of_filter], entries_admitted[rows_of_filter]);
 
     if (entries_resident)
         for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
@@ -553,7 +558,7 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
         return;
 
     if (!mapped->used.load(std::memory_order_relaxed))
-        parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
+        parent.admission[mapped->rows_span != 0].recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
 
     /// Runs under the mutex of the shard; `index_mutex` is taken second, see `part_index`.
     std::lock_guard lock(parent.index_mutex);
@@ -729,9 +734,12 @@ void ColumnsCache::clearAll()
         part_index.clear();
     }
 
-    recent_admitted.store(0, std::memory_order_relaxed);
-    recent_evicted_unused.store(0, std::memory_order_relaxed);
-    admission_log2.store(0, std::memory_order_relaxed);
+    for (auto & state : admission)
+    {
+        state.recent_admitted.store(0, std::memory_order_relaxed);
+        state.recent_evicted_unused.store(0, std::memory_order_relaxed);
+        state.admission_log2.store(0, std::memory_order_relaxed);
+    }
 
     /// A write that started before the stamp was advanced cannot land after this point:
     /// `setMany` checks the stamp again once its entries are in and removes them if it changed.
