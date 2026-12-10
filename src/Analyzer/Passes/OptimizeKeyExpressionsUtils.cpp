@@ -11,6 +11,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/ValidationUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
@@ -29,24 +30,33 @@ struct NodeWithInfo
     bool parents_are_only_deterministic = false;
 };
 
-size_t countNodesUpTo(const IQueryTreeNode & node, size_t limit)
+/// tree size of every visited node, each node computed once
+size_t subtreeSize(const IQueryTreeNode & root, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> & sizes)
 {
-    size_t count = 1;
-    std::vector<const IQueryTreeNode *> nodes{&node};
-    while (!nodes.empty() && count <= limit)
+    std::vector<std::pair<const IQueryTreeNode *, bool>> nodes{{&root, false}};
+    while (!nodes.empty())
     {
-        const auto * current = nodes.back();
+        const auto [node, children_done] = nodes.back();
         nodes.pop_back();
-        for (const auto & child : current->getChildren())
+        if (sizes.contains(node))
+            continue;
+
+        if (!children_done)
         {
-            if (!child)
-                continue;
-            if (++count > limit)
-                break;
-            nodes.push_back(child.get());
+            nodes.emplace_back(node, true);
+            for (const auto & child : node->getChildren())
+                if (child && !sizes.contains(child.get()))
+                    nodes.emplace_back(child.get(), false);
+            continue;
         }
+
+        size_t size = 1;
+        for (const auto & child : node->getChildren())
+            if (child)
+                size = std::min(size + sizes.at(child.get()), std::numeric_limits<size_t>::max() / 2);
+        sizes.emplace(node, size);
     }
-    return count;
+    return sizes.at(&root);
 }
 
 bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool allow_suspicious_types)
@@ -238,21 +248,32 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
         return {};
 
     /// otherwise a reader shared with where would stop the rewrite there too
-    copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+    if (query_node.hasPrewhere() || query_node.hasWhere())
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
     /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
     const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
-    size_t max_key_size = 0;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
+    UnorderedSetWithMemoryTracking<size_t> key_sizes;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> key_matches;
     for (const auto & key : function_keys)
-        max_key_size = std::max(max_key_size, countNodesUpTo(*key, std::numeric_limits<size_t>::max()));
-    /// the hash reads the whole subtree, so skip nodes bigger than every key, or deep expressions get quadratic
-    const auto is_key = [&](const QueryTreeNodePtr & argument)
     {
-        const auto * function = argument->as<FunctionNode>();
-        return function
-            && (function->isConvertedToNullable()
-                || (countNodesUpTo(*argument, max_key_size) <= max_key_size && function_key_set.contains(argument)));
+        key_sizes.insert(subtreeSize(*key, sizes));
+        key_matches.emplace(key.get(), true);
+    }
+    /// the hash reads the whole subtree, so hash only nodes of a key's size and only once, or deep expressions get quadratic
+    const auto is_key = [&](const QueryTreeNodePtr & node)
+    {
+        const auto * function = node->as<FunctionNode>();
+        if (!function || function->isConvertedToNullable())
+            return function != nullptr;
+        if (!key_sizes.contains(subtreeSize(*node, sizes)))
+            return false;
+        auto [it, inserted] = key_matches.try_emplace(node.get());
+        if (inserted)
+            it->second = function_key_set.contains(node);
+        return it->second;
     };
 
     std::unordered_set<QueryTreeNodePtr> readers;
@@ -273,7 +294,9 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
             if (function && std::ranges::any_of(function->getArguments().getNodes(), is_key))
                 readers.insert(child);
 
-            nodes.push_back(child.get());
+            /// a key is read as a column, nothing inside it runs after aggregation
+            if (!is_key(child))
+                nodes.push_back(child.get());
         }
     }
     return readers;
