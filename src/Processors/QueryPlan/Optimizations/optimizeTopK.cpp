@@ -18,11 +18,17 @@
 #include <Processors/Transforms/PartialSortingTransform.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Common/logger_useful.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionTopKFilter.h>
+
+namespace ProfileEvents
+{
+    extern const Event TopKDynamicFilterInstalled;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -583,6 +589,7 @@ void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
         return;
 
     read_from_mergetree_step->updatePrewhereInfo(prewhere_info);
+    ProfileEvents::increment(ProfileEvents::TopKDynamicFilterInstalled);
     auto updated_header = read_from_mergetree_step->getOutputHeader();
 
     if (!blocksHaveEqualStructure(*initial_header, *updated_header))

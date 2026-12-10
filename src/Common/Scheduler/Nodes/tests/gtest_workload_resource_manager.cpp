@@ -26,6 +26,7 @@
 #include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 #include <Common/Scheduler/MemoryReservation.h>
+#include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
@@ -70,6 +71,7 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int SERVER_OVERLOADED;
     extern const int RESOURCE_LIMIT_EXCEEDED;
@@ -381,6 +383,43 @@ TEST(SchedulerWorkloadResourceManager, Smoke)
     }
 }
 
+// Requests from several threads of one query pass through every `scheduler` algorithm of a leaf, switched
+// by `CREATE OR REPLACE WORKLOAD`. The real cost differs from the estimate, so `finish` corrects the query state.
+TEST(SchedulerWorkloadResourceManager, SchedulerAlgorithms)
+{
+    constexpr size_t threads = 4;
+    constexpr size_t requests_per_thread = 1000;
+
+    ResourceTest t;
+    t.query("CREATE RESOURCE res1 (WRITE DISK disk, READ DISK disk)");
+    t.query("CREATE WORKLOAD all");
+
+    for (const char * scheduler : {"fair", "las", "priority", "fifo"})
+    {
+        t.query(fmt::format("CREATE OR REPLACE WORKLOAD all SETTINGS scheduler = '{}'", scheduler));
+        ClassifierPtr classifier = t.manager->acquire("all");
+        ResourceLink link = classifier->get("res1");
+        EXPECT_EQ(dynamic_cast<RequestQueue &>(*link.queue).getScheduler(), parseSchedulerAlgorithm(scheduler));
+        std::atomic<size_t> finished{0};
+        /// Joins the workers before the state they use is destroyed, also if scheduling one of them throws.
+        SCOPE_EXIT({ t.wait(); });
+        for (size_t thread = 0; thread < threads; ++thread)
+        {
+            t.async([&]
+            {
+                for (size_t i = 0; i < requests_per_thread; ++i)
+                {
+                    ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), link, 1 + i % 3);
+                    guard.unlock(2);
+                    ++finished;
+                }
+            });
+        }
+        t.wait();
+        EXPECT_EQ(finished, threads * requests_per_thread);
+    }
+}
+
 // Multiple root workloads (workloads created without a parent): each becomes a child of the
 // resource's implicit anonymous root workload, so several SQL roots coexist and are scheduled
 // among each other.
@@ -451,6 +490,47 @@ TEST(SchedulerWorkloadResourceManager, UpdateParentlessWorkloadPriorityReattache
     t.query("CREATE OR REPLACE WORKLOAD b SETTINGS priority = 1");
     EXPECT_TRUE(has_priority_node())
         << "priority change on a parentless workload was not re-positioned under the implicit root";
+}
+
+// A workload may have the same name as an internal node of its parent: the fair node that joins
+// siblings with equal priority is named `p<priority>_fair`. Both orders of creation must work.
+TEST(SchedulerWorkloadResourceManager, WorkloadNamedLikeInternalNode)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE res (WRITE DISK d, READ DISK d)");
+
+    // The internal fair node is created after the workload with the same name
+    t.query("CREATE WORKLOAD x");
+    t.query("CREATE WORKLOAD p1_fair IN x");
+    t.query("CREATE WORKLOAD a IN x SETTINGS priority = 1");
+    t.query("CREATE WORKLOAD b IN x SETTINGS priority = 1");
+
+    // The internal fair node is created before the workload with the same name
+    t.query("CREATE WORKLOAD y");
+    t.query("CREATE WORKLOAD c IN y SETTINGS priority = 2");
+    t.query("CREATE WORKLOAD d IN y SETTINGS priority = 2");
+    t.query("CREATE WORKLOAD p2_fair IN y");
+
+    for (const String & workload : {"p1_fair", "a", "b", "c", "d", "p2_fair"})
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), classifier->get("res"), 1, ResourceGuard::Lock::Defer);
+        guard.lock();
+        guard.consume(1);
+        guard.unlock();
+    }
+
+    t.query("DROP WORKLOAD a");
+    t.query("DROP WORKLOAD p2_fair");
+    for (const String & workload : {"p1_fair", "b", "c", "d"})
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), classifier->get("res"), 1, ResourceGuard::Lock::Defer);
+        guard.lock();
+        guard.consume(1);
+        guard.unlock();
+    }
 }
 
 // The implicit anonymous root workload is exposed by forEachNode so system.scheduler is complete:
@@ -2666,6 +2746,132 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationIncreaseDecrease)
     }
 }
 
+// Same as `WorkloadNamedLikeInternalNode` for a space-shared resource: siblings with equal precedence are joined by `p<precedence>_fair`
+TEST(SchedulerWorkloadResourceManager, WorkloadNamedLikeInternalNodeMemoryReservation)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+
+    // The internal fair node is created after the workload with the same name
+    t.query("CREATE WORKLOAD x SETTINGS max_memory = '1Ti'");
+    t.query("CREATE WORKLOAD p1_fair IN x");
+    t.query("CREATE WORKLOAD a IN x SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD b IN x SETTINGS precedence = 1");
+
+    // The internal fair node is created before the workload with the same name
+    t.query("CREATE WORKLOAD y SETTINGS max_memory = '1Ti'");
+    t.query("CREATE WORKLOAD c IN y SETTINGS precedence = 2");
+    t.query("CREATE WORKLOAD d IN y SETTINGS precedence = 2");
+    t.query("CREATE WORKLOAD p2_fair IN y");
+
+    auto allocate = [&] (const String & workload)
+    {
+        ClassifierPtr classifier = t.manager->acquire(workload);
+        TestAllocation allocation(classifier->get("memory"), workload, 10);
+        allocation.waitSync();
+    };
+
+    for (const String & workload : {"p1_fair", "a", "b", "c", "d", "p2_fair"})
+        allocate(workload);
+
+    t.query("DROP WORKLOAD a");
+    t.query("DROP WORKLOAD p2_fair");
+    for (const String & workload : {"p1_fair", "b", "c", "d"})
+        allocate(workload);
+}
+
+// A query keeps its classifier while a resource it uses is dropped and recreated with another cost unit.
+// The classifier must not hand out the old link: the consumers of the new resource expect the new unit.
+TEST(SchedulerWorkloadResourceManager, RecreateResourceMemoryToIO)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE r (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = '1Ti'");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    EXPECT_NE(c->get("r").allocation_queue, nullptr);
+    EXPECT_EQ(c->get("r").unit, CostUnit::MemoryByte);
+
+    t.query("DROP RESOURCE r");
+    t.query("CREATE RESOURCE r (READ DISK d, WRITE DISK d)");
+
+    EXPECT_FALSE(c->has("r"));
+    ResourceLink link = c->get("r");
+    EXPECT_FALSE(link);
+    {
+        ResourceGuard guard(ResourceGuard::Metrics::getIORead(), link);
+        guard.consume(1);
+    }
+
+    ClassifierPtr c_new = t.manager->acquire("all");
+    EXPECT_NE(c_new->get("r").queue, nullptr);
+    EXPECT_EQ(c_new->get("r").unit, CostUnit::IOByte);
+    ResourceGuard guard(ResourceGuard::Metrics::getIORead(), c_new->get("r"));
+}
+
+// Consumers check the cost unit of a link: a time-shared link of another unit (e.g. `QUERY` used for IO) must not be scheduled
+TEST(SchedulerWorkloadResourceManager, LinkCarriesCostUnit)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE io (READ DISK d, WRITE DISK d)");
+    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    EXPECT_EQ(c->get("io").unit, CostUnit::IOByte);
+    EXPECT_EQ(c->get("cpu").unit, CostUnit::CPUNanosecond);
+    EXPECT_EQ(c->get("query").unit, CostUnit::QuerySlot);
+    EXPECT_EQ(c->get("memory").unit, CostUnit::MemoryByte);
+    EXPECT_FALSE(c->get("unknown").unit.has_value());
+}
+
+TEST(SchedulerWorkloadResourceManager, RecreateResourceIOToMemory)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE r (READ DISK d, WRITE DISK d)");
+    t.query("CREATE WORKLOAD all SETTINGS max_io_requests = 1");
+
+    ClassifierSettings settings;
+    settings.throw_on_unknown_workload = true;
+    ClassifierPtr c = t.manager->acquire("all", settings);
+    EXPECT_NE(c->get("r").queue, nullptr);
+
+    // A request granted before the drop is finished on the old resource
+    std::optional<ResourceGuard> in_flight;
+    in_flight.emplace(ResourceGuard::Metrics::getIORead(), c->get("r"));
+
+    t.query("DROP RESOURCE r");
+    t.query("CREATE RESOURCE r (MEMORY RESERVATION)");
+
+    // Unlimited, not an error: the workload existed when the classifier was acquired
+    ResourceLink link;
+    EXPECT_NO_THROW(link = c->get("r"));
+    EXPECT_FALSE(link);
+    in_flight.reset();
+
+    ClassifierPtr c_new = t.manager->acquire("all", settings);
+    EXPECT_NE(c_new->get("r").allocation_queue, nullptr);
+}
+
+// A link to a space-shared resource is not scheduled by `ResourceGuard`, which needs a time-shared queue
+TEST(SchedulerWorkloadResourceManager, ResourceGuardIgnoresSpaceSharedLink)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = '1Ti'");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceGuard guard(ResourceGuard::Metrics::getIORead(), c->get("memory"));
+    EXPECT_FALSE(guard.link);
+}
+
 // Multiple root workloads on a space-shared resource (MEMORY RESERVATION). Each parentless workload
 // becomes a child of the resource's implicit anonymous root workload (the scheduler's single child)
 // and enforces its own limit independently.
@@ -3142,6 +3348,100 @@ TEST(SchedulerWorkloadResourceManager, ServerMemoryLimitAggregateCap)
     // Freeing most of A lets B's reservation fit under the aggregate budget.
     a.setSize(10);
     b.waitSync();
+}
+
+/// Soft limit of the `allocation_limit` node at `path`, as shown in `system.scheduler`
+static std::optional<ResourceCost> getSoftLimit(ResourceTest & t, const String & resource, const String & path)
+{
+    std::optional<ResourceCost> result;
+    t.manager->forEachNode([&](const String & r, const String & p, ISchedulerNode * node)
+    {
+        if (r == resource && p == path)
+            if (auto * limit = dynamic_cast<AllocationLimit *>(node))
+                result = limit->getSoftLimit();
+    });
+    return result;
+}
+
+// The spill ratio puts a soft limit on the root workload only together with a finite server memory limit,
+// and a change of the ratio applies at runtime.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatio)
+{
+    ResourceTest t;
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 800);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.5});
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 500);
+
+    // Ratio 0: no soft limit
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD `` SETTINGS max_memory = 1000");
+    auto disabled = getSoftLimit(t, memory, "/limit");
+    ASSERT_TRUE(disabled.has_value());
+    EXPECT_GE(*disabled, 1000);
+
+    // Unlimited server memory: no hard limit to scale
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+    EXPECT_FALSE(hasSchedulerNode(t, memory, "/limit"));
+
+    // Without `workloads_respect_server_memory_limit` the ratio changes nothing
+    t.setImplicitEntities({.memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_FALSE(t.manager->hasResource(memory));
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+}
+
+// A ratio outside [0, 1] is rejected and the implicit entities and their configuration stay as they were.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioOutOfRange)
+{
+    ResourceTest t;
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    for (Float64 ratio : {1.5, -0.1, std::numeric_limits<Float64>::quiet_NaN()})
+    {
+        try
+        {
+            t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = ratio});
+            FAIL() << "ratio " << ratio << " was accepted";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::BAD_ARGUMENTS);
+        }
+    }
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, String(IMPLICIT_MEMORY_RESOURCE_NAME), "/limit"), 800);
+    EXPECT_EQ(t.storage.getImplicitEntitiesConfig().memory_to_spill_ratio, 0.8);
+}
+
+// The root soft limit asks queries of any workload to spill once their aggregate reservation exceeds it.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioSpills)
+{
+    ResourceTest t;
+
+    t.query("CREATE WORKLOAD A");
+    t.query("CREATE WORKLOAD B");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+
+    ClassifierPtr c_a = t.manager->acquire("A");
+    ClassifierPtr c_b = t.manager->acquire("B");
+
+    TestAllocation a(c_a->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "A", 500);
+    a.waitSync();
+    a.reportReclaimable(400);
+
+    // 500 + 400 > 800: the soft limit is crossed, below the hard limit 1000
+    TestAllocation b(c_b->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "B", 400);
+    b.waitSync();
+    a.waitSpilled();
+    EXPECT_EQ(a.spillCount(), 1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 100); // need = allocated(900) - soft(800)
 }
 
 // The root limit caps the aggregate number of concurrent threads of all workloads.

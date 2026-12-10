@@ -175,12 +175,10 @@ private:
     const bool enable_join_fixed_hash_table_conversion = false;
     const bool enable_join_key_only_hash_tables = false;
     const bool enable_robin_hood_hash_for_joins = false;
+    const bool enable_robin_hood_hash_under_memory_pressure = false;
     const bool join_runtime_filter_from_fixed_hash_table = false;
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
-
-    /// Value if setting max_memory_usage for query, can be used when max_bytes_in_join is not specified.
-    size_t max_memory_usage = 0;
 
     /// Decision by the planner whether to enable row store tranformation or not.
     NameSet row_store_candidate_columns;
@@ -297,7 +295,6 @@ public:
     JoinStrictness strictness() const;
     bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
     const SizeLimits & sizeLimits() const { return size_limits; }
-    size_t getMaxMemoryUsage() const;
 
     VolumePtr getGlobalTemporaryVolume() { return tmp_volume; }
 
@@ -363,6 +360,7 @@ public:
     bool enableJoinFixedHashTableConversion() const { return enable_join_fixed_hash_table_conversion; }
     bool enableJoinKeyOnlyHashTables() const { return enable_join_key_only_hash_tables; }
     bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
+    bool enableRobinHoodHashUnderMemoryPressure() const { return enable_robin_hood_hash_under_memory_pressure; }
     bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
     bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
@@ -385,6 +383,13 @@ public:
     {
         static const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> empty;
         return join_operator ? join_operator->shared_runtime_filter_descriptors : empty;
+    }
+    /// For a join whose hash table holds only a part of the right side, which must not replace the
+    /// runtime filter of the whole right side.
+    void clearSharedRuntimeFilterDescriptors()
+    {
+        if (join_operator)
+            join_operator->shared_runtime_filter_descriptors.clear();
     }
 
     bool oneDisjunct() const;

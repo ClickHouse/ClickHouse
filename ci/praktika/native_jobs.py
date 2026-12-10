@@ -74,43 +74,6 @@ _final_job = Job.Config(
 )
 
 
-# This marker is intentionally part of the aggregate merge-status description.
-# The review-thread reconciliation workflow can clear this exact failure after
-# the dedicated override label is added, while leaving every other post-hook
-# and job failure untouched.
-_REVIEW_THREADS_POST_HOOK = (
-    "ci/jobs/scripts/workflow_hooks/can_be_merged.py --review-threads"
-)
-_REVIEW_THREADS_ONLY_POST_HOOK_FAILURE = "Failed: review threads only"
-
-# Printed by `check_review_threads` in
-# `ci/jobs/scripts/workflow_hooks/can_be_merged.py` on the policy-block path
-# only - keep the two in sync. The hook fails for infrastructure reasons too
-# (the thread/label queries and the commit-status write all raise), and such a
-# failure must not be rewritten into the marker below: the reconciliation
-# workflow clears that marker once the threads are resolved, which would hide
-# a hook failure that had nothing to do with review threads.
-_REVIEW_THREADS_POLICY_FAILURE_MARKER = (
-    "REVIEW_THREADS_GATE: blocked by unresolved review threads"
-)
-
-
-def _is_review_threads_policy_failure(result):
-    """Whether this result is the review-thread hook concluding "blocked"."""
-    return (
-        _REVIEW_THREADS_POST_HOOK in result.name
-        and _REVIEW_THREADS_POLICY_FAILURE_MARKER in (result.info or "")
-    )
-
-
-def _review_threads_were_the_only_failed_post_hook(results):
-    """Whether the review-thread policy verdict was the sole failed post-hook."""
-    failed = [result for result in results if not result.is_ok()]
-    return bool(failed) and all(
-        _is_review_threads_policy_failure(result) for result in failed
-    )
-
-
 def _is_praktika_job(job_name):
     if job_name in (
         Settings.CI_CONFIG_JOB_NAME,
@@ -812,6 +775,35 @@ def _resolve_workflow_start_time(env):
     return Utils.timestamp()
 
 
+def _store_change_diff(env):
+    """Publish the diff of the pull request under test for `Info.get_change_diff`.
+
+    A failure is a workflow warning: GitHub refuses to generate a very large diff,
+    and each job that reads the diff decides what to do without it."""
+    try:
+        if env.PR_NUMBER > 0:
+            change_diff = GH.get_change_diff(env.PR_NUMBER, head_sha=env.SHA)
+        else:
+            # The merge group commit is the PR merged onto the queue base, not the
+            # PR head, and a PR cannot change while it is queued (a push removes it
+            # from the queue). Store the PR's own diff.
+            change_diff = GH.get_change_diff(env.LINKED_PR_NUMBER)
+        info = Info()
+        info.store_change_diff(change_diff)
+        # Cache the change diff hash here, once, so the jobs that read it (the review
+        # gate) do not fetch the diff from S3 and re-hash it on every call.
+        info.store_kv_data(
+            Info.CHANGE_DIFF_HASH_KV_KEY, Info.hash_change_diff(change_diff)
+        )
+        print(
+            f"NOTE: Stored the change diff [{change_diff['merge_base_sha']}...{change_diff['head_sha']}]"
+        )
+    except Exception as e:
+        message = f"Failed to store the change diff: {e}"
+        print(f"WARNING: {message}")
+        env.add_workflow_warning(message)
+
+
 def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     stop_watch = Utils.Stopwatch()
     # debug info
@@ -828,26 +820,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             name="Check Workflows",
             command=commands,
             fail_fast=True,
-        )
-
-    def _check_secrets(secrets):
-        print("Check Secrets")
-        stop_watch = Utils.Stopwatch()
-        infos = []
-        for secret_config in secrets:
-            value = secret_config.get_value()
-            if not value:
-                info = f"ERROR: Failed to read secret [{secret_config.name}]"
-                infos.append(info)
-                print(info)
-
-        info = "\n".join(infos)
-        return Result(
-            name="Check Secrets",
-            status=(Result.Status.FAIL if infos else Result.Status.OK),
-            start_time=stop_watch.start_time,
-            duration=stop_watch.duration,
-            info=info,
         )
 
     def _check_db(workflow):
@@ -940,6 +912,12 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                 env.PR_IS_DRAFT = is_draft
             env.dump()
 
+    if workflow.ext.get("enable_change_diff") and (
+        env.PR_NUMBER > 0
+        or (env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE and env.LINKED_PR_NUMBER > 0)
+    ):
+        _store_change_diff(env)
+
     if workflow.enable_report:
         print("Push pending CI report")
         HtmlRunnerHooks.push_pending_ci_report(workflow)
@@ -954,7 +932,9 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                     "report": body,
                     "param_1": "",
                     "summary": "",
-                    "review": "",
+                    # None: reserve the section but keep it, so the `Code Review` job's
+                    # review survives a config re-run instead of being wiped each time.
+                    "review": None,
                     "coverage": "",
                 },
             )
@@ -1020,14 +1000,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         else:
             print("NOTE: Skipping yaml-up-to-date check (PRAKTIKA_TEST_ACTIVE=1)")
 
-    # TODO: commented out to decrease risk of throttling:
-    #       An error occurred (ThrottlingException) when calling the GetParameter operation (reached max retries: 2): Rate exceeded
-    # if results[-1].is_ok() and workflow.secrets:
-    #     result_ = _check_secrets(workflow.secrets)
-    #     if result_.status != Result.Status.OK:
-    #         print(f"ERROR: Invalid secrets in workflow [{workflow.name}]")
-    #     results.append(result_)
-
     if results[-1].is_ok() and workflow.enable_cidb and not Info().is_local_run:
         result_ = _check_db(workflow)
         results.append(result_)
@@ -1069,18 +1041,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     if results[-1].is_ok() and workflow.workflow_filter_hooks:
         sw_ = Utils.Stopwatch()
         try:
-            force_all_kv = Info().get_kv_data("unresolved_review_threads_force_all")
-            # The kv data is the live label state recorded by the
-            # `ci/jobs/scripts/workflow_hooks/review_threads.py` pre-hook,
-            # which fails the config run when it cannot be fetched; the
-            # `Info().pr_labels` fallback (stale on re-runs) is only for
-            # workflows without that pre-hook.
-            force_all = (
-                Settings.CI_FORCE_ALL_LABEL in Info().pr_labels
-                if force_all_kv is None
-                else force_all_kv is True
-            )
-            review_threads_pipeline_limited = False
+            force_all = Settings.CI_FORCE_ALL_LABEL in Info().pr_labels
             if force_all:
                 print(
                     f"NOTE: Workflow filter hooks bypassed (label '{Settings.CI_FORCE_ALL_LABEL}')"
@@ -1096,22 +1057,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                                 f"Job [{job.name}] set to skipped by custom hook [{hook.__name__}], reason [{reason}]"
                             )
                             workflow_config.set_job_as_filtered(job.name, reason)
-                            # The pre-hook only records that the gate could
-                            # apply. Persist whether it actually filtered a
-                            # job: missing changed-files data deliberately
-                            # bypasses all filters and therefore runs the full
-                            # pipeline.
-                            if "unresolved review thread" in reason:
-                                review_threads_pipeline_limited = True
                             continue
-            # Record the decision made by this filtering pass, rather than
-            # reconstructing it later from review-thread state. In particular,
-            # `ci-force-all` does not execute filter hooks and therefore runs
-            # the full pipeline even with unresolved review threads.
-            Info().store_kv_data(
-                "unresolved_review_threads_pipeline_limited",
-                review_threads_pipeline_limited,
-            )
             status = Result.Status.OK
             workflow_config.dump()
             info = ""
@@ -1133,15 +1079,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         print("Filter not affected jobs")
 
         def check_affected_jobs():
-            force_all_kv = Info().get_kv_data("unresolved_review_threads_force_all")
-            # Live label state from the review_threads.py pre-hook (see the
-            # workflow filter hooks pass above).
-            force_all = (
-                Settings.CI_FORCE_ALL_LABEL in Info().pr_labels
-                if force_all_kv is None
-                else force_all_kv is True
-            )
-            if force_all:
+            if Settings.CI_FORCE_ALL_LABEL in Info().pr_labels:
                 print(
                     f"NOTE: Job filtering by changed files is bypassed (label '{Settings.CI_FORCE_ALL_LABEL}')"
                 )
@@ -1177,15 +1115,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         stop_watch = Utils.Stopwatch()
         info = ""
         try:
-            force_all_kv = Info().get_kv_data("unresolved_review_threads_force_all")
-            # Live label state from the review_threads.py pre-hook (see the
-            # workflow filter hooks pass above).
-            force_all = (
-                Settings.CI_FORCE_ALL_LABEL in Info().pr_labels
-                if force_all_kv is None
-                else force_all_kv is True
-            )
-            skip_lookup = force_all
+            skip_lookup = Settings.CI_FORCE_ALL_LABEL in Info().pr_labels
             workflow_config = CacheRunnerHooks.configure(workflow, skip_lookup=skip_lookup)
             files.append(RunConfig.file_name_static(workflow.name))
             res = True
@@ -1344,7 +1274,6 @@ def _finish_workflow(workflow, job_name):
 
     update_final_report = False
     results = []
-    review_threads_only_post_hook_failure = False
     if workflow.post_hooks:
         sw_ = Utils.Stopwatch()
         update_final_report = True
@@ -1355,10 +1284,6 @@ def _finish_workflow(workflow, job_name):
             else:
                 name = str(check)
             results_.append(Result.from_commands_run(name=name, command=check))
-
-        review_threads_only_post_hook_failure = (
-            _review_threads_were_the_only_failed_post_hook(results_)
-        )
 
         results.append(
             Result.create_from(
@@ -1463,32 +1388,13 @@ def _finish_workflow(workflow, job_name):
         if dropped_results:
             ready_for_merge_description += f", Dropped: {len(dropped_results)}"
 
-        # `Finish Workflow` aggregates all post hooks into one result. Retain
-        # a precise, run-scoped marker only when this hook is the *only*
-        # failure in the entire workflow, so the review-thread override can
-        # later clear the aggregate status without masking another failure.
-        if (
-            failed_results == ["Workflow Post Hook"]
-            and not dropped_results
-            and review_threads_only_post_hook_failure
-        ):
-            ready_for_merge_description = _REVIEW_THREADS_ONLY_POST_HOOK_FAILURE
-
     if workflow.enable_merge_ready_status:
         if not GH.post_commit_status(
             name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
             or f"Ready For Merge [{workflow.name}]",
             status=ready_for_merge_status,
             description=ready_for_merge_description,
-            # The review-thread marker carries the report URL of the run, which
-            # names the PR: another PR can share the commit, and the
-            # reconciliation and retry workflows must only act on their own.
-            url=(
-                Info().get_report_url()
-                if ready_for_merge_description
-                == _REVIEW_THREADS_ONLY_POST_HOOK_FAILURE
-                else ""
-            ),
+            url="",
         ):
             print("ERROR: failed to set ReadyForMerge status")
             env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)

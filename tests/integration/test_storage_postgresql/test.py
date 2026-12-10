@@ -91,10 +91,6 @@ def test_postgres_select_insert(started_cluster):
     assert (node1.query(check3)).rstrip() == "5000"
     assert (node1.query(check4)).rstrip() == "1"
 
-    # Triggers issue https://github.com/ClickHouse/ClickHouse/issues/26088
-    # for i in range(1, 1000):
-    #     assert (node1.query(check1)).rstrip() == '10000', f"Failed on {i}"
-
     node1.query(
         f"""
         INSERT INTO TABLE FUNCTION {table}
