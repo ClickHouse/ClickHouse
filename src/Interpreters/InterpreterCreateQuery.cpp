@@ -1493,6 +1493,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     {
                         copied.codec.reset();
                         copied.subcolumn_codecs.clear();
+                        /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`.
+                        if (hasQuantizedCodec(*copied.type))
+                            copied.type = DataTypeFactory::instance().get(copied.type->getName());
                     });
             }
         }
