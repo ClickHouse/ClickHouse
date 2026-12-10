@@ -23,6 +23,9 @@ An empty subscript applies all the subscripts after it to every element of the a
 and `a[N][][M, K]` is `arrayMap(x -> x[M][K], a[N])`. For a [FixedArray](/reference/data-types/fixedarray) the result is a `FixedArray` as well,
 for example, `image[][][1]` takes the first color channel of every pixel of an image.
 
+An unquoted `array[...]` is the array constructor `ARRAY[...]`, so `array[]` and `array[1, 2]` make new arrays even if there is a column named `array`.
+To subscript such a column, quote its name: `` `array`[] `` or `` `array`[1, 2] ``.
+
 `a.N` – Access to a tuple element. The `tupleElement(a, N)` function.
 
 ## Numeric Negation Operator {#numeric-negation-operator}

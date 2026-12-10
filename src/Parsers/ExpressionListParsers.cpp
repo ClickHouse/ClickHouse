@@ -1721,15 +1721,47 @@ static ASTPtr applySubscriptsWithoutCapture(ASTPtr base, std::span<const ASTPtr>
     return makeASTOperator("arrayElement", std::move(map), make_intrusive<ASTLiteral>(UInt64(1)));
 }
 
+/// The operand of `expression.*` and `expression.COLUMNS(...)`, which the parser keeps outside of `children`.
+static ASTPtr * getMatcherExpression(IAST & node)
+{
+    if (auto * asterisk = node.as<ASTAsterisk>())
+        return &asterisk->expression;
+    if (auto * list_matcher = node.as<ASTColumnsListMatcher>())
+        return &list_matcher->expression;
+    if (auto * regexp_matcher = node.as<ASTColumnsRegexpMatcher>())
+        return &regexp_matcher->expression;
+    return nullptr;
+}
+
+/// Only the square brackets operator makes a chain of subscripts: an explicit call `arrayElement(arr[], 1)` is a separate expression.
+static bool isSubscriptOperator(const IAST & node)
+{
+    const auto * function = node.as<ASTFunction>();
+    return function && function->isOperator() && function->name == "arrayElement" && function->arguments
+        && function->arguments->children.size() == 2;
+}
+
 static void expandSubscripts(ASTPtr & node, size_t depth, size_t max_depth)
 {
     checkSubscriptsExpansionDepth(depth, max_depth);
 
-    auto * function = node->as<ASTFunction>();
-    if (!function || function->name != "arrayElement" || !function->arguments || function->arguments->children.size() != 2)
+    if (!isSubscriptOperator(*node))
     {
+        ASTPtr expanded_expression;
+        if (auto * expression = getMatcherExpression(*node); expression && *expression)
+        {
+            /// A cloned matcher has the operand in `children` as well, so it is replaced there too.
+            ASTPtr original = *expression;
+            expandSubscripts(*expression, depth + 1, max_depth);
+            expanded_expression = *expression;
+            for (auto & child : node->children)
+                if (child == original)
+                    child = expanded_expression;
+        }
+
         for (auto & child : node->children)
-            expandSubscripts(child, depth + 1, max_depth);
+            if (!expanded_expression || child != expanded_expression)
+                expandSubscripts(child, depth + 1, max_depth);
         return;
     }
 
@@ -1737,37 +1769,48 @@ static void expandSubscripts(ASTPtr & node, size_t depth, size_t max_depth)
     /// An intermediate element with an alias, like in `(arr[1] AS r)[]`, is a separate expression: it ends the chain
     /// and becomes its base, so that the alias refers to the same value as without the subsequent subscripts.
     ASTs chain;
+    /// The depth of each subscript of `chain` in the parsed tree.
+    VectorWithMemoryTracking<size_t> subscript_depths;
     bool has_marker = false;
     ASTPtr base = node;
-    while (const auto * element = base->as<ASTFunction>())
+    /// Each element of the chain is a function with the arguments, so it accounts for two levels of depth.
+    size_t element_depth = depth;
+    while (isSubscriptOperator(*base))
     {
-        if (element->name != "arrayElement" || !element->arguments || element->arguments->children.size() != 2)
-            break;
         if (base != node && !base->tryGetAlias().empty())
             break;
 
-        const auto & subscript = element->arguments->children[1];
+        const auto & element = base->as<ASTFunction &>();
+        const auto & subscript = element.arguments->children[1];
         if (isSubscriptsMarker(subscript.get()))
         {
             has_marker = true;
             const auto & subscripts = subscript->children;
             if (subscripts.empty())
+            {
                 chain.push_back(nullptr);
+                subscript_depths.push_back(element_depth + 2);
+            }
             else
+            {
                 chain.insert(chain.end(), subscripts.rbegin(), subscripts.rend());
+                subscript_depths.insert(subscript_depths.end(), subscripts.size(), element_depth + 3);
+            }
         }
         else
+        {
             chain.push_back(subscript);
+            subscript_depths.push_back(element_depth + 2);
+        }
 
-        base = element->arguments->children[0];
+        base = element.arguments->children[0];
+        element_depth += 2;
     }
 
-    /// Each element of the chain is a function with the arguments, so it accounts for two levels of depth.
-    const size_t chain_depth = depth + 2 * chain.size();
-    expandSubscripts(base, chain_depth, max_depth);
-    for (auto & subscript : chain)
-        if (subscript)
-            expandSubscripts(subscript, chain_depth, max_depth);
+    expandSubscripts(base, element_depth, max_depth);
+    for (size_t i = 0; i < chain.size(); ++i)
+        if (chain[i])
+            expandSubscripts(chain[i], subscript_depths[i], max_depth);
 
     if (!has_marker)
     {
