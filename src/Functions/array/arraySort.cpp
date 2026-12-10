@@ -125,7 +125,7 @@ struct NullableKeyLess
 /// Sorts the range of every array in the permutation.
 /// Without `limit_column`, and for a limit of zero, it is the full sort.
 template <typename Comparator>
-void sortRanges(const ColumnArray::Offsets & offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less)
+void sortRanges(ColumnArray::OffsetsView offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less)
 {
     size_t * const indexes = permutation.data();
     const size_t size = offsets.size();
@@ -149,7 +149,7 @@ void sortRanges(const ColumnArray::Offsets & offsets, const IColumn * limit_colu
 
 /// Sorts by the rows of `mapped` if it is a column of numbers, possibly with NULLs. Returns false otherwise.
 bool trySortRangesByKeys(
-    const ColumnArray::Offsets & offsets, const IColumn & mapped, bool positive, const IColumn * limit_column, IColumn::Permutation & permutation)
+    ColumnArray::OffsetsView offsets, const IColumn & mapped, bool positive, const IColumn * limit_column, IColumn::Permutation & permutation)
 {
     const IColumn * values = &mapped;
     const UInt8 * null_map = nullptr;
@@ -178,7 +178,7 @@ bool trySortRangesByKeys(
 /// Sorts by the rows of `mapped` with the comparison of the column.
 template <bool positive>
 void sortRangesByColumn(
-    const ColumnArray::Offsets & offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation)
+    ColumnArray::OffsetsView offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation)
 {
     if (checkAndGetColumn<ColumnString>(&mapped))
     {
@@ -370,8 +370,8 @@ the arguments of `func` will correspond to.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
