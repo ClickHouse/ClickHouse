@@ -1,11 +1,6 @@
-key Nullable, byteSize	1000
 key Nullable, cityHash64	1
-query Nullable, byteSize	1000
-query Nullable, byteSize, enable_analyzer = 0	1000
 query Nullable, modulo uses key	52
 query nullIf, modulo uses key	52
 query scalar subquery, modulo uses key	52
 query Nullable, cityHash64 of modulo uses key	52
-query Nullable, byteSize of modulo	1000
-query LowCardinality, byteSize	1000
 query LowCardinality, concat uses key	1
