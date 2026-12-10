@@ -2,6 +2,8 @@
 -- a view through an `Alias` table or a SQL user-defined function, and when only some branches of the query read rows.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 
@@ -30,18 +32,35 @@ INSERT INTO t_auto_cte_alias_local VALUES (0), (1);
 CREATE VIEW v_auto_cte_remote AS SELECT * FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_alias_local);
 CREATE TABLE a_auto_cte_remote ENGINE = Alias(currentDatabase(), v_auto_cte_remote);
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT count()
 FROM a_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT count()
 FROM a_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0,
     enable_automatic_cte_materialization = 0;
+
+-- The CTE is eligible for automatic materialization: it is materialized when the query reads the local table,
+-- and the remote table read through the `Alias` of a view is what prevents it above.
+SELECT countIf(explain LIKE '%MaterializingCTEs%')
+FROM (EXPLAIN
+    WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
+    SELECT count()
+    FROM t_auto_cte_alias_local
+    WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t));
+
+SELECT countIf(explain LIKE '%MaterializingCTEs%')
+FROM (EXPLAIN
+    WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
+    SELECT count()
+    FROM a_auto_cte_remote
+    WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
+    SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0);
 
 DROP TABLE a_auto_cte_remote;
 DROP VIEW v_auto_cte_remote;

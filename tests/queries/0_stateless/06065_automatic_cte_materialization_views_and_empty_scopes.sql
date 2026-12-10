@@ -2,6 +2,8 @@
 -- a view or a `Merge` table, whose queries are not a part of the query tree.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 
@@ -27,19 +29,19 @@ CREATE TABLE t_auto_cte_views_local (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_auto_cte_views_local VALUES (0), (1);
 CREATE VIEW v_auto_cte_remote AS SELECT * FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_views_local);
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT count()
 FROM view(SELECT * FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_views_local))
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT count()
 FROM v_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT count()
 FROM v_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)

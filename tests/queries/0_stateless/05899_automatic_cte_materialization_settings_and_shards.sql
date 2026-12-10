@@ -3,6 +3,8 @@
 -- Automatic materialization of a CTE must not change the result of the query.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET make_distributed_plan = 0;
 
 DROP TABLE IF EXISTS t_auto_cte_source;
@@ -81,13 +83,13 @@ CREATE TABLE t_auto_cte_local (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_auto_cte_local VALUES (0), (1);
 
 SELECT '-- a subquery of IN inside a query to a remote table is calculated on the shards';
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT k FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_local)
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 ORDER BY k
 SETTINGS prefer_global_in_and_join = 0;
 
-WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
+WITH t AS (SELECT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1) GROUP BY k)
 SELECT k FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_local)
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
 ORDER BY k

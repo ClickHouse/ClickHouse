@@ -7,6 +7,8 @@ n	c	b.n	b.c
 -- a subquery of IN inside a query to an Alias of a view reading a remote table is calculated on the shards
 0
 0
+1
+0
 -- two independent CTEs reading random values through a SQL UDF or an Alias table are calculated separately
 0
 0
