@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   与 Nessie Catalog 的集成仅适用于 Iceberg 表。
   此集成同时支持 AWS S3 和其他云存储提供商。
@@ -29,7 +25,7 @@ Nessie 是一个面向数据湖的开源事务目录，提供：
 * **适用于生产环境的** Docker 或 Kubernetes 部署
 
 <Note>
-  此功能目前处于 Beta 阶段，可通过以下命令启用：
+  从 26.12 版本起，此目录默认启用。在更早的版本中，或当 `compatibility` 设置指定的版本早于 26.12 时，可通过以下命令启用：
   `SET allow_database_iceberg = 1;`
 
   在 25.8 之前的版本中，此功能仍处于实验性阶段，请改用 `SET allow_experimental_database_iceberg = 1;`。
@@ -159,8 +155,6 @@ docker exec -it nessie-clickhouse clickhouse-client
 然后创建与 Nessie Catalog 的数据库连接：
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE demo
 ENGINE = DataLakeCatalog('http://nessie:19120/iceberg', 'admin', 'password')
 SETTINGS catalog_type = 'rest', storage_endpoint = 'http://minio:9002/my-bucket', warehouse = 'warehouse'

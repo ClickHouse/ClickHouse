@@ -105,8 +105,10 @@ def check_queries_in_prometheus_reader(eps=0):
 # Executes the test queries in ClickHouse and test the results.
 def check_queries_in_clickhouse(eps=0):
     for query, _, chresult in test_queries:
+        # The data has no native histograms, so the `histogram` column of a vector is always NULL and the `histograms` column of a
+        # matrix always empty; `EXCEPT` without `STRICT` also accepts the results without such a column, e.g. over a table of version 9.
         assert tsv_close_to(
-            node.query(f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
+            node.query(f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
             chresult,
             eps=eps,
         )
@@ -314,7 +316,7 @@ def test_inner_engines():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "SAMPLES ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()
@@ -392,7 +394,7 @@ def test_data_keyword():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "DATA ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()

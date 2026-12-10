@@ -604,7 +604,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(*filter_description.data);
+                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
                     }
                     else
                     {
@@ -868,7 +868,7 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
+    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(PaddedSpan<const UInt64> rows) const
     {
         VectorWithMemoryTracking<MemoryLazyBlockRows> res;
         if (rows.empty())
