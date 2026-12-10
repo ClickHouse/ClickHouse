@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Storages/ObjectStorage/HDFS/Client/BlockReader.h>
-#include <Storages/ObjectStorage/HDFS/Client/ClientConfiguration.h>
+#include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 #include <Storages/ObjectStorage/HDFS/Client/NameNode.h>
 #include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
 #include <Common/Logger.h>
@@ -21,7 +21,7 @@
 /// It works with the namenodes of Hadoop 2 and 3, and with the namenode HA, with the simple or the Kerberos
 /// authentication. The connections are neither signed nor encrypted: `hadoop.rpc.protection` and
 /// `dfs.data.transfer.protection` must be `authentication`, as with libhdfs3, which was used before.
-/// The names and the defaults of the configuration parameters are the ones of libhdfs3, see `ClientConfiguration.h`.
+/// The names and the defaults of the configuration parameters are the ones of libhdfs3, see `ClientConfig.h`.
 
 namespace DB::HDFS
 {

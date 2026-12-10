@@ -1,4 +1,4 @@
-#include <Storages/ObjectStorage/HDFS/Client/ClientConfiguration.h>
+#include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 
 #include <Common/Exception.h>
 #include <Poco/AutoPtr.h>
