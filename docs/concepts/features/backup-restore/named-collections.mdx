@@ -42,7 +42,7 @@ collection and requires none of the privileges below.
 ## Checking that a backup holds the collections {#checking-the-backup}
 
 When a `DATABASE system` or `ALL` element skips the collections, the `BACKUP` still succeeds. The
-skip is reported only in the server log.
+skip is only logged as a warning in the server log.
 
 On a default installation, the `default` user doesn't have `SHOW NAMED COLLECTIONS SECRETS`. Its
 `BACKUP ALL` saves the SQL-created users and roles, but skips the named collections. To export them,
@@ -55,12 +55,20 @@ do one of the following:
 Add `SETTINGS backup_named_collections = 1` to make the missing privileges an error instead of a
 skip.
 
-To check a backup, look at its files:
+To check a backup, look at the entries listed in its `.backup` file. This file lists every entry of
+the backup, including the ones an incremental backup takes from its base backup.
 
-- Each exported collection is a file under `data/system/named_collections/`: `<collection>.sql`, or
-  `<collection>.sql.enc` with an encrypted storage.
-- A backup that skipped the collections has no such file. It still holds
+- Each exported collection is an entry `data/system/named_collections/<collection>.sql`, or
+  `<collection>.sql.enc` with an encrypted storage. In a `BACKUP ON CLUSTER` backup, the entry names
+  start with `shards/<shard>/replicas/<replica>/`.
+- A backup that skipped the collections has no such entry. It still has the entry
   `metadata/system/named_collections.sql`, which is only the definition of the table.
+
+For example, for a backup stored as a directory:
+
+```bash
+grep -o '<name>[^<]*named_collections[^<]*</name>' <backup directory>/.backup
+```
 
 ## Required privileges {#required-privileges}
 
@@ -153,14 +161,17 @@ storage; either configure an encrypted storage holding the key, or skip the coll
 ## Versions before 26.11 {#versions-before-26-11}
 
 Before version 26.11, `BACKUP` never exports named collections, even for `ALL` or
-`TABLE system.named_collections`. Such a backup holds only `metadata/system/named_collections.sql`,
-the definition of the table. `RESTORE` of a table whose engine uses a missing collection fails with
-`NAMED_COLLECTION_DOESNT_EXIST`.
+`TABLE system.named_collections`. For the collections, such a backup holds only the definition of the
+table, `metadata/system/named_collections.sql`. `RESTORE` of a table whose engine uses a missing
+collection fails with `NAMED_COLLECTION_DOESNT_EXIST`.
 
 Using a named collection as the backup destination, as in `BACKUP ... TO S3(collection)`, is a
 different feature. See [Using named collections](/concepts/features/backup-restore/overview#using-named-collections).
 
-To back up the collections on these versions:
+To back up the collections on these versions, run the steps below as a user with
+`SHOW NAMED COLLECTIONS` on every collection. Without it, `system.named_collections` leaves the
+collection out, without an error. Steps 1 and 2 need version 25.5 or later: earlier versions don't
+have the `source` and `create_query` columns.
 
 1. List the collections and where they are defined:
 
@@ -173,13 +184,14 @@ To back up the collections on these versions:
 2. Save the DDL-created collections as SQL statements:
 
    ```bash
-   (umask 077; clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
+   (umask 077; rm -f named_collections.sql; clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
        SELECT create_query || ';' FROM system.named_collections WHERE source = 'SQL'
        FORMAT TSVRaw" > named_collections.sql)
    ```
 
    The file holds the credentials in clear text, so `umask 077` makes it readable by its owner
-   only. Keep it as protected as the server configuration.
+   only. `rm -f` removes an older copy, whose permissions `>` would keep. Keep the file as protected
+   as the server configuration.
 
    The statements hold the secret values only when the server setting
    [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
