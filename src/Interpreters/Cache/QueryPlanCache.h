@@ -187,6 +187,10 @@ public:
     /// `CacheBase` treats a zero limit as "unlimited", the query plan cache treats it as "off".
     bool isEnabled() const { return maxSizeInBytes() > 0 && maxCount() > 0; }
 
+    /// The live limits, reported by `system.server_settings` after a configuration reload.
+    using Base::maxSizeInBytes;
+    using Base::maxCount;
+
     /// Looks up an entry. Returns nullptr on miss or version mismatch.
     MappedPtr get(const QueryPlanCacheKey & key);
 

@@ -31,6 +31,7 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
+#include <Interpreters/Cache/QueryPlanCache.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #if USE_AVRO
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -4018,6 +4019,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     auto cache_max_count = [](const auto & cache) { return std::to_string(cache ? cache->maxCount() : 0); };
     const auto query_result_cache = context->getQueryResultCache();
     const auto ai_call_result_cache = context->getAICallResultCache();
+    const auto query_plan_cache = context->getQueryPlanCache();
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -4113,6 +4115,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"query_cache_max_size_in_bytes", {cache_max_size(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entries", {cache_max_count(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entry_size_in_bytes", {std::to_string(query_result_cache ? query_result_cache->maxEntrySizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+            {"query_plan_cache_max_size_in_bytes", {cache_max_size(query_plan_cache), ChangeableWithoutRestart::Yes}},
+            {"query_plan_cache_max_entries", {cache_max_count(query_plan_cache), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
