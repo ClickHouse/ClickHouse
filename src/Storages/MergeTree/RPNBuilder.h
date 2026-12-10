@@ -48,7 +48,7 @@ public:
     [[nodiscard]] const ActionsDAG::Node * getDAGNode() const { return dag_node; }
 
     /// Get column name. A `Nullable` constant that is not NULL, and a `LowCardinality` constant, are named like the plain constant
-    /// if all functions between it and this node are transparent for them (`IExecutableFunction::isTransparentForNullableAndLowCardinality`),
+    /// if all functions between it and this node are transparent for them (`IExecutableFunction::isResultIndependentOfNullability`),
     /// e.g. `t % toNullable(19)` is named `modulo(t, 19)`.
     [[nodiscard]] std::string getColumnName() const;
 

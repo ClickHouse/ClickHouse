@@ -24,7 +24,6 @@ protected:
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const final { return function->useDefaultImplementationForNulls(); }
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const final { return function->isNullPropagating(result_type); }
-    [[nodiscard]] bool isTransparentForNullableAndLowCardinality() const final { return function->isTransparentForNullableAndLowCardinality(); }
     [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const final
     {
         return function->isResultIndependentOfNullability(arguments, result_type);

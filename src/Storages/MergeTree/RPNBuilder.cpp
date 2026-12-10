@@ -309,7 +309,7 @@ bool tryAppendConstantFunctionColumnName(
 
 /// `remove_nullable_and_low_cardinality` tells if the value of `node` stays the same when its `Nullable` constants that are not NULL,
 /// and its `LowCardinality` constants, are replaced with the plain constants. It is true for the node that index analysis matches,
-/// and for the arguments of a function that is transparent for them (see `IExecutableFunction::isTransparentForNullableAndLowCardinality`), e.g. `t % toNullable(19)`
+/// and for the arguments of a function that is transparent for them (see `IExecutableFunction::isResultIndependentOfNullability`), e.g. `t % toNullable(19)`
 /// gives the same values as `t % 19`. It is false below other functions: `byteSize(t % toNullable(19))` gives other values than
 /// `byteSize(t % 19)`. The constants are then named with their types, the same as in the key, so they do not match.
 void appendColumnNameWithoutAlias(
@@ -384,7 +384,8 @@ void appendColumnNameWithoutAlias(
             }
 
             const bool remove_in_arguments
-                = remove_nullable_and_low_cardinality && node.function && node.function->isTransparentForNullableAndLowCardinality();
+                = remove_nullable_and_low_cardinality && node.function
+                && node.function->isResultIndependentOfNullability(node.function_base->getArgumentTypes(), node.result_type);
 
             bool first = true;
             for (const auto * arg : node.children)

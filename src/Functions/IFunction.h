@@ -62,18 +62,13 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when arguments that are not NULL give the same result values with or without `Nullable` and `LowCardinality`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable` or `LowCardinality`.
     /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
-    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions.
-    [[nodiscard]] virtual bool isTransparentForNullableAndLowCardinality() const
-    {
-        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
-    }
-
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions,
+    /// and the filter push down uses it to remove the `Nullable` casts of `join_use_nulls`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// Cancel current execution if possible
@@ -760,16 +755,10 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// See `IExecutableFunction::isTransparentForNullableAndLowCardinality`.
-    [[nodiscard]] virtual bool isTransparentForNullableAndLowCardinality() const
-    {
-        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
-    }
-
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// See `IExecutableFunction::isResultIndependentOfNullability`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not

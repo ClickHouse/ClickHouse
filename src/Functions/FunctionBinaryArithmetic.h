@@ -2653,7 +2653,7 @@ public:
     }
 
     /// A `Nullable` divisor is handled by the function itself only to avoid a division by zero in the rows with NULL.
-    [[nodiscard]] bool isTransparentForNullableAndLowCardinality() const override
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
     {
         return (useDefaultImplementationForNulls() || division_by_nullable) && useDefaultImplementationForLowCardinalityColumns();
     }
