@@ -23,6 +23,7 @@ run_case()
         ENGINE = AggregatingMergeTree ORDER BY k
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+            allow_dimensions_outside_sorting_key = 1,
             enable_block_number_column = 0, enable_block_offset_column = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             enable_row_mask_update_coalescing = 0,
@@ -95,6 +96,7 @@ run_singleton_case()
         ENGINE = AggregatingMergeTree ORDER BY (tenant, item_key)
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+            allow_dimensions_outside_sorting_key = 1,
             number_of_free_entries_in_pool_to_execute_mutation = 0;
 
         INSERT INTO ${table} VALUES (1, 'a', 11), (1, 'b', 12), (1, 'c', 13);
