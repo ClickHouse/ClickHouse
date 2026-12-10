@@ -806,6 +806,66 @@ public:
         }
     }
 
+    /// Like `forEachKeyWithPrefetch`, for the hash tables whose lookup is two memory accesses, the second of which
+    /// depends on the first one (see `SwissHashTable`): `prefetch(key)` is called `prefetch_distance` keys before
+    /// `callback` gets the key, and `second_prefetch(key)` half that distance before, when what the first one has asked
+    /// for is already in the cache. The latter returns a `Hint`, which is what it has found out about the key, and
+    /// `callback(key_index, key, hint)` gets it, so that the lookup does not do the same work again.
+    /// Without the prefetch, and for complex keys, the hint is a default-constructed one.
+    /// `prefetch_distance` is zero or a power of two from 2 to 16.
+    template <typename Hint, typename Callback, typename Prefetch, typename SecondPrefetch>
+    ALWAYS_INLINE void forEachKeyWithTwoPrefetches(
+        size_t prefetch_distance, Callback && callback, Prefetch && prefetch, SecondPrefetch && second_prefetch)
+    {
+        if constexpr (key_type == DictionaryKeyType::Simple)
+        {
+            const UInt64 * __restrict keys = simple_keys;
+            const size_t begin = current_key_index;
+
+            if (keys_size - begin < 2)
+                prefetch_distance = 0;
+
+            static constexpr size_t max_second_distance = 8;
+            const size_t second_distance = prefetch_distance / 2;
+            chassert(second_distance <= max_second_distance && (second_distance & (second_distance - 1)) == 0);
+
+            /// The hints of the keys between the second prefetch and the lookup, by the number of the key.
+            /// Without the prefetch there is one hint, which tells nothing.
+            Hint hints[max_second_distance]{};
+            const size_t hints_mask = second_distance ? second_distance - 1 : 0;
+
+            /// The first keys have no keys before them to be prefetched along with.
+            size_t prefetched_end = prefetch_distance ? std::min(begin + prefetch_distance, keys_size) : begin;
+            for (size_t i = begin; i < prefetched_end; ++i)
+                prefetch(keys[i]);
+
+            size_t second_prefetched_end = second_distance ? std::min(begin + second_distance, keys_size) : begin;
+            for (size_t i = begin; i < second_prefetched_end; ++i)
+                hints[i & hints_mask] = second_prefetch(keys[i]);
+
+            size_t with_prefetch_end = prefetch_distance && keys_size > prefetch_distance ? keys_size - prefetch_distance : 0;
+            size_t with_second_prefetch_end = second_distance && keys_size > second_distance ? keys_size - second_distance : 0;
+            for (size_t key_index = begin; key_index < keys_size; ++key_index)
+            {
+                if (key_index < with_prefetch_end)
+                    prefetch(keys[key_index + prefetch_distance]);
+
+                /// The key that gets its hint takes the place of the key that is looked up.
+                const Hint hint = hints[key_index & hints_mask];
+                if (key_index < with_second_prefetch_end)
+                    hints[key_index & hints_mask] = second_prefetch(keys[key_index + second_distance]);
+
+                callback(key_index, keys[key_index], hint);
+            }
+
+            current_key_index = keys_size;
+        }
+        else
+        {
+            forEachKey([&](size_t key_index, auto key) ALWAYS_INLINE { callback(key_index, key, Hint{}); });
+        }
+    }
+
     PaddedPODArray<KeyType> extractAllKeys()
     {
         PaddedPODArray<KeyType> result;

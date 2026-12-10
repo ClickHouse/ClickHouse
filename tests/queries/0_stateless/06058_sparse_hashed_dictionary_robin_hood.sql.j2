@@ -1,9 +1,10 @@
 {# vi: ft=sql #}
 
--- The hash tables of SPARSE_HASHED dictionaries are filled up to 90% by default, and they work in the Robin Hood mode:
--- the elements of a collision resolution chain are ordered, and an insert moves the elements after it.
+-- The hash tables of SPARSE_HASHED dictionaries are filled up to 90% by default, and they are `SwissHashTable`:
+-- groups of 7 cells with a byte of the hash per cell apart from the cells, and linear probing over the groups.
 -- The test fills hash tables almost up to the limit, with every type of the attributes, with simple and complex keys,
--- with one and with several shards, and checks every key and every value. The same for HASHED, which has linear probing.
+-- with one and with several shards, and checks every key and every value. The same for HASHED, which has linear probing
+-- over the cells.
 
 DROP DICTIONARY IF EXISTS d;
 DROP TABLE IF EXISTS src;
@@ -29,17 +30,19 @@ FROM numbers(32000);
 {% set attributes = ['u8', 'u16', 'u32', 'u64', 'i128', 'u256', 'f32', 'd32', 'd64', 'd128', 'd256', 'date', 'dt64', 'uuid', 'ip4', 'ip6', 's', 'arr'] %}
 
 {# The layout, the number of keys, and whether the load factor of the hash tables is printed.
-   With 29000 keys a hash table of 32768 cells is 88.5% full, and with 32000 keys it is 97.7% full.
+   A sparse layout has 7 * 2^k cells: with 25000 keys a hash table of 28672 cells is 87.2% full, and with 28000 keys
+   it is 97.7% full. HASHED has 2^k cells: 29000 keys in 32768 cells with `MAX_LOAD_FACTOR 0.99` would be 88.5% full,
+   and 32000 keys are 97.7% full.
    The load factor with several shards depends on how the keys are split, and it is not printed. #}
 {% for layout, keys, print_load_factor in [
-    ('SPARSE_HASHED()', 29000, 1),
-    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
-    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.5)', 29000, 1),
+    ('SPARSE_HASHED()', 25000, 1),
+    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.99)', 28000, 1),
+    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.5)', 25000, 1),
     ('SPARSE_HASHED(SHARDS 3)', 29000, 0),
     ('HASHED()', 29000, 1),
     ('HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
     ('HASHED(MAX_LOAD_FACTOR 0.99 SHARDS 3)', 32000, 0),
-    ('COMPLEX_KEY_SPARSE_HASHED()', 29000, 1),
+    ('COMPLEX_KEY_SPARSE_HASHED()', 25000, 1),
     ('COMPLEX_KEY_SPARSE_HASHED(MAX_LOAD_FACTOR 0.99 SHARDS 3)', 32000, 0),
     ('COMPLEX_KEY_HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
 ] %}

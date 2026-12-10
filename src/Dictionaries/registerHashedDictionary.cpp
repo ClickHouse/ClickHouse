@@ -67,7 +67,7 @@ void registerDictionaryHashed(DictionaryFactory & factory)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,"{}: SHARD_LOAD_QUEUE_BACKLOG parameter should be greater then zero", full_name);
 
         /// SPARSE_HASHED is the layout that saves memory at the cost of slower lookups, so its hash tables are more full
-        /// by default. They work in the Robin Hood mode, see `HashedDictionaryMapType`.
+        /// by default. They are `SwissHashTable`, see `HashedDictionaryMapType`.
         const double default_max_load_factor = sparse ? 0.9 : 0.5;
         float max_load_factor = static_cast<float>(config.getDouble(config_prefix + dictionary_layout_prefix + ".max_load_factor", default_max_load_factor));
         if (max_load_factor < 0.5f || max_load_factor > 0.99f)
@@ -192,7 +192,7 @@ LAYOUT(HASHED([SHARDS 1] [SHARD_LOAD_QUEUE_BACKLOG 10000] [MAX_LOAD_FACTOR 0.5])
 
 Similar to `hashed`, but uses less memory in favor more CPU usage: the hash table is filled up to 90% instead of 50% (the default `max_load_factor` is `0.9`), and the values of the attributes that are smaller than 8 bytes are stored without padding.
 
-The number of cells of a hash table is a power of two, so depending on the number of keys the hash table is from 45% to 90% full, and takes from 1.1 to 2.2 cells per key (with `hashed`: from 25% to 50%, and from 2 to 4 cells per key). To save more memory at the cost of even slower lookups, set a higher `max_load_factor`, and to get the speed of `hashed` with the values stored without padding, set it to `0.5`.
+A hash table is doubled when it grows, so depending on the number of keys it is from 45% to 90% full, and takes from 1.1 to 2.2 cells per key (with `hashed`: from 25% to 50%, and from 2 to 4 cells per key), plus 8 bytes per 7 cells. To save more memory at the cost of even slower lookups, set a higher `max_load_factor`. A lower one makes the lookups of the keys that are not in the dictionary faster, but a lookup of a key that is there reads two places of the hash table at any load factor, so for the fastest lookups use `hashed`.
 
 The dictionary key has the [UInt64](/reference/data-types/int-uint) type.
 

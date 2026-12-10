@@ -6,6 +6,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/PackedHashMap.h>
+#include <Common/HashTable/SwissHashTable.h>
 
 #include <type_traits>
 #include <variant>
@@ -17,17 +18,7 @@ namespace DB::HashedDictionaryImpl
 /// Grower with custom fill limit/load factor (instead of default 50%).
 ///
 /// Based on HashTableGrowerWithPrecalculation
-///
-/// With `robin_hood` the hash table works in the Robin Hood mode (see `HashTableGrowerWithPrecalculationAndRobinHood`):
-/// the elements of a collision resolution chain are ordered by their optimal positions, so a lookup of a missing key
-/// stops where the key would have been, and does not walk to the end of the chain. Linear probing at a load factor of 0.9
-/// looks at 50 cells for a missing key on average, and at 1250 cells at 0.98, while the Robin Hood mode looks at about as
-/// many cells as for a key that is found: 5.5 and 25.5. At a load factor of 50% the chains are short, the plain linear
-/// probing is as fast for the lookups, and it is faster to fill.
-///
-/// The mode is a parameter of the type, and not a flag that depends on the load factor: a hash table that checks
-/// the mode in every lookup is slower in both modes, and its code is larger.
-template <size_t initial_size_degree = 8, bool robin_hood = false>
+template <size_t initial_size_degree = 8>
 class alignas(CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndMaxLoadFactor
 {
     UInt8 size_degree = initial_size_degree;
@@ -54,17 +45,11 @@ public:
 
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
 
-    /// The hash tables check the mode only if the grower has this method, see `GrowerWithRobinHood`.
-    [[nodiscard]] bool isRobinHood() const requires robin_hood { return true; }
-
     void increaseSizeDegree(UInt8 delta)
     {
         size_degree += delta;
         precalculated_mask = (1ULL << size_degree) - 1;
         precalculated_max_fill = static_cast<size_t>(static_cast<double>(1ULL << size_degree) * static_cast<double>(max_load_factor));
-        /// An insert in the Robin Hood mode needs two empty cells, see `HashTableGrowerWithPrecalculationAndRobinHood`.
-        if constexpr (robin_hood)
-            precalculated_max_fill = std::min<size_t>(precalculated_max_fill, (1ULL << size_degree) - 2);
     }
 
     /// The size of the hash table in the cells.
@@ -79,9 +64,8 @@ public:
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
-    /// Increase the size of the hash table. In the Robin Hood mode it is always doubled: the mode is for the layouts that
-    /// save memory, and a hash table that grows four times at once is from 22% to 90% full instead of from 45% to 90%.
-    void increaseSize() { increaseSizeDegree(robin_hood || size_degree >= max_size_degree_quadratic ? 1 : 2); }
+    /// Increase the size of the hash table.
+    void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree_quadratic ? 1 : 2); }
 
     /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table.
     void set(size_t num_elems)
@@ -119,7 +103,7 @@ HashTableGrowerWithPrecalculationAndMaxLoadFactor() -> HashTableGrowerWithPrecal
 /// - HashSet
 /// - HashMapWithSavedHash
 /// - HashSetWithSavedHash
-/// - PackedHashMap
+/// - SwissHashTable
 
 ///
 /// Map (dictionary with attributes)
@@ -141,20 +125,19 @@ struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Va
         HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
-/// The grower of the hash tables of SPARSE_HASHED.
-using HashedDictionarySparseGrower = HashTableGrowerWithPrecalculationAndMaxLoadFactor<8, /* robin_hood= */ true>;
-
 /// Implementation for SPARSE_HASHED.
 ///
 /// The memory of a hash table is the size of a cell divided by the load factor, and SPARSE_HASHED lowers both:
-/// its default `max_load_factor` is 0.9 instead of 0.5 (see `registerDictionaryHashed`), which the Robin Hood mode
-/// makes practical, and a cell with a simple key and a value of less than 8 bytes has no padding (`PackedHashMap`):
-/// 9, 10 and 12 bytes instead of 16. The cells with the values of 8 bytes and more, and the cells with a complex key,
-/// have no padding in `HashMap` and `HashMapWithSavedHash` as well.
+/// its default `max_load_factor` is 0.9 instead of 0.5 (see `registerDictionaryHashed`), and a cell with a simple key
+/// and a value of less than 8 bytes has no padding (`PackedHashMapCell`): 9, 10 and 12 bytes instead of 16.
+/// The hash table is `SwissHashTable`, which is made for a high load factor: it has a control byte per cell,
+/// a lookup compares the key with one cell in most cases however full the table is, and an insert does not move
+/// the other cells, so filling it up to 0.9 is not slower than filling `HashMap` up to 0.5.
 ///
-/// It used to be `google::sparse_hash_map` for the values that are not integers or floating point numbers, and for
-/// complex keys. Its cells are next to each other, without the empty ones, but it allocates them in many small pieces
-/// that grow one cell at a time, and its resident memory was more than twice the size of its cells.
+/// It used to be `PackedHashMap` with a default `max_load_factor` of 0.5 for the values that are integers or
+/// floating point numbers, and `google::sparse_hash_map` for the other values and for complex keys. The cells of
+/// the latter are next to each other, without the empty ones, but it allocates them in many small pieces that grow
+/// one cell at a time, and its resident memory was more than twice the size of its cells.
 /// A lookup in it was 3 to 11 times slower than in `HashMap`, and the filling was 3 to 9 times slower.
 template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
 struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value, Stored>
@@ -163,9 +146,9 @@ struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Val
         dictionary_key_type == DictionaryKeyType::Simple,
         std::conditional_t<
             sizeof(Stored) <= 8,
-            PackedHashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>,
-            HashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>>,
-        HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashedDictionarySparseGrower>>;
+            SwissHashTable<UInt64, PackedHashMapCell<UInt64, Stored, DefaultHash<UInt64>>>,
+            SwissHashTable<UInt64, HashMapCell<UInt64, Stored, DefaultHash<UInt64>>>>,
+        SwissHashTable<std::string_view, HashMapCellWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>>>>;
 };
 
 /// Unsigned integer of the given size in bytes.
@@ -220,14 +203,14 @@ struct HashedDictionarySetType<dictionary_key_type, /* sparse= */ false, Key>
 };
 
 /// Implementation for SPARSE_HASHED, see the comment for the maps.
-/// The keys of a complex key are with a saved hash: the Robin Hood mode needs a cheap hash of a cell.
+/// The cells of a complex key are with a saved hash: the hash table needs the hash of a cell when it grows.
 template <DictionaryKeyType dictionary_key_type, typename Key>
 struct HashedDictionarySetType<dictionary_key_type, /* sparse= */ true, Key>
 {
     using Type = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
-        HashSet<UInt64, DefaultHash<UInt64>, HashedDictionarySparseGrower>,
-        HashSetWithSavedHash<std::string_view, DefaultHash<std::string_view>, HashedDictionarySparseGrower>>;
+        SwissHashTable<UInt64, HashTableCell<UInt64, DefaultHash<UInt64>>>,
+        SwissHashTable<std::string_view, HashSetCellWithSavedHash<std::string_view, DefaultHash<std::string_view>>>>;
 };
 
 }

@@ -48,7 +48,7 @@
 /** This dictionary stores all content in a hash table in memory
   * (a separate Key -> Value map for each attribute)
   * Two variants are supported: HASHED, and SPARSE_HASHED, which uses less memory: its hash tables are more full
-  * (a default `max_load_factor` of 0.9 instead of 0.5, in the Robin Hood mode) and their cells have no padding,
+  * (a default `max_load_factor` of 0.9 instead of 0.5, in `SwissHashTable`) and their cells have no padding,
   * see `HashedDictionaryMapType`.
   */
 
@@ -317,12 +317,6 @@ private:
         return getBufferSizeInBytes(container) >= getL2CacheSize() / 2 ? large_hash_tables_prefetch_distance : 0;
     }
 
-    /// Whether the load prefetches two cache lines per key, as the lookups in a hash table that is that full do.
-    bool insertPrefetchesTwoCacheLines() const
-    {
-        return sparse && static_cast<double>(configuration.max_load_factor) >= two_cache_lines_prefetch_min_load_factor;
-    }
-
     /// Inserts the rows of a block whose keys are not in the dictionary yet into the hash map of the shard.
     /// Returns the number of the inserted rows.
     template <typename Container, typename Source>
@@ -409,21 +403,47 @@ private:
     /// does not depend on it between 8 and 32: by then the cell is in the cache, and the keys ahead are still in the block.
     static constexpr size_t large_hash_tables_prefetch_distance = 16;
 
-    /// From which load factor of the hash tables the lookups prefetch two cache lines, see `lookup_prefetch_two_cache_lines`.
-    static constexpr double two_cache_lines_prefetch_min_load_factor = 0.8;
-
-    /// Prefetches the cell where the collision resolution chain of the key starts, and, if asked, the cache line after it.
-    template <typename Container, typename Key>
-    static ALWAYS_INLINE void prefetchCells(const Container & container, const Key & key, [[maybe_unused]] bool two_cache_lines)
+    /// The loop of the lookups: it looks every key up in the hash table of its shard and calls
+    /// `callback(key_index, key, shard, cell)`, where `cell` is nullptr for a key that is not there.
+    /// `containers` are the hash tables of the shards. If they are large (see `lookup_prefetch_distance`),
+    /// the loop prefetches what the lookups of the simple keys ahead will read. For the sparse layouts it is
+    /// the control bytes, and then the cell that they point to, and the lookup continues from there, see `SwissHashTable`.
+    template <bool sharded_, typename Container, typename Callback>
+    ALWAYS_INLINE void forEachKeyOfLookup(
+        DictionaryKeysExtractor<dictionary_key_type> & extractor, const Container * __restrict containers, Callback && callback) const
     {
-        const size_t hash = container.hash(key);
-        container.prefetchByHash(hash);
+        auto prefetch = [&](auto key) ALWAYS_INLINE
+        {
+            const auto & container = containers[getShard<sharded_>(key)];
+            container.prefetchByHash(container.hash(key));
+        };
 
         if constexpr (sparse)
         {
-            constexpr size_t cells_in_cache_line = std::max<size_t>(1, CH_CACHE_LINE_SIZE / sizeof(typename Container::cell_type));
-            if (two_cache_lines)
-                container.prefetchByHash(hash + cells_in_cache_line);
+            extractor.template forEachKeyWithTwoPrefetches<typename Container::LookupHint>(
+                lookup_prefetch_distance,
+                [&](size_t key_index, auto key, auto hint) ALWAYS_INLINE
+                {
+                    auto shard = getShard<sharded_>(key);
+                    callback(key_index, key, shard, containers[shard].find(key, hint));
+                },
+                prefetch,
+                [&](auto key) ALWAYS_INLINE
+                {
+                    const auto & container = containers[getShard<sharded_>(key)];
+                    return container.prefetchCellByHash(container.hash(key));
+                });
+        }
+        else
+        {
+            extractor.forEachKeyWithPrefetch(
+                lookup_prefetch_distance,
+                [&](size_t key_index, auto key) ALWAYS_INLINE
+                {
+                    auto shard = getShard<sharded_>(key);
+                    callback(key_index, key, shard, containers[shard].find(key));
+                },
+                prefetch);
         }
     }
 
@@ -465,16 +485,8 @@ private:
     /// while the hash tables of every attribute are smaller than half of the L2 cache: there a prefetch only adds
     /// instructions. A hash table of the size of the cache does not fit there, because the blocks of the keys and
     /// of the results that the query processes are in the cache too, and without the prefetch the lookups in such
-    /// a hash table in the Robin Hood mode take 1.6 times more time. It is set once, after the load.
+    /// a hash table take 1.6 times more time. It is set once, after the load.
     size_t lookup_prefetch_distance = 0;
-    /// Whether the lookups prefetch two cache lines of a hash table for a key instead of one. In a hash table that is
-    /// 90% full a collision resolution chain is 5.5 cells long on average, so a lookup often continues in the next
-    /// cache line: with the second prefetch it takes 30% fewer CPU cycles (100 instead of 147 for a `UInt64` attribute).
-    /// In a hash table that is less than 80% full the chains are short, and the second prefetch only competes with
-    /// the first one: a lookup of a key that is found takes 8% more cycles at 75% full, and 27% more at 36% full.
-    /// Only the hash tables of the sparse layouts are that full by default, and they are in the Robin Hood mode,
-    /// where a lookup of a missing key is as short as of a key that is found. It is set once, after the load.
-    bool lookup_prefetch_two_cache_lines = false;
     mutable std::atomic<size_t> query_count{0};
     mutable std::atomic<size_t> found_count{0};
 
@@ -740,7 +752,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 {
                     auto key = extractor.extractCurrentKey();
                     const auto & container = no_attributes_containers[getShard<sharded_>(key)];
-                    out[requested_key_index] = container.find(key) != container.end();
+                    out[requested_key_index] = container.find(key) != nullptr;
                     keys_found += out[requested_key_index];
                     extractor.rollbackCurrentKey();
                 }
@@ -752,17 +764,12 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 const auto * __restrict containers_data = no_attributes_containers.data();
                 size_t found = 0;
 
-                const bool prefetch_two_cache_lines = lookup_prefetch_two_cache_lines;
-                extractor.forEachKeyWithPrefetch(
-                    lookup_prefetch_distance,
-                    [&](size_t requested_key_index, auto key) ALWAYS_INLINE
-                    {
-                        const auto & container = containers_data[getShard<sharded_>(key)];
-                        UInt8 has = container.find(key) != container.end();
-                        out_data[requested_key_index] = has;
-                        found += has;
-                    },
-                    [&](auto key) ALWAYS_INLINE { prefetchCells(containers_data[getShard<sharded_>(key)], key, prefetch_two_cache_lines); });
+                forEachKeyOfLookup<sharded_>(extractor, containers_data, [&](size_t requested_key_index, auto, auto, const auto * cell) ALWAYS_INLINE
+                {
+                    UInt8 has = cell != nullptr;
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
 
                 keys_found += found;
             }
@@ -793,7 +800,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                     auto key = extractor.extractCurrentKey();
                     auto shard = getShard<sharded_>(key);
                     const auto & container = containers[shard];
-                    out[requested_key_index] = container.find(key) != container.end();
+                    out[requested_key_index] = container.find(key) != nullptr;
                     if (is_attribute_nullable && !out[requested_key_index])
                         out[requested_key_index] = (*attribute.is_nullable_sets)[shard].find(key) != nullptr;
                     keys_found += out[requested_key_index];
@@ -816,22 +823,15 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
                 size_t found = 0;
 
-                const bool prefetch_two_cache_lines = lookup_prefetch_two_cache_lines;
-                extractor.forEachKeyWithPrefetch(
-                    lookup_prefetch_distance,
-                    [&](size_t requested_key_index, auto key) ALWAYS_INLINE
-                    {
-                        auto shard = getShard<sharded_>(key);
-                        const auto & container = containers_data[shard];
+                forEachKeyOfLookup<sharded_>(extractor, containers_data, [&](size_t requested_key_index, auto key, auto shard, const auto * cell) ALWAYS_INLINE
+                {
+                    UInt8 has = cell != nullptr;
+                    if (nullable_sets_data && !has)
+                        has = nullable_sets_data[shard].find(key) != nullptr;
 
-                        UInt8 has = container.find(key) != container.end();
-                        if (nullable_sets_data && !has)
-                            has = nullable_sets_data[shard].find(key) != nullptr;
-
-                        out_data[requested_key_index] = has;
-                        found += has;
-                    },
-                    [&](auto key) ALWAYS_INLINE { prefetchCells(containers_data[getShard<sharded_>(key)], key, prefetch_two_cache_lines); });
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
 
                 keys_found += found;
             }
@@ -881,7 +881,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getHierarchy(ColumnPtr 
                     return true;
 
                 const auto & map = child_key_to_parent_key_maps[shard];
-                return map.find(hierarchy_key) != map.end();
+                return map.find(hierarchy_key) != nullptr;
             };
 
             auto get_parent_func = [&](auto & hierarchy_key)
@@ -890,7 +890,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getHierarchy(ColumnPtr 
 
                 const auto & map = child_key_to_parent_key_maps[getShard<sharded_>(hierarchy_key)];
                 auto it = map.find(hierarchy_key);
-                if (it == map.end())
+                if (it == nullptr)
                     return result;
 
                 UInt64 parent_key = getValueFromCell(it);
@@ -961,7 +961,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::isInHierarchy(
                     return true;
 
                 const auto & map = child_key_to_parent_key_maps[shard];
-                return map.find(hierarchy_key) != map.end();
+                return map.find(hierarchy_key) != nullptr;
             };
 
             auto get_parent_key_func = [&](auto & hierarchy_key)
@@ -970,7 +970,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::isInHierarchy(
 
                 const auto & map = child_key_to_parent_key_maps[getShard<sharded_>(hierarchy_key)];
                 auto it = map.find(hierarchy_key);
-                if (it == map.end())
+                if (it == nullptr)
                     return result;
 
                 UInt64 parent_key = getValueFromCell(it);
@@ -1104,12 +1104,15 @@ template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename Collections>
 void HashedDictionary<dictionary_key_type, sparse>::createContainers(Collections & collections)
 {
-    /// The type of the grower depends on the layout, see `HashedDictionaryMapType`.
-    typename Collections::value_type::grower_type grower(configuration.max_load_factor);
-
     collections.reserve(configuration.shards);
     for (size_t i = 0; i < configuration.shards; ++i)
-        collections.emplace_back(grower);
+    {
+        /// The hash table of the sparse layouts has no grower, see `HashedDictionaryMapType`.
+        if constexpr (sparse)
+            collections.emplace_back(configuration.max_load_factor);
+        else
+            collections.emplace_back(typename Collections::value_type::grower_type(configuration.max_load_factor));
+    }
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1186,7 +1189,6 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
     if (unlikely(attributes_size == 0))
     {
         auto & container = no_attributes_containers[shard];
-        const bool prefetch_two_cache_lines = insertPrefetchesTwoCacheLines();
 
         keys_extractor.forEachKeyWithPrefetch(
             insertPrefetchDistance(container),
@@ -1204,7 +1206,7 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
 
                 new_element_count += inserted;
             },
-            [&](auto key) ALWAYS_INLINE { prefetchCells(container, key, prefetch_two_cache_lines); });
+            [&](auto key) ALWAYS_INLINE { container.prefetchByHash(container.hash(key)); });
 
         element_count += new_element_count;
         return;
@@ -1310,7 +1312,6 @@ size_t HashedDictionary<dictionary_key_type, sparse>::insertRows(
     Source source)
 {
     NullableSet * nullable_set = attribute.is_nullable_sets.has_value() ? &(*attribute.is_nullable_sets)[shard] : nullptr;
-    const bool prefetch_two_cache_lines = insertPrefetchesTwoCacheLines();
     size_t new_element_count = 0;
 
     /// The loop is bound by the memory: the hash table of a large dictionary is not in the CPU cache, and every key is
@@ -1359,13 +1360,13 @@ size_t HashedDictionary<dictionary_key_type, sparse>::insertRows(
 
             if (inserted)
             {
-                /// In the Robin Hood mode the next insert may move the cell, so the value is set at once.
+                /// The next insert may move the cell (when the hash table grows), so the value is set at once.
                 /// If reading the value throws, the load fails as a whole, and nothing reads the cell without a value.
                 it->setMapped(typename Container::value_type{it->getKey(), source.get(key_index)});
                 ++new_element_count;
             }
         },
-        [&](auto key) ALWAYS_INLINE { prefetchCells(container, key, prefetch_two_cache_lines); });
+        [&](auto key) ALWAYS_INLINE { container.prefetchByHash(container.hash(key)); });
 
     return new_element_count;
 }
@@ -1420,15 +1421,9 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
     size_t keys_with_null = 0;
 
     /// The loop is memory-bound, see the comment in `hasKeys`: the fewer instructions per key, the better.
-    const bool prefetch_two_cache_lines = lookup_prefetch_two_cache_lines;
-    keys_extractor.forEachKeyWithPrefetch(lookup_prefetch_distance, [&](size_t key_index, auto key) ALWAYS_INLINE
+    forEachKeyOfLookup<sharded_>(keys_extractor, attribute_containers, [&](size_t key_index, auto key, auto shard, const auto * it) ALWAYS_INLINE
     {
-        auto shard = getShard<sharded_>(key);
-
-        const auto & container = attribute_containers[shard];
-        const auto it = container.find(key);
-
-        if (it != container.end())
+        if (it != nullptr)
         {
             unalignedStore<Stored>(values + key_index * sizeof(Stored), getValueFromCell(it));
 
@@ -1453,8 +1448,7 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
             else
                 states[key_index] = DictionaryLookupState::not_found;
         }
-    },
-    [&](auto key) ALWAYS_INLINE { prefetchCells(attribute_containers[getShard<sharded_>(key)], key, prefetch_two_cache_lines); });
+    });
 
     null_keys += keys_with_null;
     return keys_found;
@@ -1580,8 +1574,6 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
         lookup_prefetch_distance = max_hash_tables_bytes >= getL2CacheSize() / 2 ? large_hash_tables_prefetch_distance : 0;
-        lookup_prefetch_two_cache_lines = sparse && bucket_count
-            && static_cast<double>(element_count) >= two_cache_lines_prefetch_min_load_factor * static_cast<double>(bucket_count);
     }
 
     if (update_field_loaded_block)

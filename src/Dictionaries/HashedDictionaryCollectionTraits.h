@@ -5,38 +5,12 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/PackedHashMap.h>
+#include <Common/HashTable/SwissHashTable.h>
 
 namespace DB::HashedDictionaryImpl
 {
 
-/// HashMap/HashMapWithSavedHash/HashSet/HashMapWithSavedHash/PackedHashMap and their Cells
-template <typename C>
-concept IsBuiltinHashTable = (
-    std::is_same_v<C, HashMapWithSavedHash<
-        typename C::key_type,
-        typename C::mapped_type,
-        DefaultHash<typename C::key_type>,
-        typename C::grower_type>> ||
-    std::is_same_v<C, HashMap<
-        typename C::key_type,
-        typename C::mapped_type,
-        DefaultHash<typename C::key_type>,
-        typename C::grower_type>> ||
-    std::is_same_v<C, PackedHashMap<
-        typename C::key_type,
-        typename C::mapped_type,
-        DefaultHash<typename C::key_type>,
-        typename C::grower_type>> ||
-    std::is_same_v<C, HashSetWithSavedHash<
-        typename C::key_type,
-        DefaultHash<typename C::key_type>,
-        typename C::grower_type>> ||
-    std::is_same_v<C, HashSet<
-        typename C::key_type,
-        DefaultHash<typename C::key_type>,
-        typename C::grower_type>>
-);
-
+/// The hash tables of the dictionary (`HashMap`, `HashSet`, `SwissHashTable` and so on) and their cells.
 template <typename V>
 concept IsBuiltinSetCell = requires (V v)
 {
@@ -57,10 +31,10 @@ template <typename T> auto getSetKeyFromCell(const T & value) requires (IsBuilti
 template <typename T> auto getKeyFromCell(const T & value) requires (IsBuiltinMapCell<T>) { return value->getKey(); }
 template <typename T> auto getValueFromCell(const T & value) requires (IsBuiltinMapCell<T>) { return value->getMapped(); }
 
-template <typename C> auto getBufferSizeInBytes(const C & c) requires (IsBuiltinHashTable<C>) { return c.getBufferSizeInBytes(); }
-template <typename C> auto getBufferSizeInCells(const C & c) requires (IsBuiltinHashTable<C>) { return c.getBufferSizeInCells(); }
-template <typename C> auto resizeContainer(C & c, size_t size) requires (IsBuiltinHashTable<C>) { return c.reserve(size); }
-template <typename C> void clearContainer(C & c) requires (IsBuiltinHashTable<C>) { return c.clearAndShrink(); }
+template <typename C> auto getBufferSizeInBytes(const C & c) { return c.getBufferSizeInBytes(); }
+template <typename C> auto getBufferSizeInCells(const C & c) { return c.getBufferSizeInCells(); }
+template <typename C> auto resizeContainer(C & c, size_t size) { return c.reserve(size); }
+template <typename C> void clearContainer(C & c) { return c.clearAndShrink(); }
 
 // NOLINTEND(*)
 

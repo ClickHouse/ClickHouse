@@ -1,6 +1,6 @@
-d	230000	0.877	1
-d_keys	230000	several shards	1
-d_shards	230000	several shards	1
+d	200000	0.872	1
+d_keys	200000	several shards	1
+d_shards	200000	several shards	1
 d	15	1	1	1	1	1	1	1	1
 d	16	1	1	1	1	1	1	1	1
 d	17	1	1	1	1	1	1	1	1
