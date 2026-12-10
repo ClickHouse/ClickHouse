@@ -290,6 +290,9 @@ public:
         if (width < 2 || 1024 < width)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter width must be in range [2, 1024]");
 
+        if (is_specified_range_x && (begin_x != params.at(1).safeGet<X>() || end_x != params.at(2).safeGet<X>()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameters `min_x` and `max_x` must fit in the type of `x`");
+
         if (begin_x >= end_x)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter `min_x` must be less than `max_x`");
     }
@@ -353,8 +356,10 @@ template <typename ... TArgs>
 AggregateFunctionPtr createAggregateFunctionSparkbarImpl(const std::string & name, const IDataType & x_argument_type, const IDataType & y_argument_type, TArgs ... args)
 {
     WhichDataType which(y_argument_type);
+/// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
 #define DISPATCH(TYPE) \
-    if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
+    if constexpr (sizeof(TYPE) < sizeof(UInt512)) \
+        if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
     FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 

@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/DataPartsExchange.h>
 
 #include "config.h"
@@ -356,7 +357,7 @@ MergeTreeData::DataPart::Checksums Service::sendPartFromDisk(
             throw Exception(
                 ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                 "Unexpected size of file {}, expected {} got {}",
-                std::string(fs::path(part->getDataPartStorage().getRelativePath()) / file_name),
+                pathToGenericString(fs::path(part->getDataPartStorage().getRelativePath()) / file_name),
                 desc.file_size, hashing_out.count());
 
         writePODBinary(hashing_out.getHash(), out);
@@ -442,7 +443,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     int port,
     const ConnectionTimeouts & timeouts,
     const String & user,
-    const String & password,
+    const SecretString & password,
     const String & interserver_scheme,
     ThrottlerPtr throttler,
     bool to_detached,
@@ -532,7 +533,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     if (!user.empty())
     {
         creds.setUsername(user);
-        creds.setPassword(password);
+        creds.setPassword(String(password));
     }
 
     ReadSettings read_settings = context->getReadSettings();
@@ -671,7 +672,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     /// zero-copy download participate in the shutdown cancellation (`ReplicatedFetchList::cancelAll`):
     /// the callback aborts the fetch with `ABORTED` on the next buffer refill after the entry is cancelled.
     auto storage_id = data.getStorageID();
-    String new_part_path = fs::path(data.getFullPathOnDisk(disk)) / part_name / "";
+    String new_part_path = pathToGenericString(fs::path(data.getFullPathOnDisk(disk)) / part_name / "");
     auto entry = replicated_fetch_list.insert(
         storage_id.getDatabaseName(), storage_id.getTableName(),
         part_info.getPartitionId(), part_name, new_part_path,
@@ -694,7 +695,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
             auto output_buffer_getter = [](IDataPartStorage & part_storage, const auto & file_name, size_t file_size)
             {
                 auto full_path = fs::path(part_storage.getFullPath()) / file_name;
-                return std::make_unique<WriteBufferFromFile>(full_path, std::min<UInt64>(DBMS_DEFAULT_BUFFER_SIZE, file_size));
+                return std::make_unique<WriteBufferFromFile>(pathToGenericString(full_path), std::min<UInt64>(DBMS_DEFAULT_BUFFER_SIZE, file_size));
             };
 
             return std::make_pair(downloadPartToDisk(part_name, replica_path, to_detached, tmp_prefix, disk, true, *in, output_buffer_getter, projections, throttler, sync), std::move(temporary_directory_lock));
@@ -1017,20 +1018,8 @@ MergeTreeData::MutableDataPartPtr Fetcher::downloadPartToDisk(
             /// entries from the expected checksums when throw_on_broken_projection is false. Genuine
             /// base-file corruption still fails checkEqual, so it is left to propagate.
             bool is_broken_projection = false;
-            auto computed_checksums = checkDataPart(new_data_part, /*require_checksums=*/ true, is_broken_projection);
-
-            /// checkDataPart returns an empty result (instead of throwing) when it hits a retryable error
-            /// such as a transient read or memory-limit exception, expecting the check to be retried
-            /// later. On the fetch path there is no later check before the part is published, so an empty
-            /// result means the archive contents were never verified. Fail the fetch so it is retried
-            /// rather than accepting a possibly-corrupted packed part. (A real part always has files, so a
-            /// genuine part never yields empty checksums here.)
-            if (computed_checksums.empty())
-                throw Exception(
-                    ErrorCodes::ABORTED,
-                    "Could not verify packed part {} on fetch (checksum computation was skipped because of a "
-                    "transient error); the fetch will be retried",
-                    part_name);
+            /// checkDataPart rethrows a retryable error (transient read / memory limit / Azure 403), failing the fetch so it retries instead of publishing an unverified part.
+            checkDataPart(new_data_part, /*require_checksums=*/ true, is_broken_projection);
         }
         LOG_DEBUG(log, "Download of part {} onto disk {} finished.", part_name, disk->getName());
     }

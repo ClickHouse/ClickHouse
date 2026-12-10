@@ -6,6 +6,7 @@
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupFactory.h>
+#include <Backups/BackupFileInfo.h>
 #include <Backups/BackupInMemory.h>
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSettings.h>
@@ -15,7 +16,6 @@
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Backups/RestoreSettings.h>
 #include <Backups/RestorerFromBackup.h>
-#include <Backups/getBackupDataFileName.h>
 #include <Core/UUID.h>
 #if CLICKHOUSE_CLOUD
 #include <Backups/BackupsHelper.h>
@@ -51,6 +51,7 @@
 
 
 #include <Parsers/ASTAlterQuery.h>
+#include <base/sanitizer_defs.h>
 
 namespace CurrentMetrics
 {
@@ -395,8 +396,8 @@ private:
 
 BackupsWorker::BackupsWorker(ContextMutablePtr global_context, size_t num_backup_threads, size_t num_restore_threads)
     : thread_pools(std::make_unique<ThreadPools>(num_backup_threads, num_restore_threads))
-    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", true))
-    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", true))
+    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", false))
+    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", false))
     , shutdown_wait_backups_and_restores(global_context->getServerSettings()[ServerSetting::shutdown_wait_backups_and_restores])
     , remove_backup_files_after_failure(global_context->getConfigRef().getBool("backups.remove_backup_files_after_failure", true))
     , test_randomize_order(global_context->getConfigRef().getBool("backups.test_randomize_order", false))
@@ -482,6 +483,34 @@ struct BackupsWorker::BackupStarter
             throw Exception(ErrorCodes::ACCESS_DENIED, "Setting 'backup_uuid' cannot be set explicitly");
 
         on_cluster = !backup_query->cluster.empty() || is_internal_backup;
+
+        /// BackupCoordinationOnCluster doesn't pass the packing settings on, so packing would silently do nothing.
+        if (on_cluster && backup_settings.backup_use_packed_format)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_use_packed_format is not supported with ON CLUSTER yet");
+
+        /// A lightweight snapshot stores files by object_key, which packing has no path for.
+        if (backup_settings.backup_use_packed_format && backup_settings.experimental_lightweight_snapshot)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_use_packed_format is not supported with experimental_lightweight_snapshot");
+
+        /// deduplicate_files=0 has no data_file_index to pack by.
+        if (backup_settings.backup_use_packed_format && !backup_settings.deduplicate_files)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_use_packed_format is not supported with deduplicate_files=0");
+
+        /// A file below backup_pack_min_size fits in one pack, which can exceed backup_pack_size by at most one index header and entry.
+        if (backup_settings.backup_use_packed_format && backup_settings.backup_pack_min_size > backup_settings.backup_pack_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_pack_min_size ({}) must not exceed backup_pack_size ({})",
+                backup_settings.backup_pack_min_size, backup_settings.backup_pack_size);
+
+#if CLICKHOUSE_CLOUD
+        /// Covers the resumable `BACKUP FROM SNAPSHOT` too, which would write all packs again in every batch.
+        if (backup_settings.backup_use_packed_format && backup_settings.base_snapshot_info)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_use_packed_format is not supported with `BACKUP FROM SNAPSHOT`");
+#endif
 
         if (!backup_settings.backup_uuid)
             backup_settings.backup_uuid = UUIDHelpers::generateV4();
@@ -599,7 +628,7 @@ struct BackupsWorker::BackupStarter
         if (!on_cluster)
         {
             backup_query->setCurrentDatabase(backup_context->getCurrentDatabase());
-            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections);
+            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables);
             query_context->checkAccess(required_access);
         }
 
@@ -758,9 +787,8 @@ BackupMutablePtr BackupsWorker::openBackupForWriting(
     backup_create_params.s3_storage_class = backup_settings.s3_storage_class;
     backup_create_params.is_internal_backup = backup_settings.internal;
     backup_create_params.is_lightweight_snapshot = backup_settings.experimental_lightweight_snapshot;
+    backup_create_params.backup_use_packed_format = backup_settings.backup_use_packed_format;
     backup_create_params.data_file_name_generator = backup_settings.data_file_name_generator;
-    chassert(backup_settings.data_file_name_prefix_length);
-    backup_create_params.data_file_name_prefix_length = *backup_settings.data_file_name_prefix_length;
     backup_create_params.backup_coordination = backup_coordination;
     backup_create_params.backup_uuid = backup_settings.backup_uuid;
     /// The logical backup id, not BackupStarter's `-internal-` suffixed infos-map key -- internal ON CLUSTER
@@ -795,7 +823,7 @@ void BackupsWorker::doBackup(
     if (backup_settings.experimental_lightweight_snapshot)
     {
         auto zookeeper = context->getGlobalContext()->getZooKeeper();
-        if (zookeeper->exists(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id))
+        if (zookeeper->exists(zkutil::joinZooKeeperPath(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH, backup_id)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Backup ID {} has existed. Please unlock this backup or change another name", backup_id);
     }
 
@@ -851,7 +879,7 @@ void BackupsWorker::doBackup(
         {
             auto elements = backup_query->elements;
             ASTBackupQuery::setCurrentDatabase(elements, effective_database);
-            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections));
+            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables));
         }
 
         /// Send the BACKUP query to other hosts.
@@ -930,7 +958,7 @@ void BackupsWorker::doBackup(
     if (backup_settings.experimental_lightweight_snapshot && !is_internal_backup)
     {
         auto zookeeper = context->getGlobalContext()->getZooKeeper();
-        zookeeper->create(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id, "", zkutil::CreateMode::Persistent);
+        zookeeper->create(zkutil::joinZooKeeperPath(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH, backup_id), "", zkutil::CreateMode::Persistent);
         LOG_INFO(log, "Snapshot {} has been created", backup_id);
     }
 #endif
@@ -973,6 +1001,9 @@ void BackupsWorker::writeBackupEntries(
 
     std::atomic_bool failed = false;
 
+    /// Groups the packed members by pack; the pack pass below writes them.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> member_indices_by_pack_id = selectPackMembers(file_infos);
+
     bool always_single_threaded = !backup->supportsWritingInMultipleThreads();
     auto & thread_pool = getThreadPool(thread_pool_id);
 
@@ -1002,6 +1033,10 @@ void BackupsWorker::writeBackupEntries(
         }
 
         const auto & file_info = file_infos[index];
+
+        /// The pack pass below still needs this entry to read the member's bytes, so don't move it.
+        if (file_info.pack_id >= 0)
+            continue;
 
         /// Using references here is fine as the variables reference objects either belonging to `this` or passed as references in the
         /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the runner (so it will be
@@ -1044,7 +1079,60 @@ void BackupsWorker::writeBackupEntries(
         /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
         /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
         /// mostly such entries.
-        if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
+        if (always_single_threaded || !file_info.hasDataToWrite())
+        {
+            job();
+            continue;
+        }
+
+        runner.enqueueAndKeepTrack(std::move(job));
+    }
+
+    /// One job per pack: packs share no state and write distinct objects, so they run in parallel with each
+    /// other and with the own-object writes above. Members within a pack stay serial (one writer per object).
+    for (size_t pack_id = 0; pack_id != member_indices_by_pack_id.size(); ++pack_id)
+    {
+        if (failed)
+            break;
+
+        const auto & member_indices = member_indices_by_pack_id[pack_id];
+
+        auto job = [&failed, &process_list_element, &backup, &file_infos, &backup_entries, this, is_internal_backup,
+                    &backup_id, pack_id, member_indices, current_component = Coordination::getCurrentComponent()]()
+        {
+            auto local_component_guard = Coordination::setCurrentComponent(current_component);
+            if (failed)
+                return;
+            try
+            {
+                if (process_list_element)
+                    process_list_element->checkTimeLimit();
+
+                IBackup::PackMembers members;
+                members.reserve(member_indices.size());
+                for (size_t index : member_indices)
+                    members.emplace_back(&file_infos[index], backup_entries[index]);
+
+                backup->writeFilePack(pack_id, members);
+
+                if (!is_internal_backup)
+                    setNumFilesAndSize(
+                        backup_id,
+                        backup->getNumFiles(),
+                        backup->getTotalSize(),
+                        backup->getNumEntries(),
+                        backup->getUncompressedSize(),
+                        backup->getCompressedSize(),
+                        0, 0);
+            }
+            catch (...)
+            {
+                failed = true;
+                throw;
+            }
+        };
+
+        if (always_single_threaded)
         {
             job();
             continue;
@@ -1562,6 +1650,7 @@ std::pair<bool, BackupStatus> BackupsWorker::addInfo(const OperationID & id, con
 }
 
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void BackupsWorker::setStatus(const String & id, BackupStatus status, bool throw_if_error)
 {
     std::lock_guard lock{infos_mutex};

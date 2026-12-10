@@ -3,8 +3,8 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/buildReadRoundPipeline.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadManager.h>
 #include <Storages/MergeTree/Streaming/ReadState.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -16,9 +16,7 @@
 
 #include <Processors/IProcessor.h>
 
-#include <map>
 #include <optional>
-#include <string>
 
 namespace DB
 {
@@ -26,17 +24,11 @@ namespace DB
 /// Read-round loop streaming source.
 class MergeTreeCommitOrderSource final : public IProcessor
 {
-    struct ReadRound
-    {
-        std::optional<ReadRoundPipeline> pipeline;
-        std::map<std::string, int64_t> safe_block_numbers;
-        ClassifiedPartitions partitions;
-    };
-
     Status handleRunningPipeline();
     Status handleShutdown();
-    Status handleReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
+    Status handleReconfiguration(const ClassifiedPartitions & partitions);
     Status handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
+    Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions);
     void startRound();
     void finishRound();
     void surfaceFinalCursor();
@@ -57,10 +49,13 @@ public:
 
     String getName() const override { return "MergeTreeCommitOrderSource"; }
 
+    /// A subscription for updates keeps waiting for new data, so it never ends by itself.
+    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
+
     Status prepare() override;
     void work() override;
     std::tuple<int, uint32_t, Int64> scheduleForEvent() override;
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
     void onUpdatePorts() override;
     void onCancel() noexcept override;
@@ -74,6 +69,8 @@ private:
 
     /// Runtime information
     ReadState read_state;
+    ReadBudget read_budget;
+    ReadManager read_manager;
     int64_t finished_rounds = 0;
 
     /// Reconfiguration

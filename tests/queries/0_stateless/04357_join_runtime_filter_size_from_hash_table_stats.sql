@@ -52,5 +52,19 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = 'rf_saturated' AND type = 'QueryFinish'
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
+-- The statistics sizing targets the lower of the 50% fill and the ratio of set bits at which the filter is disabled.
+-- A filter built on one server is disabled at the ratio to the power of 3 / 8: 0.4 gives 0.71, above 50%, so the
+-- filter is as large as with 0.7; 0.1 gives 0.42, below 50%, so the filter is larger.
+SELECT '-- sizes';
+SELECT extract(explain, 'size [^,)]+')
+FROM (EXPLAIN ANALYZE SELECT count() FROM rf_probe l INNER JOIN rf_build r ON l.k = r.k SETTINGS join_runtime_filter_size_from_hash_table_stats = 1, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.7)
+WHERE explain LIKE '%Runtime filter (%';
+SELECT extract(explain, 'size [^,)]+')
+FROM (EXPLAIN ANALYZE SELECT count() FROM rf_probe l INNER JOIN rf_build r ON l.k = r.k SETTINGS join_runtime_filter_size_from_hash_table_stats = 1, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.4)
+WHERE explain LIKE '%Runtime filter (%';
+SELECT extract(explain, 'size [^,)]+')
+FROM (EXPLAIN ANALYZE SELECT count() FROM rf_probe l INNER JOIN rf_build r ON l.k = r.k SETTINGS join_runtime_filter_size_from_hash_table_stats = 1, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.1)
+WHERE explain LIKE '%Runtime filter (%';
+
 DROP TABLE rf_build;
 DROP TABLE rf_probe;

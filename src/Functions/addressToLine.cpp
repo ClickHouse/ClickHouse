@@ -6,7 +6,7 @@
 #include <Functions/FunctionFactory.h>
 #include <IO/WriteBufferFromArena.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/Context.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Access/Common/AccessFlags.h>
 
 #include <Functions/addressToLine.h>
@@ -26,15 +26,16 @@ public:
     String getSignatureString() const override { return "(UInt64) -> String"; }
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::addressToLine);
-        return std::make_shared<FunctionAddressToLine>();
+        return std::make_shared<FunctionAddressToLine>(context);
     }
+    explicit FunctionAddressToLine(const ContextPtr & context) : access_check(context) {}
+    void checkAccessOnBuild() const override { access_check.check(AccessType::addressToLine); }
 protected:
     DataTypePtr getDataType() const override
     {
         return std::make_shared<DataTypeString>();
     }
-    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
     {
         auto result_column = ColumnString::create();
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -57,6 +58,9 @@ protected:
         out.finalize();
         result = out.complete();
     }
+
+private:
+    FunctionAccessCheck access_check;
 };
 
 }

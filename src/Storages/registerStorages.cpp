@@ -30,6 +30,7 @@ void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageElasticsearch(StorageFactory & factory);
+void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -87,11 +88,15 @@ void registerStorageBigQuery(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
-#if USE_AMQPCPP
+#if USE_PULSAR
+void registerStoragePulsar(StorageFactory & factory);
+#endif
+
+#if USE_RABBITMQ
 void registerStorageRabbitMQ(StorageFactory & factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
 void registerStorageNATS(StorageFactory & factory);
 #endif
 
@@ -115,6 +120,8 @@ void registerStorageSQLite(StorageFactory & factory);
 void registerStorageKeeperMap(StorageFactory & factory);
 
 void registerStorageObjectStorage(StorageFactory & factory);
+
+void registerStorageOracle(StorageFactory & factory);
 
 void registerStorages()
 {
@@ -144,6 +151,7 @@ void registerStorages()
     registerStorageFuzzQuery(factory);
     registerStorageTimeSeries(factory);
     registerStorageElasticsearch(factory);
+    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT
@@ -197,15 +205,19 @@ void registerStorages()
     registerStorageKafka(factory);
 #endif
 
+#if USE_PULSAR
+    registerStoragePulsar(factory);
+#endif
+
 #if USE_FILELOG
     registerStorageFileLog(factory);
 #endif
 
-#if USE_AMQPCPP
+#if USE_RABBITMQ
     registerStorageRabbitMQ(factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
     registerStorageNATS(factory);
 #endif
 
@@ -225,6 +237,8 @@ void registerStorages()
     registerStorageKeeperMap(factory);
 
     registerStorageObjectStorage(factory);
+
+    registerStorageOracle(factory);
 }
 
 }

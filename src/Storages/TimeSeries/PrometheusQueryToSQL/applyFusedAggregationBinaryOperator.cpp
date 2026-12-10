@@ -81,8 +81,8 @@ bool canFuseAggregationBinaryOperator(const PrometheusQueryTree::BinaryOperator 
     if (left_argument->toString(*context.promql_tree) != right_argument->toString(*context.promql_tree))
         return false;
 
-    const auto & left_range = context.node_range_getter.get(left_argument);
-    const auto & right_range = context.node_range_getter.get(right_argument);
+    const auto & left_range = context.node_range_getter.getEvaluationRange(left_argument);
+    const auto & right_range = context.node_range_getter.getEvaluationRange(right_argument);
 
     return (left_range.start_time == right_range.start_time) && (left_range.end_time == right_range.end_time)
         && (left_range.step == right_range.step) && (left_range.window == right_range.window);
@@ -102,8 +102,8 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
     if (argument.type != ResultType::INSTANT_VECTOR)
     {
         throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                        "Aggregation operator '{}' expects an argument of type {}, but expression {} has type {}",
-                        left_aggregation->operator_name, ResultType::INSTANT_VECTOR,
+                        "{} expects an argument of type {}, but expression {} has type {}",
+                        left_aggregation->getTypeAndName(), ResultType::INSTANT_VECTOR,
                         getPromQLText(argument, context), argument.type);
     }
 

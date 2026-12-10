@@ -80,6 +80,12 @@ struct ReadOptions
 
     /// Null if the columns cache is not used.
     std::shared_ptr<const ColumnsCacheOptions> columns_cache;
+
+    NameSet map_columns_read_by_keys;
+    NameSet map_columns_read_by_values;
+
+    /// See `IInputFormat::setBytesPerRowAddedAfterReading`.
+    size_t bytes_per_row_added_after_reading = 0;
 };
 
 struct SharedResourcesExt
