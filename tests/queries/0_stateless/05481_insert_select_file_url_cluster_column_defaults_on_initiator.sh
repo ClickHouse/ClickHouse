@@ -14,7 +14,7 @@ set -eu
 
 FILE_DIR="${CLICKHOUSE_DATABASE}_05481"
 S3_DIR="http://localhost:11111/test/${CLICKHOUSE_DATABASE}/05481"
-CLUSTER="test_cluster_one_shard_three_replicas_localhost"
+CLUSTER="test_cluster_two_shards"
 
 # The first file has none of the defaulted fields, the second one has all of them.
 $CLICKHOUSE_CLIENT -q "
