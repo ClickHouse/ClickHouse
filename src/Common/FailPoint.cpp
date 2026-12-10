@@ -542,6 +542,9 @@ namespace DB
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
     REGULAR(keeper_changelog_zero_tail_truncate_error) \
+    REGULAR(keeper_changelog_finalize_truncate_error) \
+    REGULAR(keeper_changelog_prefill_write_error) \
+    PAUSEABLE(keeper_changelog_prefill_before_write) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_delay_root_cause_report) \
     ONCE(distributed_plan_delay_failed_task_release) \

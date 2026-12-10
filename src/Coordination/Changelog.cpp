@@ -7,7 +7,9 @@
 #include <ranges>
 #include <variant>
 #include <vector>
+#include <fcntl.h>
 #include <Coordination/Changelog.h>
+#include <Coordination/ChangelogPrefiller.h>
 #include <Coordination/Keeper4LWInfo.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/CoordinationSettings.h>
@@ -104,6 +106,7 @@ namespace FailPoints
     extern const char keeper_changelog_preallocate_no_space[];
     extern const char keeper_changelog_write_thread_before_append[];
     extern const char keeper_changelog_zero_tail_truncate_error[];
+    extern const char keeper_changelog_finalize_truncate_error[];
 }
 
 namespace
@@ -302,6 +305,96 @@ public:
         , log(getLogger("Changelog"))
         , move_changelog_cb(std::move(move_changelog_cb_))
     {
+        /// The gates of the prefill of the next file (see `ChangelogPrefiller`), all of them in one place. If one fails, there is
+        /// no thread and no spare file. An error of the construction propagates: it is a startup error.
+        ///
+        /// `force_sync` is not a gate. What the prefiller needs is a local latest log disk (a local path, `rename`, `fallocate`), and
+        /// that is what is checked. Without `force_sync` nothing is promised to be durable: there is no `fsync` of the records, and the
+        /// directory entry of the renamed spare is not synced. After a crash a spare can then be missing, or be left under its `tmp_`
+        /// name, which the next start removes. The rules of the reader are the same (a file with zeros after its last record is read as
+        /// clean and cut), so the prefill does not make a start less safe than the same files without it. It only helps if there is
+        /// an `fsync` on the commit path, that is, with `force_sync`.
+        if (log_file_settings.prefill_next_file)
+        {
+#ifdef OS_LINUX
+            const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
+            if (!local_disk)
+            {
+                LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");
+            }
+            else if (log_file_settings.max_size == 0)
+            {
+                LOG_INFO(log, "Prefill of the next changelog file is disabled: max_log_file_size is 0, the files are not preallocated");
+            }
+            else if (log_file_settings.compress_logs)
+            {
+                /// A new file has the encoding of the setting. Zeros before the first record of a compressed file are not
+                /// read as nothing: after an unclosed zstd frame they decode as empty blocks and misalign the next append.
+                LOG_INFO(log, "Prefill of the next changelog file is disabled: compress_logs is on");
+            }
+            else
+            {
+                /// The sizes of the last files that are on the disk give the size of the first spare. The newest file alone is not a
+                /// good measure: after a crash it can have the zeros of its spare, and after a close without records it has 0 bytes. The
+                /// thread starts to prepare the spare at once, while the startup read goes on.
+                std::optional<size_t> last_file_size;
+                constexpr size_t files_to_measure = 4;
+                size_t measured = 0;
+                for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend() && measured < files_to_measure; ++it, ++measured)
+                {
+                    const auto & file = *it->second;
+                    if (file.disk->existsFile(file.path))
+                        last_file_size = std::max<size_t>(last_file_size.value_or(0), file.disk->getFileSize(file.path));
+                }
+
+                prefiller = std::make_unique<ChangelogPrefiller>(
+                    local_disk->getPath(), log_file_settings.max_size, log_file_settings.overallocate_size, last_file_size);
+            }
+#else
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
+#endif
+        }
+    }
+
+    /// The next files are prefilled, see `ChangelogPrefiller`.
+    bool isPrefillEnabled() const
+    {
+#ifdef OS_LINUX
+        return prefiller != nullptr;
+#else
+        return false;
+#endif
+    }
+
+    /// The start of the changelog: waits for the first spare, for a bounded time, and returns whether it is ready. The wait is bounded
+    /// because a startup waits (writing the zeros of a spare takes a time that depends on the disk), and the usual way is always
+    /// possible. Only the start waits: a rotation at run time never does, the writer is on the commit path of requests.
+    bool waitForPrefilledFile()
+    {
+#ifdef OS_LINUX
+        return prefiller && prefiller->waitForSpare(std::chrono::milliseconds(log_file_settings.prefill_startup_wait_ms));
+#else
+        return false;
+#endif
+    }
+
+    /// The start has no spare and continues the last file: counts it, and asks for a spare.
+    void noteNoPrefilledFile()
+    {
+#ifdef OS_LINUX
+        if (prefiller)
+            prefiller->noteNotReady();
+#endif
+    }
+
+    /// For tests: a prefilled file is ready for the next rotation.
+    bool isPrefilledFileReady() const
+    {
+#ifdef OS_LINUX
+        return prefiller && prefiller->isReady();
+#else
+        return false;
+#endif
     }
 
     void setFile(ChangelogFileDescriptionPtr file_description, WriteMode mode)
@@ -362,7 +455,33 @@ public:
             if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
                 initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
                     ? latest_log_disk->getFileSize(file_description->path) : 0;
-            file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
+
+            current_file_prefilled = false;
+#ifdef OS_LINUX
+            /// A new segment, and its file does not exist (a file that exists is not replaced by the spare: readers may have it
+            /// open, and it is `Rewrite` as before). The spare is renamed to the name of the segment. The directory entry is made
+            /// durable by the `fsync` of the directory in `flush`, which is called (`directory_sync_pending` is set below) before
+            /// the first records of the file are reported durable. If the process dies before that, the file can be left under
+            /// the `tmp_` name, which the next start removes, and no acknowledged record is in it.
+            ///
+            /// A rotation never waits for the spare: if it is not ready, the rotation is the usual one. The start of the changelog
+            /// waits once, before it decides what to do with the last file (`waitForPrefilledFile`).
+            std::string prefilled_path;
+            if (prefiller && mode == WriteMode::Rewrite && !latest_log_disk->existsFile(file_description->path))
+            {
+                if (auto path = prefiller->take(file_description->path))
+                {
+                    prefilled_path = std::move(*path);
+                    current_file_prefilled = true;
+                }
+            }
+
+            if (current_file_prefilled)
+                /// Not `O_TRUNC`, and not `O_APPEND`: the file has zeros from the spare, and the records are written over them from 0
+                file_buf = std::make_unique<WriteBufferFromFile>(prefilled_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CLOEXEC);
+            else
+#endif
+                file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
 
             /// A file that is opened for rewrite is empty now. The description can be an old one that `rotate` found for the
@@ -564,14 +683,39 @@ private:
 
         if (log_file_settings.max_size != 0 && file_buffer)
         {
+            const size_t file_size = initial_file_size + file_buffer->count();
+
+#ifdef OS_LINUX
+            if (prefiller)
+                prefiller->setLastFileSize(file_size);
+#endif
+
+            /// Cuts the preallocated size, and the zeros of a prefilled file, after the last record
+            bool inject_error = false;
+            fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
+
             int res = -1;
-            do
+            if (inject_error)
             {
-                res = ftruncate(file_buffer->getFD(), initial_file_size + file_buffer->count());
-            } while (res < 0 && errno == EINTR);
+                errno = EIO;
+            }
+            else
+            {
+                do
+                {
+                    res = ftruncate(file_buffer->getFD(), file_size);
+                } while (res < 0 && errno == EINTR);
+            }
 
             if (res != 0)
+            {
                 LOG_WARNING(log, "Could not ftruncate file. Error: {}, errno: {}", errnoToString(), errno);
+
+                /// A prefilled file may keep the zeros of its spare after its last record. Nothing may append after them:
+                /// `Changelog::writeAt` opens an existing file for append, and the records would land behind the zeros,
+                /// where the next start stops reading. A broken file is rotated instead.
+                current_file_description->broken_at_end = true;
+            }
         }
 
         compressed_buffer.reset();
@@ -580,6 +724,36 @@ private:
 
     void cancelCurrentFile()
     {
+        /// A prefilled file that got no record is all zeros: cut them off, or the file keeps them for ever. A file that is deleted
+        /// (by compaction) is removed anyway. If this fails, the zeros stay, and nothing may append after them: broken at end.
+        if (current_file_prefilled && current_file_description && !current_file_description->marked_as_deleted)
+        {
+            if (const auto * file_buffer = tryGetFileBuffer())
+            {
+                int res = -1;
+                bool inject_error = false;
+                fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
+                if (inject_error)
+                {
+                    errno = EIO;
+                }
+                else
+                {
+                    do
+                    {
+                        res = ftruncate(file_buffer->getFD(), 0);
+                    } while (res < 0 && errno == EINTR);
+                }
+
+                if (res != 0)
+                {
+                    LOG_WARNING(log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
+                    current_file_description->broken_at_end = true;
+                }
+            }
+        }
+        current_file_prefilled = false;
+
         if (compressed_buffer)
             compressed_buffer->cancel();
 
@@ -637,6 +811,15 @@ private:
     {
         const auto * file_buffer = tryGetFileBuffer();
 
+        /// The file of the spare is as large as the zeros are: the records are written from 0, so the file starts empty for the
+        /// writer, and it is preallocated already. `initial_file_size` is not its size.
+        if (current_file_prefilled)
+        {
+            initial_file_size = 0;
+            prealloc_done = true;
+            return;
+        }
+
         if (file_buffer)
             initial_file_size = getSizeFromFileDescriptor(file_buffer->getFD());
 
@@ -648,18 +831,33 @@ private:
 
 #ifdef OS_LINUX
         {
-            int res = -1;
-            do
-            {
-                res = fallocate(
-                    file_buffer->getFD(), FALLOC_FL_KEEP_SIZE, 0, log_file_settings.max_size + log_file_settings.overallocate_size);
-            } while (res < 0 && errno == EINTR);
+            const size_t preallocate_size = log_file_settings.max_size + log_file_settings.overallocate_size;
 
-            fiu_do_on(FailPoints::keeper_changelog_preallocate_no_space,
+            const auto preallocate = [&]
             {
-                res = -1;
-                errno = ENOSPC;
-            });
+                int result = -1;
+                do
+                {
+                    result = fallocate(file_buffer->getFD(), FALLOC_FL_KEEP_SIZE, 0, preallocate_size);
+                } while (result < 0 && errno == EINTR);
+
+                fiu_do_on(FailPoints::keeper_changelog_preallocate_no_space,
+                {
+                    result = -1;
+                    errno = ENOSPC;
+                });
+                return result;
+            };
+
+            int res = preallocate();
+
+            /// The spare of the prefill reserves the same amount of space, and it was not used for this file (it was not ready, or the
+            /// path exists): free it, and try once more. The spare is made again at the next rotation.
+            if (res != 0 && errno == ENOSPC && prefiller && prefiller->dropSpare())
+            {
+                LOG_WARNING(log, "No space to preallocate the changelog file: the prefilled file is removed, and the preallocation is tried again");
+                res = preallocate();
+            }
 
             if (res != 0)
             {
@@ -708,6 +906,14 @@ private:
     LoggerPtr const log;
 
     MoveChangelogCallback move_changelog_cb;
+
+    /// The current file was the spare of `prefiller`: it is written from 0 over zeros, and is preallocated.
+    bool current_file_prefilled{false};
+
+#ifdef OS_LINUX
+    /// Prepares the file of the next segment. Null if one of the gates is closed, see the constructor.
+    std::unique_ptr<ChangelogPrefiller> prefiller;
+#endif
 };
 
 namespace
@@ -818,10 +1024,9 @@ bool restOfBufferIsZero(ReadBuffer & buf)
 /// Reads the next record of a sequential scan. Returns `nullopt` at a zero tail: an all-zero record header followed by
 /// zero bytes up to the end of the file, or 1-36 bytes before the end of the file that are all zero.
 ///
-/// A zero tail is what a crash leaves in a file that was preallocated and written with zeros beyond its records. A real record
-/// never has an all-zero header, because a Raft log index is never 0 (and the checksum of an all-zero header is not 0, so the
-/// zeros could not pass the checksum check either). The rule does not depend on the setting, so a
-/// file that was written with zeros is read in the same way whatever the settings of the next start are.
+/// A zero tail is what a crash leaves in a file that was prefilled with zeros (`changelog_prefill_next_file`). A real record never has an all-zero header, because a Raft log index is never 0 (and the checksum of an all-zero
+/// header is not 0, so the zeros could not pass the checksum check either). The rule does not depend on the setting, so a
+/// file that was prefilled is read in the same way after the setting is switched off.
 ///
 /// An all-zero header followed by a non-zero byte is not the end of the file but a hole in it: zeros where a record was
 /// written. This is corruption, and it must raise an error, never be taken for the end of the file.
@@ -3844,6 +4049,8 @@ Changelog::Changelog(
                 if (file_name == changelogs_detached_dir)
                     continue;
 
+                /// `ChangelogPrefiller` relies on this rule: its spare file is `tmp_zero_filled_changelog.bin`, which no changelog has the
+                /// name `zero_filled_changelog.bin` for, so a spare that a crash left is removed below. Do not change it without it.
                 if (file_name.starts_with(tmp_keeper_file_prefix))
                 {
                     incomplete_files.emplace(file_name.substr(tmp_keeper_file_prefix.size()), it->path());
@@ -3896,12 +4103,9 @@ Changelog::Changelog(
         if (existing_changelogs.empty())
             LOG_WARNING(log, "No logs exists in {}. It's Ok if it's the first run of clickhouse-keeper.", disk->getPath());
 
-        background_changelog_operations_thread = std::make_unique<ThreadFromGlobalPool>([this] { backgroundChangelogOperationsThread(); });
-
-        write_thread = std::make_unique<ThreadFromGlobalPool>([this] { writeThread(); });
-
-        append_completion_thread = std::make_unique<ThreadFromGlobalPool>([this] { appendCompletionThread(); });
-
+        /// Made before the threads: its constructor can throw (it starts the thread of the prefill), and a `ThreadFromGlobalPool` that
+        /// is not joined must not be destroyed. It needs the files that are found above, but not the threads of this class: its
+        /// callback is called only when a file is finished, which is after the start.
         current_writer = std::make_unique<ChangelogWriter>(
             existing_changelogs,
             entry_storage,
@@ -3909,12 +4113,24 @@ Changelog::Changelog(
             log_file_settings,
             /*move_changelog_cb=*/[&](ChangelogFileDescriptionPtr changelog, std::string new_path, DiskPtr new_disk)
             { moveChangelogAsync(std::move(changelog), std::move(new_path), std::move(new_disk)); });
+
+        background_changelog_operations_thread = std::make_unique<ThreadFromGlobalPool>([this] { backgroundChangelogOperationsThread(); });
+
+        write_thread = std::make_unique<ThreadFromGlobalPool>([this] { writeThread(); });
+
+        append_completion_thread = std::make_unique<ThreadFromGlobalPool>([this] { appendCompletionThread(); });
     }
     catch (...)
     {
         tryLogCurrentException(log);
         throw;
     }
+}
+
+bool Changelog::isPrefilledFileReadyForTests() const
+{
+    std::lock_guard lock(writer_mutex);
+    return current_writer && current_writer->isPrefilledFileReady();
 }
 
 void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep)
@@ -4174,6 +4390,11 @@ void Changelog::finalizeChangelogsAfterRead(
             moveChangelogBetweenDisks(latest_log_disk, description, disk, description->path, keeper_context);
     };
 
+    /// With prefill, the start waits once, for a bounded time, for the first spare, before it decides what to do with the last file:
+    /// a file that is reopened for append is never prefilled, so the unfinished last file is not continued if a spare is ready (see
+    /// below). Without prefill this is false at once.
+    const bool prefilled_start = current_writer->waitForPrefilledFile();
+
     /// we can have empty log (with zero entries) and last_log_read_outcome will be initialized
     if (!last_log_read_outcome || entry_storage.empty()) /// We just may have no logs (only snapshot or nothing)
     {
@@ -4234,7 +4455,32 @@ void Changelog::finalizeChangelogsAfterRead(
         /// don't mix compressed and uncompressed writes
         else if (compress_logs == last_log_read_outcome->compressed_log)
         {
-            initWriter(description);
+            if (prefilled_start)
+            {
+                /// A new file is prefilled, and a file that is reopened for append never is. So the file that was not finished is not
+                /// continued: it is finished here the way the writer finishes a file at a rotation (its name gets the last index that
+                /// is in it, and it is moved to the log disk), and the writer rotates into a new file below, which is the prefilled
+                /// one. Not done if there is no spare (it is not ready by the end of the wait, or there is no prefill): the file is
+                /// continued, as before.
+                LOG_INFO(log, "Changelog {} is not continued because the next file is prefilled, a new changelog starts after it", description->path);
+
+                std::string new_path = description->path;
+                if (last_log_read_outcome->last_read_index != description->to_log_index)
+                {
+                    new_path = formatChangelogPath(
+                        description->prefix, description->from_log_index, last_log_read_outcome->last_read_index, description->extension);
+                    description->to_log_index = last_log_read_outcome->last_read_index;
+                }
+
+                moveChangelogAsync(description, std::move(new_path), getDisk());
+                description->waitAllAsyncOperations();
+            }
+            else
+            {
+                if (current_writer->isPrefillEnabled())
+                    current_writer->noteNoPrefilledFile();
+                initWriter(description);
+            }
         }
     }
     else if (last_log_read_outcome.has_value())

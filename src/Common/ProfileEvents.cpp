@@ -1789,7 +1789,11 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperChangelogStartupStitchMicroseconds, "Wall time spent stitching per-file parallel startup read results into LogEntryStorage state", ValueType::Microseconds) \
     M(KeeperChangelogStartupReadEntries, "Number of changelog records validated by the parallel Keeper startup reader", ValueType::Number) \
     M(KeeperChangelogStartupReadBytes, "Number of physical bytes (checksum + header + blob) read from changelog files by the parallel Keeper startup reader", ValueType::Bytes) \
-    M(KeeperChangelogZeroTailTruncations, "Number of Keeper changelog files truncated at startup because they ended with zero bytes after the last record (left by a crash in a file that was written with zeros beyond its records)", ValueType::Number) \
+    M(KeeperChangelogZeroFillBytes, "Number of zero bytes that the Keeper thread wrote into the prefilled changelog files", ValueType::Bytes) \
+    M(KeeperChangelogZeroFillMicroseconds, "Time the Keeper thread spent in preparing prefilled changelog files (preallocation, zeros, sync)", ValueType::Microseconds) \
+    M(KeeperChangelogPrefilledFiles, "Number of new Keeper changelog files that were a prefilled file at the rotation", ValueType::Number) \
+    M(KeeperChangelogPrefilledFileNotReady, "Number of rotations of the Keeper changelog that wanted a prefilled file and found none ready", ValueType::Number) \
+    M(KeeperChangelogZeroTailTruncations, "Number of Keeper changelog files truncated at startup because they ended with zero bytes after the last record (left by a crash in a prefilled file, see changelog_prefill_next_file)", ValueType::Number) \
     M(KeeperSnapshotWrittenBytes, "Number of bytes written to snapshot files in Keeper", ValueType::Bytes) \
     M(KeeperSnapshotFileSyncMicroseconds, "Time spent in fsync for Keeper snapshot files", ValueType::Microseconds) \
     \

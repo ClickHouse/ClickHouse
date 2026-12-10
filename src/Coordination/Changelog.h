@@ -206,6 +206,12 @@ struct LogFileSettings
     /// 0 = automatically use the number of CPU cores (resolved by Changelog's constructor).
     uint64_t startup_read_max_streams = 0;
     uint64_t startup_read_buffer_size = 8 * 1024 * 1024;
+    /// See `ChangelogPrefiller`. False for a `Changelog` that is made by a test or a tool, unless it is asked to prefill. (The setting
+    /// `changelog_prefill_next_file` is false by default as well.)
+    bool prefill_next_file = false;
+    /// The rotation at the start of the changelog waits for the first prefilled file for up to this time. It is bounded because a startup
+    /// waits, and the usual way of a rotation is always possible. Not a coordination setting.
+    uint64_t prefill_startup_wait_ms = 10000;
 };
 
 struct FlushSettings
@@ -669,6 +675,9 @@ public:
     /// Test-only: forwards to LogEntryStorage::hasCommitReaderForTests.
     bool hasCommitReaderForTests() const { return entry_storage.hasCommitReaderForTests(); }
 
+    /// Test-only: the changelog writer has a prefilled spare file for the next rotation.
+    bool isPrefilledFileReadyForTests() const;
+
     /// Test-only: force the serial (non-parallel) startup read path regardless of compression state.
     void setForceSerialStartupReadForTesting(bool value) { force_serial_startup_read_for_test = value; }
 
@@ -731,7 +740,7 @@ private:
     };
 
     /// A changelog file that the startup read found to end with zero bytes after its last valid record, the way a crash
-    /// leaves a file that was preallocated and written with zeros beyond its records.
+    /// leaves a file that was written with zeros beyond its records (a prefilled file, see `changelog_prefill_next_file`).
     struct ZeroTailFile
     {
         ChangelogFileDescriptionPtr description;

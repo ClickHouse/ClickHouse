@@ -315,6 +315,10 @@
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
     M(KeeperChangelogStartupReadBytes) \
+    M(KeeperChangelogZeroFillBytes) \
+    M(KeeperChangelogZeroFillMicroseconds) \
+    M(KeeperChangelogPrefilledFiles) \
+    M(KeeperChangelogPrefilledFileNotReady) \
     M(KeeperChangelogZeroTailTruncations) \
     M(KeeperSnapshotWrittenBytes) \
     M(KeeperSnapshotFileSyncMicroseconds) \
