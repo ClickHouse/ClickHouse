@@ -781,11 +781,16 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
     const Names & available_columns,
-    bool only_conditions_safe_on_more_rows = false);
+    bool only_conditions_safe_on_more_rows,
+    ShortCircuitFunctionEvaluation short_circuit_function_evaluation);
 
 void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
 
-static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
+static size_t tryPushDownOverJoinStep(
+    QueryPlan::Node * parent_node,
+    QueryPlan::Nodes & nodes,
+    QueryPlan::Node * child_node,
+    ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
 {
     auto & parent = parent_node->step;
     QueryPlanStepPtr & child = child_node->step;
@@ -1499,7 +1504,12 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         /// of returning an empty result. The estimator still sees the empty read from the other side.
         if (left_stream_filter_push_down_input_columns_available)
         {
-            auto left_partial_filter_dag = tryToExtractPartialPredicate(filter->getExpression(), filter->getFilterColumnName(), left_stream_stable_columns_to_push_down);
+            auto left_partial_filter_dag = tryToExtractPartialPredicate(
+                filter->getExpression(),
+                filter->getFilterColumnName(),
+                left_stream_stable_columns_to_push_down,
+                /*only_conditions_safe_on_more_rows=*/ false,
+                short_circuit_function_evaluation);
             if (left_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = left_partial_filter_dag->getOutputs().front()->result_name;
@@ -1515,7 +1525,12 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
         if (right_stream_filter_push_down_input_columns_available)
         {
-            auto right_partial_filter_dag = tryToExtractPartialPredicate(filter->getExpression(), filter->getFilterColumnName(), right_stream_stable_columns_to_push_down);
+            auto right_partial_filter_dag = tryToExtractPartialPredicate(
+                filter->getExpression(),
+                filter->getFilterColumnName(),
+                right_stream_stable_columns_to_push_down,
+                /*only_conditions_safe_on_more_rows=*/ false,
+                short_circuit_function_evaluation);
             if (right_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = right_partial_filter_dag->getOutputs().front()->result_name;
@@ -1961,7 +1976,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                     safe_inputs.push_back(input->result_name);
 
             auto relaxed_filter = tryToExtractPartialPredicate(
-                filter->getExpression(), filter->getFilterColumnName(), safe_inputs, /*only_conditions_safe_on_more_rows=*/ true);
+                filter->getExpression(), filter->getFilterColumnName(), safe_inputs, /*only_conditions_safe_on_more_rows=*/ true,
+                settings.short_circuit_function_evaluation);
             if (relaxed_filter)
             {
                 array_join->setHasRelaxedFilterBelow();
@@ -1977,7 +1993,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     if (auto updated_steps = simplePushDownOverStep<BuildRuntimeFilterStep>(parent_node, true, nodes, child))
         return updated_steps;
 
-    if (auto updated_steps = tryPushDownOverJoinStep(parent_node, nodes, child_node))
+    if (auto updated_steps = tryPushDownOverJoinStep(parent_node, nodes, child_node, settings.short_circuit_function_evaluation))
         return updated_steps;
 
     /// TODO.

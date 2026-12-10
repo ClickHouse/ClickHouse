@@ -87,3 +87,71 @@ SETTINGS use_join_disjunctions_push_down = 0;
 
 DROP TABLE t_disj_left;
 DROP TABLE t_disj_right;
+
+-- https://github.com/ClickHouse/ClickHouse/issues/139694
+-- `and` and `or` execute a function that can throw, such as `intDiv` by a column, only on the rows that pass the
+-- conditions before it, so it is not extracted into a pre-filter below the join, where it would run on every row.
+SELECT 'condition that can throw';
+DROP TABLE IF EXISTS t_disj_throw_left;
+DROP TABLE IF EXISTS t_disj_throw_right;
+CREATE TABLE t_disj_throw_left (k Int32, x Int32, y Int32, s String, m Decimal64(0)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_disj_throw_right (k Int32, b Int32, c Int32) ENGINE = MergeTree ORDER BY k;
+-- Rows 3 (no partner) and 4 (its partner fails every branch) throw if a condition runs on every row.
+INSERT INTO t_disj_throw_left VALUES (1, 0, 1, 'a', 1), (2, 1, 0, '1', 1), (3, 0, 0, 'c', 999999999999999999), (4, 0, 0, 'd', 999999999999999999);
+INSERT INTO t_disj_throw_right VALUES (1, 2, 5), (2, 1, 5), (4, 3, 0);
+
+SELECT t1.k, t1.x, t2.b FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND intDiv(10, t1.x) = 10) OR (t2.b = 2 AND t1.y = 1) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
+SELECT t1.k FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND toInt32(t1.s) = 1) OR (t2.b = 2 AND t1.y = 1) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
+-- The right side.
+SELECT t1.k, t2.c FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t1.x = 1 AND intDiv(10, t2.c) = 2) OR (t1.x = 0 AND t2.b = 2) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
+-- The other conditions of the branch are still extracted, and only the filter above the join has `intDiv`.
+SELECT countIf(explain ILIKE '%intDiv%'), countIf(explain ILIKE '%filter column: or(equals(__table1.y, 0_UInt8), equals(__table1.y, 1_UInt8))%')
+FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+    WHERE (t2.b = 1 AND t1.y = 0 AND intDiv(10, t1.x) = 10) OR (t2.b = 2 AND t1.y = 1)
+    SETTINGS use_join_disjunctions_push_down = 1
+) WHERE explain ILIKE '%filter column:%';
+
+SELECT t1.k FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND t1.y = 0 AND intDiv(10, t1.x) = 10) OR (t2.b = 2 AND t1.y = 1) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
+-- A function executed lazily that cannot throw (`LIKE` with a constant pattern) and an eager one (`IN`) are still extracted.
+SELECT countIf(explain ILIKE '%filter column: or(like(__table1.s%in(__table1.x%')
+FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+    WHERE (t2.b = 1 AND t1.s LIKE '%1%') OR (t2.b = 2 AND t1.x IN (0, 5))
+    SETTINGS use_join_disjunctions_push_down = 1
+) WHERE explain ILIKE '%filter column:%';
+
+SELECT t1.k FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND t1.s LIKE '%1%') OR (t2.b = 2 AND t1.x IN (0, 5)) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
+-- `force_enable` executes every function lazily, so a `Decimal` multiplication that overflows is not extracted either.
+SELECT t1.k FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND t1.m * 100 > 0) OR (t2.b = 2 AND t1.y = 1) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1, short_circuit_function_evaluation = 'force_enable';
+
+-- `disable` executes nothing lazily, so the pre-filter has `intDiv` again.
+SELECT countIf(explain ILIKE '%intDiv%'), countIf(explain ILIKE '%filter column: or(equals(__table1.y, 0_UInt8), equals(__table1.y, 1_UInt8))%')
+FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+    WHERE (t2.b = 1 AND t1.y = 0 AND intDiv(10, t1.x) = 10) OR (t2.b = 2 AND t1.y = 1)
+    SETTINGS use_join_disjunctions_push_down = 1, short_circuit_function_evaluation = 'disable'
+) WHERE explain ILIKE '%filter column:%';
+
+DROP TABLE t_disj_throw_left;
+DROP TABLE t_disj_throw_right;

@@ -107,7 +107,7 @@ struct QueryPlanOptimizationSettings
     bool fuse_filter_into_array_join;
     bool lower_array_join_function;
     bool enable_lazy_columns_replication;
-    bool short_circuit_function_evaluation_disabled;
+    ShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     bool push_down_volume_reducing_functions;
     bool convert_outer_join_to_inner_join;
     bool convert_outer_join_to_inner_join_transitively;

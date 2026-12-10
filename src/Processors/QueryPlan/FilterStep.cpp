@@ -349,6 +349,55 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
     });
 }
 
+/// Same test as `findLazyExecutedNodes` and `canBeExecutedOnMoreRows` in ExpressionActions.cpp.
+bool mustFollowPrecedingConditions(const ActionsDAG::Node * condition, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
+{
+    if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::DISABLE)
+        return false;
+    const bool force_lazy_execution = short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
+
+    std::unordered_map<const ActionsDAG::Node *, bool> is_lazy;
+    bool result = false;
+
+    auto visit = [&](this auto && self, const ActionsDAG::Node * dag_node) -> bool
+    {
+        if (auto it = is_lazy.find(dag_node); it != is_lazy.end())
+            return it->second;
+
+        bool has_lazy_child = false;
+        for (const auto * child : dag_node->children)
+            has_lazy_child |= self(child);
+
+        bool lazy = false;
+        if (dag_node->type == ActionsDAG::ActionType::ALIAS)
+        {
+            lazy = has_lazy_child;
+        }
+        else if (dag_node->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            /// The constant columns are passed as well: with them `canThrow` knows, for example, that `LIKE` with
+            /// a constant pattern cannot throw, as in `prewhereConditionCannotThrow`.
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(dag_node->children.size());
+            for (const auto * child : dag_node->children)
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+
+            const auto & function = *dag_node->function_base;
+            lazy = force_lazy_execution || has_lazy_child || function.isSuitableForShortCircuitArgumentsExecution(arguments);
+            if (lazy && !dag_node->column
+                && (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery()
+                    || function.canThrow(arguments)))
+                result = true;
+        }
+
+        is_lazy.emplace(dag_node, lazy);
+        return lazy;
+    };
+
+    visit(condition);
+    return result;
+}
+
 /// Is the atom heavy, that is, does it contain functions that are worth to execute lazily (like `JSONExtractString`)?
 /// Only heavy atoms are worth to evaluate on fewer rows, so a cheap atom is moved only in front of heavy ones.
 static bool isHeavyAndChainAtom(const ActionsDAG::Node * atom)

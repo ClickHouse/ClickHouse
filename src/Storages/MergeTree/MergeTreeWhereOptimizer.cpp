@@ -500,57 +500,12 @@ static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
     return false;
 }
 
-/// Same test as `findLazyExecutedNodes` and `canBeExecutedOnMoreRows` in ExpressionActions.cpp.
 static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
 {
-    if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::DISABLE)
-        return false;
-    const bool force_lazy_execution = short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
-
     const auto * root = node.getDAGNode();
     if (!root)
-        return true;
-
-    std::unordered_map<const ActionsDAG::Node *, bool> is_lazy;
-    bool result = false;
-
-    auto visit = [&](this auto && self, const ActionsDAG::Node * dag_node) -> bool
-    {
-        if (auto it = is_lazy.find(dag_node); it != is_lazy.end())
-            return it->second;
-
-        bool has_lazy_child = false;
-        for (const auto * child : dag_node->children)
-            has_lazy_child |= self(child);
-
-        bool lazy = false;
-        if (dag_node->type == ActionsDAG::ActionType::ALIAS)
-        {
-            lazy = has_lazy_child;
-        }
-        else if (dag_node->type == ActionsDAG::ActionType::FUNCTION)
-        {
-            /// The constant columns are passed as well: with them `canThrow` knows, for example, that `LIKE` with
-            /// a constant pattern cannot throw, as in `prewhereConditionCannotThrow`.
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(dag_node->children.size());
-            for (const auto * child : dag_node->children)
-                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-
-            const auto & function = *dag_node->function_base;
-            lazy = force_lazy_execution || has_lazy_child || function.isSuitableForShortCircuitArgumentsExecution(arguments);
-            if (lazy && !dag_node->column
-                && (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery()
-                    || function.canThrow(arguments)))
-                result = true;
-        }
-
-        is_lazy.emplace(dag_node, lazy);
-        return lazy;
-    };
-
-    visit(root);
-    return result;
+        return short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
+    return mustFollowPrecedingConditions(root, short_circuit_function_evaluation);
 }
 
 static bool computesSharedNode(const RPNBuilderTreeNode & node, const std::unordered_set<const ActionsDAG::Node *> * shared_nodes)
