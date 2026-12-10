@@ -77,7 +77,7 @@ Selection runs during merges and mutations, where the data is rewritten anyway. 
 
 Every block records the codec it was written with, so reading needs no setting.
 
-Selection tries only `T64` and `ALP`. Other codecs, such as `Delta`, still have to be set by hand. See [Choosing the right column compression codec](/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
+Codecs that selection does not try, such as `Delta`, still have to be set by hand. See [Choosing the right column compression codec](/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
 
 ## Observability {#observability}
 
