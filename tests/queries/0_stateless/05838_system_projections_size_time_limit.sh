@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: with `slowdown_system_parts_enumeration` on, reattaching
+#   `t_slowdown_system_parts_snap_projections` sleeps 500 ms per part, so `snapshot_throw` hits
+#   `max_execution_time = 0.5` before it starts (`ExceptionBeforeStart`)
 # - no-parallel, no-fasttest: the test switches the `slowdown_system_parts_enumeration` failpoint, which is a server-global switch.
 #
 # The size columns of `system.projections` walk the parts of every table, so the walk must stop on the time limit.

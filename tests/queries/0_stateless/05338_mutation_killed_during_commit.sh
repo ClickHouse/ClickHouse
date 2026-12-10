@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
+# Tags: no-ordinary-database, no-replicated-database, no-parallel, no-fasttest, no-random-detach
 # no-parallel: enables a global pauseable failpoint that would pause every transaction commit.
+# Tag no-random-detach: the open transaction of session `tx1` holds `t_mutation_killed_during_commit` after its
+#   `ALTER`, so the `DETACH` before the next client query (in `tx_wait`) waits for the `COMMIT`, which the test sends
+#   only after it
 
 # `KILL MUTATION` racing the commit of a transactional mutation: the kill erases the entry from
 # `current_mutations_by_version` after the transaction log has committed, so `afterCommit` finds

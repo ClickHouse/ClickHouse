@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: the open transaction of session `tx1` holds `t` after its `INSERT`, so the `DETACH` before
+#   `SYSTEM ENABLE FAILPOINT` waits for the `COMMIT`, which the test sends only later
 # no-parallel, no-fasttest: the test arms server-wide failpoints.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

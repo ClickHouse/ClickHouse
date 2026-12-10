@@ -1,5 +1,8 @@
--- Tags: long, no-parallel
+-- Tags: long, no-parallel, no-random-detach
 -- Tag no-parallel: the `cache read` and `cache entries with ties kept` checks read entries that earlier queries wrote to the server-wide query condition cache, which other tests clear
+-- Tag no-random-detach: the reruns on `t_topk_ties` must hit query condition cache entries of earlier queries, but
+--   `ATTACH` of `t_topk_sparse` before every query clears the whole cache (`cache read`,
+--   `cache entries with ties kept`)
 -- Random settings limits: query_plan_max_limit_for_top_k_optimization=(20000, None); use_top_k_dynamic_filtering=(1, None); use_top_k_dynamic_filtering_for_single_string_sort_column=(1, None)
 
 -- With a single `String` `ORDER BY` column, the top-K dynamic filter (`__topKFilter`) also drops the rows equal to the

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # Tag no-parallel: the failpoint is global, and the pause would stop the shipped plan of any other query.
 # Tag no-fasttest: a test that has to run alone is kept out of the fast test.
+# Tag no-random-detach: the `SYSTEM WAIT FAILPOINT` client reattaches `t_pr_structure_changed` while the background
+#   `SELECT` starts; it fails with `UNKNOWN_TABLE` (hidden by `grep`), no replica pauses, and the wait hangs
 
 # Under plan-based parallel replicas (`parallel_replicas_plan_based`), a replica can deserialize the shipped plan after
 # the table changed its structure. The changed header is a regular error, not a logical one. Such a replica is excluded
