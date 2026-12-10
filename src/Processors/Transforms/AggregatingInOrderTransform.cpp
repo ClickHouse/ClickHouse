@@ -109,7 +109,6 @@ static Int64 getCurrentMemoryUsage()
 void AggregatingInOrderTransform::consume(Chunk chunk)
 {
     const Columns & columns = chunk.getColumns();
-    Int64 initial_memory_usage = getCurrentMemoryUsage();
 
     size_t rows = chunk.getNumRows();
     if (rows == 0)
@@ -148,6 +147,20 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
     }
 
+    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
+    if (params->params.only_merge)
+    {
+        for (size_t i = 0, j = 0; i < columns.size(); ++i)
+        {
+            if (!aggregates_mask[i])
+                continue;
+            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
+        }
+    }
+
+    /// After this call's scratch (the materialized input and the pointers into it), which is freed when it returns.
+    Int64 initial_memory_usage = getCurrentMemoryUsage();
+
     size_t key_end = 0;
     size_t key_begin = 0;
 
@@ -175,17 +188,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     }
 
     Int64 current_memory_usage = 0;
-
-    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
-    if (params->params.only_merge)
-    {
-        for (size_t i = 0, j = 0; i < columns.size(); ++i)
-        {
-            if (!aggregates_mask[i])
-                continue;
-            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
-        }
-    }
 
     size_t interval_index = 0;
 
