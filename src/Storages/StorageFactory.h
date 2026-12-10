@@ -147,7 +147,7 @@ public:
         const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
 
     /// Whether the engine stores table data without applying column codecs, so it refuses them.
-    bool refusesColumnCodecs(const String & engine_name) const;
+    [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
 
     /// Throw if a fresh definition has a codec on a stored column of an engine that refuses column codecs.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
