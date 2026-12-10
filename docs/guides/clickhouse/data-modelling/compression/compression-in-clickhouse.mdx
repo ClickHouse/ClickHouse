@@ -41,18 +41,18 @@ LIMIT 10
 ```
 
 ```response
-┌─name─────────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ Body             │ 46.14 GiB       │ 127.31 GiB        │  2.76 │
-│ Title            │ 1.20 GiB        │ 2.63 GiB          │  2.19 │
-│ LastActivityDate │ 489.84 MiB      │ 964.64 MiB        │  1.97 │
-│ Tags             │ 475.56 MiB      │ 1.40 GiB          │  3.02 │
-│ OwnerUserId      │ 368.98 MiB      │ 736.45 MiB        │     2 │
-│ LastEditDate     │ 346.32 MiB      │ 964.64 MiB        │  2.79 │
-│ CreationDate     │ 314.17 MiB      │ 964.64 MiB        │  3.07 │
-│ ParentId         │ 210.91 MiB      │ 696.20 MiB        │   3.3 │
-│ LastEditorUserId │ 179.47 MiB      │ 736.45 MiB        │   4.1 │
-│ Id               │ 111.17 MiB      │ 736.45 MiB        │  6.62 │
-└──────────────────┴─────────────────┴───────────────────┴───────┘
+    ┌─name─────────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+ 1. │ Body             │ 20.25 GiB       │ 64.28 GiB         │  3.18 │
+ 2. │ Title            │ 546.12 MiB      │ 1.68 GiB          │  3.15 │
+ 3. │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │  2.04 │
+ 4. │ Tags             │ 215.06 MiB      │ 1.07 GiB          │  5.08 │
+ 5. │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │  2.71 │
+ 6. │ OwnerUserId      │ 167.20 MiB      │ 456.38 MiB        │  2.73 │
+ 7. │ LastEditDate     │ 128.75 MiB      │ 456.38 MiB        │  3.54 │
+ 8. │ ParentId         │ 108.04 MiB      │ 720.91 MiB        │  6.67 │
+ 9. │ LastEditorUserId │ 88.14 MiB       │ 456.38 MiB        │  5.18 │
+10. │ Id               │ 75.01 MiB       │ 456.38 MiB        │  6.08 │
+    └──────────────────┴─────────────────┴───────────────────┴───────┘
 ```
 
 <Note>
@@ -75,13 +75,13 @@ ORDER BY table
 ```
 
 ```response
-┌─table────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ posts    │ 50.16 GiB       │ 143.47 GiB        │  2.86 │
-│ posts_v3 │ 25.15 GiB       │ 68.87 GiB         │  2.74 │
-└──────────┴─────────────────┴───────────────────┴───────┘
+   ┌─table────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+1. │ posts    │ 22.06 GiB       │ 74.24 GiB         │  3.37 │
+2. │ posts_v3 │ 21.84 GiB       │ 70.06 GiB         │  3.21 │
+   └──────────┴─────────────────┴───────────────────┴───────┘
 ```
 
-We can see a significant reduction in uncompressed and compressed sizes. The column breakdown shows considerable savings for the `Body`, `Title`, `Tags` and `CreationDate` columns achieved by ordering the data prior to compression and using the appropriate types.
+The uncompressed size drops by 4 GiB, while the compressed size barely moves. `Body`, the text of the posts, is 92% of the table and is the same in both. The effect of the types and the ordering key shows in the other columns:
 
 ```sql
 SELECT table, name,
@@ -89,23 +89,25 @@ SELECT table, name,
    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
 FROM system.columns
-WHERE table IN ('posts', 'posts_v3') AND name IN ('Body', 'Title', 'Tags', 'CreationDate')
+WHERE table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
 GROUP BY table, name
 ORDER BY name, table
 ```
 
 ```response
-┌─table────┬─name─────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ posts    │ Body         │ 46.14 GiB       │ 127.31 GiB        │  2.76 │
-│ posts_v3 │ Body         │ 23.10 GiB       │ 63.63 GiB         │  2.75 │
-│ posts    │ CreationDate │ 314.17 MiB      │ 964.64 MiB        │  3.07 │
-│ posts_v3 │ CreationDate │ 181.23 MiB      │ 454.76 MiB        │  2.51 │
-│ posts    │ Tags         │ 475.56 MiB      │ 1.40 GiB          │  3.02 │
-│ posts_v3 │ Tags         │ 234.05 MiB      │ 688.49 MiB        │  2.94 │
-│ posts    │ Title        │ 1.20 GiB        │ 2.63 GiB          │  2.19 │
-│ posts_v3 │ Title        │ 614.65 MiB      │ 1.28 GiB          │  2.14 │
-└──────────┴──────────────┴─────────────────┴───────────────────┴───────┘
+   ┌─table────┬─name─────────────┬─compressed_size─┬─uncompressed_size─┬───ratio─┐
+1. │ posts    │ ContentLicense   │ 3.34 MiB        │ 1.11 GiB          │   341.7 │
+2. │ posts_v3 │ ContentLicense   │ 2.15 MiB        │ 57.26 MiB         │    26.6 │
+3. │ posts    │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │    2.71 │
+4. │ posts_v3 │ CreationDate     │ 90.83 MiB       │ 228.19 MiB        │    2.51 │
+5. │ posts    │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │    2.04 │
+6. │ posts_v3 │ LastActivityDate │ 155.83 MiB      │ 228.19 MiB        │    1.46 │
+7. │ posts    │ PostTypeId       │ 278.91 KiB      │ 456.38 MiB        │ 1675.58 │
+8. │ posts_v3 │ PostTypeId       │ 33.76 KiB       │ 57.05 MiB         │ 1730.52 │
+   └──────────┴──────────────────┴─────────────────┴───────────────────┴─────────┘
 ```
+
+The right type makes a column smaller before any compression. `DateTime` takes half the space of `DateTime64`. `Enum` and `LowCardinality(String)` take far less than the integer and the string they replace. After compression the date columns are still at least 30% smaller.
 
 ## Choosing the right column compression codec {#choosing-the-right-column-compression-codec}
 
@@ -123,67 +125,40 @@ Recommendation                                     | Reasoning
 
 See the [`CODEC` reference](/reference/statements/create/table/codec) for all codecs.
 
-Below we specify the `Delta` codec for the `Id`, `ViewCount` and `AnswerCount`, hypothesizing these will be linearly correlated with the ordering key and thus should benefit from Delta encoding.
+Below we specify the `Delta` codec for the `Id`, `ViewCount` and `AnswerCount` columns, hypothesizing these will be linearly correlated with the ordering key and thus should benefit from Delta encoding. The new table is a copy of `posts_v3` with only these three codecs changed:
 
 ```sql
-CREATE TABLE posts_v4
-(
-        `Id` Int32 CODEC(Delta, ZSTD),
-        `PostTypeId` Enum('Question' = 1, 'Answer' = 2, 'Wiki' = 3, 'TagWikiExcerpt' = 4, 'TagWiki' = 5, 'ModeratorNomination' = 6, 'WikiPlaceholder' = 7, 'PrivilegeWiki' = 8),
-        `AcceptedAnswerId` UInt32,
-        `CreationDate` DateTime64(3, 'UTC'),
-        `Score` Int32,
-        `ViewCount` UInt32 CODEC(Delta, ZSTD),
-        `Body` String,
-        `OwnerUserId` Int32,
-        `OwnerDisplayName` String,
-        `LastEditorUserId` Int32,
-        `LastEditorDisplayName` String,
-        `LastEditDate` DateTime64(3, 'UTC'),
-        `LastActivityDate` DateTime64(3, 'UTC'),
-        `Title` String,
-        `Tags` String,
-        `AnswerCount` UInt16 CODEC(Delta, ZSTD),
-        `CommentCount` UInt8,
-        `FavoriteCount` UInt8,
-        `ContentLicense` LowCardinality(String),
-        `ParentId` String,
-        `CommunityOwnedDate` DateTime64(3, 'UTC'),
-        `ClosedDate` DateTime64(3, 'UTC')
-)
-ENGINE = MergeTree
-ORDER BY (PostTypeId, toDate(CreationDate), CommentCount)
+CREATE TABLE posts_v4 AS posts_v3;
+
+ALTER TABLE posts_v4
+    MODIFY COLUMN Id Int32 CODEC(Delta, Default),
+    MODIFY COLUMN ViewCount UInt32 CODEC(Delta, Default),
+    MODIFY COLUMN AnswerCount UInt16 CODEC(Delta, Default);
+
+INSERT INTO posts_v4 SELECT * FROM posts_v3;
 ```
 
-The compression improvements for these columns is shown below:
+The sizes of these columns in both tables:
 
 ```sql
-SELECT
-    `table`,
-    name,
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
 FROM system.columns
-WHERE (name IN ('Id', 'ViewCount', 'AnswerCount')) AND (`table` IN ('posts_v3', 'posts_v4'))
-GROUP BY
-    `table`,
-    name
-ORDER BY
-    name ASC,
-    `table` ASC
+WHERE table IN ('posts_v3', 'posts_v4') AND name IN ('Id', 'ViewCount', 'AnswerCount')
+ORDER BY name, table
 ```
 
 ```response
-┌─table────┬─name────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ posts_v3 │ AnswerCount │ 9.67 MiB        │ 113.69 MiB        │ 11.76 │
-│ posts_v4 │ AnswerCount │ 10.39 MiB       │ 111.31 MiB        │ 10.71 │
-│ posts_v3 │ Id          │ 159.70 MiB      │ 227.38 MiB        │  1.42 │
-│ posts_v4 │ Id          │ 64.91 MiB       │ 222.63 MiB        │  3.43 │
-│ posts_v3 │ ViewCount   │ 45.04 MiB       │ 227.38 MiB        │  5.05 │
-│ posts_v4 │ ViewCount   │ 52.72 MiB       │ 222.63 MiB        │  4.22 │
-└──────────┴─────────────┴─────────────────┴───────────────────┴───────┘
+   ┌─name────────┬─table────┬─compressed_size─┐
+1. │ AnswerCount │ posts_v3 │ 7.72 MiB        │
+2. │ AnswerCount │ posts_v4 │ 10.17 MiB       │
+3. │ Id          │ posts_v3 │ 73.42 MiB       │
+4. │ Id          │ posts_v4 │ 65.99 MiB       │
+5. │ ViewCount   │ posts_v3 │ 39.10 MiB       │
+6. │ ViewCount   │ posts_v4 │ 52.87 MiB       │
+   └─────────────┴──────────┴─────────────────┘
 ```
+
+The hypothesis holds for `Id` only, which is 10% smaller with `Delta`. `ViewCount` and `AnswerCount` are about a third larger than in `posts_v3`, where [adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) chose their codecs. So `Delta` is worth keeping on `Id` only. Only a measurement could tell.
 
 ### Compression in ClickHouse Cloud {#compression-in-clickhouse-cloud}
 
