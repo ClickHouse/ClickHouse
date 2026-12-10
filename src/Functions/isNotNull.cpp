@@ -139,7 +139,7 @@ public:
 #endif
 
 private:
-    static void vector(const PaddedPODArray<UInt8> & null_map, PaddedPODArray<UInt8> & res)
+    static void vector(PaddedSpan<const UInt8> null_map, PaddedPODArray<UInt8> & res)
     {
         size_t size = null_map.size();
         for (size_t i = 0; i < size; ++i)
@@ -147,7 +147,7 @@ private:
     }
 
     template <typename IndexType>
-    static void vectorIndexNotEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+    static void vectorIndexNotEquals(PaddedSpan<const IndexType> indexes, size_t null_index, PaddedPODArray<UInt8> & res)
     {
         const IndexType null_position = static_cast<IndexType>(null_index);
         const IndexType * __restrict src = indexes.data();

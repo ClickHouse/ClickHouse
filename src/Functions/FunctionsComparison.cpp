@@ -9,6 +9,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -87,7 +88,13 @@ ColumnPtr executeNumComparison(const NumComparisonTable & table, const IColumn &
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of second argument of function {}", right.getName(), function_name);
 
-    return compare(table[left_argument.type_position][right_argument.type_position], left_argument, right_argument, left.size());
+    const NumComparisonKernels & kernels = table[left_argument.type_position][right_argument.type_position];
+    /// A pair of a 512-bit integer with another type has no loops: the caller converts such arguments in advance.
+    if (!kernels.vector_vector)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "No comparison of the columns {} and {} in function {}", left.getName(), right.getName(), function_name);
+
+    return compare(kernels, left_argument, right_argument, left.size());
 }
 
 ColumnPtr executeNumComparisonOfSameType(const NumComparisonSameTypeTable & table, const IColumn & left, const IColumn & right)
@@ -101,5 +108,91 @@ ColumnPtr executeNumComparisonOfSameType(const NumComparisonSameTypeTable & tabl
 
     return compare(table[left_argument.type_position], left_argument, right_argument, left.size());
 }
+
+#if USE_EMBEDDED_COMPILER
+
+namespace
+{
+
+/// The common type of two native numbers: the compiled code converts both sides to it and compares them.
+struct CompiledComparisonType
+{
+    DataTypePtr (*create)() = nullptr;
+    bool is_signed = false;
+};
+
+template <typename T>
+DataTypePtr createNumberType()
+{
+    return std::make_shared<DataTypeNumber<T>>();
+}
+
+template <typename... Ts>
+bool castToCompilableComparisonType(const IDataType * type, TypeList<Ts...>, auto && f)
+{
+    return castTypeToEither<DataTypeNumber<Ts>...>(type, std::forward<decltype(f)>(f));
+}
+
+/// Returns false if the comparison of the types is not compiled: one of them is not a native number,
+/// or they do not have a common native type (it is wider than 64 bits).
+bool findCompiledComparisonType(const IDataType * left_type, const IDataType * right_type, CompiledComparisonType & res)
+{
+    return castToCompilableComparisonType(left_type, CompilableComparisonTypes{}, [&](const auto & left)
+    {
+        return castToCompilableComparisonType(right_type, CompilableComparisonTypes{}, [&](const auto & right)
+        {
+            using LeftType = typename std::decay_t<decltype(left)>::FieldType;
+            using RightType = typename std::decay_t<decltype(right)>::FieldType;
+            using PromotedType = typename NumberTraits::ResultOfIf<LeftType, RightType>::Type;
+
+            if constexpr (std::is_integral_v<PromotedType> || std::is_floating_point_v<PromotedType>)
+            {
+                res.create = &createNumberType<PromotedType>;
+                res.is_signed = std::is_signed_v<PromotedType>;
+                return true;
+            }
+            return false;
+        });
+    });
+}
+
+}
+
+bool isCompilableComparison(const DataTypes & arguments, const DataTypePtr & result_type)
+{
+    if (2 != arguments.size())
+        return false;
+
+    if (!canBeNativeType(*arguments[0]) || !canBeNativeType(*arguments[1]) || !canBeNativeType(*result_type))
+        return false;
+
+    WhichDataType data_type_lhs(arguments[0]);
+    WhichDataType data_type_rhs(arguments[1]);
+    /// TODO support date/date32
+    if ((data_type_lhs.isDateOrDate32() || data_type_lhs.isDateTime()) ||
+        (data_type_rhs.isDateOrDate32() || data_type_rhs.isDateTime()))
+        return false;
+
+    CompiledComparisonType promoted;
+    return findCompiledComparisonType(arguments[0].get(), arguments[1].get(), promoted);
+}
+
+llvm::Value * compileComparison(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, CompileComparisonOperation compile_operation)
+{
+    chassert(2 == arguments.size());
+
+    CompiledComparisonType promoted;
+    if (!findCompiledComparisonType(arguments[0].type.get(), arguments[1].type.get(), promoted))
+        return nullptr;
+
+    auto promoted_type = promoted.create();
+    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
+    auto * left_value = nativeCast(b, arguments[0], promoted_type);
+    auto * right_value = nativeCast(b, arguments[1], promoted_type);
+    return b.CreateSelect(compile_operation(b, left_value, right_value, promoted.is_signed), b.getInt8(1), b.getInt8(0));
+}
+
+#endif
 
 }
