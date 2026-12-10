@@ -22,7 +22,7 @@ Choose the method by the engines involved:
 The examples use an `Atomic` database, the default. Some of the statements are not supported in other database engines:
 
 - `Ordinary`: `EXCHANGE TABLES` and `CREATE OR REPLACE TABLE` are not supported. Swap the names with `RENAME TABLE` instead, or [convert the database to `Atomic`](#convert-an-ordinary-database-to-atomic) first. A [`RENAME TABLE`](/reference/statements/rename) of several tables is not atomic, so stop the queries to these tables while it runs.
-- `Replicated`: `CLONE AS` is not supported, and neither is `CREATE [OR REPLACE] TABLE ... AS SELECT` with a `Replicated*MergeTree` engine. [Create the new table first](/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database). Then copy the rows with `INSERT INTO ... SELECT`, or attach the parts with [`ALTER TABLE ... ATTACH PARTITION ALL FROM`](/reference/statements/alter/partition#attach-partition-from).
+- `Replicated`: `CLONE AS` is not supported, and neither is `CREATE [OR REPLACE] TABLE ... AS SELECT` with a `Replicated*MergeTree` engine. [Create the new table first](/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database). Then, with the inserts stopped, copy the rows with `INSERT INTO ... SELECT`, or attach the parts with [`ALTER TABLE ... ATTACH PARTITION ALL FROM`](/reference/statements/alter/partition#attach-partition-from).
 
 ### Copy the rows {#copy-the-rows}
 
@@ -50,11 +50,13 @@ Instead of the last three statements, [`CREATE OR REPLACE TABLE`](/reference/sta
 CREATE OR REPLACE TABLE all_events ENGINE = MergeTree ORDER BY id AS SELECT * FROM all_events;
 ```
 
-The copy reads and writes all the rows, which takes time and disk space for a large table. Rows inserted while the copy runs are not copied, so stop the inserts first.
+The copy reads and writes all the rows, which takes time and disk space for a large table. Stop the inserts before the copy, and wait for the running ones to finish. Resume them after the swap: rows inserted in between are not in the new table.
 
 ### Clone the parts {#clone-the-parts}
 
 To move to another engine of the `MergeTree` family, create the new table with [`CLONE AS`](/reference/statements/create/table#with-a-schema-and-data-cloned-from-another-table) (since version 24.10). It attaches all parts of the old table to the new one, without rewriting the data. The sorting key, primary key and partition key must stay the same.
+
+Stop the inserts to the old table before `CLONE AS`, and wait for the running ones to finish. Resume them after `EXCHANGE TABLES`: rows inserted in between are dropped with the old table.
 
 For example, to turn a `MergeTree` table into a [`ReplacingMergeTree`](/reference/engines/table-engines/mergetree-family/replacingmergetree) table:
 
@@ -143,4 +145,4 @@ Stop the queries to the database first. Until the last statement has run, its ta
 
 ### Other database engines {#other-database-engines}
 
-For other changes, for example from `Atomic` to [`Replicated`](/reference/engines/database-engines/replicated), create the new database and its tables. Then copy the rows with `INSERT INTO ... SELECT`. In a `Replicated` database, only the rows of `Replicated*MergeTree` tables are replicated. `RENAME TABLE` cannot move a table into or out of a `Replicated` database.
+For other changes, for example from `Atomic` to [`Replicated`](/reference/engines/database-engines/replicated), create the new database and its tables. Then copy the rows with `INSERT INTO ... SELECT`. Stop the inserts before the copy: rows inserted after it has started are not in the new database. In a `Replicated` database, only the rows of `Replicated*MergeTree` tables are replicated. `RENAME TABLE` cannot move a table into or out of a `Replicated` database.
