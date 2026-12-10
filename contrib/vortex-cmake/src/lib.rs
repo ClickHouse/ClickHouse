@@ -25,6 +25,8 @@ pub mod runtime;
 pub mod scan;
 pub mod writer;
 
+mod session;
+
 #[cfg(test)]
 mod tests;
 
