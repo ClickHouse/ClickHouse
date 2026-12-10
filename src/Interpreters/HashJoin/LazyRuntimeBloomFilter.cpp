@@ -34,25 +34,20 @@ namespace DB
 namespace
 {
 
-/// Checking one probe row in an L2-resident filter has a cost of 1.
-/// Checks and probes overlap their memory reads, so a read from L3 or memory costs a small multiple of an L2 read, not the latency ratio.
-struct CostsOverL2
+/// The unit of cost is checking one probe row in a filter that fits in L2.
+/// Checks and probes overlap their memory reads, so a read from L3 or memory costs a small multiple of the unit, not the latency ratio.
+struct ReadCosts
 {
     double in_l3;
     double in_memory;
 };
 
-constexpr CostsOverL2 FILTER_COSTS{.in_l3 = 1.5, .in_memory = 4};
-constexpr CostsOverL2 PROBE_COSTS{.in_l3 = 1.75, .in_memory = 2.5};
+constexpr ReadCosts FILTER_COSTS{.in_l3 = 1.5, .in_memory = 4};
+constexpr ReadCosts PROBE_COSTS{.in_l3 = 1.75, .in_memory = 2.5};
 
-/// An unmatched probe can require full-key comparisons, so the model charges more for wider map keys.
-double unmatchedProbeCostInL2(size_t key_bytes)
-{
-    return 0.6 + std::ceil(static_cast<double>(key_bytes) / 8);
-}
-
-/// 1 up to the size of L2, then linear in log2 of the size: `costs.in_l3` at the size of L3 and `costs.in_memory` from 4 times that.
-double costOverL2(size_t bytes, const CostsOverL2 & costs)
+/// The cost of one random read from `bytes` of data: 1 up to the size of L2, then linear in log2 of the size,
+/// `costs.in_l3` at the size of L3 and `costs.in_memory` from 4 times that.
+double readCost(size_t bytes, const ReadCosts & costs)
 {
     static const auto l2_bytes = static_cast<double>(getL2CacheSize());
     static const auto l3_bytes = std::max(l2_bytes, static_cast<double>(getL3CacheSize()));
@@ -64,6 +59,12 @@ double costOverL2(size_t bytes, const CostsOverL2 & costs)
     /// Without an L3 larger than L2, the cost rises from L2 straight to memory.
     const double at_l3 = l3_bytes > l2_bytes ? costs.in_l3 : 1;
     return std::min(costs.in_memory, at_l3 + (costs.in_memory - at_l3) * std::log2(size / l3_bytes) / 2);
+}
+
+/// An unmatched probe can require full-key comparisons, so the model charges more for wider map keys.
+double unmatchedProbeCost(size_t key_bytes, size_t table_bytes)
+{
+    return (0.6 + std::ceil(static_cast<double>(key_bytes) / 8)) * readCost(table_bytes, PROBE_COSTS);
 }
 
 constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
@@ -254,8 +255,8 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , key_column_filter(std::move(lookup_))
     , keys(table.keys())
     , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
-    , check_cost(costOverL2(filter_bytes, FILTER_COSTS))
-    , unmatched_probe_cost(unmatchedProbeCostInL2(table.mapKeySize()) * costOverL2(table.bufferBytes(), PROBE_COSTS))
+    , check_cost(readCost(filter_bytes, FILTER_COSTS))
+    , unmatched_probe_cost(unmatchedProbeCost(table.mapKeySize(), table.bufferBytes()))
     , chunk_hashes(
           std::max<size_t>(
               1,
