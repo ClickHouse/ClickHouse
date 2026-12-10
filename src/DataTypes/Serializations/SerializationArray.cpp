@@ -692,7 +692,7 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
     return ReturnType(finishArrayRow<throw_exception>(column, size));
 }
 
-void SerializationArray::readArraySafe(DB::IColumn & column, std::function<void()> && read_func)
+void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
 {
     size_t initial_size = column.size();
 
