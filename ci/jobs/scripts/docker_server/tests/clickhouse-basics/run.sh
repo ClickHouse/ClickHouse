@@ -38,3 +38,6 @@ chCli() {
   chCli SELECT 1
 
 chCli SHOW DATABASES | grep '^system$' >/dev/null
+
+# The stock `default` cluster reaches this server although the setup replaced the user it connects as.
+[ "$(chCli "SELECT * FROM cluster('default', view(SELECT currentUser())) SETTINGS prefer_localhost_replica = 0")" = "$CLICKHOUSE_USER" ]

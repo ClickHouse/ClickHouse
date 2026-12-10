@@ -37,6 +37,7 @@
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/RandomStream.h>
 #include <Poco/Timespan.h>
 #include <Poco/Util/Application.h>
 #include <Poco/Util/LayeredConfiguration.h>
@@ -47,6 +48,7 @@
 #include <IO/copyData.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
+#include <Common/Hex.h>
 
 #include "config.h"
 
@@ -672,6 +674,90 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     return users_files.empty() ? std::string{} : users_files.front();
 }
 
+/// The stock `default` cluster connects to its replica as `default` without a password, which the user setup replaces.
+/// If its only replica is this server, give the cluster a random secret in `default_cluster_xml` instead, unless it was
+/// configured otherwise. The server reads clusters from the configuration files only, and listens on the `tcp_port` of
+/// the arguments.
+void refreshDefaultCluster(
+    const std::string & config_file, const std::vector<std::string> & extra_args, const std::string & default_cluster_xml)
+{
+    std::error_code ec;
+    fs::remove(default_cluster_xml, ec);
+    if (fs::exists(default_cluster_xml, ec))
+    {
+        std::cerr << "docker-init: cannot remove " << default_cluster_xml << ", leaving the 'default' cluster as is\n";
+        return;
+    }
+
+    DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
+    if (loaded.has_zk_includes
+        && hasZooKeeperIncludeAffecting(
+            *loaded.preprocessed_xml->documentElement(), /* is_root = */ true, /* in_selector = */ false, {"remote_servers"}))
+    {
+        std::cerr << "docker-init: the configuration takes elements from ZooKeeper, leaving the 'default' cluster as is\n";
+        return;
+    }
+
+    const auto & config = *loaded.configuration;
+    /// Only the stock shape. The server takes every key starting with `shard`/`node` as a shard and every key
+    /// starting with `replica` as a replica, so the names are checked as a whole.
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys("remote_servers.default", keys);
+    if (keys != Poco::Util::AbstractConfiguration::Keys{"shard"})
+        return;
+    config.keys("remote_servers.default.shard", keys);
+    if (keys != Poco::Util::AbstractConfiguration::Keys{"replica"})
+        return;
+    config.keys("remote_servers.default.shard.replica", keys);
+    for (const auto & key : keys)
+        if (key != "host" && key != "port")
+            return;
+
+    const std::string host = config.getString("remote_servers.default.shard.replica.host", "");
+    const std::string port = config.getString("remote_servers.default.shard.replica.port", config.getString("tcp_port", ""));
+    if ((host != "localhost" && host != "127.0.0.1" && host != "::1") || port.empty()
+        || port != getEffectiveConfigValue(extra_args, config_file, "tcp_port"))
+        return;
+
+    const fs::path dir = fs::path(default_cluster_xml).parent_path();
+    fs::create_directories(dir, ec);
+    if (ec || access(dir.c_str(), W_OK) != 0)
+    {
+        std::cerr << "docker-init: cannot write " << dir.string() << ", leaving the 'default' cluster as is\n";
+        return;
+    }
+
+    std::array<char, 32> random_bytes{};
+    try
+    {
+        Poco::RandomInputStream random;
+        random.read(random_bytes.data(), random_bytes.size());
+    }
+    catch (...)
+    {
+        std::cerr << "docker-init: cannot generate a secret: " << DB::getCurrentExceptionMessage(false)
+                  << ", leaving the 'default' cluster as is\n";
+        return;
+    }
+
+    std::cerr << "docker-init: generate a secret for the 'default' cluster\n";
+    std::ofstream f(default_cluster_xml);
+    f << "<clickhouse>\n"
+      << "  <remote_servers>\n"
+      << "    <default>\n"
+      << "      <secret>" << hexString(random_bytes.data(), random_bytes.size()) << "</secret>\n"
+      << "    </default>\n"
+      << "  </remote_servers>\n"
+      << "</clickhouse>\n";
+    f.close();
+    if (!f)
+    {
+        std::cerr << "docker-init: cannot write " << default_cluster_xml << ", leaving the 'default' cluster as is\n";
+        fs::remove(default_cluster_xml, ec);
+    }
+}
+
 /// Write the user management XML to `default-user.xml` in the `.d` directory of the users configuration file
 /// (`/etc/clickhouse-server/users.d` for the shipped configuration).
 /// Returns false if a user-requested setup (CLICKHOUSE_USER/PASSWORD/ACCESS_MANAGEMENT)
@@ -684,9 +770,15 @@ bool manageClickHouseUser(
     const std::string & access_management,
     bool skip_user_setup)
 {
+    /// In `config.d` for the shipped configuration, as `ConfigProcessor::getConfigMergeFiles` finds it.
+    const std::string default_cluster_xml = (fs::path(config_file).replace_extension("d") / "docker-default-cluster.xml").string();
+
     if (skip_user_setup)
     {
         std::cerr << "docker-init: explicitly skip changing user 'default'\n";
+        std::error_code ec;
+        if (fs::exists(default_cluster_xml, ec))
+            refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
         return true;
     }
 
@@ -843,10 +935,17 @@ bool manageClickHouseUser(
                 return false;
             }
         }
+
+        if (has_custom_user || has_password)
+            refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
+        else
+            fs::remove(default_cluster_xml, ec);
     }
     else if (clickhouse_default_changed)
     {
         /// A mounted config already customised the user — leave it as-is.
+        if (fs::exists(default_cluster_xml, ec))
+            refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
     }
     else
     {
@@ -875,6 +974,7 @@ bool manageClickHouseUser(
                 return false;
             }
         }
+        fs::remove(default_cluster_xml, ec);
     }
     return true;
 }

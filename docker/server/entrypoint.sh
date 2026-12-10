@@ -25,6 +25,8 @@ fi
 
 # set some vars
 CLICKHOUSE_CONFIG="${CLICKHOUSE_CONFIG:-/etc/clickhouse-server/config.xml}"
+CLICKHOUSE_CONFIG_NAME="$(basename "$CLICKHOUSE_CONFIG")"
+DEFAULT_CLUSTER_XML="$(dirname "$CLICKHOUSE_CONFIG")/${CLICKHOUSE_CONFIG_NAME%.*}.d/docker-default-cluster.xml"
 
 # get CH directories locations
 DATA_DIR="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=path || true)"
@@ -100,6 +102,87 @@ function manage_clickhouse_directories() {
     done
 }
 
+function config_has() {
+    clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key="$1" > /dev/null 2>&1
+}
+
+# The stock `default` cluster connects to its replica as `default` without a password, which the user setup replaces.
+# If its only replica is this server, give the cluster a random secret instead, unless it was configured otherwise.
+function refresh_default_cluster() {
+    local config_d conf_d arg include_from_file leaves expected host port tcp_port secret
+    config_d="$(dirname "$DEFAULT_CLUSTER_XML")"
+    conf_d="$(dirname "$CLICKHOUSE_CONFIG")/conf.d"
+
+    rm -f "$DEFAULT_CLUSTER_XML" 2> /dev/null || true
+    if [ -e "$DEFAULT_CLUSTER_XML" ]; then
+        echo "$0: cannot remove $DEFAULT_CLUSTER_XML, leaving the 'default' cluster as is"
+        return 0
+    fi
+
+    for arg in "$@"; do
+        if [[ "$arg" =~ ^-+config-file || "$arg" =~ ^-C || "$arg" =~ ^-+tcp_port([.=]|$) ]]; then
+            echo "$0: the server arguments choose the configuration file or tcp_port, leaving the 'default' cluster as is"
+            return 0
+        fi
+    done
+
+    # The server resolves `from_zk` only with ZooKeeper, and this script cannot.
+    if config_has zookeeper || config_has keeper || config_has keeper_server.raft_configuration; then
+        include_from_file="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=include_from --try || true)"
+        if grep -qsE 'from_zk|<include[[:space:]/>]' -- "$CLICKHOUSE_CONFIG" "$config_d"/* "$conf_d"/* ${include_from_file:+"$include_from_file"}; then
+            echo "$0: the configuration takes elements from ZooKeeper, leaving the 'default' cluster as is"
+            return 0
+        fi
+    fi
+
+    # Only the stock shape: the leaves of the cluster are the replica's `host` and its `port`, if set. The server takes
+    # every element starting with `shard`/`node` as a shard and every one starting with `replica` as a replica.
+    leaves="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key='remote_servers.default.*' 2> /dev/null | wc -l || true)"
+    expected=1
+    if config_has remote_servers.default.shard.replica.port; then expected=2; fi
+    if [ "$((leaves))" != "$expected" ]; then
+        return 0
+    fi
+
+    host="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=remote_servers.default.shard.replica.host --try || true)"
+    port="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=remote_servers.default.shard.replica.port --try || true)"
+    tcp_port="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=tcp_port --try || true)"
+    port="${port:-$tcp_port}"
+    case "$host" in
+        localhost | 127.0.0.1 | ::1) ;;
+        *) return 0 ;;
+    esac
+    if [ -z "$port" ] || [ "$port" != "$tcp_port" ]; then
+        return 0
+    fi
+
+    if ! mkdir -p "$config_d" 2> /dev/null || [ ! -w "$config_d" ]; then
+        echo "$0: cannot write $config_d, leaving the 'default' cluster as is"
+        return 0
+    fi
+
+    secret="$(od -An -N32 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n' || true)"
+    if [ "${#secret}" != 64 ]; then
+        echo "$0: cannot generate a secret, leaving the 'default' cluster as is"
+        return 0
+    fi
+
+    echo "$0: generate a secret for the 'default' cluster"
+    if ! cat <<EOT 2> /dev/null > "$DEFAULT_CLUSTER_XML"
+<clickhouse>
+  <remote_servers>
+    <default>
+      <secret>${secret}</secret>
+    </default>
+  </remote_servers>
+</clickhouse>
+EOT
+    then
+        echo "$0: cannot write $DEFAULT_CLUSTER_XML, leaving the 'default' cluster as is"
+        rm -f "$DEFAULT_CLUSTER_XML" 2> /dev/null || true
+    fi
+}
+
 function manage_clickhouse_user() {
     # Check if the `default` user is changed through any mounted file. It will mean that user took care of it already
     # First, extract the users_xml.path and check it's relative or absolute
@@ -124,6 +207,7 @@ function manage_clickhouse_user() {
 
     if [ "$CLICKHOUSE_SKIP_USER_SETUP" == "1" ]; then
         echo "$0: explicitly skip changing user 'default'"
+        if [ -e "$DEFAULT_CLUSTER_XML" ]; then refresh_default_cluster "$@"; fi
     elif [ -n "$CLICKHOUSE_USER" ] && [ "$CLICKHOUSE_USER" != "default" ] || [ -n "$CLICKHOUSE_PASSWORD" ] || [ "$CLICKHOUSE_ACCESS_MANAGEMENT" != "0" ]; then
         # if clickhouse user is defined - create it (user "default" already exists out of box)
         echo "$0: create new user '$CLICKHOUSE_USER' instead 'default'"
@@ -147,9 +231,14 @@ function manage_clickhouse_user() {
   </users>
 </clickhouse>
 EOT
+        if [ "$CLICKHOUSE_USER" != "default" ] || [ -n "$CLICKHOUSE_PASSWORD" ]; then
+            refresh_default_cluster "$@"
+        else
+            rm -f "$DEFAULT_CLUSTER_XML" 2> /dev/null || true
+        fi
     elif [ "$CLICKHOUSE_DEFAULT_CHANGED" == "1" ]; then
-        # Leave users as is, do nothing
-        :
+        # Leave users as is
+        if [ -e "$DEFAULT_CLUSTER_XML" ]; then refresh_default_cluster "$@"; fi
     else
         echo "$0: neither CLICKHOUSE_USER nor CLICKHOUSE_PASSWORD is set, disabling network access for user '$CLICKHOUSE_USER'"
         cat <<EOT > /etc/clickhouse-server/users.d/default-user.xml
@@ -166,6 +255,7 @@ EOT
   </users>
 </clickhouse>
 EOT
+        rm -f "$DEFAULT_CLUSTER_XML" 2> /dev/null || true
     fi
 }
 
@@ -327,7 +417,7 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # inspired by postgres, mariadb etc. entrypoints
     # It is necessary to pass the docker library consistency test
     manage_clickhouse_directories
-    manage_clickhouse_user
+    manage_clickhouse_user "$@"
     init_clickhouse_db
 
     # This replaces the shell script with the server:

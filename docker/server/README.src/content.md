@@ -182,6 +182,10 @@ docker run --rm -e CLICKHOUSE_RUN_AS_ROOT=1 --name clickhouse-server-userns -v "
 
 Set `CLICKHOUSE_DB` to create a database when the container first initializes the data directory. Set `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` to configure a user. If you omit `CLICKHOUSE_USER`, the image uses the `default` user.
 
+Since version 26.12, setting `CLICKHOUSE_PASSWORD`, or a `CLICKHOUSE_USER` other than `default`, also gives the stock `default` cluster a random `secret`. Queries over this cluster, such as `cluster('default', ...)`, then keep working. They run on the replica as the user who sent them.
+
+The image writes a new secret to `/etc/clickhouse-server/config.d/docker-default-cluster.xml` at every start. A `default` cluster that has other replicas than this server, or its own `secret`, `user` or `password`, is left as it is. If you change the `default` cluster while the server runs, restart the container: the secret stays until the next start.
+
 `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` lets the configured user create users and grant privileges. In the example below, this is `username`. When you set a non-default username or a password, SQL access management is disabled if you omit this variable or set it to `0`.
 
 ```bash

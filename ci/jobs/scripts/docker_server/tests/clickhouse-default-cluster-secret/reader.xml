@@ -1,0 +1,17 @@
+<clickhouse>
+  <profiles>
+    <reader_profile>
+      <profile>default</profile>
+    </reader_profile>
+  </profiles>
+  <users>
+    <reader>
+      <password>reader_password</password>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <profile>reader_profile</profile>
+      <quota>default</quota>
+    </reader>
+  </users>
+</clickhouse>
