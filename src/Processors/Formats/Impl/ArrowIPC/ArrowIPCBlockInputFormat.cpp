@@ -1108,6 +1108,8 @@ Chunk ArrowIPC::buildChunk(
         /// Set only for a column taken whole from the batch. A column extracted out of a flattened Nested
         /// table below is a piece of another field, so it has no field of its own to read metadata from.
         const ArrowIPC::ArrowField * src_field = nullptr;
+        /// The name of the column in the file, the key of the GeoParquet metadata.
+        String name_in_file;
         const auto decoded_index = find_decoded(header_column.name);
         if (!decoded_index)
         {
@@ -1121,7 +1123,7 @@ Chunk ArrowIPC::buildChunk(
                 if (extractor_it == nested_extractors.end())
                 {
                     auto & src = decoded[*nested_index];
-                    ColumnWithTypeAndName nested_column(src.column, src.type, nested_table_name);
+                    ColumnWithTypeAndName nested_column(src.column, src.type, src.name);
 
                     auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
                     auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
@@ -1129,7 +1131,7 @@ Chunk ArrowIPC::buildChunk(
                 }
                 /// The requested spelling, not the lower-cased one: the helper matches names
                 /// case-insensitively itself, and an exact element name outranks a folded match.
-                if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name))
+                if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name, &name_in_file))
                 {
                     column = *nested_column;
                     if (case_insensitive)
@@ -1149,13 +1151,12 @@ Chunk ArrowIPC::buildChunk(
             auto & src = decoded[*decoded_index];
             column = ColumnWithTypeAndName(src.column, src.type, src.name);
             src_field = src.field;
+            name_in_file = src.name;
         }
 
         /// GeoParquet: parse the WKB/WKT binary column into the geo type (declared in the schema-level
         /// "geo" metadata, or implied by a `Geometry` header type hint).
-        /// The metadata is keyed by the name in the file, which differs from the requested one with
-        /// case-insensitive matching.
-        auto geo_it = geo_columns.find(src_field ? column.name : header_column.name);
+        auto geo_it = geo_columns.find(name_in_file);
         /// A native (GeoArrow) encoding is nested lists of `struct<x, y>` with the same layout as
         /// the geo type, so it is converted to the geo type by a cast (and then to the requested
         /// type, e.g. `Geometry`, below).
@@ -1454,7 +1455,7 @@ The table below shows the supported data types and how they correspond to ClickH
 | `MAP`                                   | [Map](/reference/data-types/map)                                                            | `MAP`                      |
 | `UINT32`                                | [IPv4](/reference/data-types/ipv4)                                                          | `UINT32`                   |
 | `FIXED_SIZE_BINARY`, `BINARY`           | [IPv6](/reference/data-types/ipv6)                                                          | `FIXED_SIZE_BINARY`        |
-| `FIXED_SIZE_BINARY`, `BINARY`           | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint)                             | `FIXED_SIZE_BINARY`        |
+| `FIXED_SIZE_BINARY`, `BINARY`           | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/reference/data-types/int-uint)              | `FIXED_SIZE_BINARY`        |
 | `DURATION`                              | [Interval](/reference/data-types/special-data-types/interval) (Nanosecond/Microsecond/Millisecond/Second) | `DURATION`    |
 | `INT64`                                 | [Interval](/reference/data-types/special-data-types/interval) (Minute/Hour/Day/Week/Month/Quarter/Year) | `INT64`         |
 | `INTERVAL`                              | [Interval](/reference/data-types/special-data-types/interval) (Month), or a [Tuple](/reference/data-types/tuple) of intervals for `DAY_TIME` and `MONTH_DAY_NANO` | `INT64`, `STRUCT` |

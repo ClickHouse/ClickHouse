@@ -57,8 +57,9 @@ Cette page décrit la procédure à suivre pour activer le déploiement de servi
   </Step>
 
   <Step title="Déployer des services dans des régions conformes à la norme PCI" id="deploy-pci-regions">
-    1. Sélectionnez **Nouveau service** dans l’angle supérieur gauche de l’écran d’accueil de la console
-    2. Remplacez le **Type de région** par **Conforme HIPAA**
+    1. Sélectionnez **Nouveau service** dans l’angle supérieur gauche de l’écran d’accueil de la console.
+    2. Sélectionnez un fournisseur de services cloud et une région prenant en charge PCI. Dans la liste des régions, la colonne **Disponibilité de la conformité** indique les types de conformité pris en charge par chaque région.
+    3. Sous **Conformité**, sélectionnez **PCI**.
 
     <br />
 
@@ -70,7 +71,7 @@ Cette page décrit la procédure à suivre pour activer le déploiement de servi
 
     <br />
 
-    3. Saisissez un nom pour le service et renseignez les autres informations
+    4. Saisissez un nom pour le service et renseignez les autres informations.
 
     Pour obtenir la liste complète des fournisseurs de services cloud et des services conformes à la norme PCI, consultez notre page [Régions cloud prises en charge](/fr/products/cloud/reference/supported-regions).
   </Step>
@@ -80,21 +81,21 @@ Cette page décrit la procédure à suivre pour activer le déploiement de servi
   ## Migrer des services existants {#migrate-to-hipaa}
 </div>
 
-Il est vivement recommandé aux clients de déployer leurs services dans des environnements conformes lorsque cela est nécessaire. Le processus de migration de services d&#39;une région standard vers une région conforme PCI implique une restauration à partir d&#39;une sauvegarde et peut entraîner une certaine indisisponibilité.
+Il est vivement recommandé aux clients de déployer leurs services dans des environnements conformes lorsque cela est nécessaire. Le processus de migration de services d&#39;une région standard vers une région conforme à la norme PCI implique une restauration à partir d&#39;une sauvegarde et peut entraîner une certaine indisisponibilité.
 
-Si une migration d&#39;une région standard vers une région conforme PCI est nécessaire, suivez ces étapes pour effectuer une migration en libre-service :
+Si une migration d&#39;une région standard vers une région conforme à la norme PCI est nécessaire, suivez ces étapes pour effectuer une migration en libre-service :
 
 1. Sélectionnez le service à migrer.
-2. Cliquez sur **Backups** dans le menu de gauche.
-3. Sélectionnez les trois points à gauche de la sauvegarde à restaurer.
-4. Sélectionnez le **Type de région** afin de restaurer la sauvegarde dans une région conforme PCI.
+2. Cliquez sur **Sauvegardes** dans le menu de gauche.
+3. Cliquez sur **Restore** à côté de la sauvegarde à restaurer.
+4. Sous **Conformité**, sélectionnez **PCI** afin de restaurer la sauvegarde dans un service conforme à la norme PCI.
 5. Une fois la restauration terminée, exécutez quelques requêtes pour vérifier que les schémas et le nombre d&#39;enregistrements sont conformes à vos attentes.
 6. Supprimez l&#39;ancien service.
 
 <Info>
   **Restrictions**
 
-  Les services doivent rester chez le même fournisseur de cloud et dans la même région géographique. Ce processus migre le service vers un environnement conforme chez le même fournisseur de cloud et dans la même région.
+  Les services doivent rester chez le même fournisseur de services cloud et dans la même région géographique. Ce processus migre le service vers un environnement conforme chez le même fournisseur de services cloud et dans la même région.
 </Info>
 
 ## Sauvegardes pour les services conformes à la norme PCI {#backups}
