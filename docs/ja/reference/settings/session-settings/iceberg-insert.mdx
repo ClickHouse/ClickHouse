@@ -13,7 +13,47 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-## iceberg_insert_max_bytes_in_data_file
+## iceberg_insert_commit_retry_initial_backoff_ms {#iceberg_insert_commit_retry_initial_backoff_ms}
+
+<SettingsInfoBlock type="UInt64" default_value="10" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10"},{"label": "新しい設定。Iceberg への `INSERT` のコミットが同時実行のコミットとの競合に敗れた場合、即座にではなく、ランダムな指数バックオフによる遅延の後に再試行されます。"}]}]} />
+
+Iceberg テーブルへの `INSERT` のコミットが同時実行のコミットとの競合に敗れた場合に、最初の再試行までに入れる遅延の上限です。
+この上限は再試行のたびに 2 倍になり、最大で `iceberg_insert_commit_retry_max_backoff_ms` まで増加します。各遅延は 0 から上限までの範囲でランダムに選ばれるため、
+同じ競合に敗れたライター同士が同時に再試行して再び衝突することを防げます。
+遅延は最新のメタデータを参照する前に入るため、同時実行のライターが多い場合には、メタデータ
+ディレクトリの一覧取得の頻度を抑える効果もあります。`0` を指定すると遅延なしで再試行します。
+
+## iceberg_insert_commit_retry_max_backoff_ms {#iceberg_insert_commit_retry_max_backoff_ms}
+
+<SettingsInfoBlock type="UInt64" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "新しい設定。Icebergへの`INSERT`のコミットが同時実行された別のコミットとの競合により失敗した場合、即座にではなく、ランダムな指数バックオフによる待機後に再試行されます。"}]}]} />
+
+Icebergテーブルへの`INSERT`のコミットが同時実行された別のコミットとの競合により失敗した場合に、再試行までの待機時間の上限として使用する最大値です。
+`iceberg_insert_commit_retry_initial_backoff_ms`を参照してください。
+
+## iceberg_insert_manifest_min_count_to_merge {#iceberg_insert_manifest_min_count_to_merge}
+
+<SettingsInfoBlock type="UInt64" default_value="20" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "20"},{"label": "新しい設定"}]}]} />
+
+パーティション内のマニフェストファイルをマージする際に必要となる、マニフェストファイル数の最小値です。この数には、Icebergテーブルへの `INSERT` によって作成される新しいマニフェストファイルも含まれます。
+詳細は [iceberg&#95;insert&#95;merge&#95;manifests](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) を参照してください。
+
+## iceberg_insert_manifest_target_size_bytes {#iceberg_insert_manifest_target_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8388608"},{"label": "新しい設定"}]}]} />
+
+Icebergテーブルへの `INSERT` によって作成される新しいマニフェストファイルが引き継ぐ、直前のスナップショットのマニフェストファイルの合計サイズの最大値です。
+詳しくは
+[iceberg&#95;insert&#95;merge&#95;manifests](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) を参照してください。
+
+## iceberg_insert_max_bytes_in_data_file {#iceberg_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="536870912" />
 
@@ -22,11 +62,23 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 挿入操作時の iceberg parquet データファイルの最大バイト数です。
 
 デフォルト値は、Iceberg テーブルプロパティ `write.target-file-size-bytes` のドキュメント記載のデフォルト値 (512 MiB) に合わせています。
-https://iceberg.apache.org/docs/1.5.2/configuration/ を参照してください。ただし、ClickHouse はこの上限を、それまでにファイルへ書き込まれたデータの
-非圧縮サイズと比較するのに対し、Iceberg のプロパティは生成されるファイル自体のサイズを対象としている点に注意してください。また、`iceberg_insert_max_rows_in_data_file` は
+https://iceberg.apache.org/docs/1.5.2/configuration/ を参照してください。この上限は、それまでにファイルへ書き込まれたサイズ、つまり圧縮サイズと比較されます。
+そのため、未完了の Parquet 行グループやエンコード中の行グループなど、ライターがまだバッファに保持している分だけ、ファイルが上限を超える場合があります。
+なお、`iceberg_insert_max_rows_in_data_file` は
 サイズとは無関係にファイルを制限します。
 
-## iceberg_insert_max_partitions
+## iceberg_insert_max_data_files_in_upload {#iceberg_insert_max_data_files_in_upload}
+
+<SettingsInfoBlock type="UInt64" default_value="8" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "新しい設定。S3 または Azure 上の Iceberg への INSERT で、書き込みが完了したデータファイルごとにアップロードを待機しなくなりました。"}]}]} />
+
+バックグラウンドでアップロードを行うオブジェクトストレージ (S3、Azure) において、`INSERT` が次のファイルを書き込んでいる間、アップロード完了を待たずに保持できる、1 つの挿入ストリーム内の書き込み完了済みデータファイルの最大数です。
+このようなファイルは、アップロードが完了するまでアップロード用のバッファを保持します。
+そのため、値を大きくするとメモリ消費量は増えますが、より多くのアップロードのレイテンシを隠蔽できます。`0` を指定すると、各データファイルのアップロード完了を待ってから
+次のデータファイルを書き込みます。
+
+## iceberg_insert_max_partitions {#iceberg_insert_max_partitions}
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
@@ -34,12 +86,63 @@ https://iceberg.apache.org/docs/1.5.2/configuration/ を参照してください
 
 Iceberg テーブルエンジンに対する 1 回の挿入操作で許可されるパーティションの最大数。
 
-## iceberg_insert_max_rows_in_data_file
+## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
 <SettingsInfoBlock type="UInt64" default_value="1000000" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
 
 挿入操作時の Iceberg Parquet データファイルの最大行数。
+
+## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "新しい設定"}]}]} />
+
+ソート順が定義されたIcebergテーブルへの `INSERT` において、データをソートして書き込む前に、全パーティション合計でバッファに保持できる非圧縮バイト数の上限です。
+この上限を超えると、最も大きいバッファが前倒しで書き込まれ、サイズの小さいソート済みデータファイルになります。0 の場合は無制限です。
+
+## iceberg_insert_merge_manifests {#iceberg_insert_merge_manifests}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+フォーマットバージョン 2 の Icebergテーブルへの `INSERT` は、新しいマニフェストファイルを追加するだけでなく、Iceberg Java の `MergeAppend` と同様に、新しいマニフェストファイルを
+直前のスナップショットの小さなマニフェストファイルとマージします。これにより、多数の小さな挿入処理の後に残るマニフェストファイルの数が抑えられます。
+この設定を使わない場合、マニフェストファイルの数は挿入のたびに増え続け、`OPTIMIZE TABLE ... MANIFEST` を実行するまで
+読み取りが遅くなります。
+
+新しいマニフェストファイルを含めて [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 個以上のマニフェストファイルが揃うと、パーティションの新しいマニフェストファイルは、直前のスナップショットのうち同じ単一パーティションを持つ最新のマニフェストファイルのエントリを、最大 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) バイトまで引き継ぎます。
+`ALTER TABLE ... DROP PARTITION` が引き続き機能するよう、マージの対象となるのは、挿入と同じパーティション仕様、スキーマ、ファイルフォーマットを持ち、
+かつ単一パーティションのマニフェストファイルに限られます。[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) が有効な場合は、
+マージは一切行われません。
+
+## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定"}]}]} />
+
+パーティション分割されたIcebergテーブルへの `INSERT` で、パーティションごとに1つずつマニフェストファイルを書き込むのではなく、Spark
+や PyIceberg と同様に、対象となるすべてのパーティションをまとめて1つのマニフェストファイルに書き込みます。挿入ストリームはまとめてコミットされるため、マニフェストは
+`INSERT` がコミットするスナップショットごとに1つになります (`iceberg_insert_snapshot_interval_minutes` を参照してください) 。
+さらに、`OPTIMIZE TABLE ... MANIFEST` によって、異なるパーティションのマニフェストも1つにマージされます。
+`ALTER TABLE ... DROP PARTITION` では、マニフェストを他のパーティションと共有しているパーティションは削除できません。
+
+## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+
+Icebergテーブルへの `INSERT` が、それまでに挿入した行をコミットする間隔を分単位で指定します。これにより、挿入された行は `INSERT` の完了前に
+参照可能になります。1分未満の値も指定できます。各挿入ストリームは、開始時または直前のコミット開始時からこの時間間隔が経過すると、
+その後に消費する最初のブロックの時点で、自身が書き込んだデータファイルを独自のスナップショットとしてコミットし、残りは最後にコミットします。
+そのため、`max_insert_threads` が `1` より大きい場合は、各ストリームがそれぞれ独自のスナップショットをコミットします。`0` の場合、
+`INSERT` はスナップショットを1つだけコミットします。materialized view のインクリメンタルなリフレッシュでは、常にスナップショットが1つだけ
+コミットされます。`INSERT` が失敗しても、すでにコミットされたスナップショットはロールバックされません。また、スナップショットの
+コミットが一度でも失敗すると、その `INSERT` はそれ以降スナップショットをコミットしません。
 
 {/*AUTOGENERATED_END*/}
