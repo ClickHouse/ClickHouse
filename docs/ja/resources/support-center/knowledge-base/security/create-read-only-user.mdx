@@ -1,0 +1,121 @@
+---
+title: '読み取り専用ユーザーまたはロールを作成するにはどうすればよいですか？'
+sidebarTitle: '読み取り専用ユーザーまたはロールを作成する'
+slug: /resources/support-center/knowledge-base/security/create-read-only-user
+description: 'SELECT 権限のみを持つロールを作成し、ユーザーに付与します。必要に応じて readonly 設定を追加すると、後からどの権限が付与されても書き込みが拒否されるようになります。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings']
+keywords: ['read-only user', 'readonly', 'GRANT SELECT', 'role', 'access control']
+---
+
+ユーザーは付与された権限の範囲でしか操作できません。したがって、読み取り専用ユーザーとは、`SELECT` 権限のみを持つユーザーのことです。読み取りを許可するデータに対して `SELECT` 権限を持つロールを作成し、そのロールをユーザーに付与します。後からどの権限が付与されても書き込みを確実に拒否したい場合は、ユーザーに `readonly` 設定も追加してください。
+
+## 読み取り専用のロールとユーザーを作成する {#create-a-read-only-role-and-user}
+
+この例では、次のテーブルを使用します。
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.table_a
+(
+    id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.table_a VALUES (1, 'one'), (2, 'two');
+```
+
+ロールを作成して `SELECT` 権限を付与し、そのロールを新しいユーザーに割り当てます。
+
+```sql
+CREATE ROLE read_only;
+GRANT SELECT ON db1.* TO read_only;
+
+CREATE USER reader IDENTIFIED WITH sha256_password BY '<password>';
+GRANT read_only TO reader;
+```
+
+`reader` として接続すると、`db1` のテーブルに対してクエリを実行できます。
+
+```sql
+SELECT * FROM db1.table_a ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name─┐
+1. │  1 │ one  │
+2. │  2 │ two  │
+   └────┴──────┘
+```
+
+それ以外の権限を必要とする文は拒否されます。これは `INSERT`、`ALTER`、`CREATE`、`DROP`、`TRUNCATE` のほか、`db1` 以外のテーブルへのアクセスにも適用されます:
+
+```sql
+INSERT INTO db1.table_a VALUES (3, 'three');
+```
+
+```text
+Code: 497. DB::Exception: reader: Not enough privileges. To execute this query, it's necessary to have the grant INSERT(id, name) ON db1.table_a. (ACCESS_DENIED)
+```
+
+## 権限のスコープを選択する {#choose-the-scope-of-the-grant}
+
+| `ON` 句           | ロールが読み取れる対象                                        |
+| ---------------- | -------------------------------------------------- |
+| `ON db1.table_a` | 1 つのテーブル                                           |
+| `ON db1.*`       | データベース `db1` のすべてのテーブル (後から作成されるテーブルを含む)           |
+| `ON *.*`         | すべてのデータベースのすべてのテーブル                                |
+| `ON *`           | `GRANT` ステートメントを実行した session の現在のデータベースにあるすべてのテーブル |
+
+`ON *` はすべてのデータベースを意味するわけではありません。また、`ON default.*` が対象とするのは `default` という名前のデータベースのみです。ロールに複数のデータベースの読み取りを許可するには、データベースごとに権限を付与するか、`*.*` を使用してください。なお、`*.*` には `system` データベースも含まれる点に注意してください。このデータベースには、全ユーザーのクエリを記録する `system.query_log` などのテーブルがあります。
+
+ユーザーに `SHOW` 権限を別途付与する必要はありません。テーブルに対する `SELECT` 権限を持つユーザーは、`SHOW TABLES` や `SHOW DATABASES` でそのテーブルとデータベースも確認できます。
+
+## `readonly` 設定を追加する {#add-the-readonly-setting}
+
+[`readonly`](/ja/concepts/features/configuration/settings/permissions-for-queries#readonly) 設定を使用すると、ユーザーが持つ権限にかかわらず、session で実行できるクエリを読み取りクエリのみに制限できます：
+
+```sql
+ALTER USER reader SETTINGS readonly = 1;
+```
+
+| 値   | 動作                                      |
+| --- | --------------------------------------- |
+| `0` | 制限なし (デフォルト)                            |
+| `1` | 読み取りクエリのみ許可され、設定は変更できません                |
+| `2` | 読み取りクエリのみ許可され、`readonly` 自体を除き設定を変更できます |
+
+`readonly` を `1` または `2` に設定すると、ユーザーが該当する権限を持っていても書き込みは拒否されます：
+
+```text
+Code: 164. DB::Exception: reader: Cannot execute query in readonly mode. (READONLY)
+```
+
+`readonly = 1` の場合、`SET max_threads = 2` のようなステートメントや `SETTINGS` 句を含むクエリは、`Cannot modify 'max_threads' setting in readonly mode` というエラーで失敗します。そのため、クエリとともに設定を送信するクライアントやツールでは、`readonly = 2` を指定するか、`readonly = 1` に加えて、変更対象の設定を許可する[制約](/ja/concepts/features/configuration/settings/constraints-on-settings)を併用する必要があります。
+
+```sql
+ALTER USER reader SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+この設定はロールの代わりではなく、ロールと組み合わせて使用してください。`readonly` はそれ自体では何の権限も付与しません。また、この設定で制限されない文については[リファレンス](/ja/concepts/features/configuration/settings/permissions-for-queries#readonly)に記載されています。
+
+設定をロールに紐づけることもできます (`ALTER ROLE read_only SETTINGS readonly = 1`) 。ロールの設定は、そのロールがユーザーのデフォルトロールの1つに含まれている状態でログインした際に適用されます。
+
+<Note>
+  `SET` によるセッション設定の変更に権限は不要です。`ALTER SETTINGS` 権限はこれとは無関係で、`ALTER TABLE ... MODIFY SETTING` を許可するものです。読み取り専用ロールには含めないでください。
+</Note>
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+ClickHouse Cloud でも、同じ文でデータベースユーザーとロールを作成します。パスワード要件については、[データベースユーザーの管理](/ja/products/cloud/guides/security/cloud-access-management/manage-database-users)を参照してください。SQL コンソールで作業するユーザーには、データベースユーザーを作成するのではなく、[SQL コンソール読み取り専用](/ja/products/cloud/reference/security/console-roles#sql-console-roles)ロールを割り当ててください。
+
+## 関連ドキュメント {#related-documentation}
+
+* [`GRANT`](/ja/reference/statements/grant)
+* [`CREATE USER`](/ja/reference/statements/create/user) および [`CREATE ROLE`](/ja/reference/statements/create/role)
+* [クエリに対するアクセス許可](/ja/concepts/features/configuration/settings/permissions-for-queries)
+* [アクセス制御とアカウント管理](/ja/concepts/features/security/access-rights)

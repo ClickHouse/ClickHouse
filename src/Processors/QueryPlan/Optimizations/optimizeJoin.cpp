@@ -1,3 +1,4 @@
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -666,6 +667,8 @@ static size_t addChildQueryGraph(
         /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
+        /// A previous run's count, not necessarily this one's.
+        stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
     }
 
@@ -790,6 +793,9 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
+    /// Recurses through `addChildQueryGraph` and `optimizeJoinLogicalImpl` once per JOIN of a chain.
+    checkStackSize();
+
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical expected");
@@ -1248,6 +1254,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .estimated_rows = rel.estimated_rows,
             .source = rel.source,
             .imprecise_estimate = rel.imprecise_estimate,
+            .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 

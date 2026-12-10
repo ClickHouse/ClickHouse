@@ -1,0 +1,21 @@
+<test>
+    <!-- Comparisons of a `Nullable` column with one value: the GROUP BY top-K heap (queries 1, 2), the read-time
+         filter of ORDER BY ... LIMIT (query 3) and the threshold filter of the partial sort (queries 4, 5).
+         Query 6 is the same as query 1 on a `String` column. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>CREATE TABLE nullable_compare_column (s Nullable(String), ss String, u Nullable(UInt32), f Nullable(Float64), x UInt32) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO nullable_compare_column SELECT if(number % 1000 = 7, NULL, concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100))) AS s, ifNull(s, ''), if(number % 1000 = 7, NULL, toUInt32(cityHash64(number, 1) % 1000000)) AS u, u / 7, number % 1000 FROM numbers(30000000)</fill_query>
+
+    <query>SELECT s, count() FROM nullable_compare_column GROUP BY s ORDER BY s LIMIT 10 FORMAT Null</query>
+    <query>SELECT u, count() FROM nullable_compare_column GROUP BY u ORDER BY u LIMIT 10 FORMAT Null</query>
+    <query>SELECT u FROM nullable_compare_column ORDER BY u LIMIT 10 FORMAT Null</query>
+    <query>SELECT f FROM nullable_compare_column ORDER BY f LIMIT 2000 SETTINGS use_top_k_dynamic_filtering = 0 FORMAT Null</query>
+    <query>SELECT u, x FROM nullable_compare_column ORDER BY u, x LIMIT 2000 SETTINGS use_top_k_dynamic_filtering = 0 FORMAT Null</query>
+    <query>SELECT ss, count() FROM nullable_compare_column GROUP BY ss ORDER BY ss LIMIT 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS nullable_compare_column</drop_query>
+</test>

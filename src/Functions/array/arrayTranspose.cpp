@@ -145,8 +145,8 @@ public:
 private:
     static bool execute(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -181,8 +181,8 @@ private:
     /// For Nullable we transpose the nested values and the null map independently.
     static bool executeNullable(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -201,8 +201,8 @@ private:
     /// For Tuple we transpose each tuple component independently.
     static bool executeTuple(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -300,8 +300,8 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -348,8 +348,8 @@ private:
     /// Fast path for FixedString: uses cache-oblivious block transpose with memcpy per element.
     static bool executeFixedString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -398,8 +398,8 @@ private:
     /// but without using virtual function insertFrom().
     static bool executeString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -456,8 +456,8 @@ private:
     /// with using virtual function insertFrom().
     static bool executeGeneric(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
