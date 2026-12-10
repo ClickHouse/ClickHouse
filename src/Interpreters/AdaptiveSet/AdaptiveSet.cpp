@@ -1,12 +1,10 @@
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Defines.h>
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB
@@ -56,20 +54,15 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
 
     std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
     {
-        /// The filter of the tags of the long strings settles most strings that are not keys before their
-        /// SipHash.
-        if constexpr (is_tagged_strings<Form>)
+        /// The filter of the tags settles most rows and long strings that are not keys before their SipHash.
+        if constexpr (has_tag_filter<Form>)
         {
-            if (const auto * strings = typeid_cast<const ColumnString *>(key_columns.front()))
+            const auto look_up = [&](std::span<const UInt128> fingerprints, std::span<UInt8> block_found)
             {
-                encoding.containsStrings(
-                    *form->tag_filter,
-                    *strings,
-                    found,
-                    [&](std::span<const UInt128> fingerprints, std::span<UInt8> block_found)
-                    { form->table->containsBatch(fingerprints, block_found); });
-                return;
-            }
+                form->containsBatch(fingerprints, block_found);
+            };
+            encoding.containsTagged(form->tagFilter(), key_columns, found, look_up);
+            return;
         }
 
         const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/nullptr);

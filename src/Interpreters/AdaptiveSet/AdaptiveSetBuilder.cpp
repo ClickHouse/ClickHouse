@@ -551,6 +551,8 @@ AdaptiveSetBuilderPtr createAdaptiveSetBuilder(SetPtr set, size_t num_streams, s
             return make.template operator()<UInt128, PrehashedStringFingerprintHashes>();
         case FingerprintEncoding::Kind::RowHashes:
             return make.template operator()<UInt128, PrehashedFingerprintHashes>();
+        case FingerprintEncoding::Kind::TaggedRowHashes:
+            return make.template operator()<UInt128, PrehashedTaggedRowFingerprintHashes>();
     }
     UNREACHABLE();
 }

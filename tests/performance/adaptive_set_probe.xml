@@ -17,6 +17,12 @@
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(intHash64(number) + 1) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
     <!-- Short strings: 5,000 probe values against a set of 1M. -->
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number % 5000 * 400) IN (SELECT toString(number) FROM numbers_mt(1000000)) FORMAT Null</query>
+    <!-- Tuples of a number and a long string that the set does not have: a cheap tag of each row rejects most of them
+         before the hash of the row. -->
+    <query>SELECT count() FROM numbers_mt(50000000) WHERE (number % 1000, concat('https://example.com/page/', toString(intHash64(number) + 1))) IN (SELECT number % 1000, concat('https://example.com/page/', toString(intHash64(number))) FROM numbers_mt(5000000)) FORMAT Null</query>
+    <!-- `FixedString` keys too long to pack that the set does not have: they are rows that carry tags too, so a cheap
+         tag of each row rejects most of them before the hash of the row. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toFixedString(toString(intHash64(number) + 1), 40) IN (SELECT toFixedString(toString(intHash64(number)), 40) FROM numbers_mt(10000000)) FORMAT Null</query>
     <!-- A small set of 100,000 keys whose table cannot grow to 8 cells per key, probed by keys that it does not have: a
          filter that the set fills with its table settles them in the cache. -->
     <query>SELECT count() FROM numbers_mt(300000000) WHERE intHash64(number) IN (SELECT intHash64(number * 1000) FROM numbers(100000)) FORMAT Null</query>

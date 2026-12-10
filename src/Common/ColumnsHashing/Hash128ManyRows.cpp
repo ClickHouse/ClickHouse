@@ -419,6 +419,30 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
     }
 }
 
+void Hash128ManyRows::buildListedRows(size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * __restrict keys)
+{
+    if (layout == Layout::PerRow)
+    {
+        for (size_t i = 0; i < num_rows; ++i)
+            keys[i] = build(begin + rows[i]);
+        return;
+    }
+    for (size_t chunk_begin = 0; chunk_begin < num_rows; chunk_begin += chunk_rows)
+    {
+        const size_t chunk_size = std::min(chunk_rows, num_rows - chunk_begin);
+        auto row_at = [&](size_t i) { return begin + rows[chunk_begin + i]; };
+        if (layout == Layout::Rows)
+            buildRows(row_at, chunk_size, keys + chunk_begin);
+        else
+            buildFixedRows(row_at, chunk_size, keys + chunk_begin);
+    }
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    for (size_t i = 0; i < num_rows; ++i)
+        chassert(keys[i] == build(begin + rows[i]));
+#endif
+}
+
 Hash128InOrder::Hash128InOrder(const ColumnRawPtrs & key_columns, size_t end_, const UInt8 * skip_)
     : key(key_columns)
     , skip(skip_)

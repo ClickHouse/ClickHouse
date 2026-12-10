@@ -64,31 +64,47 @@ struct PrehashedFingerprintHashes
     static UInt64 cellHash(UInt128 cell) { return cell.items[0]; }
 };
 
-/// The hashes of the fingerprints of strings, which are prehashed (see `FingerprintEncoding::Kind::Strings`),
-/// and the place of the tag of a long string: 32 bits of the second word, in place of 32 bits of its hash
-/// (see `withTag`). Strings of up to 15 bytes have no tag.
-struct PrehashedStringFingerprintHashes : PrehashedFingerprintHashes
+/// The hashes of prehashed fingerprints that may carry a tag: a cheap 32-bit hash of the key in 32 bits of
+/// the second word, in place of 32 bits of its hash (see `withTag`). A probe computes the tag first, and
+/// computes the rest of the fingerprint only when the filter of the tags of the keys passes it (see
+/// `TagFilter`).
+struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
 {
     static constexpr bool has_tags = true;
 
-    /// The tag is the half of the second word away from the last byte of the fingerprint, which holds the
-    /// flag of a hashed fingerprint.
+    /// The tag is the half of the second word away from its last byte, which holds the length of a short
+    /// string and the flag of a hashed one in the fingerprints of strings.
     static constexpr size_t tag_shift = std::endian::native == std::endian::little ? 0 : 32;
     static constexpr UInt64 tag_mask = UInt64(0xFFFFFFFF) << tag_shift;
 
-    /// Whether `fingerprint` belongs to a string of 16 bytes or more, which has a tag.
-    static bool hasTag(UInt128 fingerprint) { return (fingerprint.items[1] & PackedStringKey::hashed_flag) != 0; }
-
-    /// The tag of a fingerprint that `hasTag`.
+    /// The tag of a fingerprint that has one.
     static UInt32 tag(UInt128 fingerprint) { return static_cast<UInt32>(fingerprint.items[1] >> tag_shift); }
 
-    /// Returns `hashed`, the `PackedStringKey` of a string of 16 bytes or more, with `tag` in place of its
-    /// bits under `tag_mask`.
+    /// Returns `hashed` with `tag` in place of its bits under `tag_mask`.
     static UInt128 withTag(UInt128 hashed, UInt32 tag)
     {
         hashed.items[1] = (hashed.items[1] & ~tag_mask) | (UInt64(tag) << tag_shift);
         return hashed;
     }
+};
+
+/// The hashes of the fingerprints of strings (see `FingerprintEncoding::Kind::Strings`). A string of 16 bytes
+/// or more has a tag; a string of up to 15 bytes has an exact fingerprint and no tag, so only the filter of
+/// hashes settles its probes.
+struct PrehashedStringFingerprintHashes : PrehashedTaggedFingerprintHashes
+{
+    /// Whether `fingerprint` belongs to a string of 16 bytes or more, which has a tag.
+    static bool hasTag(UInt128 fingerprint) { return (fingerprint.items[1] & PackedStringKey::hashed_flag) != 0; }
+};
+
+/// The hashes of the fingerprints of rows hashed as a whole that carry tags (see
+/// `FingerprintEncoding::Kind::TaggedRowHashes`): every such fingerprint has a tag.
+struct PrehashedTaggedRowFingerprintHashes : PrehashedTaggedFingerprintHashes
+{
+    /// The filter of tags settles the probes of every absent row, so the table needs no filter of hashes.
+    static constexpr bool has_untagged_keys = false;
+
+    static bool hasTag(UInt128 /*fingerprint*/) { return true; }
 };
 
 }

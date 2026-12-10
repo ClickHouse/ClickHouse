@@ -1,0 +1,14 @@
+small set	1000
+regions, misses	32259
+regions, matches	300000
+long fixed string, small set	1000
+long fixed string, regions	32259
+every width	33334
+between the windows	50000
+nulls	137143
+nulls, transform_null_in	197143
+array	100000
+low cardinality element	100000
+constant probe	10
+sparse probe	31250
+on disk	300000

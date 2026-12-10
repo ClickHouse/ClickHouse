@@ -56,10 +56,6 @@ struct PackedStringKey
         const UInt8 * skip,
         SipHashKey hash_key = {});
 
-    /// `keys[i]` = the key of row `i` of a `ColumnFixedString` of `n` bytes, for i in [0, num_rows). It
-    /// hashes values of 16 bytes or more 8 at a time where `buildRange` does.
-    static void buildFixedRange(const char * chars, size_t n, size_t num_rows, UInt128 * __restrict keys, SipHashKey hash_key = {});
-
     /// `keys[j]` = the key of row `rows[j]` of a `ColumnString`, for j in [0, num_rows). The caller
     /// guarantees that the row indices are strictly increasing and each string has at least 16 bytes. It
     /// hashes them 8 at a time where `buildRange` does.

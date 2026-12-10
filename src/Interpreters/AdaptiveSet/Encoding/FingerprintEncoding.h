@@ -14,7 +14,7 @@ namespace DB
 
 class ColumnString;
 class Set;
-class StringTagFilter;
+class TagFilter;
 using Sizes = std::vector<size_t>;
 
 /// Turns the keys of a set into fingerprints: unsigned integers of a fixed width that stand for the keys. An
@@ -34,20 +34,26 @@ public:
         ///   bytes, with the first column most significant (see `encodeFixedSizeKeys`).
         /// - A smaller key gets a smaller fingerprint, and the fingerprint decodes back into the key.
         FixedSize,
-        /// One `String`, or one `FixedString` of more than 32 bytes: the methods `key_string` and
-        /// `key_fixed_string`. The fingerprint has 128 bits, and its first word is a hash, so a hash table
-        /// places it without hashing it again (see `PrehashedStringFingerprintHashes`).
+        /// One `String`: the method `key_string`. The fingerprint has 128 bits, and its first word is a hash,
+        /// so a hash table places it without hashing it again (see `PrehashedStringFingerprintHashes`).
         /// - Up to 15 bytes: the bytes and the length (`PackedStringKey`), mixed reversibly, so the
         ///   fingerprint is exact.
         /// - 16 bytes or more: 95 bits of a SipHash with a random key per set, a flag that marks a long
         ///   string, and a 32-bit tag, a cheap hash of the length and of at most 48 bytes. A probe whose tag
-        ///   no key has needs no SipHash (see `StringTagFilter`).
+        ///   no key has needs no SipHash (see `TagFilter`).
         Strings,
-        /// Any other key, such as a tuple with a `String` or keys of more than 32 bytes: the method `hashed`.
-        /// - The fingerprint is the 128-bit SipHash of the row (`ColumnsHashing::hash128`, see
-        ///   `computeHashedKeys`), whose first word places it in a hash table (see
-        ///   `PrehashedFingerprintHashes`).
+        /// The keys of the method `hashed` whose rows cannot carry tags, such as a tuple with an `Array`. The
+        /// fingerprint is the 128-bit SipHash of the row (`ColumnsHashing::hash128`, see
+        /// `computeHashedKeys`), whose first word places it in a hash table (see
+        /// `PrehashedFingerprintHashes`).
         RowHashes,
+        /// Rows that carry tags: one `FixedString` of more than 32 bytes (the method `key_fixed_string`), and
+        /// the keys of the method `hashed` whose columns are all numbers, `String`, `FixedString`, or
+        /// `Nullable` or tuples of these (see `RowTags::canTag`), such as a tuple with a `String`.
+        /// - The fingerprint is the 128-bit SipHash of the row with 32 bits in place of a tag of the row, a
+        ///   cheap hash with a random key per set (see `RowTags` and `PrehashedTaggedRowFingerprintHashes`).
+        /// - A probe whose tag no key has needs no SipHash (see `containsTagged`).
+        TaggedRowHashes,
     };
 
     /// Returns the encoding of the keys of `set`. The caller guarantees that the set got its header and has
@@ -72,28 +78,36 @@ public:
     /// Appends the keys that `fingerprints` stand for to `key_columns`. The caller guarantees `canDecode`.
     void decode(const IColumn & fingerprints, MutableColumns & key_columns) const;
 
-    /// Sets `found[row]` to whether row `row` of `strings` is a key of a set of strings that `tag_filter` and
-    /// `look_up` hold: `tag_filter` has the tags of its long strings, and `look_up(fingerprints, found)`
-    /// looks up a span of fingerprints in its table. The filter settles most absent long strings before their
-    /// SipHash and their lookup. The caller guarantees the kind `Strings` and a set built with this encoding.
-    void containsStrings(
-        const StringTagFilter & tag_filter,
-        const ColumnString & strings,
-        std::span<UInt8> found,
-        const std::function<void(std::span<const UInt128>, std::span<UInt8>)> & look_up) const;
+    /// Looks up a span of fingerprints in the table of a set and sets whether each is a key.
+    using LookUp = std::function<void(std::span<const UInt128>, std::span<UInt8>)>;
+
+    /// Sets `found[row]` to whether row `row` of `key_columns` is a key of a set whose keys carry tags (the
+    /// kinds `Strings` and `TaggedRowHashes`): `tag_filter` holds the tags of its keys, and `look_up` looks
+    /// up fingerprints in its table. The filter settles most absent keys with tags before their SipHash and
+    /// their lookup. The caller guarantees a set built with this encoding, and probe columns prepared as
+    /// `Set::prepareKeyColumns` prepares the keys: cast to the key types and without wrappers.
+    void containsTagged(const TagFilter & tag_filter, const ColumnRawPtrs & key_columns, std::span<UInt8> found, const LookUp & look_up) const;
 
 private:
     /// Only `forSet` creates an encoding, for the keys of a set.
     FingerprintEncoding() = default;
+
+    /// `containsTagged` for the strings of the kind `Strings`, whose short strings have no tag.
+    void containsStrings(const TagFilter & tag_filter, const ColumnString & strings, std::span<UInt8> found, const LookUp & look_up) const;
+
+    /// `containsTagged` for the kind `TaggedRowHashes`, whose rows all have tags.
+    void containsRows(const TagFilter & tag_filter, const ColumnRawPtrs & key_columns, std::span<UInt8> found, const LookUp & look_up) const;
 
     Kind kind = Kind::FixedSize;
     size_t bytes = 0;
 
     /// The sizes of the key columns, which fixed-size keys pack into a fingerprint (see `Set::getKeySizes`).
     Sizes key_sizes;
+    /// The random key of the SipHash of strings, and of the tags of rows.
     SipHashKey hash_key{};
 
-    /// Set for fixed-size keys and row hashes, whose fingerprints are the disk keys of the method of the set.
+    /// Set for fixed-size keys and row hashes without tags, whose fingerprints are the disk keys of the
+    /// method of the set.
     ColumnPtr (*compute_disk_set_keys)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr) = nullptr;
 
     /// Set for fixed-size keys only.

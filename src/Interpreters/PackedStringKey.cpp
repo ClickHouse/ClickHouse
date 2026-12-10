@@ -155,29 +155,6 @@ void PackedStringKey::buildRange(
 #endif
 }
 
-void PackedStringKey::buildFixedRange(const char * chars, size_t n, size_t num_rows, UInt128 * __restrict keys, SipHashKey hash_key)
-{
-    size_t row = 0;
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
-    /// Values of one length need no sorting by length: every group of `hashGroup` runs interleaved to the
-    /// end.
-    if (n > max_inline_size)
-    {
-        for (; row + SipHashStrings::group_size <= num_rows; row += SipHashStrings::group_size)
-        {
-            const char * group_chars = chars + row * n;
-            UInt128 * group_keys = keys + row;
-            SipHashStrings::hashGroup<hashed_flag>(
-                [&](size_t i) ALWAYS_INLINE { return std::pair{group_chars + i * n, n}; },
-                [&](size_t i) ALWAYS_INLINE { return group_keys + i; },
-                hash_key);
-        }
-    }
-#endif
-    for (; row < num_rows; ++row)
-        keys[row] = build(chars + row * n, n, hash_key);
-}
-
 void PackedStringKey::buildLongRows(
     const char * chars,
     const IColumn::Offset * offsets,
