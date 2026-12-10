@@ -10,9 +10,9 @@
 # is all nulls.
 #
 # The files of `geography_arrow_logical`, `geography_arrow_plain` and `geography_arrow_null_file`
-# contain a `GEOMETRYCOLLECTION`, so ClickHouse cannot read them (`Incorrect geometry type 7`) until
-# https://github.com/ClickHouse/ClickHouse/issues/129999 is fixed. The well-known text of the
-# collection is not checked, because its representation in `Geometry` is not decided yet.
+# contain a `GEOMETRYCOLLECTION` (the row with `id = 6`). It is read as the `GeometryCollection`
+# variant of `Geometry`, see https://github.com/ClickHouse/ClickHouse/issues/129999; without it
+# these files were refused with `Incorrect geometry type 7`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -43,13 +43,10 @@ do
     SELECT '$table';
     DESCRIBE icebergLocal('$WORK/$table');
     SELECT count(), countIf(geog IS NOT NULL) FROM icebergLocal('$WORK/$table');
-    -- Every value except the collection matches the geography built from its source text,
+    -- Every value, the collection too, matches the geography built from its source text,
     -- and the array holds the same value followed by a null.
     SELECT id, variantType(geog), wkt(geog), wkt(geog) = wkt(readWKT(source)), length(geogs), wkt(geogs[1]) = wkt(geog), geogs[2] IS NULL
-    FROM icebergLocal('$WORK/$table') WHERE source NOT LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
-    -- The collection itself: the array also holds it followed by a null.
-    SELECT id, geog IS NOT NULL, length(geogs), geogs[1] = geog, geogs[2] IS NULL
-    FROM icebergLocal('$WORK/$table') WHERE source LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
+    FROM icebergLocal('$WORK/$table') WHERE geog IS NOT NULL ORDER BY id;
     SELECT id, geog IS NULL, source IS NULL, length(geogs) FROM icebergLocal('$WORK/$table') WHERE geog IS NULL ORDER BY id;
     "
 done
@@ -60,10 +57,7 @@ SELECT 'geography_arrow_null_file';
 SELECT id, geog IS NULL, length(geogs) FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE id >= 9 ORDER BY id;
 SELECT id FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE geog IS NULL ORDER BY id;
 SELECT count() FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE geog IS NOT NULL;
-SELECT id, wkt(geog), wkt(geogs[1]), length(geogs) FROM icebergLocal('$WORK/geography_arrow_null_file')
-WHERE source IS NULL OR source NOT LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
-SELECT id, geog IS NOT NULL, length(geogs), geogs[1] = geog, geogs[2] IS NULL
-FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE source LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
+SELECT id, wkt(geog), wkt(geogs[1]), length(geogs) FROM icebergLocal('$WORK/geography_arrow_null_file') ORDER BY id;
 "
 
 # Presto rejects these two tables, because it supports only the WGS84 CRS and spherical edges.
