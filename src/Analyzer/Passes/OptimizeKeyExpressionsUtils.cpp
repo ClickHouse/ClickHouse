@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <queue>
 #include <vector>
 
@@ -27,6 +28,26 @@ struct NodeWithInfo
     QueryTreeNodePtr node;
     bool parents_are_only_deterministic = false;
 };
+
+size_t countNodesUpTo(const IQueryTreeNode & node, size_t limit)
+{
+    size_t count = 1;
+    std::vector<const IQueryTreeNode *> nodes{&node};
+    while (!nodes.empty() && count <= limit)
+    {
+        const auto * current = nodes.back();
+        nodes.pop_back();
+        for (const auto & child : current->getChildren())
+        {
+            if (!child)
+                continue;
+            if (++count > limit)
+                break;
+            nodes.push_back(child.get());
+        }
+    }
+    return count;
+}
 
 bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool allow_suspicious_types)
 {
@@ -222,10 +243,16 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
     /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
     const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
+    size_t max_key_size = 0;
+    for (const auto & key : function_keys)
+        max_key_size = std::max(max_key_size, countNodesUpTo(*key, std::numeric_limits<size_t>::max()));
+    /// the hash reads the whole subtree, so skip nodes bigger than every key, or deep expressions get quadratic
     const auto is_key = [&](const QueryTreeNodePtr & argument)
     {
         const auto * function = argument->as<FunctionNode>();
-        return function && (function->isConvertedToNullable() || function_key_set.contains(argument));
+        return function
+            && (function->isConvertedToNullable()
+                || (countNodesUpTo(*argument, max_key_size) <= max_key_size && function_key_set.contains(argument)));
     };
 
     std::unordered_set<QueryTreeNodePtr> readers;
