@@ -1326,6 +1326,11 @@ void DatabaseMaterializedPostgreSQL::stopReplication()
         /// gone now, but user-facing lookups must keep hiding them until the database is detached or dropped,
         /// instead of falling back to the incomplete nested tables (see `isHiddenAfterStopReplication`).
         tables_unavailable_after_stop.clear();
+        /// If the wrappers were never published (the startup window, e.g. after a restart while the first
+        /// `startSynchronization` keeps failing), a coordinated replica or a database recovering from a partially
+        /// applied `DROP DATABASE` kept every table hidden, because its nested tables may be incomplete or stale.
+        /// Keep all of them hidden: there is no wrapper to tell which ones hold a consistent snapshot.
+        all_tables_unavailable_after_stop = materialized_tables.empty() && (isCoordinated() || partial_drop_recovery_in_progress);
         for (const auto & [table_name, storage] : materialized_tables)
             if (!storage->as<StorageMaterializedPostgreSQL>()->hasNested())
                 tables_unavailable_after_stop.insert(table_name);
@@ -1629,6 +1634,7 @@ void DatabaseMaterializedPostgreSQL::recoverAfterRefusedDrop(bool force_resnapsh
             std::lock_guard tables_lock(tables_mutex);
             replication_stopped = false;
             tables_unavailable_after_stop.clear();
+            all_tables_unavailable_after_stop = false;
         }
         startup_task->activateAndSchedule();
     }
@@ -1861,7 +1867,8 @@ bool DatabaseMaterializedPostgreSQL::isTableHiddenFromUserAccess(const String & 
 
 bool DatabaseMaterializedPostgreSQL::isHiddenAfterStopReplication(const String & table_name) const
 {
-    return materialized_tables.empty() && replication_stopped && tables_unavailable_after_stop.contains(table_name);
+    return materialized_tables.empty() && replication_stopped
+        && (all_tables_unavailable_after_stop || tables_unavailable_after_stop.contains(table_name));
 }
 
 
@@ -1873,7 +1880,7 @@ bool DatabaseMaterializedPostgreSQL::isCoordinatedTableAvailable(const String & 
     /// has published the wrappers a coordinated table stays invisible (see tryGetTable). A table that did not hold a
     /// consistent snapshot when replication stopped stays invisible as well.
     if (materialized_tables.empty())
-        return replication_stopped && !tables_unavailable_after_stop.contains(table_name);
+        return replication_stopped && !isHiddenAfterStopReplication(table_name);
 
     auto it = materialized_tables.find(table_name);
     return it != materialized_tables.end() && it->second->as<StorageMaterializedPostgreSQL>()->hasNested();

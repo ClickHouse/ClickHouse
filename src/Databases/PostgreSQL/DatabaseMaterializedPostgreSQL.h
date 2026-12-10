@@ -254,7 +254,13 @@ private:
     /// lookups keep hiding them instead of falling back to their incomplete nested tables.
     std::unordered_set<String> tables_unavailable_after_stop TSA_GUARDED_BY(tables_mutex);
 
-    /// Whether `table_name` is in `tables_unavailable_after_stop` and replication is stopped. Requires `tables_mutex`.
+    /// Set by `stopReplication` when the wrappers had not been published yet while every table was hidden (a
+    /// coordinated replica or a partially applied `DROP DATABASE` in the startup window): all tables stay hidden
+    /// then, like the ones in `tables_unavailable_after_stop`.
+    bool all_tables_unavailable_after_stop TSA_GUARDED_BY(tables_mutex) = false;
+
+    /// Whether replication is stopped and `table_name` is in `tables_unavailable_after_stop` (or all tables are hidden,
+    /// see `all_tables_unavailable_after_stop`). Requires `tables_mutex`.
     bool isHiddenAfterStopReplication(const String & table_name) const TSA_REQUIRES(tables_mutex);
 
     /// A third state of an empty `materialized_tables`, besides the startup window and the stopped replication:
