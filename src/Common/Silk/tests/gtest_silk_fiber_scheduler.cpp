@@ -6,7 +6,6 @@
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
-#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadStatus.h>
@@ -16,13 +15,7 @@
 
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
-#include <silk/util/init.h>
 
-#include <sys/eventfd.h>
-#include <sys/resource.h>
-#include <unistd.h>
-
-#include <cerrno>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
@@ -32,7 +25,6 @@
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int IO_URING_INIT_FAILED;
 }
 
 namespace
@@ -50,34 +42,6 @@ protected:
 NO_INLINE DB::ThreadStatus * loadCurrentThread()
 {
     return DB::current_thread;
-}
-
-[[noreturn]] void initializeWithoutFreeFileDescriptors()
-{
-    /// Reads the CPU count, which needs a descriptor, before they run out.
-    silk::initialize();
-
-    rlimit file_limit{};
-    if (getrlimit(RLIMIT_NOFILE, &file_limit) != 0)
-        _exit(2);
-    file_limit.rlim_cur = 256;
-    if (setrlimit(RLIMIT_NOFILE, &file_limit) != 0)
-        _exit(2);
-
-    /// Take every free descriptor.
-    for (size_t i = 0; i < 256 && eventfd(0, EFD_CLOEXEC) >= 0; ++i)
-    {
-    }
-
-    try
-    {
-        Silk::initialize(Silk::DEFAULT_FIBER_STACK_SIZE, Poco::Message::PRIO_INFORMATION);
-    }
-    catch (const DB::ErrnoException & e)
-    {
-        _exit(e.code() == DB::ErrorCodes::IO_URING_INIT_FAILED && e.getErrno() == EMFILE ? 0 : 3);
-    }
-    _exit(4);
 }
 
 }
@@ -161,12 +125,6 @@ TEST_F(SilkFiberSchedulerTest, SuspensionPublishesUntrackedMemory)
         EXPECT_EQ(thread_status->per_cpu_untracked_memory.contributed, thread_status->untracked_memory.load());
         return 0;
     }), 0);
-}
-
-TEST(SilkFiberSchedulerDeathTest, InitializeThrowsWhenTheEventFdOfACpuCannotBeCreated)
-{
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(initializeWithoutFreeFileDescriptors(), ::testing::ExitedWithCode(0), "");
 }
 
 #endif

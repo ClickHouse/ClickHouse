@@ -26,7 +26,7 @@
 
 namespace DB::ErrorCodes
 {
-    extern const int IO_URING_INIT_FAILED;
+    extern const int SYSTEM_ERROR;
 }
 
 namespace Silk
@@ -137,12 +137,7 @@ void initialize(uint32_t fiber_stack_size, int log_level)
     const int error = silk::FiberScheduler::initialize(&options);
     if (error != 0)
         DB::ErrnoException::throwWithErrno(
-            DB::ErrorCodes::IO_URING_INIT_FAILED,
-            error,
-            "Cannot initialize the silk fiber runtime (server setting `enable_silk_runtime`), which needs an eventfd "
-            "and an io_uring ring for every CPU. Without the `CAP_IPC_LOCK` capability the kernel can charge the "
-            "memory of the rings against `RLIMIT_MEMLOCK` (`ulimit -l`), which all processes of the user share; "
-            "the eventfds and the rings also count against `RLIMIT_NOFILE`");
+            DB::ErrorCodes::SYSTEM_ERROR, error, "Cannot initialize the silk fiber scheduler (server setting `enable_silk_runtime`)");
 
     fiber_scheduler_initialized.store(true, std::memory_order_release);
 }
