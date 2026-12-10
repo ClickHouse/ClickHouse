@@ -310,11 +310,14 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
 }
 
 /**
- * The workflow row is updated when a job starts and when it ends, but the job report only when the job
- * publishes one, so a row whose status differs from the job report is newer. Return that row, or null.
+ * Return the workflow row when it describes a newer attempt than the job report, else null. A rerun sets
+ * the row when it starts and the job report only when it publishes one; a rerun of the whole workflow
+ * resets every row to PENDING without a start time. Within one attempt both share the start time.
  */
 function newerRow(row, jobJson) {
   if (!row || row.status === jobJson.status) return null;
+  const newer = row.start_time ? !jobJson.start_time || row.start_time > jobJson.start_time : isUnfinishedStatus(row.status);
+  if (!newer) return null;
   console.log(`Note: the workflow report says '${row.name}' is ${row.status}, but its job report, from an earlier attempt, says ${jobJson.status}; showing the workflow row.\n`);
   return row;
 }
