@@ -19,3 +19,16 @@ select count() > 0 from system.text_log where event_date >= yesterday() AND even
 
 select count() > 0 from system.text_log where event_date >= yesterday() AND event_time >= now() - 600 and level = 'Error' and message_format_string = 'Function with name {} does not exist{}. In scope {}' and value1 = '\`conut\`' and value2 != '' and value3 = 'SELECT conut()' and query_id = '${query_id}_2';
 "
+
+# The columns not checked above, on the first row.
+$CLICKHOUSE_CLIENT -m -q "
+SET max_rows_to_read = 0;
+SET max_threads = 0;
+
+select min(hostname = FQDN() and clickhouse_version = version() and revision = revision()
+    and system_processor = (select value from system.build_options where name = 'SYSTEM_PROCESSOR')
+    and event_date = toDate(event_time, serverTimezone()) and toStartOfSecond(event_time_microseconds) = event_time
+    and thread_name != '' and thread_id != 0 and logger_name != '' and message like '%unknown_identifier%'
+    and source_file like '%.cpp%' and source_line != 0)
+from system.text_log where event_date >= yesterday() AND event_time >= now() - 600 and level = 'Error' and message_format_string = 'Unknown {}{} identifier {}{}. In scope {}' and query_id = '${query_id}_1';
+"
