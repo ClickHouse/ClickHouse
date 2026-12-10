@@ -51,6 +51,7 @@ missing_map_keys
 map rejected
 struct rejected
 list rejected
+missing_value 1	{'key':NULL}
 missing_map 1	{}
 manifest_column_sizes 1	{'key':'value'}
 manifest_value_counts 1	{'key':'value'}

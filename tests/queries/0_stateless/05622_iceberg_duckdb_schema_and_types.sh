@@ -113,15 +113,16 @@ done
 
 # A map key, a map in a struct and a map in a list with a field id in the data file that the table never assigned.
 # The key of a map is required, so a data file without the field id of the key has to be refused, as DuckDB does.
-# Bug https://github.com/ClickHouse/ClickHouse/issues/136370: the key is taken by its position, so the map is read.
 echo 'missing_map_keys'
 for t in map struct list
 do
     echo "$t $(rejected "SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')")"
 done
+# The value of a map has a field id in the data file that the table never assigned. The value is optional,
+# so it is read as NULL, as DuckDB does.
 # A map column missing from the data file is empty.
 # The data files are fine, but the maps in the manifest (column_sizes, value_counts and so on) have no field id for the key.
-for t in missing_map manifest_column_sizes manifest_value_counts manifest_null_value_counts manifest_nan_value_counts manifest_lower_bounds manifest_upper_bounds
+for t in missing_value missing_map manifest_column_sizes manifest_value_counts manifest_null_value_counts manifest_nan_value_counts manifest_lower_bounds manifest_upper_bounds
 do
     echo "$t $($CLICKHOUSE_LOCAL -q "SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')")"
 done

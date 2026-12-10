@@ -40,8 +40,6 @@ Tables of the DuckDB test data that are not included:
 - `utf8_trunc_bounds`: the bounds in the manifest do not match the data, the expected result depends on
   skipping a data file by its bounds.
 - `snapshot_refs`: metadata only, used for a DuckDB function that lists the references.
-- `missing_map_keys/missing_value`: the value of a map has a field id that the table never assigned.
-  DuckDB reads it as NULL, ClickHouse refuses the data file with `ICEBERG_SPECIFICATION_VIOLATION`.
 - `bad_data`: not an Iceberg table.
 
 ## License
