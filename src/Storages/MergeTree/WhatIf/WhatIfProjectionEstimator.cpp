@@ -713,7 +713,7 @@ MergeTreeDataPartPtr makeSyntheticProjectionPart(
         SerializationInfoByName(SerializationInfoSettings{}),
         projection.metadata->getMetadataVersion());
     part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(marks_rows_partial_sums);
-    part->setIndex(index_columns);
+    part->setIndex(index_columns, /* server_owned */ false);
     return part;
 }
 
