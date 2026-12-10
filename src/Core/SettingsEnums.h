@@ -349,6 +349,8 @@ DECLARE_SETTING_ENUM_WITH_RENAME(ArrowUnsupportedTypes, FormatSettingsEnums::Arr
 
 DECLARE_SETTING_ENUM_WITH_RENAME(ORCCompression, FormatSettingsEnums::ORCCompression)
 
+DECLARE_SETTING_ENUM_WITH_RENAME(VortexCompression, FormatSettingsEnums::VortexCompression)
+
 enum class Dialect : uint8_t
 {
     clickhouse,
@@ -477,6 +479,8 @@ DECLARE_SETTING_ENUM_WITH_RENAME(DateTimeOverflowBehavior, FormatSettingsEnums::
 DECLARE_SETTING_ENUM_WITH_RENAME(InputFormatColumnMatchingCaseSensitivity, FormatSettingsEnums::InputFormatColumnMatchingCaseSensitivity)
 
 DECLARE_SETTING_ENUM(SQLSecurityType)
+
+DECLARE_SETTING_ENUM(SQLSecurityViewIsolation)
 
 DECLARE_SETTING_ENUM(IdentifierQuotingRule)
 DECLARE_SETTING_ENUM(IdentifierQuotingStyle)

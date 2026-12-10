@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 
 #include <Storages/Kafka/StorageKafka.h>
@@ -29,6 +30,7 @@ public:
         size_t max_block_size_,
         bool commit_in_suffix = false,
         std::optional<UInt64> cancel_epoch_ = {},
+        std::optional<FormatSettings> format_settings_ = {},
         std::optional<std::vector<StoragePtr>> streaming_views_ = {});
     ~KafkaSource() override;
 
@@ -59,6 +61,7 @@ private:
     const Block virtual_header;
     const StreamingHandleErrorMode handle_error_mode;
     const UInt64 cancel_epoch;
+    const std::optional<FormatSettings> format_settings;
     /// Background streaming only: the views (getStreamingViews) the insert pipeline of this cycle was built for.
     const std::optional<std::vector<StoragePtr>> streaming_views;
     bool ended_on_views_change = false;

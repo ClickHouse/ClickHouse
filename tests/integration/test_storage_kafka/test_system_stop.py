@@ -1215,7 +1215,7 @@ def test_view_created_while_cycle_waits_without_committed_offset(kafka_cluster, 
         instance.query(
             f"CREATE NAMED COLLECTION {table}_nc AS kafka_broker_list = 'kafka1:19092', "
             f"kafka_topic_list = '{table}', kafka_group_name = '{table}', kafka_format = 'JSONEachRow', "
-            f"`kafka.auto_offset_reset` = '{offset_reset}', `kafka.debug` = 'topic'"
+            f"`kafka.auto_offset_reset` = '{offset_reset}'"
         )
         try:
             instance.query(
@@ -1228,9 +1228,14 @@ def test_view_created_while_cycle_waits_without_committed_offset(kafka_cluster, 
                 """,
                 settings=({"allow_kafka_offsets_storage_in_keeper": 1} if keeper else {}),
             )
-            # `auto.offset.reset` is resolved to a start offset when a partition starts fetching.
+            # A partition without a committed offset starts where `auto.offset.reset` says.
             for p in range(partitions):
-                instance.wait_for_log_line(f"Partition {table} \\[{p}\\] start fetching at offset", timeout=60)
+                start_line = (
+                    f"Topic-partition \\[{table}:{p}\\] has no committed offset in Keeper or Kafka"
+                    if keeper
+                    else f"{table}\\[{p}\\]: no valid offset, starting from"
+                )
+                instance.wait_for_log_line(start_line, timeout=60)
 
             instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
             try:
