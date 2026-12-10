@@ -15,6 +15,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -691,10 +692,18 @@ bool Client::isWriteAlreadyApplied(
         /// The HTTP client has read the body to its end, which leaves the stream failed.
         auto & body = *body_only_put->GetBody();
         body.clear();
-        const auto md5 = Aws::Utils::HashingUtils::HexEncode(Aws::Utils::HashingUtils::CalculateMD5(body));
+        body.seekg(0);
+        /// Not the SDK's MD5: it is unavailable under FIPS.
+        MD5Hasher hasher;
+        char chunk[4096];
+        while (const size_t n = static_cast<size_t>(body.read(chunk, sizeof(chunk)).gcount()))
+            hasher.update(chunk, n);
+        const auto digest = hasher.finalize();
+        const auto md5 = Aws::Utils::HashingUtils::HexEncode(
+            Aws::Utils::ByteBuffer(reinterpret_cast<const unsigned char *>(digest.data()), digest.size()));
         const auto & head = head_outcome.GetResult();
         /// The ETag of an object written by one PUT is the MD5 of its bytes. S3 quotes it.
-        if (!md5.empty() && (head.GetETag() == md5 || head.GetETag() == "\"" + md5 + "\"")
+        if (body.eof() && (head.GetETag() == md5 || head.GetETag() == "\"" + md5 + "\"")
             && head.GetContentType() == body_only_put->GetContentType())
             return true;
     }

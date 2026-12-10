@@ -1927,6 +1927,7 @@ TEST_P(SyncAsync, SinglepartBodyOnlyPutRecoversRefusedOverwrite) {
     ASSERT_EQ(data.size(), 1000u);
     for (char c : data)
         ASSERT_EQ(c, 'a');
+    EXPECT_EQ(bStore.object_etags["body_only_put_overwrite_refused"], "\"cabe45dcc9ae5b66ba86600cca6b8ba8\"");
     EXPECT_FALSE(bStore.object_metadata["body_only_put_overwrite_refused"].contains("clickhouse-idempotency-id"));
 
     /// Neither attempt carried an id or a condition: the 412 came from the refused overwrite.
