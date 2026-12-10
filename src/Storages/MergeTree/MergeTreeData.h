@@ -3,10 +3,12 @@
 #include <array>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <tuple>
 #include <base/defines.h>
+#include <Common/SettingsChanges.h>
 #include <Common/AggregatedMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SimpleIncrement.h>
@@ -1299,6 +1301,13 @@ public:
         AlterLockHolder & table_lock_holder,
         bool run_sanity_checks = true);
 
+    /// Settings applied on top of the definition settings at runtime only, never stored in the metadata.
+    /// Engaged also when empty for a storage that has such settings, so that removed ones are reverted.
+    virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
+
+    /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
+    void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
+
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
 
@@ -1840,11 +1849,17 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
-    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
+    /// Whether a new lightweight update can be executed. In addition to `supportsPatchParts`, it requires
+    /// `enable_block_number_column` and `enable_block_offset_column` to be enabled in the definition of the table
+    /// and not only by the server configuration: only then it is known that all parts were written with them.
+    /// It also requires that no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
 
     /// Whether the table may have patch parts, according to the settings in effect.
     std::expected<void, PreformattedMessage> supportsPatchParts() const;
+
+    /// Whether the setting is enabled in the definition of the table (the SETTINGS clause), under any of its names.
+    static bool isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name);
 
     /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
     /// of the parts it patches, so it must not change a column that a TTL expression depends on.
@@ -2158,6 +2173,11 @@ protected:
         bool allow_nullable_key_,
         ContextPtr local_context,
         const MergeTreeSettings * alter_effective_settings = nullptr) const;
+
+    /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
+    bool allowNullableKey() const { return allow_nullable_key; }
+
+    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
@@ -2660,7 +2680,6 @@ private:
         SelectQueryInfo & query_info) const;
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 
