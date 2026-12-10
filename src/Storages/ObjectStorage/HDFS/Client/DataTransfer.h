@@ -28,6 +28,11 @@ constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
 /// The default of `dfs.data.transfer.max.packet.size`: `PacketReceiver.MAX_PACKET_SIZE` in Hadoop.
 constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
 
+/// Reads exactly `size` bytes, where the size was received from the server. The result grows as the bytes arrive,
+/// so its memory is never much more than what was received: a server that declares a large size and then sends less
+/// or nothing does not make the client allocate the declared size. Throws `CANNOT_READ_ALL_DATA` at the end of the data.
+String readReceivedSize(ReadBuffer & in, size_t size);
+
 /// Connects with `timeout`, or without a timeout if it is zero.
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout);
 
