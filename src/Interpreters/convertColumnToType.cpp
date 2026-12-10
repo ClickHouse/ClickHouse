@@ -543,9 +543,29 @@ bool containsAlternatives(const DataTypePtr & type)
     return false;
 }
 
+/// Whether the alternative `variant` of a `Variant` can take the `Field` of a value of the composite or `JSON`
+/// type `from`, as `convertFieldToType` converts it: an `Array` field goes to an `Array` or `QBit`, a `Tuple`
+/// field to a `Tuple` or `QBit`, a `Map` field to a `Map`, an `Object` field to a `JSON`, and any of them to a
+/// `Dynamic`. Any other alternative rejects it.
+bool alternativeCanHoldComposite(const DataTypePtr & from, const DataTypePtr & variant)
+{
+    if (isVariantOrDynamic(*variant))
+        return true;
+    if (isObject(from))
+        return isObject(variant);
+    if (isArray(from))
+        return isArray(variant) || isQBit(variant);
+    if (isTuple(from))
+        return isTuple(variant) || isQBit(variant);
+    if (isMap(from))
+        return isMap(variant);
+    return true;
+}
+
 /// Whether a value of type `from` converted to `unwrapped_to` becomes a string: `unwrapped_to` is a string, or
-/// a `Variant` whose only alternative that can hold such a value is `String` (`Variant(String, UInt8)`). A
-/// `Variant` holding `from` itself, or a composite or `JSON` alternative that could take it, keeps the value.
+/// a `Variant` whose only alternative that can hold such a value is `String` (`Variant(String, UInt8)`, and
+/// `Variant(String, Array(UInt8))` for a `JSON` value). A `Variant` holding `from` itself, or a composite or
+/// `JSON` alternative that could take it, keeps the value.
 bool convertsToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
 {
     if (isStringOrFixedString(unwrapped_to))
@@ -553,9 +573,9 @@ bool convertsToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to
     const auto * variant_to = typeid_cast<const DataTypeVariant *>(unwrapped_to.get());
     if (!variant_to || variant_to->tryGetVariantDiscriminator(from->getName()) || !variant_to->tryGetVariantDiscriminator("String"))
         return false;
-    return std::ranges::none_of(variant_to->getVariants(), [](const DataTypePtr & variant)
+    return std::ranges::none_of(variant_to->getVariants(), [&](const DataTypePtr & variant)
     {
-        return isArray(variant) || isTuple(variant) || isMap(variant) || isObject(variant) || isVariantOrDynamic(*variant);
+        return alternativeCanHoldComposite(from, variant);
     });
 }
 

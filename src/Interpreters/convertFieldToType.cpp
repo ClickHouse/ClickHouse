@@ -659,7 +659,7 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
 /// A `Variant` member target is converted to one of its alternatives, and a `Date` / `Date32` alternative would
 /// truncate the value even under `strict`. Unless the source type is an alternative itself (then the value is kept
 /// as is), such a member is not representable if an alternative is a `Date` / `Date32` it cannot be equal to and
-/// no `DateTime` / `DateTime64` alternative holds it exactly. A strict conversion to the `Variant` prefers such an
+/// no `DateTime` / `DateTime64` alternative holds it exactly. A conversion to the `Variant` prefers such an
 /// alternative (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) over the truncating one, see `convertFieldToTypeImpl`.
 bool isDateTimeElementWithTimeOfDay(const Field & src, const IDataType & to_type, const IDataType * from_type_hint)
 {
@@ -1669,13 +1669,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         };
 
-        /// A strict conversion (the `IN` operator) of a `DateTime` / `DateTime64` first tries the `DateTime` /
-        /// `DateTime64` alternatives, so that one which holds it exactly (`DateTime64(3)` in
-        /// `Variant(Date, DateTime64(3))`) is chosen and the set agrees with `=`. This applies at midnight too: an
-        /// earlier `Date` alternative would accept the value as its day number, a different alternative than the one
-        /// that `CAST` stores the timestamp in.
+        /// A conversion of a `DateTime` / `DateTime64` first tries the `DateTime` / `DateTime64` alternatives, so
+        /// that one which holds it exactly (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) is chosen: the set
+        /// of the `IN` operator then agrees with `=`, and `values` / `INSERT ... VALUES` keep the time of day, as
+        /// `CAST` does. This applies at midnight too: an earlier `Date` alternative would accept the value as its
+        /// day number, a different alternative than the one that `CAST` stores the timestamp in.
         if (const IDataType * unwrapped_hint = unwrapTypeHint(from_type_hint);
-            strict && unwrapped_hint && WhichDataType(*unwrapped_hint).isDateTimeOrDateTime64())
+            unwrapped_hint && WhichDataType(*unwrapped_hint).isDateTimeOrDateTime64())
         {
             for (const auto & variant : type_variant->getVariants())
             {
