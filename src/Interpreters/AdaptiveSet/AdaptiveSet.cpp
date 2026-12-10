@@ -47,7 +47,7 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
 {
     if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))
     {
-        const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/nullptr);
+        const ColumnPtr fingerprints = encoding.computeStoredFingerprints(key_columns, found.size());
         (*keys_on_disk)->containsBatch(*fingerprints, found);
         return;
     }
@@ -65,7 +65,7 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
             return;
         }
 
-        const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/nullptr);
+        const ColumnPtr fingerprints = encoding.computeStoredFingerprints(key_columns, found.size());
         const auto & data = assert_cast<const ColumnVector<typename Form::key_type> &>(*fingerprints).getData();
         form->containsBatch({data.data(), data.size()}, found);
     }, std::get<KeysInMemory>(keys));

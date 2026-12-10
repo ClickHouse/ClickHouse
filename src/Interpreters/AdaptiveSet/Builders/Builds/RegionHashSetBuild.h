@@ -23,7 +23,7 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// Builds a `RegionHashSet` in stages:
+/// Builds a `RegionHashSet` of stored fingerprints (see `FingerprintEncoding`) in stages:
 /// - Stage 0: a thread takes a claim of route buckets at a time (see `RouteBucketClaims`) and fills their
 ///   regions. It also notes the tags of the new keys that have one, and sets the bits of the others in the
 ///   filter of hashes, when the plan gave it bits.

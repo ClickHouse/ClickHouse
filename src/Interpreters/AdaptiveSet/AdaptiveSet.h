@@ -24,8 +24,8 @@ using SmallSetKeys = FilteredKeys<HashSet<Key, typename Hashes::KeyHash>, Hashes
 template <typename Key, typename Cell, typename Hashes>
 using RegionSetKeys = FilteredKeys<RegionHashSet<Key, Cell, Hashes>, Hashes>;
 
-/// The fingerprints of an adaptive set in memory, in the form that the builder chose (see
-/// `IAdaptiveSetBuilder`):
+/// The stored fingerprints of an adaptive set in memory (see `FingerprintEncoding`), in the form that the
+/// builder chose (see `IAdaptiveSetBuilder`):
 /// - `FixedHashSet<UInt8>`: keys of 1 byte, a byte for every possible value;
 /// - `BitmapSet`: a bit for every possible value of keys of 2 bytes, or for every value between the bounds of
 ///   dense fingerprints of 4 or 8 bytes;
@@ -63,9 +63,9 @@ using KeysInMemory = std::variant<
 using AdaptiveSetKeys = std::variant<KeysInMemory, std::unique_ptr<DiskSet>>;
 
 /// The keys of a `Set` that an adaptive build made (see `IAdaptiveSetBuilder`), which the set holds instead
-/// of its table: their fingerprints, in memory (`KeysInMemory`) or in a `DiskSet`, and the encoding that
-/// computed them, which computes the fingerprints of probes too. It is immutable, so concurrent lookups need
-/// no synchronization.
+/// of its table: their stored fingerprints, in memory (`KeysInMemory`) or in a `DiskSet`, and the encoding
+/// that computed them, which computes those of probes too (see `FingerprintEncoding`). It is immutable, so
+/// concurrent lookups need no synchronization.
 class AdaptiveSet
 {
 public:

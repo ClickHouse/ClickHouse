@@ -43,6 +43,9 @@ struct FixedSizeFingerprintHashes
 
     template <typename Cell>
     static UInt64 cellHash(Cell cell) { return FingerprintCellHash<Cell>()(cell); }
+
+    /// The stored fingerprint of `fingerprint` (see `FingerprintEncoding`): the fingerprint itself.
+    static Key storedKey(Key fingerprint) { return fingerprint; }
 };
 
 /// The hashes of prehashed fingerprints: 128-bit fingerprints whose first word is a hash of the key already,
@@ -62,15 +65,23 @@ struct PrehashedFingerprintHashes
 
     static UInt64 regionHash(UInt128 fingerprint) { return fingerprint.items[0]; }
     static UInt64 cellHash(UInt128 cell) { return cell.items[0]; }
+
+    /// The stored fingerprint of `fingerprint` (see `FingerprintEncoding`): the fingerprint itself.
+    static UInt128 storedKey(UInt128 fingerprint) { return fingerprint; }
 };
 
 /// The hashes of prehashed fingerprints that may carry a tag: a cheap 32-bit hash of the key in 32 bits of
 /// the second word, in place of 32 bits of its hash (see `withTag`). A probe computes the tag first, and
 /// computes the rest of the fingerprint only when the filter of the tags of the keys passes it (see
-/// `TagFilter`).
+/// `TagFilter`). A stored fingerprint has no tag (see `storedKey`), which only the filter holds, so a probe
+/// that does not test the filter computes no tag. The tag lies in the second word, so a stored fingerprint
+/// keeps the first word, which every hash reads.
 struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
 {
     static constexpr bool has_tags = true;
+
+    /// Each policy with tags defines its own, because only it knows which fingerprints have a tag.
+    static UInt128 storedKey(UInt128 /*fingerprint*/) = delete;
 
     /// The tag is the half of the second word away from its last byte, which holds the length of a short
     /// string and the flag of a hashed one in the fingerprints of strings.
@@ -86,6 +97,13 @@ struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
         hashed.items[1] = (hashed.items[1] & ~tag_mask) | (UInt64(tag) << tag_shift);
         return hashed;
     }
+
+    /// Returns `hashed` with the bits under `tag_mask` cleared.
+    static UInt128 withoutTag(UInt128 hashed)
+    {
+        hashed.items[1] &= ~tag_mask;
+        return hashed;
+    }
 };
 
 /// The hashes of the fingerprints of strings (see `FingerprintEncoding::Kind::Strings`). A string of 16 bytes
@@ -93,8 +111,12 @@ struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
 /// hashes settles its probes.
 struct PrehashedStringFingerprintHashes : PrehashedTaggedFingerprintHashes
 {
-    /// Whether `fingerprint` belongs to a string of 16 bytes or more, which has a tag.
+    /// Whether `fingerprint` belongs to a string of 16 bytes or more, which has a tag. The flag of such a
+    /// string lies outside the bits of the tag, so a stored fingerprint keeps it.
     static bool hasTag(UInt128 fingerprint) { return (fingerprint.items[1] & PackedStringKey::hashed_flag) != 0; }
+
+    /// The stored fingerprint of `fingerprint`: a long string without its tag, a short string as it is.
+    static UInt128 storedKey(UInt128 fingerprint) { return hasTag(fingerprint) ? withoutTag(fingerprint) : fingerprint; }
 };
 
 /// The hashes of the fingerprints of rows hashed as a whole that carry tags (see
@@ -105,6 +127,9 @@ struct PrehashedTaggedRowFingerprintHashes : PrehashedTaggedFingerprintHashes
     static constexpr bool has_untagged_keys = false;
 
     static bool hasTag(UInt128 /*fingerprint*/) { return true; }
+
+    /// The stored fingerprint of `fingerprint`: the row hash without its tag.
+    static UInt128 storedKey(UInt128 fingerprint) { return withoutTag(fingerprint); }
 };
 
 }

@@ -518,7 +518,17 @@ private:
         const size_t bytes_before = runBytes(stream);
         if (!run_builder)
             run_builder.emplace(spill_run_bytes);
-        auto run = run_builder->add(fingerprints);
+        /// The set on disk holds stored fingerprints, as the tables do (see `FingerprintEncoding`).
+        std::span<const Key> stored_fingerprints = fingerprints;
+        PODArray<Key> converted;
+        if constexpr (Hashes::has_tags)
+        {
+            converted.resize(fingerprints.size());
+            for (size_t i = 0; i < fingerprints.size(); ++i)
+                converted[i] = Hashes::storedKey(fingerprints[i]);
+            stored_fingerprints = {converted.data(), converted.size()};
+        }
+        auto run = run_builder->add(stored_fingerprints);
         accountRunBytes(stream, bytes_before);
         if (run)
             addRunToDisk(std::move(*run));

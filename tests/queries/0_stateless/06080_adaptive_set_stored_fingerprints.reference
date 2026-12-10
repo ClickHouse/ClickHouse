@@ -1,0 +1,4 @@
+long strings, small set	100000
+long strings, regions	1000000
+tagged rows, small set on disk	100
+spilled	1

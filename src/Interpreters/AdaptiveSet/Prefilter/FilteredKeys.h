@@ -12,8 +12,9 @@
 namespace DB
 {
 
-/// The keys of a set in `Table`, a `HashSet` or a `RegionHashSet`, behind the filters of its keys, which
-/// settle most probes of absent keys before the table. Each key is in the filter of its kind (see `hasTag`):
+/// The keys of a set in `Table`, a `HashSet` or a `RegionHashSet` of stored fingerprints (see
+/// `FingerprintEncoding`), behind the filters of its keys, which settle most probes of absent keys before the
+/// table. Each key is in the filter of its kind (see `hasTag`):
 /// - a key with a tag, in the filter of tags (`TagFilter`), which probes test before they compute their
 ///   fingerprints (see `FingerprintEncoding::containsTagged`); only hash policies with tags have one;
 /// - any other key, in the filter of hashes (`HashBitFilter`) by its region hash, when the build gives one. A
@@ -21,8 +22,9 @@ namespace DB
 ///
 /// The table alone answers every probe. A batch goes through the filter of hashes only when the filter
 /// settles most of a sample of the batch (see `pays`), because when most lookups find their key, the filter
-/// only adds its test. The build fills the filters with the table: a small set in passes over a table of a
-/// few MiB, a set of regions while its threads fill the regions (see `planForm`).
+/// only adds its test. The build fills the filters with the table: a small set notes the tags while it
+/// inserts the keys, and fills the filter of hashes in a pass over its table; a set of regions fills both
+/// while its threads fill the regions (see `planForm`).
 template <typename Table, typename Hashes>
 class FilteredKeys
 {
@@ -39,7 +41,8 @@ public:
     {
     }
 
-    /// Whether `key` has a tag, so that it belongs to the filter of tags rather than to the filter of hashes.
+    /// Whether `key`, a fingerprint or a stored fingerprint, has a tag, so that it belongs to the filter of
+    /// tags rather than to the filter of hashes. `storedKey` keeps what this reads.
     static bool hasTag(key_type key)
     {
         if constexpr (Hashes::has_tags)

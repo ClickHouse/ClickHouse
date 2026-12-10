@@ -31,10 +31,15 @@ struct RegionHashLayout
 };
 
 /// A set of keys, unsigned integers, in `num_regions` regions, the partitions of a `PartitionedHashSet`, each
-/// of which starts with the same number of cells, a power of two. The policy `Hashes` gives two hashes of a
-/// key: the top bits of `Hashes::regionHash` name its region (see `regionOf`), and the low bits of
-/// `Hashes::cellHash` name its cell in the table of the region, so the keys of a region spread over all its
-/// cells. With `Hashes::prehashed`, the first word of a key is a hash, which places it without more hashing.
+/// of which starts with the same number of cells, a power of two. The policy `Hashes` gives:
+/// - `Hashes::regionHash`, whose top bits name the region of a key (see `regionOf`);
+/// - `Hashes::cellHash`, whose low bits name its cell in the table of the region, so the keys of a region
+///   spread over all its cells;
+/// - `Hashes::storedKey`, the key that the set stores for a key that fills it. It may clear bits that only
+///   the fill needs, which the fill passes to the caller with each new key (see `fillBucket`). A stored key
+///   has the region hash of its key and lies within the bounds of the set. Lookups take stored keys, and
+///   `size` and `forEachValue` count and give them.
+/// With `Hashes::prehashed`, the first word of a key is a hash, which places it without more hashing.
 ///
 /// The tables keep the keys of a chain of collisions in the order of their home cells (see
 /// `PartitionedHashSet`).
@@ -141,8 +146,9 @@ public:
     /// Fills the regions of the bucket `bucket` of the layout with the `bucket_keys` keys that
     /// `for_each_chunk(consume)` passes as `consume(const char * keys, size_t num_keys)`, with their repeats.
     /// The keys need not be aligned. Once it has read them, it calls `release`, so that the caller can free
-    /// them before the regions are filled. It calls `on_new_key(key)` for every key that it inserts, on the
-    /// thread that fills the bucket. The caller guarantees that all the keys belong to the bucket
+    /// them before the regions are filled. The table stores `Hashes::storedKey` of each key, and calls
+    /// `on_new_key(key)` with the key as passed for every stored key that it inserts, on the thread that
+    /// fills the bucket. The caller guarantees that all the keys belong to the bucket
     /// (`topHashBits(Hashes::regionHash(key), layout.bucket_bits)`), and that every bucket is filled once, by
     /// one thread.
     template <typename ForEachChunk, typename Release, typename OnNewKey>
@@ -191,7 +197,7 @@ public:
         prefetch = total_bytes > getL2CacheSize();
     }
 
-    /// Sets `found[i]` to whether the set has `data[i]`.
+    /// Sets `found[i]` to whether the set has `data[i]`, a stored key.
     void containsBatch(std::span<const Key> data, std::span<UInt8> found) const
     {
         chassert(found.size() == data.size());
@@ -210,7 +216,7 @@ public:
     [[nodiscard]] size_t size() const { return regions.size(); }
     [[nodiscard]] size_t getBufferSizeInBytes() const { return total_bytes; }
 
-    /// Calls `function(key)` for every key, each once.
+    /// Calls `function(key)` for every stored key, each once.
     template <typename Function>
     void forEachValue(Function && function) const
     {
@@ -444,11 +450,12 @@ private:
         DB::PODArray<Cell> stored;
         for_each_chunk([&](const char * keys, size_t num_keys)
         {
-            /// The keys need not be aligned, and the cells hold `toCell` of them.
+            /// The keys need not be aligned, and the cells hold `toCell` of their stored keys, which lookups
+            /// place as the fill does.
             stored.resize(num_keys);
             for (size_t i = 0; i < num_keys; ++i)
             {
-                const Key key = unalignedLoad<Key>(keys + i * sizeof(Key));
+                const Key key = Hashes::storedKey(unalignedLoad<Key>(keys + i * sizeof(Key)));
                 chassert(regionOf(key, layout.num_regions) == region);
                 chassert(min_key <= key && key <= max_key);
                 stored[i] = toCell(key, smallest_key);

@@ -75,12 +75,23 @@ ALWAYS_INLINE UInt128 prehashedStringFingerprint(UInt128 key, const char * data,
     return StringHashes::withTag(key, longStringTag(data, size, seed));
 }
 
+/// Turns the `PackedStringKey` `key` of a string into its stored fingerprint (see `StringHashes::storedKey`).
+/// A string of 16 bytes or more gets no tag, so no byte of it is read again.
+ALWAYS_INLINE UInt128 storedStringFingerprint(UInt128 key, UInt64 seed)
+{
+    if (!StringHashes::hasTag(key))
+        return prehashedShortStringFingerprint(key, seed);
+    return StringHashes::withoutTag(key);
+}
+
 /// Sets `fingerprints[0, n)` to the fingerprints of the rows [begin, end) of `strings` that `skip` does not
-/// mark, in row order, and returns n. `skip` is indexed by the row, and without it
+/// mark, in row order, and returns n: with their tags when `with_tags`, and otherwise the stored
+/// fingerprints. `skip` is indexed by the row, and without it
 /// `fingerprints[row - begin]` is the fingerprint of row `row`. The packed keys are built where the
 /// fingerprints go, and each one is turned into its fingerprint in place: a fingerprint is written at or
 /// before the place of its key, so no key is overwritten before it is read. The chars of a `ColumnString` are
 /// padded, so the first bytes of a short string can be read too.
+template <bool with_tags>
 size_t computeStringRangeFingerprints(
     const ColumnString & strings, size_t begin, size_t end, const UInt8 * skip, UInt128 * fingerprints, SipHashKey hash_key)
 {
@@ -92,29 +103,43 @@ size_t computeStringRangeFingerprints(
     {
         if (skip && skip[row])
             continue;
-        const size_t string_begin = offsets[ssize_t(row) - 1];
-        fingerprints[num_kept] = prehashedStringFingerprint(
-            fingerprints[row - begin], chars + string_begin, offsets[row] - string_begin, hash_key.key0);
+        if constexpr (with_tags)
+        {
+            const size_t string_begin = offsets[ssize_t(row) - 1];
+            fingerprints[num_kept] = prehashedStringFingerprint(
+                fingerprints[row - begin], chars + string_begin, offsets[row] - string_begin, hash_key.key0);
+        }
+        else
+            fingerprints[num_kept] = storedStringFingerprint(fingerprints[row - begin], hash_key.key0);
         ++num_kept;
     }
     return num_kept;
 }
 
-/// Computes the fingerprints of a `String` column, skipping rows marked in `null_map`. Without a null map,
-/// the fingerprints retain their input positions.
+/// The rows that the steps of keys with tags handle at a time: a build computes their tags right after their
+/// hashes, while the bytes of the keys are still in the cache, and a probe keeps their keys and fingerprints
+/// in the cache between its steps.
+constexpr size_t tag_block_rows = 1024;
+
+/// Computes the fingerprints of a `String` column, with tags when `with_tags` (see
+/// `computeStringRangeFingerprints`), skipping rows marked in `null_map`. Without a null map, the
+/// fingerprints retain their input positions. It goes block by block, and the kept fingerprints of a block
+/// follow those of the blocks before it.
+template <bool with_tags>
 ColumnPtr computeStringFingerprints(const ColumnString & strings, size_t rows, ConstNullMapPtr null_map, SipHashKey hash_key)
 {
     auto fingerprints = ColumnVector<UInt128>::create(rows);
     auto & fingerprint_data = fingerprints->getData();
-    const size_t num_kept
-        = computeStringRangeFingerprints(strings, 0, rows, null_map ? null_map->data() : nullptr, fingerprint_data.data(), hash_key);
+    const UInt8 * skip = null_map ? null_map->data() : nullptr;
+    size_t num_kept = 0;
+    for (size_t begin = 0; begin < rows; begin += tag_block_rows)
+    {
+        const size_t end = std::min(rows, begin + tag_block_rows);
+        num_kept += computeStringRangeFingerprints<with_tags>(strings, begin, end, skip, fingerprint_data.data() + num_kept, hash_key);
+    }
     fingerprint_data.resize(num_kept);
     return fingerprints;
 }
-
-/// The rows that the probes of keys with tags and the fingerprints of tagged rows handle at a time, so their
-/// keys and fingerprints stay in the cache between their steps.
-constexpr size_t probe_block_rows = 1024;
 
 /// Decides, block by block, whether a probe of keys with tags tests the filter of tags. The filter pays for a
 /// block when it settles more than half of the rows that it tests. Otherwise it mostly adds its test, or the
@@ -144,7 +169,7 @@ private:
     size_t blocks_left = 0;
 };
 
-/// Computes what is cheap for each of the rows [begin, end) of `strings`, at most `probe_block_rows`. A
+/// Computes what is cheap for each of the rows [begin, end) of `strings`, at most `tag_block_rows`. A
 /// string of up to 15 bytes gets its fingerprint and a longer string gets its tag. The two lists of row
 /// numbers are relative to `begin` and in row order. Returns the number of the longer strings.
 size_t computeStringFingerprintsOrTags(
@@ -157,7 +182,7 @@ size_t computeStringFingerprintsOrTags(
     UInt32 * long_tags,
     SipHashKey hash_key)
 {
-    chassert(end - begin <= probe_block_rows);
+    chassert(end - begin <= tag_block_rows);
     const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
     const IColumn::Offset * offsets = strings.getOffsets().data() + begin;
 
@@ -192,19 +217,13 @@ size_t computeStringFingerprintsOrTags(
     return num_long;
 }
 
-/// Sets `fingerprints[j]` to the fingerprint of row `begin + rows[j]`. The caller guarantees that every
-/// listed string has at least 16 bytes, that `tags[j]` is its tag (see `longStringTag`), and that `rows`
-/// lists ascending offsets in one probe block.
-void computeLongStringFingerprints(
-    const ColumnString & strings,
-    size_t begin,
-    const UInt32 * rows,
-    const UInt32 * tags,
-    size_t num_rows,
-    UInt128 * fingerprints,
-    SipHashKey hash_key)
+/// Sets `fingerprints[j]` to the stored fingerprint of the string of row `begin + rows[j]`. The caller
+/// guarantees that every listed string has at least 16 bytes, and that `rows` lists ascending offsets in one
+/// probe block.
+void computeLongStringStoredFingerprints(
+    const ColumnString & strings, size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * fingerprints, SipHashKey hash_key)
 {
-    chassert(num_rows <= probe_block_rows);
+    chassert(num_rows <= tag_block_rows);
     PackedStringKey::buildLongRows(
         reinterpret_cast<const char *>(strings.getChars().data()),
         strings.getOffsets().data() + begin,
@@ -213,7 +232,7 @@ void computeLongStringFingerprints(
         fingerprints,
         hash_key);
     for (size_t j = 0; j < num_rows; ++j)
-        fingerprints[j] = StringHashes::withTag(fingerprints[j], tags[j]);
+        fingerprints[j] = StringHashes::withoutTag(fingerprints[j]);
 }
 
 /// Returns whether the rows of the key types of `set` can carry tags (see `Kind::TaggedRowHashes`).
@@ -240,7 +259,7 @@ RowTags rowTagsOf(const ColumnRawPtrs & key_columns)
 }
 
 /// Sets `fingerprints[i]` to the fingerprint of the tagged row `begin + i` for the rows [begin, begin +
-/// count), at most `probe_block_rows`. The rows that `skip` marks may be left unset. The SipHash runs first,
+/// count), at most `tag_block_rows`. The rows that `skip` marks may be left unset. The SipHash runs first,
 /// so that the tags read the bytes of the keys from the cache.
 void computeTaggedRowRangeFingerprints(
     ColumnsHashing::Hash128ManyRows & key,
@@ -251,8 +270,8 @@ void computeTaggedRowRangeFingerprints(
     UInt128 * fingerprints,
     UInt64 seed)
 {
-    chassert(count <= probe_block_rows);
-    UInt32 tags[probe_block_rows];
+    chassert(count <= tag_block_rows);
+    UInt32 tags[tag_block_rows];
     key.buildRange(begin, begin + count, fingerprints, skip);
     row_tags.build(begin, begin + count, tags, seed);
     for (size_t i = 0; i < count; ++i)
@@ -271,9 +290,9 @@ ColumnPtr computeTaggedRowFingerprints(const ColumnRawPtrs & key_columns, size_t
 
     /// The skipped rows have no fingerprint, so the others move to the front.
     size_t kept = 0;
-    for (size_t begin = 0; begin < rows; begin += probe_block_rows)
+    for (size_t begin = 0; begin < rows; begin += tag_block_rows)
     {
-        const size_t count = std::min(probe_block_rows, rows - begin);
+        const size_t count = std::min(tag_block_rows, rows - begin);
         computeTaggedRowRangeFingerprints(key, row_tags, begin, count, skip, data.data() + begin, seed);
         if (!skip)
             continue;
@@ -284,6 +303,24 @@ ColumnPtr computeTaggedRowFingerprints(const ColumnRawPtrs & key_columns, size_t
         }
     }
     data.resize(skip ? kept : rows);
+    return fingerprints;
+}
+
+/// Sets `fingerprints[0, count)` to the stored fingerprints of the tagged rows [begin, begin + count): their
+/// SipHashes with the bits of the tag cleared, so no tag is computed.
+void computeTaggedRowRangeStoredFingerprints(ColumnsHashing::Hash128ManyRows & key, size_t begin, size_t count, UInt128 * fingerprints)
+{
+    key.buildRange(begin, begin + count, fingerprints, /*skip=*/nullptr);
+    for (size_t i = 0; i < count; ++i)
+        fingerprints[i] = TaggedRowHashes::withoutTag(fingerprints[i]);
+}
+
+/// Computes the stored fingerprints of rows that carry tags, in the positions of their rows.
+ColumnPtr computeTaggedRowStoredFingerprints(const ColumnRawPtrs & key_columns, size_t rows)
+{
+    ColumnsHashing::Hash128ManyRows key(key_columns);
+    auto fingerprints = ColumnVector<UInt128>::create(rows);
+    computeTaggedRowRangeStoredFingerprints(key, 0, rows, fingerprints->getData().data());
     return fingerprints;
 }
 
@@ -337,7 +374,25 @@ ColumnPtr FingerprintEncoding::computeFingerprints(const ColumnRawPtrs & key_col
             return computeTaggedRowFingerprints(key_columns, rows, null_map, hash_key.key0);
         case Kind::Strings:
             chassert(key_columns.size() == 1);
-            return computeStringFingerprints(assert_cast<const ColumnString &>(*key_columns.front()), rows, null_map, hash_key);
+            return computeStringFingerprints</*with_tags=*/true>(
+                assert_cast<const ColumnString &>(*key_columns.front()), rows, null_map, hash_key);
+    }
+    UNREACHABLE();
+}
+
+ColumnPtr FingerprintEncoding::computeStoredFingerprints(const ColumnRawPtrs & key_columns, size_t rows) const
+{
+    switch (kind)
+    {
+        case Kind::FixedSize:
+        case Kind::RowHashes:
+            return compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+        case Kind::TaggedRowHashes:
+            return computeTaggedRowStoredFingerprints(key_columns, rows);
+        case Kind::Strings:
+            chassert(key_columns.size() == 1);
+            return computeStringFingerprints</*with_tags=*/false>(
+                assert_cast<const ColumnString &>(*key_columns.front()), rows, /*null_map=*/nullptr, hash_key);
     }
     UNREACHABLE();
 }
@@ -365,21 +420,22 @@ void FingerprintEncoding::containsStrings(
 {
     const size_t rows = found.size();
     PaddedPODArray<UInt128> fingerprint_data;
-    UInt32 short_rows[probe_block_rows];
-    UInt32 long_rows[probe_block_rows];
-    UInt32 long_tags[probe_block_rows];
-    UInt8 may_contain[probe_block_rows];
-    UInt8 block_found[probe_block_rows];
+    UInt32 short_rows[tag_block_rows];
+    UInt32 long_rows[tag_block_rows];
+    UInt32 long_tags[tag_block_rows];
+    UInt8 may_contain[tag_block_rows];
+    UInt8 block_found[tag_block_rows];
 
     TagFilterGate gate;
-    for (size_t begin = 0; begin < rows; begin += probe_block_rows)
+    for (size_t begin = 0; begin < rows; begin += tag_block_rows)
     {
-        const size_t count = std::min(probe_block_rows, rows - begin);
+        const size_t count = std::min(tag_block_rows, rows - begin);
         const auto found_block = found.subspan(begin, count);
         fingerprint_data.resize(count);
         if (gate.skipsBlock())
         {
-            computeStringRangeFingerprints(strings, begin, begin + count, /*skip=*/nullptr, fingerprint_data.data(), hash_key);
+            computeStringRangeFingerprints</*with_tags=*/false>(
+                strings, begin, begin + count, /*skip=*/nullptr, fingerprint_data.data(), hash_key);
             look_up({fingerprint_data.data(), count}, found_block);
             continue;
         }
@@ -395,9 +451,8 @@ void FingerprintEncoding::containsStrings(
         for (size_t i = 0; i < num_short; ++i)
             found_block[short_rows[i]] = block_found[i];
 
-        /// A long string whose tag no key has is not in the set. The others are candidates, whose rows and
-        /// tags move to the front of `long_rows` and `long_tags`: only they get their SipHash, which their
-        /// tag completes into the fingerprint, and a lookup.
+        /// A long string whose tag no key has is not in the set. The others are candidates, whose rows move
+        /// to the front of `long_rows`: only they get their SipHash and a lookup.
         tag_filter.test({long_tags, num_long}, {may_contain, num_long});
         size_t num_candidates = 0;
         for (size_t j = 0; j < num_long; ++j)
@@ -405,13 +460,12 @@ void FingerprintEncoding::containsStrings(
             const UInt32 row = long_rows[j];
             found_block[row] = 0;
             long_rows[num_candidates] = row;
-            long_tags[num_candidates] = long_tags[j];
             num_candidates += may_contain[j];
         }
         gate.recordBlock(num_long, num_candidates);
 
         fingerprint_data.resize(num_candidates);
-        computeLongStringFingerprints(strings, begin, long_rows, long_tags, num_candidates, fingerprint_data.data(), hash_key);
+        computeLongStringStoredFingerprints(strings, begin, long_rows, num_candidates, fingerprint_data.data(), hash_key);
         look_up({fingerprint_data.data(), num_candidates}, {block_found, num_candidates});
         for (size_t j = 0; j < num_candidates; ++j)
             found_block[long_rows[j]] = block_found[j];
@@ -424,27 +478,26 @@ void FingerprintEncoding::containsRows(
     ColumnsHashing::Hash128ManyRows key(key_columns);
     const RowTags row_tags = rowTagsOf(key_columns);
     const size_t rows = found.size();
-    PaddedPODArray<UInt128> fingerprints(probe_block_rows);
-    UInt32 tags[probe_block_rows];
-    UInt8 may_contain[probe_block_rows];
-    UInt32 candidate_rows[probe_block_rows];
-    UInt8 block_found[probe_block_rows];
+    PaddedPODArray<UInt128> fingerprints(tag_block_rows);
+    UInt32 tags[tag_block_rows];
+    UInt8 may_contain[tag_block_rows];
+    UInt32 candidate_rows[tag_block_rows];
+    UInt8 block_found[tag_block_rows];
 
     TagFilterGate gate;
-    for (size_t begin = 0; begin < rows; begin += probe_block_rows)
+    for (size_t begin = 0; begin < rows; begin += tag_block_rows)
     {
-        const size_t count = std::min(probe_block_rows, rows - begin);
+        const size_t count = std::min(tag_block_rows, rows - begin);
         const auto found_block = found.subspan(begin, count);
         if (gate.skipsBlock())
         {
-            computeTaggedRowRangeFingerprints(key, row_tags, begin, count, /*skip=*/nullptr, fingerprints.data(), hash_key.key0);
+            computeTaggedRowRangeStoredFingerprints(key, begin, count, fingerprints.data());
             look_up({fingerprints.data(), count}, found_block);
             continue;
         }
 
-        /// A row whose tag no key has is not in the set. The others are candidates, whose rows and tags move
-        /// to the front of `candidate_rows` and `tags`: only they get their SipHash, which their tag
-        /// completes into the fingerprint, and a lookup.
+        /// A row whose tag no key has is not in the set. The others are candidates, whose rows move to the
+        /// front of `candidate_rows`: only they get their SipHash and a lookup.
         row_tags.build(begin, begin + count, tags, hash_key.key0);
         tag_filter.test({tags, count}, {may_contain, count});
         size_t num_candidates = 0;
@@ -452,14 +505,13 @@ void FingerprintEncoding::containsRows(
         {
             found_block[i] = 0;
             candidate_rows[num_candidates] = static_cast<UInt32>(i);
-            tags[num_candidates] = tags[i];
             num_candidates += may_contain[i];
         }
         gate.recordBlock(count, num_candidates);
 
         key.buildListedRows(begin, candidate_rows, num_candidates, fingerprints.data());
         for (size_t j = 0; j < num_candidates; ++j)
-            fingerprints[j] = TaggedRowHashes::withTag(fingerprints[j], tags[j]);
+            fingerprints[j] = TaggedRowHashes::withoutTag(fingerprints[j]);
         look_up({fingerprints.data(), num_candidates}, {block_found, num_candidates});
         for (size_t j = 0; j < num_candidates; ++j)
             found_block[candidate_rows[j]] = block_found[j];

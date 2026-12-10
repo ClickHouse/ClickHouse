@@ -27,12 +27,14 @@ namespace DB
 /// bit is not set is of no key, so it needs no fingerprint (see `test`). When no key has a tag, the filter
 /// takes no memory.
 ///
-/// It is filled in two steps, so that each thread writes one segment of the filter, in its cache:
+/// The filter of a table that several threads fill is filled in two steps, so that each thread writes one
+/// segment of the filter, in its cache:
 /// - the thread that fills a bucket of the table notes the tags of its new keys by segment (`note`, then
 ///   `keep`), at the same time as the threads of other buckets;
 /// - once every bucket is filled, threads set the bits of one segment at a time (`fillSegment`), at the same
 ///   time for different segments; then `finishFill` runs once.
-/// After that, `test` may run on any number of threads.
+/// One thread fills a filter from a list of tags at once (`createFilled`). After that, `test` may run on any
+/// number of threads.
 class TagFilter
 {
 public:
@@ -58,6 +60,23 @@ public:
         , num_segments(std::bit_ceil(std::clamp<size_t>(filter_bytes / (getL2CacheSize() / 4), 1, max_segments)))
         , segment_shift(std::countr_zero(filter_bytes * 8) - std::countr_zero(num_segments))
     {
+    }
+
+    /// Returns the filter of `tags`, the tags of the keys of a table of `num_cells` cells, filled on this
+    /// thread.
+    static std::unique_ptr<TagFilter> createFilled(size_t num_cells, std::span<const UInt32> tags)
+    {
+        auto filter = std::make_unique<TagFilter>(num_cells);
+        if (tags.empty())
+            return filter;
+        filter->memory.resize_fill(filter->filter_bytes / sizeof(UInt64), 0);
+        UInt64 * words = filter->memory.data();
+        for (const UInt32 tag : tags)
+        {
+            const size_t bit = tag & filter->mask;
+            words[bit >> 6] |= 1ULL << (bit & 63);
+        }
+        return filter;
     }
 
     /// Notes that the filter has to get the bit of `tag`, the tag of a new key of the bucket of `tags`.

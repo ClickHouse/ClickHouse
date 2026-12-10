@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 
@@ -54,25 +55,6 @@ size_t chooseSmallSetFilterBits(const Table & table)
     return HashBitFilter::chooseBits(cells, /*min_bits=*/0);
 }
 
-/// Returns the filter of the tags of the keys of `table`, a `HashSet`, filled on this thread: the keys are
-/// one bucket of the filter (see `TagFilter`).
-template <typename Hashes, typename Table>
-std::unique_ptr<TagFilter> fillTagFilter(const Table & table)
-{
-    auto tag_filter = std::make_unique<TagFilter>(table.getBufferSizeInCells());
-    TagFilter::BucketTags tags;
-    table.forEachValue([&](typename Table::key_type fingerprint)
-    {
-        if (FilteredKeys<Table, Hashes>::hasTag(fingerprint))
-            tag_filter->note(tags, Hashes::tag(fingerprint));
-    });
-    tag_filter->keep(std::move(tags));
-    for (size_t segment = 0; segment < tag_filter->numSegments(); ++segment)
-        tag_filter->fillSegment(segment);
-    tag_filter->finishFill();
-    return tag_filter;
-}
-
 /// Returns the filter of hashes of `filter_bits` bits of the keys of `table`, a `HashSet`, that have no tag,
 /// filled on this thread.
 template <typename Hashes, typename Table>
@@ -93,10 +75,11 @@ std::unique_ptr<HashBitFilter> fillHashFilter(const Table & table, size_t filter
 /// `Held`). The stage fills the keys from the fingerprints that `for_each_column(consume)` passes as
 /// `consume(std::span<const Key>)`, with their repeats:
 /// - dense fingerprints take a bitmap, as `planForm` decides for a large set;
-/// - otherwise one `HashSet`, which grows to `small_set_cells_per_key` cells per key, as far as its cells fit
-///   half of the L2 cache and `max_bytes`, the size limit of the set. Keys with tags also get the filter of
-///   their tags. When some keys have no tag, a table that could not grow so far gets a filter of their
-///   hashes, filled with the table (see `chooseSmallSetFilterBits`). The filters do not count toward the
+/// - otherwise one `HashSet` of the stored fingerprints (see `FingerprintEncoding`), which grows to
+///   `small_set_cells_per_key` cells per key, as far as its cells fit half of the L2 cache and `max_bytes`,
+///   the size limit of the set. Keys with tags also get the filter of their tags, which the fill notes as it
+///   inserts their keys. When some keys have no tag, a table that could not grow so far gets a filter of
+///   their hashes, filled with the table (see `chooseSmallSetFilter`). The filters do not count toward the
 ///   limit (see `AdaptiveSet::getTotalByteCount`).
 /// When no row gave a key, `finish` returns null.
 template <typename Key, typename Hashes, typename ForEachColumn>
@@ -142,6 +125,9 @@ private:
         /// With bounds, the range starts empty and the columns widen it.
         [[maybe_unused]] Key min_fingerprint = std::numeric_limits<Key>::max();
         [[maybe_unused]] Key max_fingerprint{};
+        /// The tags of the new keys that have one, for the filter of tags, which takes its size from the
+        /// table once it is filled.
+        [[maybe_unused]] PODArray<UInt32> tags;
         for_each_column([&](std::span<const Key> fingerprints)
         {
             if constexpr (tracks_bounds<Key, Hashes>)
@@ -153,8 +139,17 @@ private:
                     max_fingerprint = std::max(max_fingerprint, column_max);
                 }
             }
+            typename Table::LookupResult it;
+            bool inserted = false;
             for (const Key fingerprint : fingerprints)
-                table->insert(fingerprint);
+            {
+                table->emplace(Hashes::storedKey(fingerprint), it, inserted);
+                if constexpr (Hashes::has_tags)
+                {
+                    if (inserted && FilteredKeys<Table, Hashes>::hasTag(fingerprint))
+                        tags.push_back(Hashes::tag(fingerprint));
+                }
+            }
         });
         if (!table->size())
             return;
@@ -174,7 +169,7 @@ private:
 
         std::unique_ptr<TagFilter> tag_filter;
         if constexpr (Hashes::has_tags)
-            tag_filter = fillTagFilter<Hashes>(*table);
+            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), {tags.data(), tags.size()});
 
         std::unique_ptr<HashBitFilter> hash_filter;
         if constexpr (Hashes::has_untagged_keys)

@@ -41,5 +41,5 @@ INSERT INTO sparse_probes SELECT if(number % 16 = 0, number, 0), if(number % 16 
 SELECT 'sparse probe', count() FROM sparse_probes WHERE (a, s) IN (SELECT number * 32, toString(number * 32) FROM numbers(100000));
 DROP TABLE sparse_probes;
 
--- The set on disk keeps the tagged fingerprints, and its probes compute them whole.
+-- The set on disk keeps the fingerprints without their tags, as the tables do, so its probes compute no tag.
 SELECT 'on disk', count() FROM numbers(1000000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(300000)) SETTINGS max_bytes_before_external_set = 1;

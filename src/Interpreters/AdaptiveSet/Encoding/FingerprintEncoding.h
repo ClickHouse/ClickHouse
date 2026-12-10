@@ -17,9 +17,14 @@ class Set;
 class TagFilter;
 using Sizes = std::vector<size_t>;
 
-/// Turns the keys of a set into fingerprints: unsigned integers of a fixed width that stand for the keys. An
-/// adaptive set stores the fingerprints of its keys, in memory or in a `DiskSet`, and looks up a probe by its
-/// fingerprint. `forSet` fixes the encoding of a set from the method of its table (see `Kind`).
+/// Turns the keys of a set into fingerprints: unsigned integers of a fixed width that stand for the keys.
+/// `forSet` fixes the encoding of a set from the method of its table (see `Kind`). Some fingerprints carry a
+/// tag, a cheap hash of the key that only the filter of tags holds (see `TagFilter`):
+/// - the build computes fingerprints with their tags (`computeFingerprints`) and gives the tags to the
+///   filter;
+/// - an adaptive set holds its keys, in memory or in a `DiskSet`, as fingerprints without tags, the stored
+///   fingerprints (see `storedKey` in `FingerprintHashes.h`), and looks up a probe by its stored fingerprint
+///   (`computeStoredFingerprints`, `containsTagged`).
 class FingerprintEncoding
 {
 public:
@@ -71,21 +76,26 @@ public:
     /// Whether `decode` can turn the fingerprints back into the keys.
     [[nodiscard]] bool canDecode() const { return kind == Kind::FixedSize; }
 
-    /// Computes the fingerprints of the rows of `key_columns`, keys of the set, and skips the rows marked in
-    /// `null_map`. Without a null map, the fingerprints keep the positions of their rows.
+    /// Computes the fingerprints of the rows of `key_columns`, keys of the set, with the tags that the build
+    /// gives to the filter of tags, and skips the rows marked in `null_map`. Without a null map, the
+    /// fingerprints keep the positions of their rows.
     [[nodiscard]] ColumnPtr computeFingerprints(const ColumnRawPtrs & key_columns, size_t rows, ConstNullMapPtr null_map) const;
+
+    /// Computes the stored fingerprints of the rows of `key_columns`, in the positions of their rows. They
+    /// have no tag, so a probe that does not test the filter of tags computes none.
+    [[nodiscard]] ColumnPtr computeStoredFingerprints(const ColumnRawPtrs & key_columns, size_t rows) const;
 
     /// Appends the keys that `fingerprints` stand for to `key_columns`. The caller guarantees `canDecode`.
     void decode(const IColumn & fingerprints, MutableColumns & key_columns) const;
 
-    /// Looks up a span of fingerprints in the table of a set and sets whether each is a key.
+    /// Looks up a span of stored fingerprints in the table of a set and sets whether each is a key.
     using LookUp = std::function<void(std::span<const UInt128>, std::span<UInt8>)>;
 
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key of a set whose keys carry tags (the
     /// kinds `Strings` and `TaggedRowHashes`): `tag_filter` holds the tags of its keys, and `look_up` looks
-    /// up fingerprints in its table. The filter settles most absent keys with tags before their SipHash and
-    /// their lookup. The caller guarantees a set built with this encoding, and probe columns prepared as
-    /// `Set::prepareKeyColumns` prepares the keys: cast to the key types and without wrappers.
+    /// up stored fingerprints in its table. The filter settles most absent keys with tags before their
+    /// SipHash and their lookup. The caller guarantees a set built with this encoding, and probe columns
+    /// prepared as `Set::prepareKeyColumns` prepares the keys: cast to the key types and without wrappers.
     void containsTagged(const TagFilter & tag_filter, const ColumnRawPtrs & key_columns, std::span<UInt8> found, const LookUp & look_up) const;
 
 private:
