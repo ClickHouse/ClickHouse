@@ -332,7 +332,7 @@ ColumnPtr extractNullableMapEntryElement(
     const ColumnPtr & column, const DataTypePtr & type, const ColumnNullable & nullable_tuple)
 {
     if (canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(type) || canContainNull(*type))
-        return NullableSubcolumnCreator(nullable_tuple.getNullMapColumnPtr()).create(column);
+        return NullableSubcolumnCreator(nullable_tuple.getNullMapColumnPtr()).create(column, type);
 
     return column;
 }
