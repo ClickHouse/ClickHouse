@@ -34,7 +34,7 @@ To connect the two, you provide the Atlas endpoint service name to ClickHouse Cl
 
 1. In the MongoDB Atlas console, open your project and go to `Database & Network Access` under `Security`.
 2. Select `Private Endpoint`, then select `Dedicated Cluster`.
-3. Click `Create Endpoint Service`, select `AWS`, and choose the AWS region where your Atlas cluster runs. If your ClickHouse Cloud service is in a different AWS region, also select that region under `Accepted Endpoint Regions` (same-region deployments are recommended to avoid cross-region latency and data transfer costs).
+3. Click `Create Endpoint Service`, select `AWS`, and choose the AWS region where your Atlas cluster runs. If your ClickPipes region differs from your Atlas cluster region (usually the same as your ClickHouse Cloud service region; see [ClickPipes regions](/integrations/clickpipes/networking/static-ips) for exceptions), also select your ClickPipes region under `Accepted Endpoint Regions`. Same-region deployments are recommended to avoid cross-region latency and data transfer costs.
 4. Click `Create Endpoint Service` and wait until `Atlas Endpoint Service Status` shows `Available`.
 5. Copy the newly created endpoint service name, for example `com.amazonaws.vpce.us-east-2.vpce-svc-065xxxxx`.
 
@@ -146,7 +146,7 @@ NLB target groups do not support domain names as targets, and Amazon DocumentDB 
    arn:aws:iam::072088201116:root
    ```
 
-3. If your ClickHouse Cloud service is in a different AWS region, enable cross-region access by adding that region under supported regions.
+3. If your ClickPipes region differs from your cluster's AWS region (usually the same as your ClickHouse Cloud service region; see [ClickPipes regions](/integrations/clickpipes/networking/static-ips) for exceptions), enable cross-region access by adding your ClickPipes region under supported regions.
 4. Copy the endpoint service name, for example `com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0`.
 
 </Step>
