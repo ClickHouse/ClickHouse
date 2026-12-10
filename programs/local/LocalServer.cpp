@@ -118,8 +118,6 @@
 #endif
 
 
-namespace fs = std::filesystem;
-
 namespace CurrentMetrics
 {
     extern const Metric MemoryTracking;

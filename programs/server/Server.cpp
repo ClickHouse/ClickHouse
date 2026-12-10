@@ -610,8 +610,6 @@ namespace ProfileEvents
     extern const Event InterfacePostgreSQLReceiveBytes;
 }
 
-namespace fs = std::filesystem;
-
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseServer(int argc, char ** argv)
 {
