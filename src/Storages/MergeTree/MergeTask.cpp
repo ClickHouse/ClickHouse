@@ -3140,6 +3140,17 @@ void MergeTask::MergeProjectionsStage::cancel() noexcept
         if (prj_task)
             prj_task->cancel();
 
+    /// A finished projection task is released before the merge commits its result part, so its own cancel
+    /// can no longer roll it back. Do it here, as `MergeTask::cancel` does for the result part. Parts already
+    /// moved into the merged part by `finalizeProjectionsAndWholeMerge` are null.
+    for (auto & part : ctx->merged_projection_parts)
+    {
+        if (!part)
+            continue;
+        tryUndoTransaction(part->getDataPartStorage());
+        part->removeIfNeeded();
+    }
+
     if (!global_ctx->projection)
     {
         auto * parent_elem = (*global_ctx->merge_entry)->ptr();
