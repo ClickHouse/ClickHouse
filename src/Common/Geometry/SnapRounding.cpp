@@ -391,8 +391,6 @@ Vector<Segment> collectSegments(const Vector<Ring> & rings, CancellationBudget *
     return segments;
 }
 
-/// The chains of consecutive segments and their boxes: the pairs of segments are looked at inside a chain and between
-/// chains with intersecting boxes.
 /// The main direction of the segments: the mean of the doubled angles, weighted by the squared lengths, halved.
 std::pair<Float64, Float64> mainDirection(const Vector<Segment> & segments)
 {
@@ -409,6 +407,8 @@ std::pair<Float64, Float64> mainDirection(const Vector<Segment> & segments)
     return {std::cos(angle), std::sin(angle)};
 }
 
+/// The chains of consecutive segments and their boxes: the pairs of segments are looked at inside a chain and between
+/// chains with intersecting boxes.
 struct Chains
 {
     /// The first segment of every chain, then the number of segments.
