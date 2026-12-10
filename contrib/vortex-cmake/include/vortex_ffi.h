@@ -230,12 +230,16 @@ void vortex_ffi_free_string(char *string);
 const char *vortex_ffi_version();
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
-/// and its children are valid until `on_chunk` returns.
+/// and its children are valid until `on_chunk` returns, or for a split of
+/// `vortex_ffi_reader_min_max`, until it is freed.
 ///
 /// # Safety
-/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
-/// `last` must be writable.
+/// `split` must be the split of the current `on_chunk` call or a live one of
+/// `vortex_ffi_reader_min_max`, `max_rows` must be positive, and `last` must be writable.
 FFI_VortexColumnView vortex_ffi_split_next(FFI_VortexSplit *split, size_t max_rows, bool *last);
+
+/// Frees a split of `vortex_ffi_reader_min_max`. The split of an `on_chunk` call is the scan's.
+void vortex_ffi_split_free(FFI_VortexSplit *split);
 
 /// Returns a child view covering the parent rows or their list elements.
 ///
@@ -349,6 +353,15 @@ uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
 /// Returns zero on success.
 int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *out_schema, char **error);
+
+/// Builds a split from the statistics in the file footer, without reading any data. Its rows are
+/// the minimum and the maximum of each of the given top-level columns and, if a column has nulls, a
+/// row with a null in such columns and the minimum in the others: each column has the minimum, the
+/// maximum and the nulls of the file. The bounds of floats skip NaN. Returns null without an error
+/// if the footer lacks the exact minimum and maximum of a column, or the exact null count of a
+/// nullable one. The caller reads the split with `vortex_ffi_split_next` and frees it with
+/// `vortex_ffi_split_free`.
+FFI_VortexSplit *vortex_ffi_reader_min_max(const FFI_VortexReader *reader, const char *const *columns, uint64_t num_columns, char **error);
 
 /// Frees the reader. Every scan created on it has to be freed first.
 void vortex_ffi_reader_free(FFI_VortexReader *reader);

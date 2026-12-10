@@ -1716,6 +1716,12 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (totals_having->getActions())
             return 0;
 
+        /// A join runtime filter must not change the totals.
+        for (const auto & dag_node : filter->getExpression().getNodes())
+            if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
+                && dag_node.function_base->getName() == "__applyFilter")
+                return 0;
+
         Names keys;
         const auto & header = totals_having->getInputHeaders().front();
         for (const auto & column : *header)

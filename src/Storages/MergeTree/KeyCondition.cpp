@@ -3003,6 +3003,24 @@ static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & colum
 }
 
 
+/// Where `CAST` has no conversion (`Int128` into a `Decimal`, an `Enum` or `IPv4`), `accurateOrNull` writes NULL for
+/// every value instead of throwing; an accurate cast of no rows throws only then.
+static bool castConversionExists(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    try
+    {
+        castColumnAccurate({from_type->createColumn(), from_type, ""}, to_type);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
+    }
+}
+
+
 /// Whether two `Field`s stand for the same value. `Field::operator==` answers only for values carried
 /// the same way, which is what the round trip below needs everywhere except inside a `Dynamic`: a
 /// `Dynamic` keeps the type each value was inserted with, so a value that went to the key column's
@@ -3999,6 +4017,14 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         const NullMap & cast_failure_null_map = cast_nullable_column->getNullMapData();
         size_t set_size = cast_failure_null_map.size();
 
+        /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
+        /// only if a conversion between the two types exists: without one, every element is NULL.
+        bool cast_failed = false;
+        for (size_t i = 0; i < set_size && !cast_failed; ++i)
+            cast_failed = cast_failure_null_map[i] && !(source_null_map && (*source_null_map)[i]);
+        if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
+            return false;
+
         const bool key_is_nullable = key_column_type->isNullable();
 
         /// A NULL set element can match a Nullable key, so preserve it in that case. Otherwise it
@@ -4829,6 +4855,26 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
     return true;
 }
 
+/// Whether the node is `CAST(x, T)` where `T` is the type of `x` without `LowCardinality`, which keeps every value.
+/// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle. `Bool` and `SimpleAggregateFunction(f, Bool)`
+/// are excluded: the cast normalizes a raw byte other than 0 or 1 (e.g. from `reinterpret`) to 1.
+static bool isCastDroppingLowCardinality(const RPNBuilderFunctionTreeNode & node)
+{
+    const auto function_name = node.getFunctionName();
+    if ((function_name != "CAST" && function_name != "_CAST") || node.getArgumentsSize() != 2)
+        return false;
+
+    const auto & argument_type = node.getArgumentAt(0).getDAGNode()->result_type;
+    if (!argument_type->lowCardinality())
+        return false;
+
+    const auto values_type = removeLowCardinalityAndNullable(argument_type);
+    if (isBool(values_type) || isSimpleAggregateFunctionOfBool(*values_type))
+        return false;
+
+    return removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
 bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     const RPNBuilderTreeNode & node,
     const BuildInfo & info,
@@ -4891,6 +4937,17 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
         /// ("Not-ready Set").
         if (functionIsInOrGlobalInOperator(function_node.getFunctionName()))
             return false;
+
+        /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
+        /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
+        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+            return tryMatchKeyColumnThroughMonotonicChainImpl(
+                function_node.getArgumentAt(0),
+                info,
+                out_key_column_num,
+                out_argument_num_of_space_filling_curve,
+                out_key_column_type,
+                out_functions_chain);
 
         size_t arguments_size = function_node.getArgumentsSize();
         if (arguments_size > 2 || arguments_size == 0)
@@ -6429,6 +6486,19 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                     if (func_name == "notEquals")
                         return RPNElement(RPNElement::ALWAYS_TRUE);
                     return std::nullopt;
+                }
+
+                if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get()))
+                {
+                    auto & bytes = const_value.safeGet<String>();
+                    /// With a `Nullable` operand, `isNotDistinctFrom` compares a `FixedString` without its trailing zero bytes.
+                    if (func_name == "isNotDistinctFrom" && !candidate.const_is_fixed_string && bytes.ends_with('\0'))
+                        return std::nullopt;
+
+                    /// `FixedString(N)` compares with a longer string as if zero-padded: zero bytes past N do not change the result.
+                    const size_t n = fixed_key->getN();
+                    if (bytes.size() > n && bytes.find_first_not_of('\0', n) == String::npos)
+                        bytes.resize(n);
                 }
 
                 /// A string that does not parse as the key type, such as `'2026-07-16T12:30:45.123Z'` for a

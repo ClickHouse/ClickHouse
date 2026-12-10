@@ -164,8 +164,8 @@ static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
 /// [ (a <> b AND) ] (a IS NULL) AND (b IS NULL)
 static bool matchIsNullOfTwoArgs(const QueryTreeNodes & nodes, QueryTreeNodePtr & lhs, QueryTreeNodePtr & rhs)
 {
-    QueryTreeNodePtrWithHashSet all_arguments;
-    QueryTreeNodePtrWithHashSet is_null_arguments;
+    QueryTreeNodePtrWithLocalHashSet all_arguments;
+    QueryTreeNodePtrWithLocalHashSet is_null_arguments;
 
     for (const auto & node : nodes)
     {
@@ -176,16 +176,16 @@ static bool matchIsNullOfTwoArgs(const QueryTreeNodes & nodes, QueryTreeNodePtr 
         const auto & arguments = func_node->getArguments().getNodes();
         if (func_node->getFunctionName() == "isNull" && arguments.size() == 1)
         {
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
-            is_null_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
+            is_null_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
         }
 
         else if (func_node->getFunctionName() == "notEquals" && arguments.size() == 2)
         {
-            if (arguments[0]->isEqual(*arguments[1]))
+            if (arguments[0]->isEqualLocal(*arguments[1]))
                 return false;
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[0]));
-            all_arguments.insert(QueryTreeNodePtrWithHash(arguments[1]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[0]));
+            all_arguments.insert(QueryTreeNodePtrWithLocalHash(arguments[1]));
         }
         else
             return false;
@@ -216,7 +216,7 @@ static bool isBooleanConstant(const QueryTreeNodePtr & node, bool expected_value
 static bool isOnlyConjunctionOfFunctions(
     const QueryTreeNodePtr & node,
     const String & func_name,
-    const QueryTreeNodePtrWithHashSet & allowed_arguments)
+    const QueryTreeNodePtrWithLocalHashSet & allowed_arguments)
 {
     if (isBooleanConstant(node, true))
         return true;
@@ -1758,7 +1758,7 @@ private:
           * }
           * Then for each equality a = b we can check if we have operand (a IS NULL AND b IS NULL)
           */
-        QueryTreeNodePtrWithHashMap<std::vector<size_t>> is_null_argument_to_indices;
+        QueryTreeNodePtrWithLocalHashMap<std::vector<size_t>> is_null_argument_to_indices;
 
         bool is_anything_changed = false;
 
@@ -1802,9 +1802,9 @@ private:
                 {
                     const auto & equals_arguments = equals_function->as<FunctionNode>()->getArguments().getNodes();
                     /// Expected isNotNull arguments
-                    QueryTreeNodePtrWithHashSet allowed_arguments;
-                    allowed_arguments.insert(QueryTreeNodePtrWithHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
-                    allowed_arguments.insert(QueryTreeNodePtrWithHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
+                    QueryTreeNodePtrWithLocalHashSet allowed_arguments;
+                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
+                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
 
                     bool can_be_optimized = true;
                     for (const auto & and_argument : and_arguments)

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Generates StorageSystemChangelog.generated.cpp from the curated CHANGELOG.md at the repository root.
 # CMake runs it at configure time and writes the result into the build directory.
+# It must not write to its standard output: CMake runs it in one pipeline with StorageSystemLicenses.sh.
 # Usage: StorageSystemChangelog.sh <CHANGELOG.md> <output.cpp>
 
 set -e
@@ -98,18 +99,11 @@ if current_entry is not None:
     flush_entry(current_entry)
 
 
+escape_table = str.maketrans({'\\': '\\\\', '"': '\\"', '\n': ' ', '\r': ' ', '\t': ' '})
+
+
 def escape(s):
-    out = []
-    for ch in s:
-        if ch == '\\':
-            out.append('\\\\')
-        elif ch == '"':
-            out.append('\\"')
-        elif ch in ('\n', '\r', '\t'):
-            out.append(' ')
-        else:
-            out.append(ch)
-    return ''.join(out)
+    return s.translate(escape_table)
 
 
 with open(generated_path, 'w', encoding='utf-8') as out:
@@ -128,6 +122,4 @@ with open(generated_path, 'w', encoding='utf-8') as out:
     out.write('// NOLINTEND(modernize-raw-string-literal)\n')
     out.write('const size_t auto_changelog_size = sizeof(auto_changelog) / sizeof(auto_changelog[0]);\n')
     out.write('\n}\n')
-
-print('generated %d entries into %s' % (len(entries), generated_path))
 PYTHON
