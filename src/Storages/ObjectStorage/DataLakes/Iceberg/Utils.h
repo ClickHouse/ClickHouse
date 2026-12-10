@@ -188,11 +188,15 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
+/// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
 Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id);
+/// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
+bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
@@ -207,6 +211,9 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
 /// A catalog that writes the first metadata file reads the codec from there.
 /// Returns the compression method.
 CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr metadata_object, const ContextPtr & context);
+
+/// The default partition spec, an object with `spec-id` and `fields`. Throws ICEBERG_SPECIFICATION_VIOLATION if it can't be resolved.
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata);
 
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);

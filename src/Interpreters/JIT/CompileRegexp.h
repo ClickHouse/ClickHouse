@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/isValidUTF8.h>
 #include <Interpreters/JIT/callJITFunction.h>
 #include <base/defines.h>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 
 namespace DB
@@ -168,6 +170,36 @@ private:
 /// rarely-used patterns are not compiled).
 RegexpJITMatcher getRegexpJITMatcher(
     const std::string & pattern, bool case_insensitive, bool dot_all, size_t min_count_to_compile);
+
+/// Matches `num_blocks` blocks of 64 bytes at `data`, row ends in `last_bytes`, and writes match ends to `out`.
+/// `carries` pass between blocks and calls, starting as `RegexpBitstreamMatcher::initial_carries`.
+using JITRegexpBitstreamFunc = void (*)(
+    const uint8_t * data, size_t num_blocks, const uint64_t * last_bytes, uint64_t * out, uint64_t * carries);
+
+struct RegexpBitstreamMatcher
+{
+    /// Call it through `callJITFunction`.
+    JITRegexpBitstreamFunc func = nullptr;
+    /// Owned by `keep_alive`.
+    const VectorWithMemoryTracking<uint64_t> * initial_carries = nullptr;
+    /// The result for an empty row.
+    bool matches_empty = false;
+    /// Every match starts at `^`, see `BitstreamProgram::anchored_start`.
+    bool anchored_start = false;
+    /// A substring of every match from `OptimizedRegularExpression::analyze`, or empty. Owned by `keep_alive`.
+    std::string_view required_substring;
+    std::shared_ptr<void> keep_alive;
+
+    explicit operator bool() const { return func != nullptr; }
+};
+
+/// Like `getRegexpJITMatcher`, for a bit stream matcher: one pass per column, alternation, groups, no captures.
+RegexpBitstreamMatcher getRegexpBitstreamMatcher(
+    const std::string & pattern, bool case_insensitive, bool dot_all, size_t min_count_to_compile);
+
+/// Sets `res[i] = negate ^ (row i matches)` for the rows of a string column given by `chars` and `offsets`.
+void matchRegexpBitstream(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate);
 
 /// Drop the static `CHJIT` instance used for compiled regular expressions (see `resetExpressionJITInstance`).
 void resetRegexpJITInstance();
