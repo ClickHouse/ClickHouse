@@ -416,3 +416,28 @@ SELECT name FROM system.columns WHERE database = currentDatabase() AND table = '
 
 DROP VIEW nested_drop_if_exists_subcolumn_mv;
 DROP TABLE nested_drop_if_exists_subcolumn_src;
+
+-- Unfinished mutation referencing a Nested member via a table-qualified identifier must still block dropping the group
+DROP TABLE IF EXISTS nested_drop_qualified_mutation;
+
+CREATE TABLE nested_drop_qualified_mutation
+(
+    `n.a` UInt64,
+    x UInt64,
+    c UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+INSERT INTO nested_drop_qualified_mutation VALUES (10, 1, 0);
+SYSTEM STOP MERGES nested_drop_qualified_mutation;
+ALTER TABLE nested_drop_qualified_mutation
+    UPDATE c = nested_drop_qualified_mutation.`n.a` + 1 WHERE nested_drop_qualified_mutation.`n.a` > 0
+    SETTINGS mutations_sync = 0;
+
+ALTER TABLE nested_drop_qualified_mutation DROP COLUMN n SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+
+SYSTEM START MERGES nested_drop_qualified_mutation;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'nested_drop_qualified_mutation' AND is_done = 0 AND sleepEachRow(0.1) = 0 FORMAT Null;
+KILL MUTATION WHERE database = currentDatabase() AND table = 'nested_drop_qualified_mutation' SYNC FORMAT Null;
+DROP TABLE nested_drop_qualified_mutation;

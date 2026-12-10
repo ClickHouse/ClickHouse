@@ -15777,11 +15777,31 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
     const auto & columns = metadata_snapshot->getColumns();
+    const auto storage_id = getStorageID();
+    const String table_prefix = storage_id.table_name.empty() ? String{} : storage_id.table_name + ".";
+    const String full_table_prefix = (!storage_id.database_name.empty() && !storage_id.table_name.empty())
+        ? storage_id.database_name + "." + storage_id.table_name + "."
+        : String{};
 
     auto get_name_in_storage = [&](const String & name) -> String
     {
-        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-        return column ? column->getNameInStorage() : name;
+        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            return column->getNameInStorage();
+
+        /// Unresolved identifiers from `buildQueryTree` can retain a `table.` or `database.table.` qualifier.
+        if (!full_table_prefix.empty() && name.starts_with(full_table_prefix))
+        {
+            if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name.substr(full_table_prefix.size())))
+                return column->getNameInStorage();
+        }
+
+        if (!table_prefix.empty() && name.starts_with(table_prefix))
+        {
+            if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name.substr(table_prefix.size())))
+                return column->getNameInStorage();
+        }
+
+        return name;
     };
 
     /// Expand a `Nested` group name to the physical columns it covers, so that a command naming the
