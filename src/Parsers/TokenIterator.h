@@ -4,9 +4,11 @@
 #include <Parsers/Lexer.h>
 #include <base/defines.h>
 
+#include <functional>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,12 +24,13 @@ namespace DB
 class Tokens
 {
 private:
-    std::vector<Token> data;
+    VectorWithMemoryTracking<Token> data;
     size_t max_pos = 0;
     Lexer lexer;
     bool skip_insignificant;
     /// See `markUniquePredicateParseFailed`.
     std::unordered_set<size_t> failed_unique_predicate_positions;
+    std::function<void(const Token &)> on_token_lexed;
 
 public:
     Tokens(const char * begin, const char * end, size_t max_query_size = 0, bool skip_insignificant_ = true)
@@ -63,6 +66,14 @@ public:
     /// backtracking, the failed attempt is not repeated. Otherwise every nesting level would double the work.
     void markUniquePredicateParseFailed(size_t index) { failed_unique_predicate_positions.insert(index); }
     [[nodiscard]] bool isUniquePredicateParseFailed(size_t index) const { return failed_unique_predicate_positions.contains(index); }
+
+    /// Called for every token as it is lexed, insignificant ones included. The parser can only advance over
+    /// an input by lexing it, so a caller parsing a long text can observe the progress here, e.g. to check
+    /// whether the query was cancelled. The callback may throw.
+    void setOnTokenLexed(std::function<void(const Token &)> callback)
+    {
+        on_token_lexed = std::move(callback);
+    }
 
 private:
     /// Lexes the tokens up to `index`, out of line: the parser looks at tokens already lexed far more often.
@@ -128,7 +139,7 @@ inline std::string_view textBetween(TokenIterator begin, TokenIterator end)
 
 /// Returns positions of unmatched parentheses. The walk stops at the first semicolon at or after `statement_end`
 /// where every bracket is closed: what follows can only add brackets of later statements.
-using UnmatchedParentheses = std::vector<Token>;
+using UnmatchedParentheses = VectorWithMemoryTracking<Token>;
 UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin, const char * statement_end);
 
 }

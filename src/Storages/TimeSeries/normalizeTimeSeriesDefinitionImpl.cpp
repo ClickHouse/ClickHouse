@@ -41,9 +41,10 @@
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <base/EnumReflection.h>
 #include <algorithm>
+#include <ranges>
+#include <unordered_set>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 
 
 namespace DB
@@ -755,6 +756,20 @@ namespace
             ? TimeSeriesColumnNames::MetricFamilyName : TimeSeriesColumnNames::MetricFamily;
     }
 
+    /// Keeps only the last occurrence of each setting, the one the table applies, so that lookups and merges by name see it.
+    void keepLastOccurrenceOfEachSetting(SettingsChanges & changes)
+    {
+        std::unordered_set<String> seen;
+        SettingsChanges last_occurrences;
+        for (auto & change : changes | std::views::reverse)
+        {
+            if (seen.insert(change.name).second)
+                last_occurrences.push_back(std::move(change));
+        }
+        std::ranges::reverse(last_occurrences);
+        changes = std::move(last_occurrences);
+    }
+
     /// Removes the settings copied from the old table which this table must not inherit. `new_settings` is
     /// the SETTINGS clause of the query, which is applied on top of the copied settings afterwards.
     void removeOldSettingsDisabledByNewSettings(SettingsChanges & old_settings, const ASTSetQuery * new_settings)
@@ -772,8 +787,11 @@ namespace
         {
             if (new_settings)
             {
-                if (const auto * written_value = new_settings->changes.tryGet(name))
-                    return written_value;
+                /// The last occurrence of a repeated setting is the one the table applies.
+                const auto & changes = new_settings->changes;
+                auto written = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == name; });
+                if (written != changes.rend())
+                    return &written->value;
                 if (std::ranges::find(new_settings->default_settings, name) != new_settings->default_settings.end())
                     return nullptr;
             }
@@ -1221,7 +1239,8 @@ namespace
     }
 
     /// Removes what this table can't keep from an inner engine copied from the old table: the engine if this table generates
-    /// another kind (then `normalizeInnerEngine` generates it), and the keys referring to columns this table doesn't have.
+    /// another kind (then `normalizeInnerEngine` generates it), the partition key replaced by the settings of this table,
+    /// and the keys referring to columns this table doesn't have.
     /// `old_settings` are the settings of the old table, `new_settings` are the settings of this table.
     void removeInnerEngineDisabledByNewSettings(
         ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & old_settings, const TimeSeriesSettings & new_settings)
@@ -1230,6 +1249,10 @@ namespace
         /// it's generated again with the same family, without the arguments of the old engine.
         if (getDefaultInnerEngineKind(old_settings, inner_table_kind) != getDefaultInnerEngineKind(new_settings, inner_table_kind))
             inner_engine.reset(inner_engine.engine);
+
+        if (((inner_table_kind == ViewTarget::Samples) && new_settings[TimeSeriesSetting::samples_partition_by].value)
+            || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
+            inner_engine.reset(inner_engine.partition_by);
 
         /// The names of the columns the keys of the old table can refer to which this table doesn't have.
         std::vector<std::string_view> missing_columns;
@@ -1901,6 +1924,18 @@ namespace
         setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds", Field(ttl_to_pin));
     }
 
+    /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
+    /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
+    void checkSamplesInnerEngine(
+        const String & engine_name, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings, const StorageID & table_id)
+    {
+        if (settings.hasBucketedSamples() && !engine_name.ends_with("AggregatingMergeTree"))
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
+                "to merge the rows of the same time series and bucket, got {}",
+                table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, engine_name);
+    }
+
     /// Generates the engine of an inner table if it's not specified, and applies the TimeSeries settings to it,
     /// whether the engine was generated or specified by the user.
     /// The replication type of a generated engine (`MergeTree`, `ReplicatedMergeTree` or `SharedMergeTree`) is taken
@@ -2015,13 +2050,7 @@ namespace
                 /// partitioned and TTL'd below.
                 const bool bucketed = settings.hasBucketedSamples();
 
-                /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
-                /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
-                if (bucketed && !inner_engine.engine->name.ends_with("AggregatingMergeTree"))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
-                        "to merge the rows of the same time series and bucket, got {}",
-                        table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, inner_engine.engine->name);
+                checkSamplesInnerEngine(inner_engine.engine->name, inner_table_kind, settings, table_id);
 
                 if (needs_sorting_key())
                 {
@@ -2152,6 +2181,19 @@ namespace
         return true;
     }
 
+    /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
+    /// an existing table keeps the external target tables of its version.
+    void checkExternalTargetAllowed(ViewTarget::Kind target_kind, const TimeSeriesSettings & time_series_settings, const StorageID & target_id)
+    {
+        if (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
+                "(external target tables are supported for version {} and earlier); "
+                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
+                target_kind, target_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
+                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+    }
+
     /// Checks that a target table or an inner-columns list has all the columns required by the
     /// TimeSeries table engine, and that those columns match the resolved types.
     /// `is_external` is set for an external target table, then `table_id` is the name of that table.
@@ -2163,15 +2205,8 @@ namespace
         const ResolvedTimeSeriesTypes & resolved_types,
         const StorageID & table_id)
     {
-        /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
-        /// an existing table keeps the external target tables of its version.
-        if (is_external && (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS))
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
-                "(external target tables are supported for version {} and earlier); "
-                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
-                target_kind, table_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
-                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+        if (is_external)
+            checkExternalTargetAllowed(target_kind, time_series_settings, table_id);
 
         auto check_column = [&](std::string_view column_name)
         {
@@ -2530,7 +2565,8 @@ namespace
         ASTCreateQuery & create_query,
         const ResolvedTimeSeriesTypes & new_types,
         const ASTCreateQuery & old_create_query,
-        const ResolvedTimeSeriesTypes & old_types)
+        const ResolvedTimeSeriesTypes & old_types,
+        const std::function<void(const IAST &)> & check_copied_definition)
     {
         /// Copy settings from the old table. Settings are merged by name: a setting written in this query wins.
         if (old_create_query.storage && old_create_query.storage->settings)
@@ -2539,12 +2575,33 @@ namespace
                 create_query.set(create_query.storage, make_intrusive<ASTStorage>());
 
             auto merged_settings = boost::static_pointer_cast<ASTSetQuery>(old_create_query.storage->settings->clone());
+            keepLastOccurrenceOfEachSetting(merged_settings->changes);
 
             /// Some settings of the old table are not copied because the settings written in this query disable them.
             removeOldSettingsDisabledByNewSettings(merged_settings->changes, create_query.storage->settings);
 
             /// The `id_type` and `id_generator` of the old table are not copied if this table has another `id` type.
             removeOldSettingsDisabledByIdTypeChange(merged_settings->changes, old_types.id_type, new_types.id_type);
+
+            /// This table evaluates the inherited expressions too, but the keys generated from them are not copied below.
+            if (check_copied_definition)
+            {
+                SettingsChanges inherited_changes = merged_settings->changes;
+                if (create_query.storage->settings)
+                {
+                    inherited_changes.removeSettings(create_query.storage->settings->default_settings);
+                    for (const auto & change : create_query.storage->settings->changes)
+                        inherited_changes.removeSetting(change.name);
+                }
+                TimeSeriesSettings inherited_settings;
+                inherited_settings.applyChanges(inherited_changes);
+                for (const auto * setting :
+                     {&TimeSeriesSetting::id_generator,
+                      &TimeSeriesSetting::samples_partition_by,
+                      &TimeSeriesSetting::recent_samples_partition_by})
+                    if (const auto & expression = inherited_settings[*setting].value)
+                        check_copied_definition(*expression);
+            }
 
             if (create_query.storage->settings)
             {
@@ -2584,6 +2641,8 @@ namespace
                     removeInnerColumnsDisabledByNewSettings(*new_inner_columns, kind, old_settings, new_settings);
                     removeGeneratedInnerColumns(*new_inner_columns, kind, old_settings);
                     removeGeneratedInnerIndices(*new_inner_columns, kind);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_columns);
                     create_query.setTargetInnerColumns(kind, new_inner_columns);
                 }
             }
@@ -2600,6 +2659,8 @@ namespace
                     /// generated for.
                     removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings);
                     removeInnerEngineDisabledByNewSettings(*new_inner_engine, kind, old_settings, new_settings);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_engine);
                     create_query.setTargetInnerEngine(kind, new_inner_engine);
                 }
             }
@@ -2648,8 +2709,8 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     bool is_new_table = params.isNewTable();
 
     /// Whether the create query may come from an older version, so it can be converted to the current form.
-    /// The initial CREATE query is excluded: it must be written in the current form already.
-    bool can_convert = (params.mode != LoadingStrictnessLevel::CREATE) || params.is_restore_from_backup;
+    /// A fresh definition is excluded: it must be written in the current form already.
+    bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))
@@ -2718,7 +2779,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// This must happen before pinning the version below: the AS clause merges the SETTINGS clause
     /// of the old table into the query, and the version is pinned in the merged settings.
     if (old_create_query)
-        applyASClause(create_query, resolved_types, *old_create_query, *old_types);
+        applyASClause(create_query, resolved_types, *old_create_query, *old_types, params.check_copied_definition);
 
     /// For new tables: per-kind, check external tables or normalize the inner table's columns and assign its engine.
     if (is_new_table)
@@ -2864,6 +2925,28 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 tags_are_external ? &get_external_target_columns(ViewTarget::Tags) : nullptr,
                 table_id);
         }
+    }
+    else if (params.is_restore_from_backup && isFreshDefinition(params.mode))
+    {
+        /// A restored definition is in the normalized form already, and its inner engines are checked as for `CREATE`.
+        StorageID table_id{create_query.getDatabase(), create_query.getTable()};
+        TimeSeriesSettings settings;
+        if (create_query.storage)
+            settings.loadFromQuery(*create_query.storage);
+        for (auto kind : getTargetKinds())
+        {
+            if (hasTargetTableID(create_query, kind))
+            {
+                checkExternalTargetAllowed(kind, settings, create_query.getTargetTableID(kind));
+                continue;
+            }
+            if (const auto * inner_columns = create_query.getTargetInnerColumns(kind))
+                checkTargetTable(toColumnsDescription(*inner_columns, kind, table_id), kind, /* is_external = */ false, settings, resolved_types, table_id);
+            const auto * inner_engine = create_query.getTargetInnerEngine(kind);
+            if (inner_engine && inner_engine->engine && (kind == ViewTarget::Samples || kind == ViewTarget::RecentSamples))
+                checkSamplesInnerEngine(inner_engine->engine->name, kind, settings, table_id);
+        }
+        checkInnerEnginesReplicationTypesMatch(create_query, table_id);
     }
 
     /// Regenerate the columns of TimeSeries table from the resolved types.
