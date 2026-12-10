@@ -155,10 +155,13 @@ std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
     return chain;
 }
 
-void StorageAlias::checkAccessThroughChain(ContextPtr query_context, AccessType access_type) const
+bool StorageAlias::isGrantedThroughChain(ContextPtr query_context, AccessType access_type) const
 {
+    const auto access = query_context->getAccess();
     for (const auto & [database, table] : getTargetChain())
-        query_context->checkAccess(access_type, database, table);
+        if (!access->isGranted(access_type, database, table))
+            return false;
+    return true;
 }
 
 NameSet StorageAlias::filterColumnsSelectableThroughChain(
