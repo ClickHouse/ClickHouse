@@ -238,7 +238,7 @@ namespace
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
             builder.select_list.push_back(addParametersToAggregateFunction(
-                makeASTFunction(String{impl_info.ch_function_name}, getGridAggregateFunctionSampleArguments(argument, context)),
+                makeASTFunction(impl_info.ch_function_name, getGridAggregateFunctionSampleArguments(argument, context)),
                 timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
                 timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
                 timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
