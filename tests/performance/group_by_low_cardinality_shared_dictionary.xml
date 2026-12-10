@@ -162,5 +162,17 @@
             group_by_two_level_threshold_bytes = 1
     </query>
 
+    <!-- The byte threshold is compared with the tables of all eight producers together. -->
+    <query>
+        SELECT stack_lc_string_26
+        FROM group_by_low_cardinality_shared_dictionary
+        GROUP BY stack_lc_string_26
+        FORMAT Null
+        SETTINGS
+            max_threads = 8,
+            group_by_two_level_threshold = 0,
+            group_by_two_level_threshold_bytes = 1000000
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS group_by_low_cardinality_shared_dictionary</drop_query>
 </test>

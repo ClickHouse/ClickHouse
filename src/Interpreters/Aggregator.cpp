@@ -1306,12 +1306,15 @@ bool Aggregator::shouldAggregateDictionaryByValue(const ColumnLowCardinality & c
     /// thousand values). Only the single-level index-keyed table is faster than the value-keyed method, so keep
     /// the value-keyed method for a dictionary whose index-keyed table could become two-level. The estimate of
     /// the bytes is the buffer of a table with a cell for every value of the dictionary at the maximum fill.
+    /// `executeOnBlock` compares `group_by_two_level_threshold_bytes` with the memory of the tables of all
+    /// producers together, so the estimate counts a table for each of the `max_threads` producers.
     const size_t estimated_table_bytes = dictionary_size * 2 * sizeof(AggregatedDataWithUInt64Key::cell_type);
+    const size_t producers = std::max<size_t>(params.max_threads, 1);
     return worthConvertToTwoLevel(
         params.group_by_two_level_threshold,
         dictionary_size,
         params.group_by_two_level_threshold_bytes,
-        static_cast<Int64>(estimated_table_bytes));
+        static_cast<Int64>(estimated_table_bytes * producers));
 }
 
 ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
