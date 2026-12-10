@@ -587,17 +587,14 @@ bool fieldMayBeNaN(const Field & field)
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
-        case Field::Types::Decimal256:
-            return false;
-        case Field::Types::Float64:
-            return std::isnan(field.safeGet<Float64>());
+        case Field::Types::Decimal256: return false;
+        case Field::Types::Float64: return std::isnan(field.safeGet<Float64>());
         case Field::Types::Tuple:
             for (const auto & element : field.safeGet<Tuple>())
                 if (fieldMayBeNaN(element))
                     return true;
             return false;
-        default:
-            return true;
+        default: return true;
     }
 }
 
@@ -639,6 +636,28 @@ bool mayCompareTwoNaNs(const ASTFunction & function, const NamesAndTypesList & a
     for (const auto & argument : function.arguments->children)
         nan_capable_operands += countNaNCapableOperands(argument, available_columns, understood);
     return !understood || nan_capable_operands > 1;
+}
+
+bool isComparisonName(const String & name)
+{
+    return name == "equals" || name == "notEquals" || name == "less" || name == "greater" || name == "lessOrEquals"
+        || name == "greaterOrEquals" || name == "in" || name == "notIn";
+}
+
+/// Returns true if an operand of the comparison `function` is itself a condition (a comparison, or `AND` / `OR` / `NOT`)
+/// over a floating-point column, e.g. `(f = g) = (id = 9)`. There the inner condition is a value that is compared, not
+/// something that filters rows, and `NaN` makes PostgreSQL and ClickHouse disagree about that value: `f = g` is true for
+/// two `NaN` values in PostgreSQL and false in ClickHouse. Then the outer comparison can drop a row ClickHouse keeps.
+bool hasConditionOperandOverFloatColumn(const ASTFunction & function, const NamesAndTypesList & available_columns)
+{
+    for (const auto & argument : function.arguments->children)
+    {
+        const auto * operand = argument->as<ASTFunction>();
+        if (operand && (isComparisonName(operand->name) || operand->name == "and" || operand->name == "or" || operand->name == "not")
+            && containsFloatColumn(argument, available_columns))
+            return true;
+    }
+    return false;
 }
 
 /// Returns true if the AST node is a tuple: either an `ASTLiteral` holding a `Tuple` field
@@ -942,10 +961,13 @@ bool isCompatible(
         /// ClickHouse keeps, and the local filter cannot bring such a row back. This needs both sides to be able to
         /// be `NaN`, e.g. `f != f`, `NOT (f = g)` or `f != 'nan'` (PostgreSQL reads the string as `NaN`). A tuple
         /// `!=` arrives as `NOT (a = c AND b = d)`. A floating-point column compared with a number is safe and
-        /// stays pushed down. See https://github.com/ClickHouse/ClickHouse/issues/137012.
+        /// stays pushed down, and so is the opposite pair, `=` and `NOT (... != ...)`: PostgreSQL returns more rows
+        /// there, and ClickHouse removes them. A comparison of two conditions, `(f = g) = (id = 9)`, is not a
+        /// comparison of values and is kept local too. See https://github.com/ClickHouse/ClickHouse/issues/137012.
         if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL
-            && (name == "notEquals" || (name == "equals" && negated))
-            && containsFloatColumn(node, available_columns) && mayCompareTwoNaNs(*function, available_columns))
+            && ((name == (negated ? "equals" : "notEquals") && containsFloatColumn(node, available_columns)
+                 && mayCompareTwoNaNs(*function, available_columns))
+                || (isComparisonName(name) && hasConditionOperandOverFloatColumn(*function, available_columns))))
             return false;
 
         /// A tuple with zero or one elements is represented by a function tuple(x) and is not compatible,
@@ -973,9 +995,7 @@ bool isCompatible(
         if ((name == "in" || name == "notIn") && !removeNullMembersFromINSet(*function))
             return false;
 
-        const bool is_comparison = name == "equals" || name == "notEquals"
-            || name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals"
-            || name == "in" || name == "notIn";
+        const bool is_comparison = isComparisonName(name);
 
         /// The converter is asked about the comparisons of a column, and `1 = 1` has no column.
         if (literal_converter && is_comparison && !isConstantCondition(*function)

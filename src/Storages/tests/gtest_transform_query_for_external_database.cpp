@@ -994,6 +994,30 @@ TEST(TransformQueryForExternalDatabase, NaNComparisonsInPostgreSQL)
         "SELECT float_col FROM table WHERE float_col != column",
         R"(SELECT "column", "float_col" FROM "test"."table" WHERE "float_col" != "column")");
 
+    /// `NOT (f != g)` and `f = g` make PostgreSQL return more rows, never fewer, so ClickHouse can filter them.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col != float_col)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE NOT ("float_col" != "float_col"))");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col = float_col",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" = "float_col")");
+
+    /// A comparison of two conditions is not a comparison of values: `f = g` is true for two `NaN` values in
+    /// PostgreSQL and false in ClickHouse, so `(f = g) = (id = 9)` can differ for such a row.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE (float_col = float_col) = (column = 9)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE (float_col > 1) = (float_col < 1)",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE (float_col = float_col AND column = 1) = (column = 9)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    /// Without a floating-point column nothing changes.
+    check_postgresql({"column"},
+        "SELECT column FROM table WHERE (column = 1) != (column = 2)",
+        R"(SELECT "column" FROM "test"."table" WHERE ("column" = 1) != ("column" = 2))");
+
     /// Other external databases have no such `NaN`, so there the comparison is always pushed down.
     check(state, 1, {"float_col"},
         "SELECT float_col FROM table WHERE float_col != float_col",

@@ -811,6 +811,10 @@ def test_not_equals_nan_not_pushed_down(started_cluster):
     assert select("f != f") == "nan"
     assert select("(f, i) != (f, i)") == "nan"
     assert select("NOT (f = f OR i = 5)") == "nan"
+    # `NOT (f != f)` is safe to push down: PostgreSQL returns more rows, and ClickHouse removes them.
+    assert select("NOT (f != f)") == "1"
+    # A comparison of two conditions: `f = f` is true for `NaN` in PostgreSQL and false in ClickHouse.
+    assert select("(f = f) = (i = 9)") == "nan"
     assert select("f != 'nan'") == "1\nnan"
     # A floating-point column compared with a plain number is still safe to push down.
     assert select("f != 5") == "1\nnan"
