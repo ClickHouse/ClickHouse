@@ -48,8 +48,10 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1097,6 +1099,14 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
+
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : columns)
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
 
     /// Watermark target column must exist in table.
     const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
@@ -3364,6 +3374,8 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
   */
 static bool resolvedExpressionNameMayContainMatchedColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & matched_node)
 {
+    checkStackSize();
+
     if (!node || node->hasAlias())
         return false;
 
@@ -6718,7 +6730,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, scope_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
+            table_function_name, table_function_node_typed.isCompoundName(), scope_context);
 
         /// Collect parameterized view arguments
         NameToNameMap view_params;
@@ -8882,15 +8895,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
         bool allow_resolve_from_using = scope.allow_resolve_from_using;
         scope.allow_resolve_from_using = false;
-        bool in_prewhere = scope.in_prewhere;
-        scope.in_prewhere = true;
         /// PREWHERE columns keep their pre-join types: the rollback below cannot descend into a
         /// lambda body, so promoting here would leave types the storage cannot supply.
         bool join_use_nulls = scope.join_use_nulls;
         scope.join_use_nulls = false;
         resolveExpressionNode(prewhere_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
         scope.join_use_nulls = join_use_nulls;
-        scope.in_prewhere = in_prewhere;
         scope.allow_resolve_from_using = allow_resolve_from_using;
 
         /** Expressions in PREWHERE with JOIN should not change their type.

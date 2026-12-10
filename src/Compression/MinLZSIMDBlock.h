@@ -38,6 +38,11 @@
   * "SIMD" is the name of the block type in the specification.
   */
 
+namespace DB::MinLZ
+{
+class Scratch;
+}
+
 namespace DB::MinLZ::SIMDBlock
 {
 
@@ -259,12 +264,13 @@ inline size_t readReverseVarint(const UInt8 * begin, const UInt8 * end, UInt64 &
 /// Encodes the data as a SIMD block with its header (the indicator byte 0, then the varint with the size and
 /// the block type) at the level from 4 to 7. `dst` must have room for `maxCompressedSize(size)` bytes.
 /// Returns the size of the block, or 0 if the block would not be at least `MIN_SAVING` bytes smaller than the data
-/// (the caller stores the data in another way then).
-size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level);
+/// (the caller stores the data in another way then). The working memory is taken from `scratch`.
+size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch & scratch);
 
 /// Decodes a SIMD block: [src, src + src_size) is the block from its flags byte (after the header),
 /// and the block must decode to exactly `dst_size` bytes. Returns false if the block is not valid.
 /// Never reads outside of the source and never writes outside of [dst, dst + dst_size).
-bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size);
+/// The working memory is taken from `scratch`.
+bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size, Scratch & scratch);
 
 }
