@@ -94,8 +94,8 @@ Yes. A ClickPipe can include tables from any schema of the source database. With
 
 Keep in mind:
 
-- The ClickPipes user needs `USAGE` and `SELECT` on every schema you replicate from. Repeat the permission steps of your [source setup guide](/integrations/clickpipes/postgres#prerequisites) for each schema.
-- If you create the publication yourself, add the tables from every schema, for example `CREATE PUBLICATION clickpipes FOR TABLE sales.orders, billing.invoices;`.
+- The ClickPipes user needs `USAGE` on every schema you replicate from and `SELECT` on its tables. Repeat the permission steps of your [source setup guide](/integrations/clickpipes/postgres#prerequisites) for each schema.
+- If you create the publication yourself, add the tables from every schema, for example `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
 - All tables of a ClickPipe go to its destination database. Give tables with the same name in different schemas different destination table names.
 - A ClickPipe reads from one Postgres database. To replicate several databases, create one ClickPipe per database.
 
@@ -354,7 +354,7 @@ No. ClickPipes sets [`wal_sender_timeout`](https://www.postgresql.org/docs/curre
 
 A running ClickPipe sends status updates to Postgres more often than every 120 seconds, so the timeout doesn't affect a healthy pipe.
 
-The timeout matters after a network interruption. Postgres then ends the broken connection that still holds the replication slot, so the ClickPipe can reconnect. With `0`, the broken connection can keep the slot busy for several minutes, and the ClickPipe can't resume until Postgres releases it.
+The timeout matters after a network interruption. Postgres then ends the broken connection that still holds the replication slot, so the ClickPipe can reconnect. If the timeout were `0`, the broken connection could keep the slot busy for several minutes, and the ClickPipe couldn't resume until Postgres released it.
 
 ### I'm seeing a ReceiveMessage EOF error in the logs. What does it mean? {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 
