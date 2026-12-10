@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: tables of `Replicated` databases are not reattached.
+-- Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself.
 
 -- `reattach_tables_before_query_execution_probability` reattaches tables of the current database before every query,
 -- of any kind. A `GenerateRandom` table without a seed shows it: it chooses a new seed when it is attached.

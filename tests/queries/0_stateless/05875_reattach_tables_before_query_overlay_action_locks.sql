@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: tables of `Replicated` databases are not reattached.
+-- Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself.
 
 -- `reattach_tables_before_query_execution_probability` must keep the action locks taken through an `Overlay` database:
 -- it creates a new `StorageAlias` on every lookup, so the lock must be found by the source table, not by the alias object.

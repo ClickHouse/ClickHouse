@@ -241,6 +241,7 @@ List of available tags:
 | `no-ordinary-database` | Disables test when the default database engine is `Ordinary` ||
 | `no-parallel` | Disables running other tests in parallel with this one | Test reads from `system` tables and invariants may be broken|
 | `no-parallel-replicas` | Disables test when parallel replicas are enabled ||
+| `no-random-detach` | Disables the randomization of `reattach_tables_before_query_execution_probability`, which detaches and attaches back random tables of the test's database before every query | Test checks a state that is kept only in memory and is lost when a table is reattached |
 | `no-debug` | Disables tests in Debug builds ||
 | `no-release` | Disables tests in Release builds ||
 | `no-darwin` | Disables test on macOS (Darwin) | Test relies on Linux-specific features such as distributed queries, `procfs`, or HTTP server |
