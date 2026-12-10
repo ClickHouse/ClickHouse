@@ -332,6 +332,33 @@ TTLTransform::TTLTransform(
         expired_columns_data.emplace(expired_column.name, std::move(data));
     }
 
+    /// Reader-filled output arrays must also be normalized when no TTL is due.
+    const auto expired_columns_map = expired_columns.getNameToTypeMap();
+
+    ISerialization::StreamFileNameSettings stream_settings;
+    stream_settings.share_nested_offsets = true;
+    const ISerialization::SubstreamPath offsets_path{{ISerialization::Substream::ArraySizes}};
+    /// The reader fills only the expired arrays that an expression reads, but the merged part reconstructs
+    /// every one of them from the offsets of the same sibling, so all of them decide whether it is kept.
+    for (const auto & name : expired_arrays_)
+    {
+        const auto offsets_stream = ISerialization::getFileNameForStream(name, offsets_path, stream_settings);
+        /// The first non-expired output array writes the shared offsets stream. Its computed default is not a
+        /// source for row TTLs: it is used here only when preparing the post-TTL output.
+        for (const auto & column : storage_columns.getAllPhysical())
+        {
+            if (expired_columns_map.contains(column.name) || !header_->has(column.name) || !isArray(column.type))
+                continue;
+            if (ISerialization::getFileNameForStream(column.name, offsets_path, stream_settings) == offsets_stream)
+            {
+                if (columns_with_reader_defaults_.contains(name))
+                    shared_offsets_sources.emplace(name, column.name);
+                shared_offsets_writers.insert(column.name);
+                break;
+            }
+        }
+    }
+
     if (!apply_ttl)
         return;
 
@@ -374,32 +401,6 @@ TTLTransform::TTLTransform(
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                 "Cannot apply the TTL of column {} because a table key reads it. Remove the TTL with ALTER TABLE ... MODIFY COLUMN {} REMOVE TTL",
                 backQuote(name), backQuote(name));
-
-    const auto expired_columns_map = expired_columns.getNameToTypeMap();
-
-    ISerialization::StreamFileNameSettings stream_settings;
-    stream_settings.share_nested_offsets = true;
-    const ISerialization::SubstreamPath offsets_path{{ISerialization::Substream::ArraySizes}};
-    /// The reader fills only the expired arrays that an expression reads, but the merged part reconstructs
-    /// every one of them from the offsets of the same sibling, so all of them decide whether it is kept.
-    for (const auto & name : expired_arrays_)
-    {
-        const auto offsets_stream = ISerialization::getFileNameForStream(name, offsets_path, stream_settings);
-        /// The first non-expired output array writes the shared offsets stream. Its computed default is not a
-        /// source for row TTLs: it is used here only when preparing the post-TTL output.
-        for (const auto & column : storage_columns.getAllPhysical())
-        {
-            if (expired_columns_map.contains(column.name) || !header_->has(column.name) || !isArray(column.type))
-                continue;
-            if (ISerialization::getFileNameForStream(column.name, offsets_path, stream_settings) == offsets_stream)
-            {
-                if (columns_with_reader_defaults_.contains(name))
-                    shared_offsets_sources.emplace(name, column.name);
-                shared_offsets_writers.insert(column.name);
-                break;
-            }
-        }
-    }
 
     /// The columns this transform resets to their default.
     const NameSet reset_columns = getResetColumns(metadata_snapshot_, expired_columns);
