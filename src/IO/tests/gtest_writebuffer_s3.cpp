@@ -43,6 +43,8 @@
 
 #include <Common/filesystemHelpers.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/Hex.h>
+#include <Common/MD5.h>
 #include <Core/Settings.h>
 
 
@@ -109,6 +111,9 @@ public:
     std::map<Key, Data> objects;
     /// Custom object metadata (`x-amz-meta-*`), stored alongside the object and served by HeadObject.
     std::map<Key, Metadata> object_metadata;
+    /// The ETag S3 serves for an object written by one PUT: the quoted hex MD5 of its bytes. Multipart objects get none here.
+    std::map<Key, ETag> object_etags;
+    std::map<Key, Aws::String> object_content_types;
     std::map<MPU_ID, MPUPartsInProgress> multiPartUploads;
     /// Metadata of an in-flight upload, carried from CreateMultipartUpload onto the completed object
     /// the way real S3 does -- that is what makes a HEAD after completion see it.
@@ -133,10 +138,14 @@ public:
         return etag;
     }
 
-    void PutObject(const Key & key, const std::string & data, const Metadata & metadata = {})
+    void PutObject(
+        const Key & key, const std::string & data, const Metadata & metadata = {}, const Aws::String & content_type = "binary/octet-stream")
     {
         objects[key] = data;
         object_metadata[key] = metadata;
+        const String digest = DB::encodeMD5(data);
+        object_etags[key] = "\"" + hexString(digest.data(), digest.size()) + "\"";
+        object_content_types[key] = content_type;
     }
 
     void CompleteMPU(const Key & key, const MPU_ID & upload_id, const std::vector<std::string> & etags)
@@ -156,6 +165,7 @@ public:
 
         CompletedPartUploads.emplace_back(upload_id, std::move(completedParts));
         objects[key] = file_data.str();
+        object_etags.erase(key);
         if (auto it = multiPartUploadMetadata.find(upload_id); it != multiPartUploadMetadata.end())
             object_metadata[key] = it->second;
         multiPartUploads.erase(upload_id);
@@ -274,12 +284,13 @@ struct Client : DB::S3::Client
     explicit Client(
         std::shared_ptr<S3MemStrore> mock_s3_store,
         bool is_s3express_bucket = false,
-        std::string_view endpoint = {})
+        std::string_view endpoint = {},
+        const DB::HTTPHeaderEntries & extra_headers = {})
         : DB::S3::Client(
             100,
             DB::S3::ServerSideEncryptionKMSConfig(),
             std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("", ""),
-            GetClientConfiguration(endpoint),
+            GetClientConfiguration(endpoint, extra_headers),
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             DB::S3::ClientSettings{
                 .use_virtual_addressing = true,
@@ -292,14 +303,16 @@ struct Client : DB::S3::Client
     static std::shared_ptr<Client> CreateClient(
         String bucket = "mock-s3-bucket",
         bool is_s3express_bucket = false,
-        std::string_view endpoint = {})
+        std::string_view endpoint = {},
+        const DB::HTTPHeaderEntries & extra_headers = {})
     {
         auto s3store = std::make_shared<S3MemStrore>();
         s3store->CreateBucket(bucket);
-        return std::make_shared<Client>(s3store, is_s3express_bucket, endpoint);
+        return std::make_shared<Client>(s3store, is_s3express_bucket, endpoint, extra_headers);
     }
 
-    static DB::S3::PocoHTTPClientConfiguration GetClientConfiguration(std::string_view endpoint = {})
+    static DB::S3::PocoHTTPClientConfiguration GetClientConfiguration(
+        std::string_view endpoint = {}, const DB::HTTPHeaderEntries & extra_headers = {})
     {
         static const DB::RemoteHostFilter remote_host_filter;
         auto configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
@@ -320,6 +333,7 @@ struct Client : DB::S3::Client
         configuration.retryStrategy = std::make_shared<DB::S3::Client::RetryStrategy>(configuration.retry_strategy);
         if (!endpoint.empty())
             configuration.endpointOverride = String(endpoint);
+        configuration.extra_headers = DB::NormalizedHTTPHeaderEntries(extra_headers);
         return configuration;
     }
 
@@ -345,7 +359,7 @@ struct Client : DB::S3::Client
         BucketMemStore::Metadata metadata;
         for (const auto & [name, value] : request.GetMetadata())
             metadata[name] = value;
-        bStore.PutObject(request.GetKey(), data, metadata);
+        bStore.PutObject(request.GetKey(), data, metadata, request.GetContentType());
         counters.writtenSize += data.length();
 
         Aws::S3::Model::PutObjectOutcome outcome;
@@ -397,6 +411,10 @@ struct Client : DB::S3::Client
         Aws::S3::Model::HeadObjectOutcome outcome;
         Aws::S3::Model::HeadObjectResult result(outcome.GetResultWithOwnership());
         result.SetContentLength(obj.length());
+        if (auto it = bStore.object_etags.find(request.GetKey()); it != bStore.object_etags.end())
+            result.SetETag(it->second);
+        if (auto it = bStore.object_content_types.find(request.GetKey()); it != bStore.object_content_types.end())
+            result.SetContentType(it->second);
         if (auto it = bStore.object_metadata.find(request.GetKey()); it != bStore.object_metadata.end())
         {
             Aws::Map<Aws::String, Aws::String> metadata;
@@ -750,6 +768,40 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
     std::vector<std::string> seen_if_match;
 };
 
+/// A store that does not overwrite objects (Amazon S3 Tables): an unconditional PutObject over an existing key gets
+/// 412. The first attempt lands but its response is lost (the NO_SUCH_KEY that WriteBufferFromS3 retries). Each
+/// attempt reads the body past its end, as the HTTP client does, which leaves the stream failed.
+struct PutObjectLostResponseThenOverwriteRefused : InjectionModel
+{
+    explicit PutObjectLostResponseThenOverwriteRefused(std::shared_ptr<S3MemStrore> store_) : store(std::move(store_)) {}
+
+    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & request) override
+    {
+        BucketMemStore::Metadata metadata;
+        for (const auto & [name, value] : request.GetMetadata())
+            metadata[name] = value;
+        seen_metadata.push_back(metadata);
+        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
+        seen_if_match.emplace_back(request.GetIfMatch());
+
+        const std::string data = readRequestBody(request.GetBody(), request.GetContentLength() + 1);
+        EXPECT_TRUE(request.GetBody()->fail());
+
+        if (calls++ > 0)
+            return makePreconditionFailedError();
+
+        store->GetBucketStore(request.GetBucket()).PutObject(request.GetKey(), data, metadata, request.GetContentType());
+        return Aws::Client::AWSError<Aws::S3::S3Errors>(
+            Aws::S3::S3Errors::NO_SUCH_KEY, "NoSuchKey", "The specified key does not exist.", false);
+    }
+
+    std::shared_ptr<S3MemStrore> store;
+    size_t calls = 0;
+    std::vector<BucketMemStore::Metadata> seen_metadata;
+    std::vector<std::string> seen_if_none_match;
+    std::vector<std::string> seen_if_match;
+};
+
 /// Every PutObject attempt fails with 412 -- a genuinely pre-existing object, written by somebody
 /// else. Records the metadata and both conditional headers of every request; this injection serves
 /// the `If-None-Match`, the `If-Match` and the unconditional arms, so each asserts the exact pair of
@@ -1023,6 +1075,28 @@ public:
         WriteSettings write_settings;
         write_settings.object_storage_write_if_match = "some-etag";
         return write_settings;
+    }
+
+    /// Writes `payload` to `key` and expects the 412 of the refused write to reach the caller.
+    void writeExpectingPreconditionFailed(
+        const String & key, char payload, const WriteSettings & write_settings = {},
+        std::optional<ObjectAttributes> object_metadata = std::nullopt)
+    {
+        EXPECT_THROW({
+            try {
+                auto buffer = getWriteBuffer(key, write_settings, std::move(object_metadata));
+                buffer->write(payload);
+
+                getAsyncPolicy().setAutoExecute(true);
+                buffer->finalize();
+            }
+            catch (const DB::Exception & e)
+            {
+                ASSERT_EQ(ErrorCodes::S3_ERROR, e.code());
+                EXPECT_THAT(e.what(), testing::HasSubstr("pre-conditions you specified did not hold"));
+                throw;
+            }
+          }, DB::S3Exception);
     }
 
     void setInjectionModel(std::shared_ptr<MockS3::InjectionModel> injections_)
@@ -1829,6 +1903,142 @@ TEST_P(SyncAsync, DisabledIdempotencyIdIsNotStamped) {
         EXPECT_FALSE(metadata.contains("clickhouse-idempotency-id")) << key;
         EXPECT_EQ(metadata.at("caller-key"), "caller-value") << key;
     }
+}
+
+/// Amazon S3 Tables refuses to overwrite an object, so the replay of an unconditional PUT whose response was lost
+/// gets 412. Without the idempotency id, a PUT that sets nothing but the bytes is proven by them.
+TEST_P(SyncAsync, SinglepartBodyOnlyPutRecoversRefusedOverwrite) {
+    getSettings().set("s3_use_idempotency_id", false);
+
+    auto injection = std::make_shared<MockS3::PutObjectLostResponseThenOverwriteRefused>(client->store);
+    setInjectionModel(injection);
+
+    auto buffer = getWriteBuffer("body_only_put_overwrite_refused");
+    writeAsOneBlock(*buffer, 1000);
+
+    getAsyncPolicy().setAutoExecute(true);
+    buffer->finalize();
+
+    EXPECT_EQ(client->counters.putObject, 2u);
+    EXPECT_EQ(client->counters.headObject, 1u);
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    const auto & data = bStore.objects["body_only_put_overwrite_refused"];
+    ASSERT_EQ(data.size(), 1000u);
+    for (char c : data)
+        ASSERT_EQ(c, 'a');
+    EXPECT_FALSE(bStore.object_metadata["body_only_put_overwrite_refused"].contains("clickhouse-idempotency-id"));
+
+    /// Neither attempt carried an id or a condition: the 412 came from the refused overwrite.
+    ASSERT_EQ(injection->seen_metadata.size(), 2u);
+    for (size_t i = 0; i < 2; ++i)
+    {
+        EXPECT_FALSE(injection->seen_metadata[i].contains("clickhouse-idempotency-id"));
+        EXPECT_TRUE(injection->seen_if_none_match[i].empty());
+        EXPECT_TRUE(injection->seen_if_match[i].empty());
+    }
+}
+
+/// An object of the same size with other bytes is not this write.
+TEST_P(SyncAsync, SinglepartBodyOnlyPutDoesNotMaskOtherBytes) {
+    getSettings().set("s3_use_idempotency_id", false);
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("body_only_put_other_bytes", "B");
+
+    setInjectionModel(std::make_shared<MockS3::PutObjectPreconditionFailedInjection>());
+    writeExpectingPreconditionFailed("body_only_put_other_bytes", 'A');
+
+    EXPECT_EQ(client->counters.headObject, 1u);
+    EXPECT_EQ(bStore.objects["body_only_put_other_bytes"], "B");
+}
+
+/// Identical bytes from another writer never make a create-if-absent succeed: a condition is not a body header.
+TEST_P(SyncAsync, SinglepartConditionalPutDoesNotMaskIdenticalBytesWithoutIdempotencyId) {
+    getSettings().set("s3_use_idempotency_id", false);
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("conditional_put_identical_bytes_no_id", "1");
+
+    auto injection = std::make_shared<MockS3::PutObjectPreconditionFailedInjection>();
+    setInjectionModel(injection);
+    writeExpectingPreconditionFailed("conditional_put_identical_bytes_no_id", '1', conditionalCreateWriteSettings());
+
+    EXPECT_EQ(bStore.objects["conditional_put_identical_bytes_no_id"], "1");
+    ASSERT_FALSE(injection->seen_if_none_match.empty());
+    EXPECT_EQ(injection->seen_if_none_match[0], "*");
+}
+
+/// With the idempotency id, the id is the only proof: identical bytes without it are another write.
+TEST_P(SyncAsync, SinglepartPutWithIdempotencyIdDoesNotMaskIdenticalBytes) {
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("put_with_id_identical_bytes", "A");
+
+    auto injection = std::make_shared<MockS3::PutObjectPreconditionFailedInjection>();
+    setInjectionModel(injection);
+    writeExpectingPreconditionFailed("put_with_id_identical_bytes", 'A');
+
+    EXPECT_EQ(bStore.objects["put_with_id_identical_bytes"], "A");
+    ASSERT_FALSE(injection->seen_metadata.empty());
+    EXPECT_FALSE(injection->seen_metadata[0].at("clickhouse-idempotency-id").empty());
+}
+
+/// A PUT with caller metadata sets more than the bytes, so identical bytes without that metadata do not prove it.
+TEST_P(SyncAsync, SinglepartPutWithMetadataDoesNotMaskIdenticalBytes) {
+    getSettings().set("s3_use_idempotency_id", false);
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("put_with_metadata_identical_bytes", "A");
+
+    setInjectionModel(std::make_shared<MockS3::PutObjectPreconditionFailedInjection>());
+    writeExpectingPreconditionFailed(
+        "put_with_metadata_identical_bytes", 'A', {}, ObjectAttributes{{"caller-key", "caller-value"}});
+
+    EXPECT_EQ(bStore.objects["put_with_metadata_identical_bytes"], "A");
+    EXPECT_TRUE(bStore.object_metadata["put_with_metadata_identical_bytes"].empty());
+}
+
+/// The content type is part of what the PUT leaves at the key.
+TEST_P(SyncAsync, SinglepartBodyOnlyPutDoesNotMaskOtherContentType) {
+    getSettings().set("s3_use_idempotency_id", false);
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("body_only_put_other_content_type", "A", {}, "text/plain");
+
+    setInjectionModel(std::make_shared<MockS3::PutObjectPreconditionFailedInjection>());
+    writeExpectingPreconditionFailed("body_only_put_other_content_type", 'A');
+
+    EXPECT_EQ(client->counters.headObject, 1u);
+    EXPECT_EQ(bStore.objects["body_only_put_other_content_type"], "A");
+    EXPECT_EQ(bStore.object_content_types["body_only_put_other_content_type"], "text/plain");
+}
+
+/// Headers configured on the client go with every request and may set properties of the object.
+TEST_P(SyncAsync, SinglepartBodyOnlyPutWithClientHeadersDoesNotMaskIdenticalBytes) {
+    getSettings().set("s3_use_idempotency_id", false);
+    client = MockS3::Client::CreateClient(bucket, false, {}, {{"x-amz-acl", "private"}});
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("body_only_put_client_headers", "A");
+
+    setInjectionModel(std::make_shared<MockS3::PutObjectPreconditionFailedInjection>());
+    writeExpectingPreconditionFailed("body_only_put_client_headers", 'A');
+
+    EXPECT_EQ(bStore.objects["body_only_put_client_headers"], "A");
+}
+
+/// A flexible checksum is stored with the object, so the bytes alone do not prove it was applied.
+TEST_P(SyncAsync, SinglepartPutWithFlexibleChecksumDoesNotMaskIdenticalBytes) {
+    getSettings().set("s3_use_idempotency_id", false);
+    getSettings()[Setting::s3_upload_checksum_algorithm] = "CRC32";
+
+    auto & bStore = client->store->GetBucketStore(bucket);
+    bStore.PutObject("put_with_checksum_identical_bytes", "A");
+
+    setInjectionModel(std::make_shared<MockS3::PutObjectPreconditionFailedInjection>());
+    writeExpectingPreconditionFailed("put_with_checksum_identical_bytes", 'A');
+
+    EXPECT_EQ(bStore.objects["put_with_checksum_identical_bytes"], "A");
 }
 
 /// A 412 must not be accepted on an object carrying no token at all -- a pre-Fix or non-ClickHouse
