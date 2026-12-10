@@ -118,6 +118,11 @@ KafkaStreamSource::KafkaStreamSource(
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
 {
+    /// A physical column shadows the virtual column with the same name (e.g. `_offset`), see `StorageSnapshot::getSampleBlockForColumns`.
+    for (const auto & column : non_virtual_header)
+        if (virtual_header.has(column.name))
+            virtual_header.erase(column.name);
+
     /// The same lookup as in `StorageSnapshot::getSampleBlockForColumns`, which the header of the source is built with.
     const auto & columns_description = storage_snapshot->metadata->getColumns();
     requested_columns.reserve(columns.size());
@@ -223,9 +228,10 @@ void KafkaStreamSource::discoverPartitions()
                         "The offset {} in the cursor for partition {} of topic {} is outside of the partition, which has the offsets from {} to {}",
                         state.last_offset, partition, topic, low, high - 1);
 
+                state.start_offset = low;
                 state.end_offset = high;
                 if (high <= low || next_offset >= high)
-                    state.reached_end = true;
+                    markReachedEnd(state);
             }
 
             partitions.emplace(TopicPartition{topic, partition}, std::move(state));
@@ -244,6 +250,10 @@ Kafka::PartitionReader & KafkaStreamSource::getReader(const TopicPartition & top
     /// makes the fetch fail, instead of reading the partition again from the beginning or skipping to its end.
     if (state.last_offset >= 0)
         state.reader = std::make_unique<Kafka::PartitionReader>(*client, kafka_topic_partition, state.last_offset + 1);
+    else if (!stream_settings.subscribe_for_updates)
+        /// A bounded stream reads from the beginning of the partition as of its start: if the retention removes these
+        /// messages meanwhile, the fetch fails instead of silently reading fewer messages.
+        state.reader = std::make_unique<Kafka::PartitionReader>(*client, kafka_topic_partition, state.start_offset);
     else
         state.reader = std::make_unique<Kafka::PartitionReader>(*client, kafka_topic_partition, Kafka::OffsetSpec::earliest(), METADATA_TIMEOUT);
 
@@ -261,6 +271,12 @@ bool KafkaStreamSource::allPartitionsReachedEnd() const
         if (!state.reached_end)
             return false;
     return true;
+}
+
+void KafkaStreamSource::markReachedEnd(PartitionState & state)
+{
+    state.reached_end = true;
+    state.last_offset = std::max(state.last_offset, state.end_offset - 1);
 }
 
 void KafkaStreamSource::finishIfAllPartitionsReachedEnd()
@@ -365,6 +381,11 @@ Chunk KafkaStreamSource::generateImpl()
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e) -> size_t
     {
+        /// A memory limit is a state of the server, not a property of the message: the error mode would skip a valid
+        /// message, and the next read would continue after it. The query fails instead, and the cursor stays in place.
+        if (isMemoryAllocationError(e))
+            throw std::move(e);
+
         ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
 
         switch (params.handle_error_mode)
@@ -417,7 +438,14 @@ Chunk KafkaStreamSource::generateImpl()
         if (!state.reached_end)
             ++active_partitions;
     if (active_partitions == 0)
+    {
+        /// An unbounded stream of topics without partitions yet: wait for the next discovery without spinning.
+        idle = true;
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+        idle_timer.setRelative(std::clamp<UInt64>(params.poll_timeout_ms, 1, MAX_IDLE_WAIT_MS) * 1000);
+#endif
         return {};
+    }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     /// The round takes what the brokers have without waiting: an idle source waits for its timer instead, see `prepare`.
@@ -549,7 +577,7 @@ Chunk KafkaStreamSource::generateImpl()
 
         /// The position advances past the control batches (e.g. transaction markers) too.
         if (bounded && (reader.position() >= state.end_offset || state.last_offset + 1 >= state.end_offset))
-            state.reached_end = true;
+            markReachedEnd(state);
 
         auto next = std::next(it);
         next_partition = next == partitions.end() ? partitions.begin()->first : next->first;

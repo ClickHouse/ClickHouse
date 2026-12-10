@@ -96,6 +96,8 @@ private:
         bool reached_end = false;
         /// The end of a bounded stream: the last stable offset of the partition at its start.
         Int64 end_offset = 0;
+        /// The beginning of the partition at the start of a bounded stream, where it is read from without a cursor.
+        Int64 start_offset = 0;
         /// Reads the partition from the offset after `last_offset`, created when the partition is read first.
         std::unique_ptr<Kafka::PartitionReader> reader;
     };
@@ -109,6 +111,9 @@ private:
     Kafka::PartitionReader & getReader(const TopicPartition & topic_partition, PartitionState & state);
     bool allPartitionsReachedEnd() const;
     void finishIfAllPartitionsReachedEnd();
+    /// Marks the end of a bounded stream reached in the partition: the cursor is the last offset of the stream,
+    /// also when it is a control batch (e.g. a transaction marker) or an aborted message, which are not returned.
+    static void markReachedEnd(PartitionState & state);
     void reportFinalCursor() const;
 
     Params params;
@@ -118,7 +123,8 @@ private:
     LoggerPtr log;
 
     const Block non_virtual_header;
-    const Block virtual_header;
+    /// Without the virtual columns that a physical column of the table shadows.
+    Block virtual_header;
     /// The columns of the query, which can be subcolumns of the columns of the table.
     NamesAndTypes requested_columns;
 
