@@ -20,6 +20,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -160,6 +161,12 @@ bool hasNullableComponentInComplexKey(const QueryTreeNodePtr & key_expr_node)
     return false;
 }
 
+/// The conversion into `Bool` or `SimpleAggregateFunction(f, Bool)` turns every nonzero byte into `true`.
+bool isBoolLike(const IDataType & type)
+{
+    return isBool(type.getPtr()) || isSimpleAggregateFunctionOfBool(type);
+}
+
 /// Comparing against the dictionary's keys is not equivalent to `dictGet` when either the probe
 /// expression's type or the dictionary's declared key type has a dynamic structure or a `Variant` at any level.
 /// For `Variant` and `Dynamic` the divergence is the key conversion: `dictGet` casts the key to the
@@ -172,12 +179,13 @@ bool hasNullableComponentInComplexKey(const QueryTreeNodePtr & key_expr_node)
 /// `Dynamic` and `JSON` always report a dynamic structure, a `Variant` over fixed alternatives does not.
 /// A floating point key diverges as well: a dictionary lookup tells `-0.0` from `0.0` by the representation,
 /// while `IN` matches them as equal (see `replaceNegativeZeros`).
+/// So does a `Bool`: the lookup matches the stored byte, while `IN` over a `Bool` key treats every nonzero byte as `true`.
 bool keyTypeBreaksInverseLookupEquivalence(const IDataType & key_type)
 {
     if (key_type.hasDynamicStructure())
         return true;
 
-    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested) || isFloat(nested); });
+    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested) || isFloat(nested) || isBoolLike(nested); });
 }
 
 /// Check whether `dictGet` accepts this key expression shape for the dictionary's key columns.
@@ -241,19 +249,20 @@ void unwrapSingleColumnTupleKey(QueryTreeNodePtr & key_expr_node, const ContextP
     key_expr_node = createTupleElementFunction(context, key_expr_node, 1);
 }
 
-/// Check whether the key column type is the common supertype, so that the rewrite needs no explicit
-/// cast of the probe. For numeric types, this permits only total widening, such as a narrow integer
-/// expression against a wide key type. `getLeastSupertype` also checks floating-point precision:
-/// it refuses `Int64` with `Float64` because there are not enough mantissa bits, so an integer
-/// expression passes only when the float key type represents every input value exactly.
-/// `canReplaceWithDictGetKeys` uses the same common-supertype criterion for the attribute side.
-/// The caller checks nullable lookup semantics separately from this type comparison.
-bool canCompareKeyWithoutCast(const DataTypePtr & expr_type, const DataTypePtr & key_col_type)
+/// Comparing a value of `type` with values of `target_type` by `=` or `IN` over constants is the same as converting it
+/// to `target_type` first (as `dictGet` and `dictGetKeys` do) only for the same type and for native integers that
+/// `target_type` holds. For other pairs `IN` converts the constant to the value's type (truncating `DateTime` to `Date`,
+/// rejecting `Decimal` for an integer), and `=` pads a `FixedString` compared with a `String`.
+bool canCompareWithoutCast(const DataTypePtr & type, const DataTypePtr & target_type)
 {
-    const DataTypePtr stripped_expr_type = removeLowCardinalityAndNullable(expr_type);
-    const DataTypePtr stripped_key_col_type = removeLowCardinalityAndNullable(key_col_type);
-    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_expr_type, stripped_key_col_type});
-    return supertype && supertype->equals(*stripped_key_col_type);
+    const DataTypePtr stripped_type = removeLowCardinalityAndNullable(type);
+    const DataTypePtr stripped_target_type = removeLowCardinalityAndNullable(target_type);
+    if (stripped_type->equals(*stripped_target_type))
+        return true;
+    if (!isNativeInteger(stripped_type) || !isNativeInteger(stripped_target_type))
+        return false;
+    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_type, stripped_target_type});
+    return supertype && supertype->equals(*stripped_target_type);
 }
 
 /// The type of the key component a single-column complex key is compared with: the element type of
@@ -276,7 +285,7 @@ DataTypePtr singleColumnKeyProbeType(const QueryTreeNodePtr & key_expr_node)
 bool canCompareKeysWithoutCasts(const DataTypePtr & key_expr_type, const NamesAndTypes & key_cols)
 {
     if (key_cols.size() == 1)
-        return canCompareKeyWithoutCast(key_expr_type, key_cols.front().type);
+        return canCompareWithoutCast(key_expr_type, key_cols.front().type);
 
     /// `keyExpressionMatchesDictionaryStructure` guarantees a tuple with one element per key column.
     const auto * key_expr_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(key_expr_type).get());
@@ -285,7 +294,7 @@ bool canCompareKeysWithoutCasts(const DataTypePtr & key_expr_type, const NamesAn
     const DataTypes & key_expr_elements = key_expr_tuple_type->getElements();
     for (size_t i = 0; i < key_cols.size(); ++i)
     {
-        if (!canCompareKeyWithoutCast(key_expr_elements[i], key_cols[i].type))
+        if (!canCompareWithoutCast(key_expr_elements[i], key_cols[i].type))
             return false;
     }
     return true;
@@ -446,7 +455,7 @@ bool isRewriteSemanticallySafe(
 }
 
 /// Whether `dictGetX(dict, attr, key) = const` can be rewritten as `key IN dictGetKeys(dict, attr, const)`.
-/// The rewrite is only semantically equivalent under the three conditions checked below.
+/// The rewrite is only semantically equivalent under the conditions checked below.
 bool canReplaceWithDictGetKeys(
     const String & attr_comparison_function_name,
     const String & dictget_function_name,
@@ -470,19 +479,14 @@ bool canReplaceWithDictGetKeys(
     if (dictget_function_name != "dictGet" && !dict_attr_col_type->equals(*dictget_return_type))
         return false;
 
-    /// `=` coerces both sides to a least common supertype at the comparison site, while
-    /// `dictGetKeys` casts the comparison value to the attribute type internally. For the rewrite
-    /// to be equivalent, the supertype must be the attribute type itself. Otherwise the internal
-    /// cast can lose information that `=` would preserve.
-    /// Example: attribute `d` is `Date`, constant is `toDateTime('2025-01-01 12:00:00')`. We promote
-    /// both to `DateTime`, promoting `Date('2025-01-01')` to `DateTime('2025-01-01 00:00:00')`,
-    /// so the original predicate is false at noon. The rewrite would truncate `DateTime` to
-    /// `Date` inside `dictGetKeys` and find a spurious match for row `Date('2025-01-01')`. Skip
-    /// optimization for such case.
-    const DataTypePtr stripped_attr_type = removeLowCardinalityAndNullable(dict_attr_col_type);
-    const DataTypePtr stripped_const_type = removeLowCardinalityAndNullable(const_arg_type);
-    const DataTypePtr supertype = tryGetLeastSupertype(DataTypes{stripped_attr_type, stripped_const_type});
-    return supertype && supertype->equals(*stripped_attr_type);
+    /// `dictGetKeys` converts the constant into the attribute type, which turns every nonzero integer into `true`
+    /// where the attribute has a `Bool`, while `=` compares such values as integers.
+    if (!const_arg_type->equals(*dict_attr_col_type) && anyInTypeTree(*dict_attr_col_type, isBoolLike))
+        return false;
+
+    /// `=` compares both sides in a common type, while `dictGetKeys` converts the constant to the attribute type:
+    /// e.g. a `DateTime` constant at noon would be truncated to a matching `Date`.
+    return canCompareWithoutCast(const_arg_type, dict_attr_col_type);
 }
 
 class InverseDictionaryLookupVisitor : public InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>
