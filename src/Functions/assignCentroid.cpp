@@ -49,6 +49,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
@@ -501,6 +502,19 @@ public:
     bool useDefaultImplementationForConstants() const override { return true; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+    /// The second argument holds the centroids when it is an array, otherwise it names a dictionary.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2 || isArray(arguments[1].type))
+            return;
+
+        /// The framework requires a constant name only at execution, where the default of another column can stand for it.
+        if (!arguments[1].column || !isColumnConst(*arguments[1].column))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary in function {} must be a constant string", getName());
+
+        dict_helper.checkDictionaryAccess(arguments, 1);
+    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {

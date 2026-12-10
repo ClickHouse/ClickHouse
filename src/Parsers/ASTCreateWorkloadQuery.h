@@ -4,6 +4,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -30,7 +31,7 @@ public:
         friend bool operator !=(const SettingChange & lhs, const SettingChange & rhs) { return !(lhs == rhs); }
     };
 
-    using SettingsChanges = std::vector<SettingChange>;
+    using SettingsChanges = VectorWithMemoryTracking<SettingChange>;
     SettingsChanges changes;
 
     bool or_replace = false;

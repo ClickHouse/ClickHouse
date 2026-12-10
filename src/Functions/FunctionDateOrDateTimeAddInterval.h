@@ -1225,12 +1225,32 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// True if the function throws for some row values: parsing a String date, a delta that does not fit `Int64`, or scaling the delta to ticks.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    {
+        /// A NULL argument returns NULL before `getReturnTypeImpl` checks the arity.
+        if (arguments.size() < 2)
+            return false;
 
-    /// The default value of a String date, the empty string, is not a valid date.
+        const auto from_type = removeLowCardinalityAndNullable(arguments[0].type);
+        const auto delta_type = removeLowCardinalityAndNullable(arguments[1].type);
+        if (isString(from_type) || isUInt64(delta_type) || isFloat(delta_type))
+            return true;
+
+        constexpr bool sub_second = std::is_base_of_v<AddNanosecondsImpl, Transform> || std::is_base_of_v<AddMicrosecondsImpl, Transform>
+            || std::is_base_of_v<AddMillisecondsImpl, Transform>;
+        constexpr bool seconds = std::is_base_of_v<AddSecondsImpl, Transform>;
+        const bool from_ticks = isDateTime64(from_type) || isTime64(from_type);
+        return (sub_second && (from_ticks || isInt64(delta_type))) || (seconds && from_ticks);
+    }
+
+    /// An input that can throw for some rows can throw for the default values too.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        return arguments.empty() || !isString(removeLowCardinalityAndNullable(arguments[0].type));
+        DataTypesWithConstInfo types;
+        for (const auto & argument : arguments)
+            types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+        return !isSuitableForShortCircuitArgumentsExecution(types);
     }
 
     /// Documentation-only — adds/subtracts the integer/float `delta` of the

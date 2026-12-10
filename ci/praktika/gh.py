@@ -31,6 +31,20 @@ def _elide(text, limit=_GH_DIAGNOSTIC_FIELD_LIMIT):
     return f"{text[:limit]}...(+{len(text) - limit} chars elided)"
 
 
+def _issue_search_query(terms):
+    """Build an ANDed GitHub search query: each multi-part name becomes a phrase of its parts."""
+    parts_list = []
+    for term in terms:
+        parts = [p for p in re.split(r"[^0-9A-Za-z]+", term) if p]
+        if len(parts) == 1:
+            parts_list.append(parts[0])
+        elif parts:
+            parts_list.append('"' + " ".join(parts) + '"')
+    if not parts_list:
+        raise ValueError(f"No searchable word in terms: {terms}")
+    return " ".join(parts_list)
+
+
 class GH:
     _changed_file_statuses_cache: Dict[str, Dict[str, str]] = {}
 
@@ -870,6 +884,50 @@ class GH:
         return threads
 
     @classmethod
+    def search_issues(cls, terms, repos=None, verbose=False):
+        """Search issues, open and closed, matching all terms.
+
+        ANDs the terms and turns each multi-part name into a phrase of its parts, because GitHub
+        search splits names on punctuation and `gh search issues` turns a quoted string into one
+        exact phrase.
+        """
+        query = _issue_search_query(terms)
+        if not repos:
+            repos = [_Environment.get().REPOSITORY]
+        issues = {}
+        for repo in repos:
+            argv = [
+                "gh", "api", "-X", "GET", "search/issues",
+                "-f", f"q={query} repo:{repo} type:issue",
+                "-f", "per_page=100",
+            ]  # fmt: skip
+            output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
+                issues.setdefault(
+                    item["html_url"],
+                    {
+                        "number": item["number"],
+                        "title": item["title"],
+                        "url": item["html_url"],
+                        "state": item["state"],
+                        "state_reason": item.get("state_reason"),
+                        "created_at": item["created_at"],
+                        "author": (item.get("user") or {}).get("login"),
+                        "repo": repo,
+                    },
+                )
+        return list(issues.values())
+
+    @classmethod
     def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
         """Return the issues, open and closed, whose body or comments link to a PR.
 
@@ -1295,25 +1353,31 @@ class GH:
         for tag, tag_body in comment_tags_and_bodies.items():
             start_tag = TAG_COMMENT_START.format(TAG=tag)
             end_tag = TAG_COMMENT_END.format(TAG=tag)
+            # A body of None reserves the section without touching it: an existing one is
+            # kept as-is, a missing one is created empty. Used to keep a section (e.g.
+            # the AI review) that another job owns, instead of wiping it on each update.
+            if comment_to_update and tag_body is None and start_tag in body and end_tag in body:
+                continue
+            section = "" if tag_body is None else tag_body
             if not comment_to_update:
-                body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                body += f"{start_tag}\n{section}\n{end_tag}\n"
             else:
                 if start_tag in body and end_tag in body:
                     rex = re.compile(
                         f"{re.escape(start_tag)}.*{re.escape(end_tag)}", re.DOTALL
                     )
-                    replacement = f"{start_tag}\n{tag_body}\n{end_tag}"
+                    replacement = f"{start_tag}\n{section}\n{end_tag}"
                     body, _ = rex.subn(lambda _: replacement, body)
                     if verbose:
                         print(
-                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
                 else:
                     body = body.removesuffix("\n") + "\n"
-                    body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                    body += f"{start_tag}\n{section}\n{end_tag}\n"
                     if verbose:
                         print(
-                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
 
         # Create temp file for body to avoid shell escaping issues
@@ -1588,12 +1652,18 @@ class GH:
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
         )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
         with tempfile.TemporaryDirectory() as tmp_dir:
             # Written to a file, so that the diff is not stripped as the output is.
             diff_path = Path(tmp_dir) / "change.diff"
             # GitHub generates a large diff in the background for a later request.
             cls.get_output_with_retries(
-                f"{compare} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
                 strict=True,
                 retries=6,
             )
@@ -2443,6 +2513,25 @@ if __name__ == "__main__":
         "--repo", default=None, help="Repository in owner/repo format"
     )
 
+    search_parser = subparsers.add_parser(
+        "search-issues",
+        help="Search open and closed issues for names, ANDed (prints JSON to stdout)",
+    )
+    search_parser.add_argument(
+        "--term",
+        action="append",
+        required=True,
+        dest="terms",
+        help="Name or word to search for, may be repeated; all must match",
+    )
+    search_parser.add_argument(
+        "--repo",
+        action="append",
+        default=None,
+        dest="repos",
+        help="Repository in owner/repo format, may be repeated",
+    )
+
     issue_parser = subparsers.add_parser(
         "create-issue",
         help="Create an issue with the title and body read from files (prints its URL)",
@@ -2535,6 +2624,14 @@ if __name__ == "__main__":
         if args.repo is not None:
             kwargs["repo"] = args.repo
         print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "search-issues":
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
         sys.exit(0)
     elif args.command == "create-issue":
         with open(args.title_file, "r", encoding="utf-8") as f:

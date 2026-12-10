@@ -453,6 +453,7 @@ namespace ServerSetting
     extern const ServerSettingsBool throw_on_unknown_workload;
     extern const ServerSettingsBool workloads_respect_server_cpu_limit;
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
+    extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
     extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
@@ -481,6 +482,8 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -2636,6 +2639,14 @@ try
     }
     global_context->setQueryConditionCache(query_condition_cache_policy, query_condition_cache_size, query_condition_cache_size_ratio);
 
+    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
+    if (ai_call_result_cache_size > max_cache_size)
+    {
+        ai_call_result_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
+    }
+    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
+
     String encryption_header_cache_policy = server_settings[ServerSetting::encryption_header_cache_policy];
     size_t encryption_header_cache_size = server_settings[ServerSetting::encryption_header_cache_size];
     double encryption_header_cache_size_ratio = server_settings[ServerSetting::encryption_header_cache_size_ratio];
@@ -3201,7 +3212,18 @@ try
                     implicit_entities_config.cpu_slots = static_cast<Int64>(concurrent_threads_soft_limit);
                 if (implicit_entities_config.respect_memory_limit && max_server_memory_usage != 0)
                     implicit_entities_config.memory_bytes = static_cast<Int64>(max_server_memory_usage);
-                global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                implicit_entities_config.memory_to_spill_ratio = new_server_settings[ServerSetting::workloads_server_memory_to_spill_ratio];
+                try
+                {
+                    global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                }
+                catch (...)
+                {
+                    if (initial_loading)
+                        throw;
+                    if (!workload_entities_exception)
+                        workload_entities_exception = std::current_exception();
+                }
             }
 
             if (!initial_loading)
@@ -3253,6 +3275,7 @@ try
                 global_context->updateMMappedFileCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryConditionCacheConfiguration(config(), max_cache_size_in_bytes);
+                global_context->updateAICallResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateEncryptionHeaderCacheConfiguration(config(), max_cache_size_in_bytes);
 #if USE_GPU
                 global_context->updateGPUKernelCacheConfiguration(new_server_settings);
@@ -3583,14 +3606,10 @@ try
 #endif
 
     const auto & cache_disk_name = server_settings[ServerSetting::temporary_data_in_cache].value;
+    const auto & tmp_policy_name = server_settings[ServerSetting::tmp_policy].value;
 
     /// Storage with temporary data for processing of heavy queries.
-    if (!server_settings[ServerSetting::tmp_policy].value.empty())
-    {
-        global_context->setTemporaryStoragePolicy(
-            server_settings[ServerSetting::tmp_policy], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
-    }
-    else if (!cache_disk_name.empty())
+    if (!cache_disk_name.empty())
     {
         /// When cache is used as a temporary data storage with load_metadata_asynchronously
         /// the cache might not be fully ready when setTemporaryStorageInCache() is called
@@ -3609,8 +3628,13 @@ try
                     cache_name);
             }
         }
+        /// With `tmp_policy`, the temporary data that the cache has no space for is written to the volume of the policy.
         global_context->setTemporaryStorageInCache(
-            server_settings[ServerSetting::temporary_data_in_cache], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
+            cache_disk_name, server_settings[ServerSetting::max_temporary_data_on_disk_size], tmp_policy_name);
+    }
+    else if (!tmp_policy_name.empty())
+    {
+        global_context->setTemporaryStoragePolicy(tmp_policy_name, server_settings[ServerSetting::max_temporary_data_on_disk_size]);
     }
     else
     {

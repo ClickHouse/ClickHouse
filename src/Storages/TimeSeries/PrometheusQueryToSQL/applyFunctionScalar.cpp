@@ -26,6 +26,8 @@ SQLQueryPiece applyFunctionScalar(
     auto res = argument;
     res.node = function_node;
     res.type = ResultType::SCALAR;
+    res.metric_name_dropped = false;
+    res.single_metric_name = false;
 
     switch (argument.store_method)
     {
@@ -34,7 +36,7 @@ SQLQueryPiece applyFunctionScalar(
             /// PromQL: scalar() returns NaN if its argument is an empty vector, so an argument which is known
             /// to be empty at this point (e.g. scalar(clamp(v, 1, -1))) makes the result a NaN constant.
             /// (If the evaluation range is empty then there is nothing to evaluate and the result stays empty.)
-            auto node_range = context.node_range_getter.get(function_node);
+            auto node_range = context.node_range_getter.getEvaluationRange(function_node);
             if (node_range.empty())
                 return res;
 

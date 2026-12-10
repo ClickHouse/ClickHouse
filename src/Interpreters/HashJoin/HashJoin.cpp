@@ -322,8 +322,8 @@ HashJoin::HashJoin(
     if (joined_block_split_single_row && max_joined_block_rows == 0)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Setting `joined_block_split_single_row` is set to true, but `max_joined_block_rows` is 0 (no limit). "
-            "Set max_joined_block_rows > 0 or use `max_joined_block_bytes` with default `max_joined_block_rows` (by default equals to block size).");
+            "Setting `joined_block_split_single_row` is set to true, but `max_joined_block_size_rows` is 0 (no limit). "
+            "Set max_joined_block_size_rows > 0 or use `max_joined_block_size_bytes` with default `max_joined_block_size_rows` (by default equals to block size).");
     }
 
     for (auto & column : right_sample_block)
@@ -589,7 +589,10 @@ static HashJoin::Type chooseMethod(const ColumnRawPtrs & key_columns, Sizes & ke
             return Type::keys128;
         if (size_of_field == 32)
             return Type::keys256;
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Numeric column has sizeOfField not in 1, 2, 4, 8, 16, 32.");
+        /// The 512-bit numbers have no method of their own.
+        if (size_of_field == 64)
+            return Type::hashed;
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Numeric column has sizeOfField not in 1, 2, 4, 8, 16, 32, 64.");
     }
 
     /// If the keys fit in N bits, we will use a hash table for N-bit-packed keys
@@ -1562,6 +1565,8 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
 
+    countProbeBlock(block.rows());
+
     for (const auto & onexpr : table_join->getClauses())
     {
         auto cond_column_name = onexpr.condColumnNames();
@@ -1572,6 +1577,35 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     materializeColumnsFromLeftBlock(block);
 
     return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+}
+
+void HashJoin::countProbeBlock(size_t rows)
+{
+    if (stats_collecting_params.match.isCollectionAndUseEnabled() && rows != 0)
+    {
+        probe_rows.fetch_add(rows, std::memory_order_relaxed);
+        probe_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
+{
+    if (!stats_collecting_params.match.isCollectionAndUseEnabled())
+        return;
+
+    /// A hint for the next run must not fail this one.
+    try
+    {
+        getHashTablesStatistics<HashJoinMatchEntry>().update(
+            {.matches = matched_right_rows,
+             .probe_rows = probe_rows.load(std::memory_order_relaxed),
+             .probe_blocks = probe_blocks.load(std::memory_order_relaxed)},
+            stats_collecting_params.match);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
 }
 
 HashJoin::~HashJoin()
@@ -1594,9 +1628,6 @@ HashJoin::~HashJoin()
                     getHashTablesStatistics<HashJoinEntry>().update(
                         {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
             }
-
-            if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())
-                getHashTablesStatistics<HashJoinMatchEntry>().update({.matches = *hash_table_matches}, stats_collecting_params.match);
         }
     }
     catch (...)
@@ -2399,6 +2430,7 @@ void HashJoin::publishSharedRuntimeFilters()
         if (!target_type->isValueRepresentedByInteger()
             || target_which.isInt128() || target_which.isUInt128()
             || target_which.isInt256() || target_which.isUInt256()
+            || target_which.isInt512() || target_which.isUInt512()
             || target_which.isIPv4()
             || target_which.isLowCardinality())
             continue;
