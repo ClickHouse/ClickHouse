@@ -53,8 +53,11 @@ void CompressedHostColumn::append(std::string_view block, size_t decompressed_by
     String expanded;
     if (!codec)
     {
+        /// With the room after the data that the codec writes into, as the read on the CPU gives it, see `CompressedReadBuffer`.
+        const CompressionCodecPtr host_codec = CompressionCodecFactory::instance().get(method);
+        expanded.resize(decompressed_bytes + host_codec->getAdditionalSizeAtTheEndOfBuffer());
+        host_codec->decompress(block.data(), static_cast<UInt32>(block.size()), expanded.data());
         expanded.resize(decompressed_bytes);
-        CompressionCodecFactory::instance().get(method)->decompress(block.data(), static_cast<UInt32>(block.size()), expanded.data());
         ProfileEvents::increment(ProfileEvents::GPUDecompressionHostBytes, decompressed_bytes);
         payload = expanded;
         codec = GPUCodec::NONE;
