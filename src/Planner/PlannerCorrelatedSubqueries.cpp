@@ -1107,15 +1107,44 @@ QueryPlan decorrelateQueryPlan(
                 DataTypes argument_types = aggregate.function->getArgumentTypes();
                 argument_types.push_back(marker_type);
                 AggregateFunctionProperties properties;
-                aggregate.function = AggregateFunctionFactory::instance().get(
+                auto function_with_marker = AggregateFunctionFactory::instance().get(
                     aggregate.function->getName() + "If", NullsAction::EMPTY, argument_types, aggregate.parameters, properties);
-                aggregate.argument_names.push_back(marker_name);
+                if (function_with_marker->getResultType()->equals(*aggregate.function->getResultType()))
+                {
+                    aggregate.function = std::move(function_with_marker);
+                    aggregate.argument_names.push_back(marker_name);
+                    continue;
+                }
+
+                /// The -If form adapts Nullable arguments otherwise than the function, e.g. outside of -State, which
+                /// changes the result. The -Array form nests the function itself: a filler row passes empty arrays.
+                DataTypes array_argument_types;
+                for (size_t argument_index = 0; argument_index < aggregate.argument_names.size(); ++argument_index)
+                {
+                    const auto & argument_node = filter_dag.findInOutputs(aggregate.argument_names[argument_index]);
+                    const auto & array_node = filter_dag.addFunction(
+                        FunctionFactory::instance().get("arrayWithConstant", query_context),
+                        {marker_node, &argument_node},
+                        fmt::format("{}_{}_{}", marker_name, aggregate_index, argument_index));
+                    filter_dag.getOutputs().push_back(&array_node);
+                    aggregate.argument_names[argument_index] = array_node.result_name;
+                    array_argument_types.push_back(array_node.result_type);
+                }
+                auto array_function = AggregateFunctionFactory::instance().get(
+                    aggregate.function->getName() + "Array", NullsAction::EMPTY, array_argument_types, aggregate.parameters, properties);
+                if (!array_function->getResultType()->equals(*aggregate.function->getResultType()))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The -Array form of aggregate function {} has result type {} instead of {}",
+                        aggregate.function->getName(), array_function->getResultType()->getName(),
+                        aggregate.function->getResultType()->getName());
+                aggregate.function = std::move(array_function);
+                has_folded_filters = true;
             }
 
             if (has_folded_filters)
             {
                 auto filter_step = std::make_unique<ExpressionStep>(input_header, std::move(filter_dag));
-                filter_step->setStepDescription("Fold the correlated aggregate input marker into -If filters");
+                filter_step->setStepDescription("Apply the correlated aggregate input marker to the aggregate arguments");
                 decorrelated_query_plan.addStep(std::move(filter_step));
                 input_header = decorrelated_query_plan.getCurrentHeader();
             }
