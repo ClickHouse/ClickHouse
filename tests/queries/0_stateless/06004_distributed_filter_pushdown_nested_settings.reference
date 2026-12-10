@@ -1,0 +1,21 @@
+remote subquery	1
+distributed subquery	2
+view	2
+cte	2
+middle scope	2
+union operand	4
+union trailing	4
+join side	2
+definer view	1
+definer materialized view	2
+gate only	2
+gate only below a change	2
+gate off below a change	2
+kept top	1
+kept same value	1
+refused	1
+06004_gate_only	2
+06004_gate_only_below_change	0
+06004_kept_same_value	1
+06004_kept_top	1
+06004_refused	0
