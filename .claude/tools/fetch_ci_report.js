@@ -259,7 +259,8 @@ async function resolveLatestInUrls(urls, credentials) {
 /// Workflow names whose report is an index over every job of the workflow rather than one job's
 /// result. `PR` / `MasterCI` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
 /// requests and `ReleaseBranchCI` on release branches; `REF`/`master` are the legacy tokens.
-const WORKFLOW_INDEX_NAMES = /^(PR|MasterCI|MergeQueueCI|BackportPR|ReleaseBranchCI|REF|master)$/i;
+const WORKFLOW_INDEX_LIST = ['PR', 'MasterCI', 'MergeQueueCI', 'BackportPR', 'ReleaseBranchCI', 'REF', 'master'];
+const WORKFLOW_INDEX_NAMES = new RegExp(`^(${WORKFLOW_INDEX_LIST.join('|')})$`, 'i');
 
 function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
   // Two layouts are live at the same time, because the path is built by the praktika that ships
@@ -278,6 +279,32 @@ function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
     `${base}/${workflowSegment}/result_${normalizedTask}.json`,
     `${base}/result_${normalizedTask}.json`,
   ];
+}
+
+/**
+ * Return the workflow-index row of the job whose report is at jobJsonUrl, or null when the URL is not
+ * an S3 report path. The workflow report sits in the same directory: its name is that directory in
+ * the master layout, and in the flat layout it is whichever workflow report lists the job.
+ */
+async function findWorkflowRow(jobJsonUrl, jobName, credentials) {
+  const url = new URL(jobJsonUrl);
+  const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json$/i);
+  if (!m) return null;
+  const dir = url.origin + m[1] + (m[2] ? `/${m[2]}` : '');
+  const tokens = m[2] ? [m[2]] : WORKFLOW_INDEX_LIST.map(normalizeTaskName);
+  const errors = [];
+  for (const token of tokens) {
+    const workflowUrl = `${dir}/result_${token}.json`;
+    try {
+      const workflowJson = JSON.parse(await fetchUrlCached(workflowUrl, credentials));
+      const row = (workflowJson.results || []).find(r => r.name === jobName);
+      if (row) return row;
+      errors.push(`  ${workflowUrl}\n    -> no job '${jobName}'`);
+    } catch (e) {
+      errors.push(`  ${workflowUrl}\n    -> ${e.message}`);
+    }
+  }
+  throw new Error(`Cannot tell whether job '${jobName}' is still running: no workflow report lists it. Tried:\n${errors.join('\n')}`);
 }
 
 /**
@@ -977,12 +1004,8 @@ async function fetchReport(inputUrl, options = {}) {
       jsonData = JSON.parse(jsonText);
       targetData = jsonData;
       // A rerun updates the workflow row when it starts, but the job report only when it ends.
-      const inWorkflowDir = inputUrl.match(/^(.*\/[0-9a-f]{40}\/([^/?]+))\/result_[^/?]+\.json$/i);
-      if (inWorkflowDir) {
-        const workflowJson = JSON.parse(await fetchUrl(`${inWorkflowDir[1]}/result_${inWorkflowDir[2]}.json`, options.credentials));
-        const row = (workflowJson.results || []).find(r => r.name === jsonData.name);
-        if (row && isUnfinishedStatus(row.status)) targetData = row;
-      }
+      const row = await findWorkflowRow(inputUrl, jsonData.name, options.credentials);
+      if (row && isUnfinishedStatus(row.status)) targetData = row;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
