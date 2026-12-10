@@ -3626,7 +3626,8 @@ To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with
 
 Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full.
 The conditions of the query then apply to the result of the view, so the query can read much more data.
-A view whose query only selects stored columns from one `MergeTree` table, with no other clause and no row policy, is not read in full: the optimizations of the query see through it.
+A view is not read in full if its query only selects stored columns from one `MergeTree` table, with no other clause and no row policy: the optimizations of the query see through it.
+The columns must be selected by their names alone (`k`, not `t.k`), or as `*` or `t.*` of a table without `ALIAS` columns.
 [`sql_security_view_isolation`](/reference/settings/session-settings/other#sql_security_view_isolation) describes the exact conditions, the exceptions for the definer, what reading in full costs, and how the definer can apply conditions on key columns inside the view.
 
 ### Examples {#examples}
