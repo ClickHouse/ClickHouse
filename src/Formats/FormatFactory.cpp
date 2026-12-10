@@ -422,6 +422,12 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.preserve_order = settings[Setting::input_format_vortex_preserve_order];
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
+    format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
+    {
+        const auto & pair = entry.safeGet<Tuple>();
+        format_settings.vortex.output_compression_by_column.emplace_back(pair[0].safeGet<String>(), pair[1].safeGet<String>());
+    }
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];
     format_settings.capn_proto.skip_fields_with_unsupported_types_in_schema_inference = settings[Setting::input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference];

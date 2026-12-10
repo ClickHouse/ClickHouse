@@ -38,7 +38,7 @@ UInt64 fileFormatPruningSettingsSalt(const FormatSettings & format_settings);
 /// that cannot enter the query's top-K, and skip whole row groups / pages whose statistics prove
 /// the same, by comparing the sort column against the running threshold of the top-K heap
 /// (published by the sorting transforms into the shared tracker). The tracker carries the sort
-/// direction, NULLS FIRST/LAST and collation. Only supported by the Parquet format.
+/// direction, NULLS FIRST/LAST and collation. Supported by the Parquet and Vortex formats.
 struct FormatTopKFilterInfo
 {
     /// Name of the first ORDER BY column in the format's output block.
@@ -267,6 +267,11 @@ struct FormatFilterInfo
 
     /// Output columns are consumed only by `min` / `max`: the format may return any rows with the same per-column min and max.
     bool min_max_from_statistics = false;
+
+    /// Whether the exact bounds that statistics record for a column of this type are its `min` and `max`: the types of numbers
+    /// in their usual order. Not floats, as statistics skip `nan`, strings, whose bounds may be truncated, or `Bool`, whose
+    /// statistics may hold numbers above 1.
+    static bool canTakeMinMaxFromStatistics(const DataTypePtr & type);
 
     /// The caller calls `IInputFormat::cacheFilterColumnStatistics` after reading a file.
     bool keep_filter_column_statistics = false;
