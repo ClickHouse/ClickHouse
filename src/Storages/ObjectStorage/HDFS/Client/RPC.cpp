@@ -29,7 +29,7 @@
 #include <atomic>
 #include <random>
 
-#include <config.h>
+#include "config.h"
 
 #if USE_KRB5
 #    include <gssapi/gssapi.h>

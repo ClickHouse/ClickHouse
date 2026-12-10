@@ -2,7 +2,7 @@
 
 #include <base/types.h>
 #include <Core/Names.h>
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/GroupConsumer.h>
 #include <Storages/Kafka/Clients/TopicProducer.h>
 #include <Storages/Kafka/Clients/Types.h>
