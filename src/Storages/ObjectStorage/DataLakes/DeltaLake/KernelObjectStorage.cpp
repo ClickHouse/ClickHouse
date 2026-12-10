@@ -4,11 +4,18 @@
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
+#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadPipeline.h>
+#include <Interpreters/FileCache/FileCache.h>
+#include <Interpreters/FileCache/FileCacheFactory.h>
 #include <IO/ReadSettings.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
 #include <Common/isValidUTF8.h>
 
@@ -19,6 +26,11 @@
 #include <limits>
 #include <memory>
 
+
+namespace DB::Setting
+{
+    extern const SettingsString filesystem_cache_name;
+}
 
 namespace DB::ErrorCodes
 {
@@ -39,6 +51,25 @@ struct ObjectStorageContext
     std::string table_path;
     std::string table_key;
     DB::ReadSettings read_settings;
+    DB::FileCachePtr cache;
+    std::shared_ptr<DB::FilesystemCacheLog> cache_log;
+
+    std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
+    {
+        DB::ReadPipeline pipeline;
+        object_storage->prepareRead(object_storage, {DB::StoredObject(key, key, metadata.size_bytes)}, read_settings, {}, pipeline);
+        if (cache)
+        {
+            if (const auto token = metadata.getContentCacheToken())
+                pipeline.needFilesystemCache(
+                    cache,
+                    DB::getObjectStorageFileCacheKey(*object_storage, key, *token),
+                    DB::FileCache::getCommonOrigin(),
+                    read_settings.filesystem_cache_settings,
+                    cache_log);
+        }
+        return pipeline.build();
+    }
 
     std::string toKey(std::string_view path) const
     {
@@ -131,7 +162,7 @@ void readObject(
         const uint64_t end = size - begin < length ? size : begin + length;
         if (begin < end)
         {
-            auto in = storage.object_storage->readObject(DB::StoredObject(key, "", size), storage.read_settings);
+            auto in = storage.open(key, *metadata);
             if (begin != 0)
                 in->seek(begin, SEEK_SET);
             in->setReadUntilPosition(end);
@@ -218,7 +249,9 @@ void freeContext(void * context)
 {
     KernelPointerWrapper<::ExclusiveEngineBuilder, ::free_engine_builder> guard(builder);
 
-    auto read_settings = DB::Context::getGlobalContextInstance()->getReadSettings();
+    auto query_context = DB::CurrentThread::isInitialized() ? DB::CurrentThread::get().tryGetQueryContext() : nullptr;
+    const auto & settings_context = query_context ? query_context : DB::Context::getGlobalContextInstance();
+    auto read_settings = settings_context->getReadSettings();
     read_settings.remote_fs_settings.method = DB::RemoteFSReadMethod::read;
     read_settings.remote_fs_settings.prefetch = false;
     read_settings.local_fs_settings.method = DB::LocalFSReadMethod::pread;
@@ -229,9 +262,20 @@ void freeContext(void * context)
         .table_path = tablePathOfLocation(table_location),
         .table_key = withTrailingSlash(table_directory_key),
         .read_settings = std::move(read_settings),
+        .cache = {},
+        .cache_log = {},
     });
     if (table_directory_key.starts_with('/'))
         context->table_key.insert(0, "/");
+
+    const auto & cache_name = settings_context->getSettingsRef()[DB::Setting::filesystem_cache_name].value;
+    const auto type = context->object_storage->getType();
+    if (context->read_settings.enable_filesystem_cache && !cache_name.empty()
+        && (type == DB::ObjectStorageType::S3 || type == DB::ObjectStorageType::Azure || type == DB::ObjectStorageType::GCS))
+    {
+        context->cache = DB::FileCacheFactory::instance().get(cache_name);
+        context->cache_log = settings_context->getFilesystemCacheLog();
+    }
 
     const ::ExternalObjectStorage storage{
         .context = context.release(),
