@@ -61,6 +61,12 @@ def started_cluster():
         cluster.shutdown()
 
 
+def column_uuid(node, table, column, database="default"):
+    return node.query(
+        f"SELECT uuid FROM system.columns WHERE database = '{database}' AND table = '{table}' AND name = '{column}'"
+    ).strip()
+
+
 @pytest.mark.parametrize(
     "node",
     [node_1, node_3],
@@ -77,10 +83,10 @@ def test_atomic_create_table_on_cluster(started_cluster, node):
         "ALTER TABLE atomic_cluster_table ON CLUSTER 'cluster' ADD COLUMN address String"
     )
     result1 = node_1.query(
-        "SELECT uuid FROM system.columns WHERE table='atomic_cluster_table'"
+        "SELECT uuid FROM system.columns WHERE table='atomic_cluster_table' ORDER BY name"
     )
     result2 = node_2.query(
-        "SELECT uuid FROM system.columns WHERE table='atomic_cluster_table'"
+        "SELECT uuid FROM system.columns WHERE table='atomic_cluster_table' ORDER BY name"
     )
     non_zero_uuids(result1)
     assert result1 == result2
@@ -100,10 +106,10 @@ def test_memory_create_table_on_cluster(started_cluster):
         "ALTER TABLE db1.memory_cluster_table ON CLUSTER 'cluster' ADD COLUMN address String"
     )
     result1 = node_1.query(
-        "SELECT uuid FROM system.columns WHERE table='memory_cluster_table'"
+        "SELECT uuid FROM system.columns WHERE table='memory_cluster_table' ORDER BY name"
     )
     result2 = node_2.query(
-        "SELECT uuid FROM system.columns WHERE table='memory_cluster_table'"
+        "SELECT uuid FROM system.columns WHERE table='memory_cluster_table' ORDER BY name"
     )
     zero_uuids(result1)
     assert result1 == result2
@@ -154,9 +160,89 @@ def test_memory_create_table_on_single_node(started_cluster):
     zero_uuids(result)
 
 
+def test_flatten_nested_columns_have_distinct_uuids(started_cluster):
+    """
+    `flatten_nested` turns one `Nested` declaration into several physical columns; each of them gets
+    its own UUID, because an identity has to be unique inside a table.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_nested_table")
+    node_1.query(
+        "CREATE TABLE uuid_nested_table (id UInt64, n Nested(a UInt8, b UInt8)) ENGINE=MergeTree ORDER BY id"
+    )
+    uuids = node_1.query(
+        "SELECT uuid FROM system.columns WHERE table='uuid_nested_table'"
+    ).split()
+    assert len(uuids) == 3
+    assert len(set(uuids)) == 3
+    assert "00000000-0000-0000-0000-000000000000" not in uuids
+
+
 def test_show_table_system_columns(started_cluster):
     """
-    uuid is displayed in the list of columns
+    uuid is displayed in the list of columns of system.columns
     """
     result = node_1.query("SHOW CREATE TABLE system.columns")
-    assert "`uuid` UUID," in result
+    assert "`uuid` UUID" in result
+
+
+def test_uuid_survives_rename_and_modify(started_cluster):
+    """
+    The UUID identifies the column: it does not change on RENAME COLUMN or MODIFY COLUMN,
+    and a column added by ALTER gets its own UUID.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_stable_table")
+    node_1.query(
+        "CREATE TABLE uuid_stable_table (id UInt64, first_name String) ENGINE=MergeTree ORDER BY id"
+    )
+    node_1.query("ALTER TABLE uuid_stable_table ADD COLUMN address String")
+    uuid_before = column_uuid(node_1, "uuid_stable_table", "address")
+    id_before = column_uuid(node_1, "uuid_stable_table", "id")
+    assert uuid_before != "00000000-0000-0000-0000-000000000000"
+    assert len({uuid_before, id_before}) == 2
+
+    node_1.query("ALTER TABLE uuid_stable_table RENAME COLUMN first_name TO name")
+    node_1.query("ALTER TABLE uuid_stable_table MODIFY COLUMN address LowCardinality(String)")
+
+    assert column_uuid(node_1, "uuid_stable_table", "address") == uuid_before
+    assert column_uuid(node_1, "uuid_stable_table", "id") == id_before
+    renamed_uuid = column_uuid(node_1, "uuid_stable_table", "name")
+    assert renamed_uuid != "00000000-0000-0000-0000-000000000000"
+    assert renamed_uuid not in {uuid_before, id_before}
+
+
+def test_uuid_survives_restart(started_cluster):
+    """
+    The UUIDs are stored in the table metadata, so they survive a server restart.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_restart_table")
+    node_1.query(
+        "CREATE TABLE uuid_restart_table (id UInt64, value String) ENGINE=MergeTree ORDER BY id"
+    )
+    uuid_before = column_uuid(node_1, "uuid_restart_table", "value")
+    assert uuid_before != "00000000-0000-0000-0000-000000000000"
+
+    node_1.restart()
+
+    assert column_uuid(node_1, "uuid_restart_table", "value") == uuid_before
+
+
+def test_explicit_column_uuid(started_cluster):
+    """
+    With the setting enabled an explicit COLUMN_UUID is accepted and stored as is,
+    and it is persisted in the table metadata file.
+    """
+    explicit_uuid = "11111111-2222-3333-4444-555555555555"
+    node_1.query("DROP TABLE IF EXISTS uuid_explicit_table")
+    node_1.query(
+        f"CREATE TABLE uuid_explicit_table (id UInt64 COLUMN_UUID '{explicit_uuid}', value String) "
+        "ENGINE=MergeTree ORDER BY id"
+    )
+    assert column_uuid(node_1, "uuid_explicit_table", "id") == explicit_uuid
+
+    metadata = node_1.exec_in_container(
+        ["cat", "/var/lib/clickhouse/metadata/default/uuid_explicit_table.sql"]
+    )
+    assert f"COLUMN_UUID '{explicit_uuid}'" in metadata
+
+    # `SHOW CREATE TABLE` still hides it.
+    assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")

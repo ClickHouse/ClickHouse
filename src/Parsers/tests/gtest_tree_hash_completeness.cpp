@@ -84,6 +84,19 @@ TEST(TreeHashCompleteness, ColumnDeclarationCloneAndJSONRoundTripHashEqual)
     EXPECT_EQ(restored->getTreeHash(/*ignore_aliases=*/ false), hash);
 }
 
+TEST(TreeHashCompleteness, ColumnUUIDIsSignificant)
+{
+    /// `uuid` also lives outside `children`: it must be hashed, and it must survive a JSON round trip.
+    const std::string first = "CREATE TABLE t (x UInt8 COLUMN_UUID '11111111-1111-1111-1111-111111111111') ENGINE = Memory";
+    const std::string second = "CREATE TABLE t (x UInt8 COLUMN_UUID '22222222-2222-2222-2222-222222222222') ENGINE = Memory";
+    const std::string without = "CREATE TABLE t (x UInt8) ENGINE = Memory";
+
+    EXPECT_NE(hashOf(first), hashOf(second));
+    EXPECT_NE(hashOf(first), hashOf(without));
+    EXPECT_EQ(hashOfJSONRoundTrip(first), hashOf(first));
+    EXPECT_EQ(hashOfJSONRoundTrip(second), hashOf(second));
+}
+
 TEST(TreeHashCompleteness, ColumnCollationIsSignificant)
 {
     /// `ASTCollation` keeps the collation name out of `children`.

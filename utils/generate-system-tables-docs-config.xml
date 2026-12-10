@@ -5,6 +5,8 @@
          `LocalServer::connect`); `prepare_system_log_tables_on_startup` then creates
          the tables eagerly so their schemas are visible without flushing logs first. -->
     <prepare_system_log_tables_on_startup>true</prepare_system_log_tables_on_startup>
+    <!-- Show the `uuid` column of `system.columns`, which is present only when this setting is enabled. -->
+    <enable_uuids_for_columns>true</enable_uuids_for_columns>
     <query_log><database>system</database><table>query_log</table></query_log>
     <query_thread_log><database>system</database><table>query_thread_log</table></query_thread_log>
     <part_log><database>system</database><table>part_log</table></part_log>
