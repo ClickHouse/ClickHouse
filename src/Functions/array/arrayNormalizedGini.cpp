@@ -140,7 +140,7 @@ private:
     {
         static constexpr Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
 
-        /// NaN has no place in the orders below: a NaN label makes every coefficient NaN, a NaN prediction the predicted and normalized ones.
+        /// NaN has no place in the sort orders below.
         if (std::any_of(array2.begin(), array2.end(), [](T2 x) { return isNaN(x); }))
             return {nan, nan, nan};
 
