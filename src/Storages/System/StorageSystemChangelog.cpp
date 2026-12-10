@@ -33,7 +33,29 @@ ColumnsDescription StorageSystemChangelog::getColumnsDescription()
         {"pull_requests", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>()),
          "Numbers of the pull requests the entry references."},
         {"authors", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Authors of the referenced pull requests."},
+        {"merged_by", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+         "For the referenced pull requests written by AI agents, the people who merged them: "
+         "the members of the ClickHouse organization who approved the pull request, "
+         "or the person who merged it if nobody approved it. Empty for other entries."},
     };
+}
+
+namespace
+{
+
+/// The names of a tab-separated list.
+Array splitNames(std::string_view list)
+{
+    Array names;
+    while (!list.empty())
+    {
+        size_t tab = list.find('\t');
+        names.push_back(String(list.substr(0, tab)));
+        list = (tab == std::string_view::npos) ? std::string_view{} : list.substr(tab + 1);
+    }
+    return names;
+}
+
 }
 
 void StorageSystemChangelog::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
@@ -63,17 +85,8 @@ void StorageSystemChangelog::fillData(MutableColumns & res_columns, ContextPtr, 
         }
         res_columns[5]->insert(pull_requests);
 
-        Array authors;
-        {
-            std::string_view list(entry.authors);
-            while (!list.empty())
-            {
-                size_t tab = list.find('\t');
-                authors.push_back(String(list.substr(0, tab)));
-                list = (tab == std::string_view::npos) ? std::string_view{} : list.substr(tab + 1);
-            }
-        }
-        res_columns[6]->insert(authors);
+        res_columns[6]->insert(splitNames(entry.authors));
+        res_columns[7]->insert(splitNames(entry.merged_by));
     }
 }
 
