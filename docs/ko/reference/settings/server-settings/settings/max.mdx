@@ -179,6 +179,10 @@ HTTP를 통해 디렉터리 목록을 조회할 때 사용되는 HTTP 인덱스 
 <max_session_timeout>3600</max_session_timeout>
 ```
 
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />테이블 시작 시 `SharedMergeTree` 파트의 디스크 메타데이터 캐시(metadata cache)를 채우는 스레드 수입니다. 이 스레드는 모든 테이블에서 공유됩니다.
+
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />
