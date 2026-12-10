@@ -1629,6 +1629,10 @@ Compile simple regular expressions used in functions like `match` and `extract` 
 Minimum count of executing same regular expression before it is get compiled.
 )", 0, \
         {"26.7", 3, 3, "New setting controlling how many times a regular expression must be used before it is JIT-compiled."}) \
+    DECLARE(Bool, compile_regular_expressions_to_bitstreams, false, R"(
+Compile the regular expressions of `match` to bitwise operations that match all rows of a column in one pass, as Parabix does. Such a matcher also supports alternation and repeated groups, and its speed does not depend on the data. Works only together with `compile_regular_expressions`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to match regular expressions with bit streams."}) \
     DECLARE(Bool, compile_aggregate_expressions, true, R"(
 Enables or disables JIT-compilation of aggregate functions to native code. Enabling this setting can improve the performance.
 
@@ -4582,6 +4586,8 @@ At this time, it isn't checked during parsing, but only after parsing the query.
 This means that a syntactic tree that is too deep can be created during parsing,
 but the query will fail.
 </Note>
+
+The same limit applies after the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The replacement can make an expression much deeper than it is in the text of the query.
 )", 0) \
     DECLARE(UInt64, max_ast_elements, 50000, R"(
 The maximum number of elements in a query syntactic tree. If exceeded, an exception is thrown.
@@ -4596,6 +4602,8 @@ but the query will fail.
 Maximum size of query syntax tree in number of nodes after expansion of aliases and the asterisk.
 
 The same limit also bounds the number of nodes created by substituting `WITH` elements (common table expressions and aliased expressions) into the query. This applies wherever `WITH` elements are substituted, including `SELECT` queries, `CREATE VIEW` and `CREATE MATERIALIZED VIEW`, `ATTACH` with a full definition, `ALTER TABLE ... MODIFY QUERY`, mutation expressions in `ALTER TABLE ... UPDATE/DELETE` and lightweight `UPDATE`, distributed `INSERT ... SELECT`, and the propagation of `WITH` elements to all parts of a `UNION`. If the limit is exceeded, the query fails with the `TOO_BIG_AST` error.
+
+The same limit also bounds the number of nodes copied when the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The nodes of the query and every copy of a body or of an argument are counted, including the copies that a later replacement drops.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -10411,6 +10419,8 @@ Replace external dictionary sources to Null on restore. Useful for testing purpo
         /* Parallel replicas */ \
     DECLARE_WITH_ALIAS(UInt64, allow_experimental_parallel_reading_from_replicas, 0, R"(
 Use up to `max_parallel_replicas` the number of replicas from each shard for SELECT query execution. Reading is parallelized and coordinated dynamically. 0 - disabled, 1 - enabled, silently disable them in case of failure, 2 - enabled, throw an exception in case of failure
+
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the replicas accept the plan fragments of the initiator only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if the replicas enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, the replicas are those of that cluster, and it is that cluster that needs the `secret`.
 )", 0, enable_parallel_replicas, \
         {"24.10", false, false, "Parallel replicas with read tasks became the Beta tier feature. The setting is also known by its alias `enable_parallel_replicas`."}) \
     DECLARE(UInt64, automatic_parallel_replicas_mode, 0, R"(
@@ -10553,6 +10563,8 @@ Note: This setting will not cause any additional data to be filtered during quer
     DECLARE(String, cluster_for_parallel_replicas, "", R"(
 Cluster for a shard in which current server is located
 
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the cluster needs a `secret`, the same on all its servers: the replicas accept the plan fragments of the initiator only over a connection authenticated with it, unless they enable the server setting `process_query_plan_packet`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, parallel replicas use the replicas of that cluster instead, and it is that cluster that needs the `secret`.
+
 Cloud default value: `default`.
 )", 0) \
     DECLARE(Bool, parallel_replicas_allow_in_with_subquery, true, R"(
@@ -10586,6 +10598,8 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
         {"24.9", false, false, "Use local plan for local replica in a query with parallel replicas"}) \
     DECLARE(Bool, parallel_replicas_plan_based, false, R"(
 Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
+
+The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
 )", EXPERIMENTAL, \
