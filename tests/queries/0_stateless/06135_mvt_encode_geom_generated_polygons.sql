@@ -1,6 +1,5 @@
 -- The output of `MVTEncodeGeom` for generated polygons that need repair: random self-intersecting rings, large rings
--- with many holes, rings that touch each other, stars with holes; clipped by the tile and not. The reference was
--- written by the build that clipped polygons with the wagyu library: the output must stay the same bit for bit.
+-- with many holes, rings that touch each other, rings that overlap along lines; clipped by the tile and not.
 
 SELECT 'random rings', clip, count(), countIf(g IS NOT NULL), sum(cityHash64(toString(g)))
 FROM
@@ -57,3 +56,15 @@ FROM
     SELECT MVTEncodeGeom([arrayConcat(stem, [(1., 3.5), (1.1, 3.5), (1.1, 3.), (1., 3.)], arrayReverse(stem), [(-1., 4.)])]::Polygon, 0, 0, 0, 2000000000, 0, true) AS g
     FROM (SELECT arrayMap(i -> (toFloat64(i) / (1000 + n), 2. + toFloat64(i % (2 + n % 3))), range(1000 + n)) AS stem FROM (SELECT number AS n FROM numbers(20)))
 );
+
+-- Rectangles that overlap along their horizontal edges: the overlapping parts of the edges cancel.
+SELECT 'rectangles on shared lines', clip, count(), countIf(g IS NOT NULL), sum(cityHash64(toString(g)))
+FROM
+(
+    SELECT clip, MVTEncodeGeom(arrayMap(k -> [[(x0 - k * 0.01, -2.), (x0 + 3 - k * 0.01, -2.), (x0 + 3 - k * 0.01, 2.), (x0 - k * 0.01, 2.)]], range(1 + n % 50))::MultiPolygon, 5, 16, 15, 4096, 8, clip) AS g
+    FROM (SELECT number AS n, (cityHash64(n) % 400) / 100.0 - 2 AS x0 FROM numbers(300)), (SELECT arrayJoin([false, true]) AS clip)
+)
+GROUP BY clip ORDER BY clip;
+
+-- Two polygons that share edges: the shared edges cancel and the polygons merge.
+SELECT 'shared edges', wkt(MVTEncodeGeom([[[(0., 0.), (1., 0.), (1., 1.), (0., 1.)]], [[(1., 0.), (2., 0.), (2., 1.), (1., 1.)]], [[(0., 1.), (2., 1.), (2., 2.), (0., 2.)]]]::MultiPolygon, 5, 16, 15, 4096, 8, true));

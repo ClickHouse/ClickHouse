@@ -14,7 +14,7 @@
 #include <Functions/geometryConverters.h>
 #include <Interpreters/CancellationBudget.h>
 #include <Common/Geometry/ClipLines.h>
-#include <Common/Geometry/ClipRings.h>
+#include <Common/Geometry/SnapRounding.h>
 #include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Measures.h>
 
@@ -50,10 +50,9 @@ namespace GeoDisc
 constexpr double mercator_max = 4294967296.0; /// 2^32
 /// Latitude bound of the Web Mercator projection (it diverges at the poles).
 constexpr double latitude_limit = 85.05112877980659;
-/// `clipRingsByBox` requires the coordinates to span at most 2^31 on each axis (it multiplies coordinate deltas in
-/// Int64), so the non-clipping path bounds geometry to a 2^30 window. 2^30 is exactly the pixel span of the whole
-/// world at zoom 18 / extent 4096 (2^18 * 4096), so realistic geometry is validated but never clipped; only geometry
-/// projected beyond it (extreme zoom/extent) is.
+/// `snapRoundRings` requires coordinates of absolute value at most 2^31, so the non-clipping path bounds geometry to a
+/// 2^30 window. 2^30 is exactly the pixel span of the whole world at zoom 18 / extent 4096 (2^18 * 4096), so realistic
+/// geometry is validated but never clipped; only geometry projected beyond it (extreme zoom/extent) is.
 constexpr double max_unclipped_coordinate = 1073741824.0; /// 2^30
 
 /// Per-row projection from geographic (lon, lat) degrees to tile-local pixel space.
@@ -78,7 +77,7 @@ struct Projection
     /// found without projecting all of them. The projection is monotone on each axis (`x` grows with the longitude, `y`
     /// falls with the latitude), so the extremes of the coordinates bound the projected ring. The margin covers, many
     /// times over, the errors of `tan` and `log`, which are not correctly rounded.
-    bool projectsOutside(const Geo::Ring & ring, const BBox & window) const
+    [[nodiscard]] bool projectsOutside(const Geo::Ring & ring, const BBox & window) const
     {
         if (ring.empty())
             return false;
@@ -115,8 +114,8 @@ void roundToGrid(Geometry & geometry)
 
 /// Sutherland-Hodgman clip of a ring against the axis-aligned box [lo_x, hi_x] x [lo_y, hi_y]. Unlike
 /// an intersection of polygons it works on any ring, including self-intersecting ("bow-tie") ones, and it bounds the
-/// output coordinates to the box, as `clipRingsByBox` requires, for geometry far from the tile. The clipped ring may
-/// still be self-intersecting and may include connector edges along the box boundary; `clipRingsByBox` repairs it
+/// output coordinates to the box, as `snapRoundRings` requires, for geometry far from the tile. The clipped ring may
+/// still be self-intersecting and may include connector edges along the box boundary; `snapRoundRings` repairs it
 /// into valid MVT polygons. Clip-introduced crossing points are rounded back to
 /// the integer grid (the input ring is already snapped).
 Geo::Ring clipRingToBox(Geo::Ring poly, Float64 lo_x, Float64 lo_y, Float64 hi_x, Float64 hi_y)
@@ -447,12 +446,10 @@ public:
                 return;
             }
 
-            /// Validate (and optionally clip) with `clipRingsByBox`: unlike an intersection of polygons it repairs
-            /// self-intersections and nested rings into MVT-valid polygons. Both the clipping and non-clipping paths
-            /// run through it (as PostGIS does with wagyu); the only difference is the clip window - the tile-plus-buffer
-            /// box when clipping, otherwise the 2^30 window so realistic geometry is validated but not clipped. Each
-            /// ring is first Sutherland-Hodgman pre-clipped to the window (bounding the coordinates); the even-odd fill
-            /// rule then resolves self-intersections independently of the input ring winding.
+            /// Every ring is Sutherland-Hodgman clipped to the window (the tile-plus-buffer box when clipping, otherwise
+            /// the 2^30 window, so realistic geometry is validated but not clipped), then `snapRoundRings` repairs
+            /// self-intersections and nested rings into MVT-valid polygons. The even-odd fill rule resolves
+            /// self-intersections independently of the input ring winding.
             BBox window(BPoint(-max_unclipped_coordinate, -max_unclipped_coordinate), BPoint(max_unclipped_coordinate, max_unclipped_coordinate));
             if (clip)
                 window = box;
@@ -481,7 +478,7 @@ public:
             }
 
             Geo::MultiPolygon result;
-            Geo::clipRingsByBox(std::move(rings), window, result, &cancellation);
+            Geo::snapRoundRings(rings, result, &cancellation);
             if (Geo::pointCount(result) == 0)
             {
                 builder.addNull();
@@ -507,13 +504,13 @@ public:
             poly.outer = g;
             Geo::MultiPolygon m;
             m.push_back(std::move(poly));
-            process_polygons(std::move(m), pr, b, c);
+            process_polygons(m, pr, b, c);
         };
         auto dispatch_polygon = [&](const Geo::Polygon & g, const Projection & pr, const BBox & b, bool c)
         {
             Geo::MultiPolygon m;
             m.push_back(g);
-            process_polygons(std::move(m), pr, b, c);
+            process_polygons(m, pr, b, c);
         };
         auto dispatch_mpolygon = [&](const Geo::MultiPolygon & g, const Projection & pr, const BBox & b, bool c) { process_polygons(g, pr, b, c); };
 
