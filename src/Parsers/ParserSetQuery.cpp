@@ -1,4 +1,5 @@
 #include <Parsers/ASTIdentifier_fwd.h>
+#include <Common/StringUtils.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 
@@ -8,8 +9,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
 
 #include <Core/Names.h>
 #include <IO/ReadBufferFromString.h>
@@ -20,6 +19,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -103,11 +104,22 @@ public:
 };
 
 
+/// Whether the value is written as a call of the function `map`, e.g. `map('key', 'value')`.
+/// The name is case-sensitive, the same as the name of the function.
+static bool isMapFunction(IParser::Pos pos)
+{
+    if (pos->type != TokenType::BareWord || std::string_view(pos->begin, pos->end) != "map")
+        return false;
+
+    ++pos;
+    return pos->type == TokenType::OpeningRoundBracket;
+}
+
 class ParserLiteralOrMap : public IParserBase
 {
 public:
 protected:
-    const char * getName() const override { return "literal or map"; }
+    [[nodiscard]] const char * getName() const override { return "literal or map"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         {
@@ -116,14 +128,27 @@ protected:
                 return true;
         }
 
-        ParserToken l_br(TokenType::OpeningCurlyBrace);
-        ParserToken r_br(TokenType::ClosingCurlyBrace);
-        ParserToken comma(TokenType::Comma);
-        ParserToken colon(TokenType::Colon);
-        ParserStringLiteral literal;
+        /// A map is written either as `{'key': 'value', ...}`
+        /// or as a call of the function `map` with string literals as arguments: `map('key', 'value', ...)`.
+        TokenType closing_bracket = TokenType::ClosingCurlyBrace;
+        TokenType key_value_separator = TokenType::Colon;
 
-        if (!l_br.ignore(pos, expected))
+        if (isMapFunction(pos))
+        {
+            expected.highlight({pos->begin, pos->end, Highlight::function});
+            ++pos;
+            ++pos;
+
+            closing_bracket = TokenType::ClosingRoundBracket;
+            key_value_separator = TokenType::Comma;
+        }
+        else if (!ParserToken(TokenType::OpeningCurlyBrace).ignore(pos, expected))
             return false;
+
+        ParserToken r_br(closing_bracket);
+        ParserToken comma(TokenType::Comma);
+        ParserToken separator(key_value_separator);
+        ParserStringLiteral literal;
 
         Map map;
 
@@ -138,7 +163,7 @@ protected:
             if (!literal.parse(pos, key, expected))
                 return false;
 
-            if (!colon.ignore(pos, expected))
+            if (!separator.ignore(pos, expected))
                 return false;
 
             if (!literal.parse(pos, val, expected))
@@ -197,6 +222,26 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
     return false;
 }
 
+/// Parse a value written as a call of the function `disk`: SETTINGS disk = disk(type = 's3', path = '', ...)
+static bool parseDiskFunction(IParser::Pos & pos, Field & value, Expected & expected)
+{
+    /// `map(...)` is read by `ParserLiteralOrMap`. It is not tried as a function here,
+    /// so that a mistake inside of it is reported where it is, and not at the end of the function call.
+    if (isMapFunction(pos))
+        return false;
+
+    auto pos_before_func = pos;
+    ASTPtr function_ast;
+    if (ParserFunction().parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
+    {
+        value = createFieldFromAST(function_ast);
+        return true;
+    }
+
+    pos = pos_before_func;
+    return false;
+}
+
 /// Parse `name = value`.
 bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & pos, Expected & expected)
 {
@@ -204,11 +249,9 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
     ParserLiteralOrMap literal_or_map_p;
     ParserToken s_eq(TokenType::Equals);
     ParserSetQuery set_p(true);
-    ParserFunction function_p;
 
     ASTPtr name;
     ASTPtr value;
-    ASTPtr function_ast;
 
     if (!name_p.parse(pos, name, expected))
         return false;
@@ -216,18 +259,12 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
     if (!s_eq.ignore(pos, expected))
         return false;
 
-    /// for SETTINGS disk=disk(type='s3', path='', ...)
+    if (parseDiskFunction(pos, change.value, expected))
     {
-        auto pos_before_func = pos;
-        if (function_p.parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
-        {
-            tryGetIdentifierNameInto(name, change.name);
-            change.value = createFieldFromAST(function_ast);
-
-            return true;
-        }
-        pos = pos_before_func;
+        tryGetIdentifierNameInto(name, change.name);
+        return true;
     }
+
     if (!literal_or_map_p.parse(pos, value, expected))
         return false;
 
@@ -243,11 +280,9 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
     ParserCompoundIdentifier name_p;
     ParserLiteralOrMap value_p;
     ParserToken s_eq(TokenType::Equals);
-    ParserFunction function_p;
 
     ASTPtr node;
     String name;
-    ASTPtr function_ast;
     bool have_eq = false;
 
     if (!name_p.parse(pos, node, expected))
@@ -290,16 +325,10 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
         }
 
         /// Setting
+        if (parseDiskFunction(pos, change.value, expected))
         {
-            auto pos_before_func = pos;
-            if (function_p.parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
-            {
-                change.name = name;
-                change.value = createFieldFromAST(function_ast);
-
-                return true;
-            }
-            pos = pos_before_func;
+            change.name = name;
+            return true;
         }
 
         /// Query parameter as a setting value, e.g. `SET max_threads = {threads:UInt64}`
@@ -379,7 +408,7 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     SettingsChanges changes;
     NameToNameVector query_parameters;
-    std::vector<String> default_settings;
+    Strings default_settings;
 
     while (true)
     {
@@ -412,15 +441,52 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
+bool isCommittedToSetQuery(IParser::Pos pos)
+{
+    /// Committed to SET once the input starts with a genuine SET statement structure:
+    /// 1. `SET <setting> = ...` (assignment, even if the value is malformed)
+    /// 2. `SET <setting>` where <setting> is not a PromQL keyword/operator: no valid dialect
+    ///    query continues a metric named `set` with a bareword, while the shorthand syntax
+    ///    accepts `SET <setting>` as `<setting> = true` even when the following token is junk.
+    /// 3. `SET <PromQL keyword>` only when followed by `,`, `;` or end of stream, so that
+    ///    e.g. `set or up` and `set offset 0s` stay PromQL while a bare `SET or` is a SET.
+    auto is_promql_keyword = [](std::string_view name) -> bool
+    {
+        static constexpr std::string_view keywords[]
+            = {"and", "or", "unless", "atan2", "by", "without", "on", "ignoring", "group_left", "group_right", "offset", "bool"};
+        for (const auto & kw : keywords)
+        {
+            if (equalsCaseInsensitive(name, kw))
+                return true;
+        }
+        return false;
+    };
 
+    Expected probe_expected;
+    if (!ParserKeyword(Keyword::SET).ignore(pos, probe_expected))
+        return false;
+
+    ASTPtr identifier_node;
+    if (!ParserCompoundIdentifier().parse(pos, identifier_node, probe_expected))
+        return false;
+
+    String identifier_name;
+    tryGetIdentifierNameInto(identifier_node, identifier_name);
+
+    if (pos->type == TokenType::Equals)
+        return true;
+
+    if (!is_promql_keyword(identifier_name))
+        return true;
+
+    return pos->type == TokenType::Comma || pos->type == TokenType::Semicolon || pos->type == TokenType::EndOfStream;
 }
 
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserSetQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementSet(StatementFactory & factory)
-{
-    factory.registerStatement("SET",
+    documentation["SET"] =
     {
         .description = R"DOCS_MD(
 ```sql
@@ -443,6 +509,14 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
+The value of a setting of type `Map`, such as [additional_table_filters](/reference/settings/session-settings/additional#additional_table_filters), is written either in curly braces or as a call of the [map](/reference/functions/regular-functions/tuple-map-functions#map) function. In both forms, the keys and the values are string literals.
+
+```sql
+-- These are equivalent:
+SET additional_table_filters = {'table_1': 'x != 2'}
+SET additional_table_filters = map('table_1', 'x != 2')
+```
+
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql
@@ -462,7 +536,7 @@ SET TIME ZONE 'America/New_York';
 SELECT getSetting('session_timezone');
 ```
 
-The timezone value must be a valid name from the [IANA Time Zone Database](https://www.iana.org/time-zones). An invalid timezone name will result in an error.
+The time zone value must be a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server - or a fixed offset spelled `Fixed/UTC±HH:MM:SS`. Any other value, including a name that only the operating system's time zone database has, results in an error.
 
 For more information about the `session_timezone` setting, see [session_timezone](/reference/settings/session-settings/other#session_timezone).
 
@@ -497,7 +571,9 @@ SET param = value
 SET profile = 'profile-name-from-the-settings-file'
 )",
         .related = {"SET ROLE", "CREATE SETTINGS PROFILE", "SHOW", "ALTER TABLE ... MODIFY SETTING"},
-    });
+    };
+
+    return documentation;
 }
 
 }

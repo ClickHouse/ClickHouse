@@ -25,7 +25,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int PATH_ACCESS_DENIED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -38,9 +37,8 @@ FileDictionarySource::FileDictionarySource(
     , sample_block{sample_block_}
     , context(context_)
 {
-    auto user_files_path = context->getUserFilesPath();
-    if (created_from_ddl && !fileOrSymlinkPathStartsWith(filepath, user_files_path))
-        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", filepath, user_files_path);
+    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
+        checkDictionarySourcePathIsInsideUserFiles(filepath, context->getUserFilesPath());
 }
 
 
@@ -106,7 +104,7 @@ void registerDictionarySourceFile(DictionarySourceFactory & factory)
         return std::make_unique<FileDictionarySource>(filepath, format, sample_block, context, created_from_ddl);
     };
 
-    factory.registerSource("file", create_table_source, Documentation{
+    factory.registerSource("file", create_table_source, SecretArgumentsSpec{}, Documentation{
         .description = R"DOCS_MD(
 # Local File dictionary source
 

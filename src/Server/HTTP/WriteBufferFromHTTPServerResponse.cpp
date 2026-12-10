@@ -8,6 +8,7 @@
 #include <IO/WriteIntText.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -276,6 +277,12 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             // If it is not HEAD request send the message in the body.
             setExceptionCode(exception_code_);
 
+            /// Without a usable compression buffer (e.g. it has been canceled by a compression
+            /// failure before producing any output) the exception message below is written raw, so
+            /// the pending Content-Encoding must not be sent, or the body would be mislabeled.
+            if (!use_compression_buffer)
+                compression_method = CompressionMethod::None;
+
             auto & out = use_compression_buffer ? *compression_buffer : *this;
             writeString(message, out);
             if (!message.ends_with('\n'))
@@ -328,7 +335,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
                 {
                     breakFixedLength();
                     throw Exception(ErrorCodes::CANNOT_WRITE_TO_SOCKET,
-                        "There is no space left in the fixed length HTTP-write buffer to write the exception header."
+                        "There is no space left in the fixed length HTTP-write buffer to write the exception header. "
                         "But the client should notice the broken HTTP protocol.");
                 }
                 else
@@ -387,7 +394,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
 
             LOG_DEBUG(
                 getLogger("WriteBufferFromHTTPServerResponse"),
-                "Write buffer has been canceled with an error."
+                "Write buffer has been canceled with an error. "
                 "Error has been sent at the end of the response. HTTP protocol has been broken by server."
                 " HTTP code: {}, message: <{}>, error code: {}, message: <{}>."
                 " use compression: {}, data has been send through buffers: {}, compression discarded data: {}, discarded data: {}",
@@ -406,6 +413,8 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
     }
     catch (...)
     {
+        /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         tryLogCurrentException(__PRETTY_FUNCTION__, "Failed to send exception to the response write buffer.");
 
         if (use_compression_buffer)
