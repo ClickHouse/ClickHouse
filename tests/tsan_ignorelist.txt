@@ -22,3 +22,7 @@ fun:*unixOpen*
 # for that log message, so at worst the message shows the address family of another connection. Two concurrent queries to the `sftp` table function are
 # enough to report it.
 fun:ssh_connect_host_nonblocking
+# `ssh_disconnect` in `libssh` sets the global `proxy_disconnect` flag to 1 for every root session, without synchronization.
+# The flag is read only by the threads that forward a `ProxyJump` connection, which the `sftp` table function and the
+# `SFTP` engine never create. Two concurrent queries that close SFTP sessions are enough to report it.
+fun:ssh_disconnect
