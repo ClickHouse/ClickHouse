@@ -972,4 +972,16 @@ Pipe StorageJoin::read(
     return Pipe(std::make_shared<JoinSource>(join, std::move(holder), max_block_size, source_sample_block));
 }
 
+QualifiedTableName StorageJoin::qualifyTableNameWithDatabase(const String & table_name, const ContextPtr & context)
+{
+    /// The lookup of `getJoin` (`FunctionJoinGet.cpp`), which finds a temporary table first. Only the name is resolved:
+    /// the database is not asked whether the table exists, because this runs before `getJoin` checks the access to the
+    /// table, and an external database (e.g. `PostgreSQL`) would answer by querying its remote server.
+    return QualifiedTableName::qualifyWithDatabaseIfExists(table_name, context->getCurrentDatabase(), [&](const QualifiedTableName & qualified)
+    {
+        auto storage_id = context->tryResolveStorageID({"", qualified.table});
+        return storage_id && storage_id.database_name == qualified.database;
+    });
+}
+
 }

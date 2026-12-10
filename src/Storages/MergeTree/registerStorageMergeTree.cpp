@@ -46,6 +46,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 
@@ -738,6 +739,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// Keeps a disk defined inline with `disk = disk(...)` alive until the table takes it over.
     CustomDiskRegistrationPtr custom_disk_registration;
 
+#if CLICKHOUSE_CLOUD
+    /// Runtime-only per-replica-group settings overrides (`SharedMergeTree` in Shared Catalog).
+    SettingsChanges local_group_settings_overrides;
+#endif
+
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
     if (is_extended_storage_def)
@@ -990,6 +996,19 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
             metadata.setSettingsChanges(args.storage_def->settings->ptr());
+
+#if CLICKHOUSE_CLOUD
+        /// The settings overrides of this replica's group. The definition in the metadata is set above,
+        /// so they change only the runtime `storage_settings`.
+        if (const auto & intentions = args.getLocalContext()->getIntentionsSharedCatalog())
+        {
+            if (const auto * group_overrides = intentions->getReplicaGroupSettings(args.query.uuid))
+            {
+                local_group_settings_overrides = *group_overrides;
+                storage_settings->applyChanges(local_group_settings_overrides, args.getLocalContext(), /*is_loading_from_existing_metadata=*/true);
+            }
+        }
+#endif
 
         /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
         /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec

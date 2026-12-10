@@ -169,7 +169,8 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
 
         if (command)
         {
-            if (!previous_is_metadata)
+            /// `ON LOCAL GROUP` commands form runs of their own, as in `takeAlterCommands`.
+            if (!previous_is_metadata || (!commands.empty() && commands.back().on_local_group != command->on_local_group))
                 ++metadata_segments;
             commands.emplace_back(std::move(*command));
         }
@@ -263,6 +264,15 @@ struct SegmentsHolder
 
         return std::get<SegmentType>(segments.back());
     }
+
+    /// `ON LOCAL GROUP` commands change the overrides of the replica group, not the table definition, so they form segments of their own.
+    AlterCommands & takeAlterCommands(bool on_local_group)
+    {
+        auto * last = segments.empty() ? nullptr : std::get_if<AlterCommands>(&segments.back());
+        if (!last || (!last->empty() && last->back().on_local_group != on_local_group))
+            return std::get<AlterCommands>(segments.emplace_back(AlterCommands{}));
+        return *last;
+    }
 };
 
 template <class CommandsType>
@@ -286,7 +296,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         else if (auto alter_command = AlterCommand::parse(command_ast))
         {
             auto reset_command = alter_command->extractSettingsResets();
-            auto & alter_commands = segments_holder.take<AlterCommands>();
+            auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
             /// The reset goes first, as it does inside one command, where the resets are applied
             /// before the changes: an engine which maps a compatibility name of a setting onto its
             /// canonical one can have both halves end up on the same setting, and then the change
@@ -506,6 +516,24 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
     BlockIO res;
     const auto & settings = context->getSettingsRef();
 
+    /// Whether `ON LOCAL GROUP` is supported does not depend on the other segments, so it is checked before any segment runs.
+    /// This way a statement that cannot succeed applies nothing.
+    for (const auto & segment : segments)
+    {
+        const auto * alter_commands = std::get_if<AlterCommands>(&segment);
+        if (!alter_commands || !alter_commands->anyOnLocalGroup())
+            continue;
+
+        alter_commands->validate(table, context);
+        if (DatabaseCatalog::instance().getDatabase(table->getStorageID().database_name)->getEngineName() != "Shared")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is only supported for tables in `Shared` databases");
+#if CLICKHOUSE_CLOUD
+        /// Without a group, the overrides would apply to every replica that has none, like a hidden definition change.
+        if (SharedDatabaseCatalog::instance().getReplicaGroupName().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`ON LOCAL GROUP` requires `replica_group_name` in the server config");
+#endif
+    }
+
     /// Each segment takes its own locks, a multi-segment ALTER is not atomic against concurrent DDL.
     for (auto & segment : segments)
     {
@@ -525,6 +553,14 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 metadata_cache->clear();
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             alter_commands->validate(table, context);
+
+#if CLICKHOUSE_CLOUD
+            if (alter_commands->anyOnLocalGroup())
+            {
+                SharedDatabaseCatalog::instance().alterTableLocalGroupSettings(table, *alter_commands, alter_lock, context);
+                continue;
+            }
+#endif
 
             bool share_nested = true;
             auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
@@ -1025,9 +1061,15 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
-        required_access.append_range(getRequiredAccessForCommand(
-            command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
-            storage && alter.cluster.empty() ? storage->getName() : ""));
+        /// `ON LOCAL GROUP` on a view changes its refresh settings, which is what `MODIFY REFRESH` is granted for.
+        /// Only the settings commands can have it. Other commands with the flag keep their own access.
+        const bool is_settings_command = command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING;
+        if (is_settings_command && command.on_local_group && storage && storage->isView())
+            required_access.emplace_back(AccessType::ALTER_VIEW_MODIFY_REFRESH, alter.getDatabase(), alter.getTable());
+        else
+            required_access.append_range(getRequiredAccessForCommand(
+                command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
+                storage && alter.cluster.empty() ? storage->getName() : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
