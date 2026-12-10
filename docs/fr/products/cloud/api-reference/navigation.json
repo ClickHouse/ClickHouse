@@ -1,9 +1,9 @@
 [
   {
-    "group": "Organization",
+    "group": "Organisation",
     "pages": [
       {
-        "group": "Organization",
+        "group": "Organisation",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -39,7 +39,7 @@
         ]
       },
       {
-        "group": "Billing",
+        "group": "Facturation",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
           "products/cloud/api-reference/billing/observability-usage-cost-get",
@@ -49,7 +49,7 @@
         ]
       },
       {
-        "group": "User management",
+        "group": "Gestion des utilisateurs",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -63,7 +63,7 @@
         ]
       },
       {
-        "group": "Role Management",
+        "group": "Gestion des rôles",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -134,14 +134,14 @@
         ]
       },
       {
-        "group": "Warehouse",
+        "group": "Entrepôt",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
           "products/cloud/api-reference/warehouse/warehouse-get"
         ]
       },
       {
-        "group": "Backup",
+        "group": "Sauvegarde",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups/{backupId}",
@@ -154,7 +154,7 @@
         ]
       },
       {
-        "group": "Snapshot",
+        "group": "Instantané",
         "pages": [
           "products/cloud/api-reference/snapshot/snapshot-get-list",
           "products/cloud/api-reference/snapshot/snapshot-get",
@@ -163,7 +163,7 @@
         ]
       },
       {
-        "group": "Query API endpoints",
+        "group": "Points de terminaison de l’API de requêtes",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
@@ -173,7 +173,7 @@
         ]
       },
       {
-        "group": "Saved queries",
+        "group": "Requêtes enregistrées",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
@@ -185,7 +185,7 @@
     ]
   },
   {
-    "group": "API keys",
+    "group": "Clés API",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",

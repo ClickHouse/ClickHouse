@@ -2798,13 +2798,37 @@ Número de veces que se omitió la reserva de espacio porque la caché se estaba
 
 Número de veces que se omitió la reserva de espacio por una alta contención en el bloqueo de la caché
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Número de lotes de segmentos de archivo que la tarea de mantenimiento del espacio libre en segundo plano entregó a los threads de desalojo
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Número de excepciones capturadas por la tarea en segundo plano encargada de mantener el espacio libre (recopilación, eliminación o finalización)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Número de segmentos de archivo que los thread de expulsión en segundo plano no pudieron eliminar
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Número de veces que la tarea de mantenimiento del espacio libre en segundo plano se detuvo porque la caché superaba el objetivo de espacio libre, pero no se podía desalojar ningún segmento de archivo
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Número de veces que la tarea de mantenimiento del espacio libre en segundo plano detectó que la caché cumplía el objetivo de espacio libre y no había nada que desalojar
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Número de veces que se detuvo la tarea de mantenimiento del espacio libre en segundo plano porque los thread de desalojo no recogieron a tiempo un batch recopilado
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Número de veces que el hilo en segundo plano ejecutó la tarea de mantenimiento de espacio libre
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Número de veces que la tarea de mantenimiento del espacio libre en segundo plano desistió al no poder adquirir el bloqueo del estado de la caché dentro del plazo establecido por `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5034,6 +5058,10 @@ Número de réplicas disponibles para ejecutar una consulta con réplicas parale
 
 Tiempo dedicado a recopilar los segmentos asignados por hash
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Número de veces que se excluyó de una consulta una réplica que participaba en la ejecución con réplicas paralelas basadas en el plan porque su table tenía un esquema distinto del incluido en el plan enviado.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Tiempo dedicado a procesar anuncios de réplicas
@@ -5801,6 +5829,10 @@ Cuántas veces falló un SELECT de una vista materializada actualizable y se rei
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 Número de veces que un SELECT desde una vista materializada actualizable realizó un SYNC REPLICA implícito
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Número de filas en las que `match` realizó búsquedas con una expresión regular compilada en flujos de bits (parámetro de configuración `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7138,6 +7170,18 @@ Tiempo total que los hilos de procesamiento (consultas y otras tareas) dedican a
 
 Número de llamadas a funciones de tabla.
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Número de contenedores de tipo array creados en los mapas de bits de las listas de ocurrencias del índice de texto decodificadas del disco con `bitpacking` o `pfor`.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Número de contenedores de conjuntos de bits creados en los mapas de bits de las listas de ocurrencias del índice de texto decodificadas desde el disco con `bitpacking` o `pfor`.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Número de contenedores de secuencias creados en los mapas de bits de las listas de ocurrencias del índice de texto con codificación `bitpacking` o `pfor` decodificadas desde el disco. Un contenedor de secuencias almacena hasta 65536 identificadores de fila consecutivos como un único intervalo.
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 Número de veces que se construyó un DFA a partir de un patrón LIKE para omitir bloques de diccionario de un índice de texto. No se contabiliza la reutilización de un DFA ya construido.
@@ -7689,6 +7733,10 @@ Número de divisiones de escaneo de Vortex cuyas filas fueron eliminadas en su t
 ### VortexScanSplits {#vortexscansplits}
 
 Número de divisiones generadas por los escaneos de Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Número de escaneos de Vortex que comparan el umbral actual de `ORDER BY ... LIMIT` y omiten las zonas y las filas que lo superan
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

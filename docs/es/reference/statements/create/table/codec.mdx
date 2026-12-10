@@ -136,6 +136,54 @@ El códec no conserva memoria entre bloques. Las tablas del compresor se asignan
   Este códec es experimental y, para poder usarlo, es necesario ejecutar `SET enable_minlz_codec = 1`.
 </Note>
 
+### MISA77 {#misa77}
+
+<ExperimentalBadge />
+
+`MISA77[(level)]` — [algoritmo de compresión `misa77`](https://github.com/welcome-to-the-sunny-side/misa77) con `level` configurable. Niveles posibles: [1, 6] y [11, 13]. Nivel predeterminado: 3.
+
+`MISA77` es un códec pensado para el patrón de comprimir una vez y descomprimir muchas veces, como `ZXC`: dedica más tiempo de CPU a la compresión para lograr una descompresión más rápida. Los dos rangos de niveles corresponden a dos tipos de compresores y, dentro de cada rango, un nivel más alto comprime mejor, pero más despacio:
+
+* Los niveles 1 a 6 son LZ puro, como `LZ4`, `LZ4HC` y `ZXC`. Los niveles 1 a 5 escriben un formato propio de ClickHouse: el formato ligero de la biblioteca, adaptado a columnas de valores repetidos. Una coincidencia puede ser tan larga como los datos repetidos (en la biblioteca tiene como máximo 32 bytes, por lo que los datos no pueden reducirse más de unas 10 veces), y su origen puede estar a tan solo 16 bytes por detrás (en la biblioteca, 33 bytes), de modo que una secuencia de números iguales constituye una única coincidencia. El nivel 6 escribe el formato pesado de la biblioteca y es el más lento al comprimir.
+* Los niveles 11 a 13 añaden codificación de entropía, como `ZSTD`. Además, detectan valores de ancho fijo que cambian lentamente y codifican sus diferencias, como el códec `Delta`. Una columna de valores iguales no puede reducirse más de 150 a 230 veces.
+
+Media geométrica calculada sobre muestras de las cinco tablas de la [comparación detallada](#detailed-comparison-on-five-tables) que figura más abajo, en AWS Graviton4, con la velocidad expresada en MB de datos sin comprimir por segundo en un núcleo de CPU:
+
+| Códec        | Relación de compresión | Velocidad de compresión | Velocidad de descompresión |
+| ------------ | ---------------------: | ----------------------: | -------------------------: |
+| `LZ4`        |                   3.10 |                    1107 |                       3981 |
+| `LZ4HC`      |                   4.16 |                    42.5 |                       4280 |
+| `ZXC(3)`     |                   3.21 |                     399 |                       9483 |
+| `ZXC(4)`     |                   3.40 |                     299 |                       9137 |
+| `ZXC(5)`     |                   3.84 |                     153 |                       9311 |
+| `ZXC(6)`     |                   4.56 |                    18.1 |                       7293 |
+| `ZXC(7)`     |                   5.28 |                    11.6 |                       5800 |
+| `ZSTD(1)`    |                   5.16 |                     649 |                       2032 |
+| `ZSTD(3)`    |                   5.44 |                     536 |                       2266 |
+| `ZSTD(12)`   |                   5.83 |                    33.2 |                       2542 |
+| `ZSTD(22)`   |                   6.48 |                    5.45 |                       2221 |
+| `MISA77(1)`  |                   3.35 |                     521 |                      11481 |
+| `MISA77(2)`  |                   3.53 |                     359 |                      10653 |
+| `MISA77(3)`  |                   3.66 |                     186 |                      11241 |
+| `MISA77(4)`  |                   3.82 |                    71.7 |                      10317 |
+| `MISA77(5)`  |                   4.13 |                    15.1 |                      10115 |
+| `MISA77(6)`  |                   4.47 |                    3.47 |                       7401 |
+| `MISA77(11)` |                   6.07 |                    40.3 |                       3458 |
+| `MISA77(12)` |                   6.31 |                    7.31 |                       3727 |
+| `MISA77(13)` |                   6.74 |                    3.12 |                       3926 |
+
+* Los niveles LZ puros se descomprimen entre 2.5 y 2.9 veces más rápido que `LZ4`, y más rápido que el nivel de `ZXC` con la relación de compresión más cercana. `MISA77(1)` supera a `ZXC(3)` en las tres cifras: los datos ocupan un 4% menos, la compresión es 1.3 veces más rápida y la descompresión, 1.2 veces más rápida. `MISA77(3)` deja los datos un 7% más pequeños que `ZXC(4)` y se descomprime 1.2 veces más rápido, con 0.62 veces su velocidad de compresión. `MISA77(5)` deja los datos un 7% más pequeños que `ZXC(5)` y se descomprime 1.09 veces más rápido, pero comprime 10 veces más lento; tiene la relación de compresión de `LZ4HC`, se descomprime 2.4 veces más rápido y comprime 2.8 veces más lento.
+* En x86-64 (Intel Sapphire Rapids, con AVX2) las diferencias son mayores: los niveles 1 a 5 se descomprimen a entre 11.6 y 12.9 GB/s, es decir, entre 2.8 y 3.1 veces más rápido que `LZ4` y entre 1.4 y 1.6 veces más rápido que el nivel de `ZXC` con la relación de compresión más cercana.
+* La ventaja en velocidad de descompresión frente al nivel de `ZXC` con la relación de compresión más cercana depende de los datos: en AWS Graviton4 va de 1.15 a 1.8 veces en NOAA, `hits` y OnTime, y llega hasta 1.2 veces en texto (reseñas de Amazon). En `JSON` (Bluesky) solo la tienen los niveles 1 y 2: allí `ZXC(5)` se descomprime 1.4 veces más rápido que `MISA77(4)` y `MISA77(5)`, con datos entre un 1 y un 3% más grandes.
+* Una coincidencia no puede estar a menos de 16 bytes, por lo que las columnas de enteros con secuencias cortas de valores iguales se comprimen peor que con `LZ4`: `UserID` de `hits` se reduce 3.3 veces con `MISA77(3)` y 5.3 veces con `LZ4`.
+* Los niveles con codificación de entropía comprimen tan lento como los niveles altos de `ZSTD` (el nivel 11 se acerca a `ZSTD(12)`) y descomprimen aproximadamente 1.5 veces más rápido que `ZSTD`: entre 0.9 y 2 veces, según la tabla. Con el nivel 11, una tabla ocupa desde un 6% más hasta un 39% menos que con `ZSTD(3)`. La ganancia es mayor en columnas de números que cambian lentamente. No obstante, `ZSTD` comprime aún mejor estas columnas tras aplicar el códec `Delta`: `CODEC(Delta, ZSTD)`.
+
+La compresión reserva su memoria de trabajo para cada bloque. Para un bloque de 1 MiB, va de 0.3 a 2.7 MiB con los niveles 1 a 4, de 28 a 35 MiB con los niveles 5, 6 y 11, y de 50 a 65 MiB con los niveles 12 y 13. Con los niveles 1, 2 y 4, la mayor parte de esta memoria no depende del tamaño del bloque (0.13, 0.25 y 2.6 MiB), lo que los hace lentos con bloques pequeños. Los niveles con codificación de entropía están pensados para bloques grandes: el nivel 11 comprime peor que `ZSTD(1)` los bloques de 64 KiB o menos.
+
+<Note>
+  Este códec es experimental y, para usarlo, se requiere `SET enable_misa77_codec = 1`. El formato de los niveles 1 a 5 está definido en ClickHouse, y otros programas que usan la biblioteca `misa77` no pueden leerlo. Para los demás niveles, la biblioteca `misa77` no garantiza un formato estable de los datos comprimidos antes de su versión 1.0. El códec no está disponible en las compilaciones para plataformas big-endian.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge />

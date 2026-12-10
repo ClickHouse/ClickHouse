@@ -17,7 +17,9 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Cluster do shard em que o servidor atual está localizado
 
-Valor padrão no Cloud: `default`.
+Com [parallel&#95;replicas&#95;plan&#95;based](/pt-BR/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), o cluster precisa de um `secret`, idêntico em todos os seus servidores: as réplicas só aceitam os fragmentos do plano enviados pelo iniciador por meio de uma conexão autenticada com ele, a menos que habilitem a configuração do servidor `process_query_plan_packet`. No caso de uma tabela `Distributed` ou das funções de tabela `cluster` e `remote` sobre um cluster nomeado, as réplicas paralelas usam as réplicas desse cluster, e é esse cluster que precisa do `secret`.
+
+Valor padrão na nuvem: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 

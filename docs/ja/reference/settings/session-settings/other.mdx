@@ -1443,6 +1443,21 @@ Pulsar からの読み取りを再試行するまでの待機時間です。
 
 `readonly = 1` の状態で `readonly` 自体を変更可能にしないでください。変更可能にすると、同じ制約で `0` も禁止していない限り、session で `SET readonly = 0` を実行してこの設定を解除できてしまいます。詳しくは[設定に対する制約](/ja/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly)を参照してください。
 
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "テスト専用の新しい設定。"}]}]} />
+
+テスト用の設定です。各クエリの実行前に、この確率で現在のデータベース内の各テーブルを `DETACH` してから再度 `ATTACH` します。クエリがどのテーブルを使用するか、またクエリの種類は問いません。
+
+再アタッチの対象は、`system` データベースを除く `Atomic` および `Ordinary` データベースのテーブルのみです。データをメモリ内にのみ保持するテーブル (`Memory`、`Buffer`、および `persistent = 0` の `Set` と `Join`) 、Dictionary、アクションロックが設定されたテーブル (例: `SYSTEM STOP MERGES` の実行後) 、他のクエリや DDL で使用中のテーブル、およびユーザー自身では `DETACH` と `ATTACH` を実行できないテーブルはスキップされます。アクションロックが設定された materialized view や別名のテーブルもスキップされます。トランザクション内では再アタッチは一切行われません。影響を受けるのは初期クエリのみで、内部クエリやセカンダリクエリは対象外です。
+
+設定可能な値:
+
+* 0 — 無効。
+* [0..1] の範囲の正の floating-point 数値。
+
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
 <SettingsInfoBlock type="UInt64" default_value="10" />

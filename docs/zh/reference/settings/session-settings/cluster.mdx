@@ -17,6 +17,8 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 当前服务器所在分片对应的集群
 
+使用 [parallel&#95;replicas&#95;plan&#95;based](/zh/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) 时，该集群需要配置 `secret`，且其所有服务器上的值必须一致：副本只接受通过该 `secret` 完成身份验证的连接所传来的发起服务器执行计划片段，除非副本启用了服务器设置 `process_query_plan_packet`。对于 `Distributed` 表，或针对命名集群使用的 `cluster` 和 `remote` 表函数，并行副本会改用该集群的副本，此时需要配置 `secret` 的也是该集群。
+
 Cloud 默认值：`default`。
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}

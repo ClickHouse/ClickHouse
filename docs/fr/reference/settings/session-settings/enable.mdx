@@ -472,6 +472,16 @@ Si l’agrégation sur les serveurs distants est effectuée dans l’ordre des c
 
 Active le codec de compression `MinLZ`.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’activer le codec de compression expérimental `MISA77`."}]}]} />
+
+Active le codec de compression `MISA77`.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -766,7 +776,11 @@ Notez qu’il s’agit d’un paramètre de compatibilité de l’analyseur perm
 Si cette option est activée, toutes les sous-requêtes d’une même requête partageront le même StorageSnapshot pour chaque table.
 Cela garantit une vue cohérente des données dans l’ensemble de la requête, même si la même table est accédée plusieurs fois.
 
-Ce paramètre est nécessaire pour les requêtes où la cohérence interne des data parts est importante. Exemple :
+Ce paramètre s’applique uniquement aux tables de la famille `MergeTree`.
+Les tables utilisant d’autres moteurs, comme `Iceberg`, ne partagent pas d’instantané.
+Une requête qui lit une telle table plus d’une fois peut voir des données différentes à chaque lecture.
+
+Ce paramètre est nécessaire pour les requêtes où la cohérence interne des data parts est importante. Exemple :
 
 ```sql
 SELECT
@@ -781,7 +795,7 @@ WHERE (_part, _part_offset) IN (
 
 Sans ce paramètre, la requête externe et la requête interne peuvent s’exécuter sur des instantanés de données différents, ce qui peut entraîner des résultats incorrects.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * 0 - Désactivé
 * 1 - Activé

@@ -2798,13 +2798,37 @@ Nombre de fois où la réservation d’espace a été ignorée en raison du redi
 
 Nombre de fois où la réservation d’espace a été omise en raison d’une forte contention sur le verrou du cache
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Nombre de batchs de segments de fichier que la tâche de maintien de l’espace libre en arrière-plan a transmis aux fils d’exécution d’éviction
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Nombre d&#39;exceptions capturées par la tâche d&#39;arrière-plan chargée du maintien de l&#39;espace libre (collecte, suppression ou finalisation)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Nombre de segments de fichier que les fils d’exécution d’éviction en arrière-plan n’ont pas pu supprimer
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre s’est arrêtée parce que le cache dépassait l’objectif d’espace libre sans qu’aucun segment de fichier ne puisse être évincé
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Nombre de fois où la tâche de maintien de l’espace libre en arrière-plan a constaté que le cache respectait l’objectif d’espace libre et qu’il n’y avait rien à évincer
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre s’est arrêtée parce que les fils d’exécution d’éviction n’ont pas pris en charge à temps un batch collecté
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Nombre d’exécutions par le thread d’arrière-plan de la tâche de maintien de l’espace libre
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre a abandonné faute d’avoir pu acquérir le verrou d’état du cache dans le délai `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5034,6 +5058,10 @@ Nombre de répliques disponibles pour exécuter une requête avec des répliques
 
 Temps consacré à la collecte des segments attribués par hachage
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Nombre de fois où une réplique des répliques parallèles basées sur le plan d’exécution a été exclue d’une requête parce que sa table avait un schéma différent de celui du plan transmis.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Temps consacré au traitement des annonces des répliques
@@ -5801,6 +5829,10 @@ Nombre de fois où un SELECT sur une vue matérialisée actualisable a échoué 
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 Nombre de fois qu’un SELECT sur une vue matérialisée actualisable a effectué un SYNC REPLICA implicite
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Nombre de lignes dans lesquelles `match` a effectué une recherche à l&#39;aide d&#39;une expression régulière compilée en flux de bits (paramètre `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7138,6 +7170,18 @@ Temps total pendant lequel les threads de traitement (requêtes et autres tâche
 
 Nombre d’appels aux fonctions de table.
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Nombre de conteneurs de type tableau créés dans les bitmaps des listes de postings de l’index de texte au format `bitpacking` ou `pfor` décodées depuis le disque.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Nombre de conteneurs bitset créés dans les bitmaps des listes de postings de l’index de texte `bitpacking` ou `pfor` décodées à partir du disque.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Nombre de conteneurs de séquences créés dans les bitmaps des listes de postings de l’index de texte `bitpacking` ou `pfor` décodées depuis le disque. Un conteneur de séquences stocke jusqu’à 65536 identifiants de ligne consécutifs sous la forme d’une plage unique.
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 Nombre de fois où un DFA a été construit à partir d&#39;un motif LIKE afin d&#39;ignorer des blocs de dictionnaire d&#39;un index de texte. La réutilisation d&#39;un DFA déjà construit n&#39;est pas comptabilisée.
@@ -7689,6 +7733,10 @@ Nombre de divisions de parcours Vortex dont toutes les lignes ont été élimin�
 ### VortexScanSplits {#vortexscansplits}
 
 Nombre de divisions fournies par les parcours Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Nombre de parcours Vortex qui comparent au seuil courant de `ORDER BY ... LIMIT` et ignorent les zones et les lignes situées au-delà de ce seuil
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

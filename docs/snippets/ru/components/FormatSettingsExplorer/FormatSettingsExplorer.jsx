@@ -315,7 +315,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "output_format_*",
-      count: 128,
+      count: 130,
       settings: [
         { name: "output_format_always_write_decimal_point_in_float_and_decimal", path: "/output-format#output_format_always_write_decimal_point_in_float_and_decimal", default: "0" },
         { name: "output_format_arrow_compression_method", path: "/output-format#output_format_arrow_compression_method", default: "lz4_frame" },
@@ -441,6 +441,8 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_trim_fixed_string", path: "/output-format#output_format_trim_fixed_string", default: "0" },
         { name: "output_format_tsv_crlf_end_of_line", path: "/output-format#output_format_tsv_crlf_end_of_line", default: "0" },
         { name: "output_format_values_escape_quote_with_quote", path: "/output-format#output_format_values_escape_quote_with_quote", default: "0" },
+        { name: "output_format_vortex_compression", path: "/output-format#output_format_vortex_compression", default: "default" },
+        { name: "output_format_vortex_compression_by_column", path: "/output-format#output_format_vortex_compression_by_column", default: "{}" },
         { name: "output_format_vortex_string_as_string", path: "/output-format#output_format_vortex_string_as_string", default: "1" },
         { name: "output_format_write_statistics", path: "/output-format#output_format_write_statistics", default: "1" },
         { name: "output_format_xlsx_sheet_name", path: "/output-format#output_format_xlsx_sheet_name", default: "Sheet1" },

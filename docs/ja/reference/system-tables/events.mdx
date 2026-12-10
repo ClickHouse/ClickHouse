@@ -2797,13 +2797,37 @@ moving状態のため、エビクションをスキップしたファイルセ�
 
 キャッシュロックの競合が激しかったため、領域の予約がスキップされた回数
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+バックグラウンドの空き容量維持ジョブがエビクションスレッドに引き渡したファイルセグメントのバッチ数
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 バックグラウンドで空き領域を維持するジョブ (収集、削除、またはファイナライズ) で捕捉された例外の数
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+バックグラウンドエビクションスレッドが削除に失敗したファイルセグメントの数
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+キャッシュ使用量が空き容量の目標を満たす水準を超えていたにもかかわらず、追い出せるファイルセグメントがなかったため、バックグラウンドの空き容量維持ジョブが停止した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+バックグラウンドの空き容量維持ジョブが、キャッシュの空き容量が目標値を満たしており、追い出す対象がないと判断した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+収集済みのバッチをエビクションスレッドが時間内に受け取らなかったため、バックグラウンドの空き容量維持ジョブが停止した回数
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 バックグラウンドスレッドが空き領域を維持するジョブを実行した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+バックグラウンドの空き容量維持ジョブが、`keep_free_space_state_lock_timeout_ms` 以内にキャッシュのstate lockを取得できず、処理を中断した回数
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5033,6 +5057,10 @@ paimon メタデータcacheから追い出されたおおよそのバイト数�
 
 ハッシュによって割り当てられたセグメントの収集に費やされた時間
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+実行計画に基づく並列レプリカにおいて、レプリカ上のテーブルのスキーマが送信された実行計画のスキーマと異なっていたため、そのレプリカがクエリから除外された回数。
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 レプリカからの通知の処理にかかった時間
@@ -5800,6 +5828,10 @@ MergeTree のマージ時に一から再構築されたプロジェクション�
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 リフレッシャブルmaterialized view に対する SELECT によって、暗黙的に SYNC REPLICA が実行された回数
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+ビットストリームにコンパイルされた正規表現 (`compile_regular_expressions_to_bitstreams` 設定) を使用して `match` で検索された行数。
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7137,6 +7169,18 @@ OS のカーネルモードで CPU 命令を実行する処理スレッド (ク�
 
 table functionの呼び出し回数。
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+ディスクからデコードされた `bitpacking` または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内に作成された配列コンテナーの数。
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+ディスクからデコードされた `bitpacking` または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内で作成された bitset コンテナーの数。
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+ディスクからデコードされた `bitpacking` 形式または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内に作成されたランコンテナーの数。ランコンテナーは、最大 65536 個の連続した行 ID を 1 つの範囲として格納します。
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 テキスト索引の辞書ブロックをスキップするために、LIKE パターンから DFA が構築された回数です。構築済みの DFA を再利用した場合はカウントされません。
@@ -7688,6 +7732,10 @@ Vortex のスキャンが ClickHouse の読み取りバッファを介して発�
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex のスキャンによって提供された分割の数
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+`ORDER BY ... LIMIT` の実行中に更新されるしきい値と比較し、それを超えるゾーンおよび行をスキップした Vortex スキャンの数
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

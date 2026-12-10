@@ -468,6 +468,16 @@ _time:1h error | stats by (host) count()
 
 `MinLZ` 압축 코덱을 활성화합니다.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "실험적 `MISA77` 압축 코덱을 활성화하기 위한 새로운 설정"}]}]} />
+
+`MISA77` 압축 코덱을 활성화합니다.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -761,6 +771,10 @@ true로 설정하면 스칼라 서브쿼리에서 큰 스칼라 값의 직렬화
 
 활성화하면 단일 쿼리 내의 모든 서브쿼리가 각 테이블에 대해 동일한 StorageSnapshot을 공유합니다.
 따라서 동일한 테이블에 여러 번 접근하더라도 쿼리 전체에서 일관된 데이터 뷰가 보장됩니다.
+
+이 설정은 `MergeTree` 엔진 계열의 테이블에만 적용됩니다.
+`Iceberg` 등 다른 엔진의 테이블은 스냅샷을 공유하지 않습니다.
+따라서 이러한 테이블을 두 번 이상 읽는 쿼리는 읽을 때마다 서로 다른 데이터를 읽을 수 있습니다.
 
 이는 데이터 파트(data part)의 내부 일관성이 중요한 쿼리에서 필요합니다. 예시:
 

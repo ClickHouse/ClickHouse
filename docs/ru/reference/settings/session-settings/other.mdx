@@ -1463,6 +1463,21 @@ a   Tuple(
 
 Не разрешайте изменять саму настройку `readonly` при `readonly = 1`: иначе в рамках сеанса её можно отключить командой `SET readonly = 0`, если то же ограничение не запрещает значение `0`. См. [ограничения настроек](/ru/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly).
 
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, предназначенная только для тестирования."}]}]} />
+
+Используется для тестирования. Перед каждым запросом с заданной вероятностью выполняет `DETACH` и затем снова `ATTACH` для каждой таблицы текущей базы данных — независимо от того, какие таблицы использует запрос и каков его вид.
+
+Повторно присоединяются только таблицы баз данных `Atomic` и `Ordinary`, за исключением базы данных `system`. Пропускаются таблицы, хранящие данные только в памяти (`Memory`, `Buffer`, `Set` и `Join` с `persistent = 0`), словари, таблицы с блокировками действий (например, после `SYSTEM STOP MERGES`), таблицы, которые в данный момент используются другим запросом или DDL-операцией, а также таблицы, для которых пользователь не может самостоятельно выполнить `DETACH` и `ATTACH`. Таблицы materialized view или псевдонима с блокировками действий также пропускаются. Внутри транзакции повторное присоединение не выполняется. Настройка влияет только на исходные запросы, но не на внутренние и вторичные.
+
+Возможные значения:
+
+* 0 — Отключено.
+* Положительное число с плавающей точкой в диапазоне [0..1].
+
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
 <SettingsInfoBlock type="UInt64" default_value="10" />

@@ -1465,7 +1465,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Otros",
-      count: 132,
+      count: 133,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1602,7 +1602,8 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "validate_tcp_client_information", path: "/other#validate_tcp_client_information", default: "0" },
         { name: "wait_dictionaries_load_at_startup", path: "/other#wait_dictionaries_load_at_startup", default: "1" },
         { name: "webassembly_udf_engine", path: "/other#webassembly_udf_engine", default: "wasmtime" },
-        { name: "webterminal_allowed_origins", path: "/other#webterminal_allowed_origins", default: '""' }
+        { name: "webterminal_allowed_origins", path: "/other#webterminal_allowed_origins", default: '""' },
+        { name: "workloads_server_memory_to_spill_ratio", path: "/other#workloads_server_memory_to_spill_ratio", default: "0.8" }
       ],
       children: []
     }

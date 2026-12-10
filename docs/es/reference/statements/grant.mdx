@@ -15,6 +15,10 @@ import { CloudNotSupportedBadge } from "/snippets/es/components/CloudNotSupporte
 
 Para revocar privilegios, use la sentencia [REVOKE](/es/reference/statements/revoke). También puede enumerar los privilegios otorgados con la sentencia [SHOW GRANTS](/es/reference/statements/show#show-grants).
 
+<Note>
+  ClickHouse Cloud no admite `GRANT ALL` ni `GRANT TABLE ENGINE`. Consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud) para conocer otras formas de conceder acceso amplio a un servicio o a una base de datos.
+</Note>
+
 ## Sintaxis para otorgar privilegios {#granting-privilege-syntax}
 
 ```sql
@@ -71,16 +75,28 @@ Esto significa que `john` tiene permiso para ejecutar:
 
 `john` no puede ejecutar `SELECT z FROM db.table`. `SELECT * FROM db.table` tampoco está disponible. Al procesar esta consulta, ClickHouse no devuelve ningún dato, ni siquiera `x` e `y`. La única excepción es cuando una tabla contiene solo las columnas `x` e `y`. En ese caso, ClickHouse devuelve todos los datos.
 
-Además, `john` tiene el privilegio `GRANT OPTION`, por lo que puede conceder a otros usuarios privilegios del mismo ámbito o de uno más reducido.
+Además, `john` tiene el privilegio `GRANT OPTION`, por lo que puede conceder a otros usuarios privilegios del mismo alcance o de uno más reducido.
 
 El acceso a la base de datos `system` siempre está permitido (ya que esta base de datos se utiliza para procesar consultas).
 
 <Note>
-  Aunque hay muchas tablas del sistema a las que los usuarios nuevos pueden acceder de forma predeterminada, es posible que no puedan acceder a todas las tablas del sistema por defecto sin que se les concedan privilegios.
-  Además, el acceso a determinadas tablas del sistema, como `system.zookeeper`, está restringido para los usuarios de Cloud por motivos de seguridad.
+  Aunque hay muchas tablas del sistema a las que los usuarios nuevos pueden acceder de forma predeterminada, es posible que no puedan acceder a todas las tablas del sistema por defecto sin que se les concedan permisos. Algunas tablas del sistema están restringidas en ClickHouse Cloud; consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 Puede conceder varios privilegios a varias cuentas en una sola consulta. La consulta `GRANT SELECT, INSERT ON *.* TO john, robin` permite que las cuentas `john` y `robin` ejecuten las consultas `INSERT` y `SELECT` sobre todas las tablas de todas las bases de datos del servidor.
+
+## GRANT en ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Todo lo demás en esta página se aplica tanto a ClickHouse Cloud como a ClickHouse autogestionado. Las [diferencias en ClickHouse Cloud](/es/products/cloud/guides/cloud-compatibility) que afectan a `GRANT` son:
+
+* Los privilegios [`ALL`](#all) y [`TABLE ENGINE`](#table-engine) no son compatibles. `GRANT ALL` y `GRANT TABLE ENGINE` fallan para todos los usuarios, incluido `default`.
+* El acceso a determinadas tablas del sistema, como `system.zookeeper`, está restringido por motivos de seguridad.
+
+En lugar de `GRANT ALL`:
+
+* Para dar a un usuario acceso administrativo completo al servicio, otórguele `default_role`. Consulte [Administrar usuarios de la base de datos](/es/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+* Para dar a un rol todos los privilegios que usted puede otorgar sobre una base de datos, use `GRANT CURRENT GRANTS ON db.* TO role`. Esta sentencia copia los privilegios que usted tiene en el momento de ejecutarla. Consulte [Cómo crear un usuario y un rol con acceso completo a una única base de datos en ClickHouse Cloud](/es/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+* Para un acceso más restringido, cree un rol con [`CREATE ROLE`](/es/reference/statements/create/role) y otórguele solo los [privilegios](#privileges) que necesite. En la consola de ClickHouse Cloud, también puede administrar el acceso a la base de datos mediante [roles personalizados](/es/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Privilegios con comodines {#wildcard-grants}
 
@@ -840,6 +856,8 @@ Suponiendo que una colección con nombre se llama abc, otorgamos el privilegio C
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` no es compatible con ClickHouse Cloud. Consulte [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud) para conocer otras diferencias en Cloud.
+
 Permite usar un motor de tabla específico al crear una tabla. Se aplica a los [motores de tabla](/es/reference/engines/table-engines/index).
 
 **Ejemplos**
@@ -848,14 +866,14 @@ Permite usar un motor de tabla específico al crear una tabla. Se aplica a los [
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  De forma predeterminada, por motivos de compatibilidad con versiones anteriores, al crear una tabla con un motor de tabla específico se ignoran los privilegios;
+  De forma predeterminada, por motivos de compatibilidad con versiones anteriores, al crear una tabla con un motor de tabla específico se ignoran los permisos;
   sin embargo, puede cambiar este comportamiento estableciendo [`table_engines_require_grant` en true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   en config.xml.
 </Note>
 
-Algunos motores de tabla con fuentes externas pueden requerir permisos `READ`/`WRITE` sobre la fuente correspondiente. Consulte [Sources](#sources).
+Algunos motores de tabla con fuentes externas pueden requerir permisos `READ`/`WRITE` sobre la fuente correspondiente. Consulte [fuentes](#sources).
 
-Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el siguiente privilegio.
+Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el siguiente permiso.
 
 * `GRANT READ, WRITE ON AZURE TO john`
 
@@ -866,8 +884,7 @@ Por ejemplo, para el motor de tabla AzureBlobStorage, puede ser necesario el sig
 Otorga todos los privilegios sobre una entidad a una cuenta de usuario o a un rol.
 
 <Note>
-  El privilegio `ALL` no es compatible con ClickHouse Cloud, donde el usuario `default` tiene permisos limitados. Los usuarios pueden otorgar los permisos máximos a otro usuario concediéndole `default_role`. Consulta [aquí](/es/products/cloud/guides/security/cloud-access-management/manage-cloud-users) para obtener más detalles.
-  Los usuarios también pueden usar `GRANT CURRENT GRANTS` con el usuario `default` para lograr un efecto similar a `ALL`.
+  `GRANT ALL` no es compatible con ClickHouse Cloud. Para conocer las alternativas, consulta [GRANT en ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

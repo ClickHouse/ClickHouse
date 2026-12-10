@@ -472,6 +472,16 @@ _time:1h error | stats by (host) count()
 
 يفعّل مرمّز الضغط `MinLZ`.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين مرمّز الضغط التجريبي `MISA77`."}]}]} />
+
+يفعّل مرمّز الضغط `MISA77`.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -765,6 +775,10 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 إذا كان مُمكّنًا، فستشارك جميع الاستعلامات الفرعية ضمن استعلام واحد نفس `StorageSnapshot` لكل جدول.
 ويضمن ذلك عرضًا متسقًا للبيانات على مستوى الاستعلام بأكمله، حتى إذا جرى الوصول إلى الجدول نفسه عدة مرات.
+
+لا ينطبق هذا الإعداد إلا على جداول عائلة `MergeTree`.
+أما جداول المحركات الأخرى، مثل `Iceberg`، فلا تتشارك لقطة واحدة.
+لذا قد يرى الاستعلام الذي يقرأ جدولًا كهذا أكثر من مرة بيانات مختلفة في كل عملية قراءة.
 
 وهذا مطلوب للاستعلامات التي يكون فيها الاتساق الداخلي لأجزاء البيانات مهمًا. مثال:
 

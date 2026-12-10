@@ -2798,13 +2798,37 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي جرى فيها تخطي حجز المساحة بسبب ارتفاع التنازع على قفل ذاكرة التخزين المؤقت
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+عدد دفعات مقاطع الملفات التي سلّمتها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية إلى خيوط تنفيذ الإخلاء
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 عدد الاستثناءات التي التقطتها مهمة الحفاظ على المساحة الحرة التي تعمل في الخلفية (أثناء التجميع أو الإزالة أو الإنهاء)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+عدد مقاطع الملفات التي أخفقت خيوط تنفيذ الإخلاء في الخلفية في إزالتها
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية لأن ذاكرة التخزين المؤقت تجاوزت الهدف المحدد للمساحة المتاحة، دون أن يكون بالإمكان إخلاء أي file segment
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+عدد المرات التي وجدت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية أن ذاكرة التخزين المؤقت ضمن الحد المستهدف للمساحة المتاحة، ولم يكن ثمة ما يستدعي الإخلاء
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية بسبب عدم تسلُّم خيوط تنفيذ الإخلاء لدفعة مُجمَّعة في الوقت المحدد
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 عدد المرات التي نفّذ فيها الخيط الخلفي مهمة الحفاظ على المساحة الخالية
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+عدد المرات التي توقفت فيها مهمة الحفاظ على المساحة الحرة العاملة في الخلفية عن المحاولة لتعذّر حصولها على قفل حالة ذاكرة التخزين المؤقت ضمن المهلة `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5034,6 +5058,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت المستغرَق في جمع المقاطع المخصّصة بحسب `hash`
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+عدد المرات التي استُبعدت فيها نسخة متماثلة من النسخ المتماثلة المتوازية القائمة على الخطة من استعلام، لأن مخطط الجدول لديها يختلف عن المخطط الوارد في الخطة المُرسَلة.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 الوقت المستغرَق في معالجة إشعارات النسخ المتماثلة
@@ -5801,6 +5829,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 عدد المرات التي نفّذت فيها عملية SELECT من العرض المادي القابل للتحديث عملية SYNC REPLICA بشكل ضمني
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+عدد الصفوف التي بحثت فيها الدالة `match` باستخدام تعبير نمطي مُصرَّف إلى تدفقات بتات (الإعداد `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7138,6 +7170,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مرات استدعاء table function.
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+عدد حاويات المصفوفات المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+عدد حاويات مجموعات البتات (bitset) المُنشأة في خرائط البتات لقوائم مواضع الظهور في الفهرس النصي من نوع `bitpacking` أو `pfor`، التي جرى فك ترميزها من القرص.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+عدد حاويات التتابع (run containers) المُنشأة في خرائط البتات الخاصة بقوائم مواضع الظهور في الفهرس النصي من النوع `bitpacking` أو `pfor` بعد فك ترميزها من القرص. تخزّن حاوية التتابع ما يصل إلى 65536 معرّف صف متتالٍ في صورة نطاق واحد.
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 عدد مرات بناء DFA من نمط LIKE لتخطي كتل القاموس في فهرس نصي. ولا تُحتسب إعادة استخدام DFA مبنيّ مسبقًا.
@@ -7689,6 +7733,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### VortexScanSplits {#vortexscansplits}
 
 عدد التقسيمات التي توفّرها عمليات الفحص في Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+عدد عمليات الفحص في Vortex التي تُجري مقارنة مع العتبة المتغيرة لـ `ORDER BY ... LIMIT`، مع تخطي مناطق التوافر والصفوف التي تتجاوزها
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

@@ -1463,6 +1463,21 @@ El tiempo de espera para leer de RabbitMQ antes de volver a intentarlo.
 
 No haga que `readonly` sea modificable con `readonly = 1`: de lo contrario, una sesión podría desactivarlo con `SET readonly = 0`, salvo que la misma restricción también prohíba el valor `0`. Consulte [restricciones sobre la configuración](/es/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly).
 
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo parámetro de configuración solo para pruebas."}]}]} />
+
+Para fines de prueba. Antes de cada consulta, aplica `DETACH` y luego `ATTACH` a cada tabla de la base de datos actual con esta probabilidad, independientemente de las tablas que utilice la consulta y de su tipo.
+
+Solo se vuelven a adjuntar las tablas de las bases de datos `Atomic` y `Ordinary`, salvo la base de datos `system`. Se omiten las tablas que mantienen sus datos solo en memoria (`Memory`, `Buffer`, `Set` y `Join` con `persistent = 0`), los diccionarios, las tablas con bloqueos de acción (p. ej., tras `SYSTEM STOP MERGES`), las tablas que están en uso por otra consulta o DDL y las tablas a las que el propio usuario no puede aplicar `DETACH` y `ATTACH`. También se omiten las tablas de una vista materializada o de un alias con bloqueos de acción. Dentro de una transacción no se vuelve a adjuntar nada. Solo se ven afectadas las consultas iniciales, no las internas ni las secundarias.
+
+Valores posibles:
+
+* 0 — Deshabilitado.
+* Número positivo de coma flotante en el rango [0..1].
+
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
 <SettingsInfoBlock type="UInt64" default_value="10" />

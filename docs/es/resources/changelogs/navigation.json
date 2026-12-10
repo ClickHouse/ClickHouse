@@ -7,7 +7,7 @@
         "es/resources/changelogs/cloud/index",
         "es/resources/changelogs/cloud/2026",
         {
-          "group": "Archive",
+          "group": "Archivo",
           "pages": [
             "es/resources/changelogs/cloud/archive/2025",
             "es/resources/changelogs/cloud/archive/2024",
@@ -17,7 +17,7 @@
         },
         "es/resources/changelogs/cloud/release-status",
         {
-          "group": "Cloud database release changelog",
+          "group": "Registro de cambios de las versiones de la base de datos de Cloud",
           "pages": [
             "es/resources/changelogs/cloud/release-notes-index",
             {
@@ -60,7 +60,7 @@
       "pages": [
         "es/resources/changelogs/oss/2026",
         {
-          "group": "Archive",
+          "group": "Archivo",
           "expanded": false,
           "pages": [
             "es/resources/changelogs/oss/2025",
@@ -78,5 +78,5 @@
       ]
     }
   ],
-  "item": "Changelogs"
+  "item": "Registros de cambios"
 }

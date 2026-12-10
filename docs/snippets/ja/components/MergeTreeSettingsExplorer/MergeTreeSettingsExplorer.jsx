@@ -38,11 +38,10 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 3,
+      count: 2,
       settings: [
         { name: "allow_experimental_replacing_merge_with_cleanup", path: "/allow-experimental#allow_experimental_replacing_merge_with_cleanup", default: "0" },
-        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" },
-        { name: "allow_experimental_text_index_phrase_search", path: "/allow-experimental#allow_experimental_text_index_phrase_search", default: "0" }
+        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" }
       ],
       children: []
     },
@@ -179,7 +178,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 9,
+      count: 10,
       settings: [
         { name: "enable_adaptive_codec_selection", path: "/enable#enable_adaptive_codec_selection", default: "1" },
         { name: "enable_index_granularity_compression", path: "/enable#enable_index_granularity_compression", default: "1" },
@@ -188,6 +187,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_mixed_granularity_parts", path: "/enable#enable_mixed_granularity_parts", default: "1" },
         { name: "enable_replacing_merge_with_cleanup_for_min_age_to_force_merge", path: "/enable#enable_replacing_merge_with_cleanup_for_min_age_to_force_merge", default: "0" },
         { name: "enable_row_mask_update_coalescing", path: "/enable#enable_row_mask_update_coalescing", default: "1" },
+        { name: "enable_text_index_phrase_search", path: "/enable#enable_text_index_phrase_search", default: "1" },
         { name: "enable_the_endpoint_id_with_zookeeper_name_prefix", path: "/enable#enable_the_endpoint_id_with_zookeeper_name_prefix", default: "0" },
         { name: "enable_vertical_merge_algorithm", path: "/enable#enable_vertical_merge_algorithm", default: "1" }
       ],
@@ -998,6 +998,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
   ])
   const [settingAliases] = useState(() => ({
     enable_block_number_column: ["allow_experimental_block_number_column"],
+    enable_text_index_phrase_search: ["allow_experimental_text_index_phrase_search"],
     object_shared_data_serialization_version_for_small_parts: ["object_shared_data_serialization_version_for_zero_level_parts"]
   }))
   const [allGroupKeys] = useState(() => {

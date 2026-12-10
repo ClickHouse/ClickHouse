@@ -15,6 +15,10 @@ import { CloudNotSupportedBadge } from "/snippets/fr/components/CloudNotSupporte
 
 Pour révoquer des privilèges, utilisez l&#39;instruction [REVOKE](/fr/reference/statements/revoke). Vous pouvez également afficher les privilèges accordés à l&#39;aide de l&#39;instruction [SHOW GRANTS](/fr/reference/statements/show#show-grants).
 
+<Note>
+  ClickHouse Cloud ne prend en charge ni `GRANT ALL` ni `GRANT TABLE ENGINE`. Consultez [GRANT dans ClickHouse Cloud](#grant-in-clickhouse-cloud) pour découvrir d’autres moyens d’accorder un accès étendu à un service ou à une base de données.
+</Note>
+
 ## Syntaxe d’octroi de privilèges {#granting-privilege-syntax}
 
 ```sql
@@ -57,13 +61,13 @@ Si aucun privilège n’est spécifié, l’utilisateur ou le rôle indiqué rec
 
 Pour utiliser `GRANT`, votre compte doit disposer du privilège `GRANT OPTION`. Vous ne pouvez accorder des privilèges que dans la limite de ceux dont dispose votre compte.
 
-Par exemple, un administrateur a accordé des privilèges au compte `john` à l’aide de la requête suivante :
+Par exemple, un administrateur a accordé des privilèges au compte `john` à l’aide de la requête suivante :
 
 ```sql
 GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 ```
 
-Cela signifie que `john` a l’autorisation d’exécuter :
+Cela signifie que `john` a l’autorisation d’exécuter :
 
 * `SELECT x,y FROM db.table`.
 * `SELECT x FROM db.table`.
@@ -71,16 +75,28 @@ Cela signifie que `john` a l’autorisation d’exécuter :
 
 `john` ne peut pas exécuter `SELECT z FROM db.table`. `SELECT * FROM db.table` n’est pas non plus autorisé. Lors du traitement de cette requête, ClickHouse ne renvoie aucune donnée, pas même `x` et `y`. La seule exception est lorsqu’une table contient uniquement les colonnes `x` et `y`. Dans ce cas, ClickHouse renvoie toutes les données.
 
-De plus, `john` possède le privilège `GRANT OPTION` ; il peut donc accorder à d’autres utilisateurs des privilèges de portée identique ou plus restreinte.
+De plus, `john` possède le privilège `GRANT OPTION` ; il peut donc accorder à d’autres utilisateurs des privilèges de portée identique ou plus restreinte.
 
 L’accès à la base de données `system` est toujours autorisé (puisque cette base de données est utilisée pour le traitement des requêtes).
 
 <Note>
-  Bien qu’il existe de nombreuses tables système auxquelles les nouveaux utilisateurs peuvent accéder par défaut, ils peuvent ne pas pouvoir accéder à toutes les tables système par défaut sans privilèges supplémentaires.
-  De plus, l’accès à certaines tables système telles que `system.zookeeper` est restreint pour les utilisateurs de Cloud pour des raisons de sécurité.
+  Bien qu’il existe de nombreuses tables système auxquelles les nouveaux utilisateurs peuvent accéder par défaut, ils peuvent ne pas pouvoir accéder à toutes les tables système par défaut sans privilèges accordés supplémentaires. Certaines tables système sont soumises à des restrictions dans ClickHouse Cloud ; voir [GRANT dans ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 Vous pouvez accorder plusieurs privilèges à plusieurs comptes dans une seule requête. La requête `GRANT SELECT, INSERT ON *.* TO john, robin` autorise les comptes `john` et `robin` à exécuter les requêtes `INSERT` et `SELECT` sur toutes les tables de toutes les bases de données du serveur.
+
+## GRANT dans ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Tout le reste de cette page s&#39;applique aussi bien à ClickHouse Cloud qu&#39;à ClickHouse autogéré. Les [différences propres à ClickHouse Cloud](/fr/products/cloud/guides/cloud-compatibility) qui concernent `GRANT` sont les suivantes :
+
+* Les privilèges [`ALL`](#all) et [`TABLE ENGINE`](#table-engine) ne sont pas pris en charge. `GRANT ALL` et `GRANT TABLE ENGINE` échouent pour tous les utilisateurs, y compris `default`.
+* L&#39;accès à certaines tables système, comme `system.zookeeper`, est restreint pour des raisons de sécurité.
+
+À la place de `GRANT ALL` :
+
+* Pour donner à un utilisateur un accès administratif complet au service, accordez-lui `default_role`. Consultez [Gérer les utilisateurs de base de données](/fr/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+* Pour donner à un rôle tous les privilèges que vous êtes en mesure d&#39;accorder sur une base de données, utilisez `GRANT CURRENT GRANTS ON db.* TO role`. Cette instruction copie les privilèges dont vous disposez au moment de son exécution. Consultez [Comment créer un utilisateur et un rôle disposant d&#39;un accès complet à une seule base de données dans ClickHouse Cloud](/fr/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+* Pour un accès plus restreint, créez un rôle avec [`CREATE ROLE`](/fr/reference/statements/create/role) et accordez-lui uniquement les [privilèges](#privileges) dont il a besoin. Dans la Console Cloud, vous pouvez également gérer l&#39;accès aux bases de données à l&#39;aide de [rôles personnalisés](/fr/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Privilèges avec caractères génériques {#wildcard-grants}
 
@@ -839,6 +855,8 @@ En supposant qu&#39;une collection nommée s&#39;appelle abc, nous accordons le 
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` n’est pas pris en charge dans ClickHouse Cloud. Consultez [GRANT dans ClickHouse Cloud](#grant-in-clickhouse-cloud) pour connaître les autres différences propres à Cloud.
+
 Permet d’utiliser un moteur de table donné lors de la création d’une table. S’applique aux [moteurs de table](/fr/reference/engines/table-engines/index).
 
 **Exemples**
@@ -847,14 +865,14 @@ Permet d’utiliser un moteur de table donné lors de la création d’une table
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  Par défaut, pour des raisons de compatibilité descendante, la création d’une table avec un moteur de table spécifique ignore les autorisations,
+  Par défaut, pour des raisons de compatibilité descendante, la création d’une table avec un moteur de table spécifique ignore les privilèges accordés,
   mais vous pouvez modifier ce comportement en définissant [`table_engines_require_grant` sur true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   dans config.xml.
 </Note>
 
 Certains moteurs de table avec des sources externes peuvent nécessiter les autorisations `READ`/`WRITE` sur la source correspondante. Voir [Sources](#sources).
 
-Par exemple, pour le moteur de table AzureBlobStorage, l’autorisation suivante peut être requise.
+Par exemple, pour le moteur de table AzureBlobStorage, le privilège accordé suivant peut être requis.
 
 * `GRANT READ, WRITE ON AZURE TO john`
 
@@ -865,8 +883,7 @@ Par exemple, pour le moteur de table AzureBlobStorage, l’autorisation suivante
 Accorde tous les privilèges sur l’entité concernée à un compte utilisateur ou à un rôle.
 
 <Note>
-  Le privilège `ALL` n’est pas pris en charge dans ClickHouse Cloud, où l’utilisateur `default` dispose d’autorisations limitées. Les utilisateurs peuvent accorder à un utilisateur les autorisations maximales en lui attribuant `default_role`. Voir [ici](/fr/products/cloud/guides/security/cloud-access-management/manage-cloud-users) pour plus de détails.
-  Les utilisateurs peuvent également utiliser `GRANT CURRENT GRANTS` avec l’utilisateur `default` pour obtenir un effet similaire à `ALL`.
+  `GRANT ALL` n’est pas pris en charge dans ClickHouse Cloud. Pour connaître les alternatives, consultez [GRANT dans ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

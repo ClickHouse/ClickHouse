@@ -136,6 +136,54 @@ Le codec ne conserve aucune mémoire d&#39;un bloc à l&#39;autre. Les tables du
   Ce codec est expérimental et nécessite `SET enable_minlz_codec = 1` pour être utilisé.
 </Note>
 
+### MISA77 {#misa77}
+
+<ExperimentalBadge />
+
+`MISA77[(level)]` — [algorithme de compression `misa77`](https://github.com/welcome-to-the-sunny-side/misa77) avec un `level` configurable. Niveaux possibles : [1, 6] et [11, 13]. Niveau par défaut : 3.
+
+`MISA77` est un codec destiné au modèle « compresser une fois, décompresser plusieurs fois », comme `ZXC` : il consacre davantage de temps CPU à la compression pour décompresser plus rapidement. Les deux plages de niveaux correspondent à deux types de compresseurs et, au sein d&#39;une même plage, plus le niveau est élevé, meilleure est la compression, mais plus elle est lente :
+
+* Les niveaux 1 à 6 relèvent du LZ pur, comme `LZ4`, `LZ4HC` et `ZXC`. Les niveaux 1 à 5 produisent un format propre à ClickHouse : le format léger de la bibliothèque, adapté aux colonnes de valeurs répétées. Une correspondance est aussi longue que les données répétées (dans la bibliothèque, elle ne dépasse pas 32 octets, si bien que les données ne peuvent pas être réduites plus d&#39;environ 10 fois), et sa source peut se situer à seulement 16 octets en arrière (33 octets dans la bibliothèque) : une séquence de nombres identiques constitue donc une seule correspondance. Le niveau 6 produit le format lourd de la bibliothèque ; c&#39;est le plus lent en compression.
+* Les niveaux 11 à 13 ajoutent un codage entropique, comme `ZSTD`. Ils détectent également les valeurs de largeur fixe qui évoluent lentement et encodent leurs différences, comme le codec `Delta`. Une colonne de valeurs identiques ne peut pas être réduite plus de 150 à 230 fois.
+
+Moyenne géométrique calculée sur des échantillons des cinq tables de la [comparaison détaillée](#detailed-comparison-on-five-tables) ci-dessous, sur AWS Graviton4, avec une vitesse exprimée en Mo de données non compressées par seconde sur un cœur CPU :
+
+| Codec        | Taux de compression | Vitesse de compression | Vitesse de décompression |
+| ------------ | ------------------: | ---------------------: | -----------------------: |
+| `LZ4`        |                3.10 |                   1107 |                     3981 |
+| `LZ4HC`      |                4.16 |                   42.5 |                     4280 |
+| `ZXC(3)`     |                3.21 |                    399 |                     9483 |
+| `ZXC(4)`     |                3.40 |                    299 |                     9137 |
+| `ZXC(5)`     |                3.84 |                    153 |                     9311 |
+| `ZXC(6)`     |                4.56 |                   18.1 |                     7293 |
+| `ZXC(7)`     |                5.28 |                   11.6 |                     5800 |
+| `ZSTD(1)`    |                5.16 |                    649 |                     2032 |
+| `ZSTD(3)`    |                5.44 |                    536 |                     2266 |
+| `ZSTD(12)`   |                5.83 |                   33.2 |                     2542 |
+| `ZSTD(22)`   |                6.48 |                   5.45 |                     2221 |
+| `MISA77(1)`  |                3.35 |                    521 |                    11481 |
+| `MISA77(2)`  |                3.53 |                    359 |                    10653 |
+| `MISA77(3)`  |                3.66 |                    186 |                    11241 |
+| `MISA77(4)`  |                3.82 |                   71.7 |                    10317 |
+| `MISA77(5)`  |                4.13 |                   15.1 |                    10115 |
+| `MISA77(6)`  |                4.47 |                   3.47 |                     7401 |
+| `MISA77(11)` |                6.07 |                   40.3 |                     3458 |
+| `MISA77(12)` |                6.31 |                   7.31 |                     3727 |
+| `MISA77(13)` |                6.74 |                   3.12 |                     3926 |
+
+* Les niveaux LZ purs sont décompressés de 2.5 à 2.9 fois plus vite que `LZ4`, et plus vite que le niveau de `ZXC` dont le taux de compression est le plus proche. `MISA77(1)` devance `ZXC(3)` sur les trois indicateurs : les données sont 4 % plus petites, la compression est 1.3 fois plus rapide et la décompression 1.2 fois plus rapide. `MISA77(3)` rend les données 7 % plus petites que `ZXC(4)` et est décompressé 1.2 fois plus vite, avec une vitesse de compression égale à 0.62 fois celle de `ZXC(4)`. `MISA77(5)` rend les données 7 % plus petites que `ZXC(5)` et est décompressé 1.09 fois plus vite, mais compresse 10 fois plus lentement ; il offre le taux de compression de `LZ4HC`, est décompressé 2.4 fois plus vite et compresse 2.8 fois plus lentement.
+* Sur x86-64 (Intel Sapphire Rapids, avec AVX2), les écarts sont plus marqués : les niveaux 1 à 5 sont décompressés à une vitesse de 11.6 à 12.9 Go/s, soit 2.8 à 3.1 fois plus vite que `LZ4` et 1.4 à 1.6 fois plus vite que le niveau de `ZXC` dont le taux de compression est le plus proche.
+* L&#39;avantage en vitesse de décompression par rapport au niveau de `ZXC` dont le taux de compression est le plus proche dépend des données : sur AWS Graviton4, il va de 1.15 à 1.8 fois sur NOAA, `hits` et OnTime, et atteint jusqu&#39;à 1.2 fois sur du texte (avis Amazon). Sur `JSON` (Bluesky), seuls les niveaux 1 et 2 en bénéficient : `ZXC(5)` y est décompressé 1.4 fois plus vite que `MISA77(4)` et `MISA77(5)`, avec des données 1 à 3 % plus volumineuses.
+* Une correspondance ne peut pas se situer à moins de 16 octets, si bien que les colonnes d&#39;entiers comportant de courtes séquences de valeurs identiques sont moins bien compressées qu&#39;avec `LZ4` : la colonne `UserID` de `hits` devient 3.3 fois plus petite avec `MISA77(3)` et 5.3 fois plus petite avec `LZ4`.
+* Les niveaux avec codage entropique compressent aussi lentement que les niveaux élevés de `ZSTD` (le niveau 11 est proche de `ZSTD(12)`), et décompressent environ 1.5 fois plus vite que `ZSTD` : de 0.9 à 2 fois, selon la table. Avec le niveau 11, une table est entre 6 % plus volumineuse et 39 % plus petite qu&#39;avec `ZSTD(3)`. Le gain est le plus important sur les colonnes de nombres qui varient lentement. `ZSTD` compresse encore mieux ces colonnes lorsqu&#39;il est précédé du codec `Delta` : `CODEC(Delta, ZSTD)`.
+
+La compression alloue sa mémoire de travail pour chaque bloc. Pour un bloc de 1 Mio, celle-ci va de 0.3 à 2.7 Mio avec les niveaux 1 à 4, de 28 à 35 Mio avec les niveaux 5, 6 et 11, et de 50 à 65 Mio avec les niveaux 12 et 13. Avec les niveaux 1, 2 et 4, la majeure partie de cette mémoire ne dépend pas de la taille du bloc (0.13, 0.25 et 2.6 Mio), ce qui les rend lents sur les petits blocs. Les niveaux avec codage entropique sont conçus pour les grands blocs : sur les blocs de 64 Kio ou moins, le niveau 11 compresse moins bien que `ZSTD(1)`.
+
+<Note>
+  Ce codec est expérimental et son utilisation nécessite `SET enable_misa77_codec = 1`. Le format des niveaux 1 à 5 est défini dans ClickHouse, et les autres programmes qui utilisent la bibliothèque `misa77` ne savent pas le lire. Pour les autres niveaux, la bibliothèque `misa77` ne garantit pas un format stable des données compressées avant sa version 1.0. Le codec n&#39;est pas disponible dans les versions compilées pour les plateformes big-endian.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge />

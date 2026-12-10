@@ -473,6 +473,16 @@ Si la agregación en los servidores remotos se realiza en el orden de las claves
 
 Habilita el códec de compresión `MinLZ`.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para habilitar el códec de compresión experimental `MISA77`."}]}]} />
+
+Habilita el códec de compresión `MISA77`.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -766,6 +776,10 @@ Ten en cuenta que esta es una configuración de compatibilidad del analizador pa
 
 Si está habilitado, todas las subconsultas dentro de una misma consulta compartirán la misma StorageSnapshot para cada tabla.
 Esto garantiza una vista coherente de los datos en toda la consulta, incluso si se accede varias veces a la misma tabla.
+
+Esta configuración solo se aplica a las tablas de la familia `MergeTree`.
+Las tablas de otros motores, como `Iceberg`, no comparten instantánea.
+Una consulta que lea una de estas tablas más de una vez puede ver datos diferentes en cada lectura.
 
 Esto es necesario para consultas en las que la consistencia interna de las partes de datos es importante. Ejemplo:
 

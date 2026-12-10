@@ -49,9 +49,9 @@ Valores possíveis:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração que permite restaurar o comportamento anterior à versão 26.10 por meio da configuração `compatibility`."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Rejeita, na cláusula `SETTINGS` de tabelas `File`, `URL`, `S3` e da família `Log`, um nome que não corresponde a nenhuma configuração"}]}]} />
 
-Lança uma exceção quando a cláusula `SETTINGS` de `CREATE TABLE` para os motores `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` e para a família `Log` contém um nome que não é uma configuração do motor de tabela nem uma configuração de consulta, por exemplo, um erro de digitação ou uma configuração do `MergeTree`. O mesmo se aplica a um argumento `key = value` que a função de tabela `s3` ou os motores `S3` e `S3Queue` não leem, por exemplo, um `secret_access_key` com erro de digitação.
+Lança uma exceção quando a cláusula `SETTINGS` de `CREATE TABLE` para os motores `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` e para a família `Log` contém um nome que não é uma configuração do motor de tabela nem uma configuração de consulta, por exemplo, um erro de digitação ou uma configuração do `MergeTree`. O mesmo se aplica a um argumento `key = value` que a função de tabela `s3` ou os motores `S3` e `S3Queue` não leem, por exemplo, um `secret_access_key` com erro de digitação, e a um argumento `key = value` que uma consulta repassa, por meio de uma coleção nomeada, a uma função de tabela ou motor HDFS ou Local (por exemplo, `hdfs`, `icebergLocal` ou `deltaLakeLocal`) e que estes não leem.
 
-Quando desabilitada, esse nome é ignorado e um aviso é registrado no log do servidor, como ocorria em versões anteriores. A verificação se aplica apenas a novas definições de tabela: tabelas que já contêm esse tipo de nome são carregadas independentemente desta configuração.
+Quando desabilitada, esse nome ou argumento é ignorado e um aviso é registrado no log do servidor, como ocorria em versões anteriores. A verificação se aplica apenas a novas definições de tabela: tabelas que já contêm esse tipo de nome são carregadas independentemente desta configuração.
 
 ## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
 

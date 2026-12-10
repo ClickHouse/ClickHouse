@@ -49,9 +49,9 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`compatibility` 設定で 26.10 より前の動作を復元できるようにするための新しい設定です。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "`File`、`URL`、`S3`、および `Log` ファミリーのテーブルの `SETTINGS` 句で、そもそも設定ではない名前を拒否するようになりました"}]}]} />
 
-`File`、`URL`、`S3`、`AzureBlobStorage`、`HDFS` エンジンおよび `Log` ファミリーに対する `CREATE TABLE` の `SETTINGS` 句に、テーブルエンジンの設定でもクエリ設定でもない名前 (タイプミスや `MergeTree` の設定など) が含まれている場合に、例外をスローします。`s3` テーブル関数、または `S3` および `S3Queue` エンジンが読み取らない `key = value` 形式の引数 (スペルを誤った `secret_access_key` など) にも同様に適用されます。
+`File`、`URL`、`S3`、`AzureBlobStorage`、`HDFS` エンジンおよび `Log` ファミリーに対する `CREATE TABLE` の `SETTINGS` 句に、テーブルエンジンの設定でもクエリ設定でもない名前 (タイプミスや `MergeTree` の設定など) が含まれている場合に、例外をスローします。`s3` テーブル関数、または `S3` および `S3Queue` エンジンが読み取らない `key = value` 形式の引数 (スペルを誤った `secret_access_key` など) にも同様に適用されます。また、クエリが名前付きコレクションを介して HDFS または Local のテーブル関数やエンジン (`hdfs`、`icebergLocal`、`deltaLakeLocal` など) に渡す `key = value` 形式の引数のうち、それらが読み取らないものにも適用されます。
 
-無効にした場合は、以前のバージョンと同様に、そのような名前はサーバーログに警告を出力したうえで無視されます。このチェックは新しいテーブル定義にのみ適用されます。すでにそのような名前を含むテーブルは、この設定に関係なく読み込まれます。
+無効にした場合は、以前のバージョンと同様に、そのような名前や引数はサーバーログに警告を出力したうえで無視されます。このチェックは新しいテーブル定義にのみ適用されます。すでにそのような名前を含むテーブルは、この設定に関係なく読み込まれます。
 
 ## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
 

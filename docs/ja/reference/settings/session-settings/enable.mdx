@@ -465,6 +465,16 @@ _time:1h error | stats by (host) count()
 
 `MinLZ` 圧縮コーデックを有効にします。
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "実験的な `MISA77` 圧縮コーデックを有効にするための新しい設定。"}]}]} />
+
+`MISA77` 圧縮コーデックを有効にします。
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -758,6 +768,10 @@ true に設定すると、スカラーサブクエリで大きなスカラー値
 
 有効にすると、1 つのクエリ内のすべてのサブクエリで、各テーブルについて同じ StorageSnapshot が共有されます。
 これにより、同じテーブルに複数回アクセスする場合でも、クエリ全体を通して一貫したデータビューが保証されます。
+
+この設定は `MergeTree`ファミリーのテーブルにのみ適用されます。
+`Iceberg` などの他のエンジンのテーブルでは、スナップショットは共有されません。
+そのようなテーブルを複数回読み取るクエリでは、読み取りのたびに異なるデータが見える可能性があります。
 
 これは、データパーツの内部整合性が重要となるクエリで必要です。例:
 

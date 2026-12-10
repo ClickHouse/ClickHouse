@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify's production renderer evaluates the exported component without
-  // preserving module-scope bindings. Lazy state keeps the generated data in
-  // that evaluation scope while constructing it only once per mount.
+  // Mintlify 的生产环境渲染器在求值导出组件时不会
+  // 保留模块作用域绑定。惰性状态可将生成的数据保留在
+  // 该求值作用域中，同时每次挂载仅构造一次。
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -288,12 +288,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "automatic_parallel_*",
-      count: 8,
+      count: 9,
       settings: [
         { name: "automatic_parallel_replicas_ignore_thresholds", path: "/automatic-parallel#automatic_parallel_replicas_ignore_thresholds", default: "0" },
         { name: "automatic_parallel_replicas_max_counted_ranges", path: "/automatic-parallel#automatic_parallel_replicas_max_counted_ranges", default: "1000000" },
         { name: "automatic_parallel_replicas_max_duplicated_read_ratio", path: "/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio", default: "0.5" },
-        { name: "automatic_parallel_replicas_min_bytes_per_replica", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica", default: "1048576" },
+        { name: "automatic_parallel_replicas_min_bytes_per_replica", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica", default: "auto" },
+        { name: "automatic_parallel_replicas_min_bytes_per_replica_thread", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica_thread", default: "16777216" },
         { name: "automatic_parallel_replicas_mode", path: "/automatic-parallel#automatic_parallel_replicas_mode", default: "0" },
         { name: "automatic_parallel_replicas_remember_boundary", path: "/automatic-parallel#automatic_parallel_replicas_remember_boundary", default: "1" },
         { name: "automatic_parallel_replicas_statistics_drift_ratio", path: "/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio", default: "1.5" },
@@ -491,11 +492,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "compile_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "compile_aggregate_expressions", path: "/compile#compile_aggregate_expressions", default: "1" },
         { name: "compile_expressions", path: "/compile#compile_expressions", default: "1" },
         { name: "compile_regular_expressions", path: "/compile#compile_regular_expressions", default: "1" },
+        { name: "compile_regular_expressions_to_bitstreams", path: "/compile#compile_regular_expressions_to_bitstreams", default: "0" },
         { name: "compile_sort_description", path: "/compile#compile_sort_description", default: "1" }
       ],
       children: []
@@ -784,7 +786,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 85,
+      count: 86,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -822,6 +824,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_materialized_postgresql_table", path: "/enable#enable_materialized_postgresql_table", default: "0" },
         { name: "enable_memory_bound_merging_of_aggregation_results", path: "/enable#enable_memory_bound_merging_of_aggregation_results", default: "1" },
         { name: "enable_minlz_codec", path: "/enable#enable_minlz_codec", default: "0" },
+        { name: "enable_misa77_codec", path: "/enable#enable_misa77_codec", default: "0" },
         { name: "enable_mssql", path: "/enable#enable_mssql", default: "0" },
         { name: "enable_multiple_prewhere_read_steps", path: "/enable#enable_multiple_prewhere_read_steps", default: "1" },
         { name: "enable_named_columns_in_function_tuple", path: "/enable#enable_named_columns_in_function_tuple", default: "0" },
@@ -3212,7 +3215,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "其他",
-      count: 169,
+      count: 170,
       settings: [
         { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
@@ -3330,6 +3333,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "queue_max_wait_ms", path: "/other#queue_max_wait_ms", default: "0" },
         { name: "rabbitmq_max_wait_ms", path: "/other#rabbitmq_max_wait_ms", default: "5000" },
         { name: "readonly", path: "/other#readonly", default: "0" },
+        { name: "reattach_tables_before_query_execution_probability", path: "/other#reattach_tables_before_query_execution_probability", default: "0" },
         { name: "recursive_cte_max_steps_in_type_inference", path: "/other#recursive_cte_max_steps_in_type_inference", default: "10" },
         { name: "regexp_max_matches_per_row", path: "/other#regexp_max_matches_per_row", default: "1000" },
         { name: "reject_expensive_hyperscan_regexps", path: "/other#reject_expensive_hyperscan_regexps", default: "1" },
@@ -3633,7 +3637,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} 个匹配的{matchingCount === 1 ? "设置项" : "设置项"}
+            {matchingCount} 项匹配的{matchingCount === 1 ? "设置" : "设置"}
           </span>
         </div>
       )}
@@ -3657,7 +3661,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         {filteredEntries.length > 0 ? (
           filteredEntries.map((entry, index) => renderGroup(entry, [], index === filteredEntries.length - 1))
         ) : (
-          <div className="py-2 text-gray-500 dark:text-gray-400">没有匹配的设置项</div>
+          <div className="py-2 text-gray-500 dark:text-gray-400">无匹配的设置</div>
         )}
       </div>
     </div>

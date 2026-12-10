@@ -462,6 +462,16 @@ _time:1h error | stats by (host) count()
 
 启用 `MinLZ` 压缩编解码器。
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "用于启用实验性 `MISA77` 压缩编解码器的新增设置。"}]}]} />
+
+启用 `MISA77` 压缩编解码器。
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge />
@@ -751,10 +761,14 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新增设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
 
 如果启用，单个查询中的所有子查询在访问每个表时都将共享同一个 StorageSnapshot。
 这样可确保整个查询中的数据视图保持一致，即使同一个表被多次访问也是如此。
+
+此设置仅适用于 `MergeTree` 系列的表。
+其他引擎的表 (例如 `Iceberg`) 不会共享快照。
+如果查询多次读取此类表，每次读取到的数据可能不同。
 
 对于那些需要保证数据分区片段内部一致性的查询，此设置是必需的。示例：
 
@@ -771,7 +785,7 @@ WHERE (_part, _part_offset) IN (
 
 如果没有此设置，外层查询和内层查询可能会基于不同的数据快照执行，从而导致结果不正确。
 
-可能的值：
+可选值：
 
 * 0 - 已禁用
 * 1 - 已启用

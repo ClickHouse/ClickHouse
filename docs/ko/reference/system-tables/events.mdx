@@ -2797,13 +2797,37 @@ moving 상태이어서 eviction이 건너뛴 파일 세그먼트 수
 
 캐시 잠금 경합이 심해 공간 예약을 건너뛴 횟수
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+백그라운드 여유 공간 유지 작업이 eviction 스레드에 넘겨준 파일 세그먼트 배치 수
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 백그라운드 여유 공간 유지 작업(수집, 제거 또는 최종화)에서 포착된 예외 수
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+백그라운드 캐시 제거 스레드가 제거하지 못한 파일 세그먼트 수
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+캐시가 여유 공간 목표치를 초과한 상태였으나 축출할 수 있는 파일 세그먼트가 없어 백그라운드 여유 공간 유지 작업이 중지된 횟수입니다
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+백그라운드 여유 공간 유지 작업에서 캐시가 목표 여유 공간을 충족하여 축출할 항목이 없었던 횟수입니다
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+eviction 스레드가 수집된 배치를 제때 가져가지 않아 백그라운드 여유 공간 유지 작업이 중단된 횟수입니다.
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 백그라운드 스레드가 여유 공간 유지 작업을 실행한 횟수
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+백그라운드 여유 공간 유지 작업이 `keep_free_space_state_lock_timeout_ms` 이내에 캐시 상태 잠금(state lock)을 획득하지 못해 작업을 포기한 횟수입니다
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5033,6 +5057,10 @@ announcement 전송에 소요된 시간
 
 hash로 할당된 세그먼트를 수집하는 데 소요된 시간
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+실행 계획 기반 병렬 복제본(Plan-based Parallel Replicas)의 레플리카에서 테이블 스키마(schema)가 전송된 계획의 스키마와 달라 해당 레플리카가 쿼리에서 제외된 횟수입니다.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 레플리카 announcement를 처리하는 데 소요된 시간
@@ -5800,6 +5828,10 @@ MergeTree 머지 중 처음부터 재구축된 프로젝션 수입니다.
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 갱신 가능 구체화 뷰에 대해 SELECT를 수행할 때 암시적으로 SYNC REPLICA가 수행된 횟수
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+`match`가 비트 스트림으로 컴파일된 정규식(설정 `compile_regular_expressions_to_bitstreams`)을 사용해 검색한 행(rows)의 수입니다.
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7137,6 +7169,18 @@ OS kernel 모드에서 CPU 명령어를 실행하는 처리(쿼리 및 기타 �
 
 테이블 함수 호출 횟수입니다.
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에서 생성된 배열 컨테이너의 수입니다.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에 생성된 bitset 컨테이너 수입니다.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에서 생성된 run 컨테이너 수입니다. run 컨테이너는 연속된 행 ID를 최대 65536개까지 하나의 범위로 저장합니다.
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 텍스트 인덱스의 사전 블록(dictionary block)을 건너뛰기 위해 LIKE 패턴에서 DFA를 빌드한 횟수입니다. 이미 빌드된 DFA를 재사용한 경우는 집계하지 않습니다.
@@ -7688,6 +7732,10 @@ Vortex 스캔(Scan)이 ClickHouse 읽기 버퍼(read buffer)를 통해 보낸 �
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex 스캔(Scan)이 전달한 분할 수
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+`ORDER BY ... LIMIT`의 현재 임계값과 비교하여 이를 벗어나는 영역과 행(rows)을 건너뛴 Vortex 스캔 횟수입니다
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

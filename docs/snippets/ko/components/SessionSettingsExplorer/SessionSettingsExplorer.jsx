@@ -1,6 +1,6 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
-  // 내보낸 컴포넌트를 평가합니다. 지연(lazy) 상태를 사용하면 생성된 데이터를
+  // 내보낸 컴포넌트를 평가합니다. 지연(lazy) state는 생성된 데이터를
   // 해당 평가 스코프에 유지하면서 마운트당 한 번만 생성합니다.
   const [entries] = useState(() => [
     {
@@ -288,12 +288,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "automatic_parallel_*",
-      count: 8,
+      count: 9,
       settings: [
         { name: "automatic_parallel_replicas_ignore_thresholds", path: "/automatic-parallel#automatic_parallel_replicas_ignore_thresholds", default: "0" },
         { name: "automatic_parallel_replicas_max_counted_ranges", path: "/automatic-parallel#automatic_parallel_replicas_max_counted_ranges", default: "1000000" },
         { name: "automatic_parallel_replicas_max_duplicated_read_ratio", path: "/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio", default: "0.5" },
-        { name: "automatic_parallel_replicas_min_bytes_per_replica", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica", default: "1048576" },
+        { name: "automatic_parallel_replicas_min_bytes_per_replica", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica", default: "auto" },
+        { name: "automatic_parallel_replicas_min_bytes_per_replica_thread", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica_thread", default: "16777216" },
         { name: "automatic_parallel_replicas_mode", path: "/automatic-parallel#automatic_parallel_replicas_mode", default: "0" },
         { name: "automatic_parallel_replicas_remember_boundary", path: "/automatic-parallel#automatic_parallel_replicas_remember_boundary", default: "1" },
         { name: "automatic_parallel_replicas_statistics_drift_ratio", path: "/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio", default: "1.5" },
@@ -491,11 +492,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "compile_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "compile_aggregate_expressions", path: "/compile#compile_aggregate_expressions", default: "1" },
         { name: "compile_expressions", path: "/compile#compile_expressions", default: "1" },
         { name: "compile_regular_expressions", path: "/compile#compile_regular_expressions", default: "1" },
+        { name: "compile_regular_expressions_to_bitstreams", path: "/compile#compile_regular_expressions_to_bitstreams", default: "0" },
         { name: "compile_sort_description", path: "/compile#compile_sort_description", default: "1" }
       ],
       children: []
@@ -784,7 +786,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 85,
+      count: 86,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -822,6 +824,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_materialized_postgresql_table", path: "/enable#enable_materialized_postgresql_table", default: "0" },
         { name: "enable_memory_bound_merging_of_aggregation_results", path: "/enable#enable_memory_bound_merging_of_aggregation_results", default: "1" },
         { name: "enable_minlz_codec", path: "/enable#enable_minlz_codec", default: "0" },
+        { name: "enable_misa77_codec", path: "/enable#enable_misa77_codec", default: "0" },
         { name: "enable_mssql", path: "/enable#enable_mssql", default: "0" },
         { name: "enable_multiple_prewhere_read_steps", path: "/enable#enable_multiple_prewhere_read_steps", default: "1" },
         { name: "enable_named_columns_in_function_tuple", path: "/enable#enable_named_columns_in_function_tuple", default: "0" },
@@ -3212,7 +3215,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "기타",
-      count: 169,
+      count: 170,
       settings: [
         { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
@@ -3330,6 +3333,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "queue_max_wait_ms", path: "/other#queue_max_wait_ms", default: "0" },
         { name: "rabbitmq_max_wait_ms", path: "/other#rabbitmq_max_wait_ms", default: "5000" },
         { name: "readonly", path: "/other#readonly", default: "0" },
+        { name: "reattach_tables_before_query_execution_probability", path: "/other#reattach_tables_before_query_execution_probability", default: "0" },
         { name: "recursive_cte_max_steps_in_type_inference", path: "/other#recursive_cte_max_steps_in_type_inference", default: "10" },
         { name: "regexp_max_matches_per_row", path: "/other#regexp_max_matches_per_row", default: "1000" },
         { name: "reject_expensive_hyperscan_regexps", path: "/other#reject_expensive_hyperscan_regexps", default: "1" },
@@ -3542,7 +3546,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     const key = [...path, entry.label].join("/")
     const isOpen = isSearching || expandedGroups.has(key)
     const items = [...entry.settings.map((setting) => ({ type: "setting", value: setting })), ...entry.children.map((child) => ({ type: "group", value: child }))]
-    const countLabel = `설정 ${entry.count}개`
+    const countLabel = `${entry.count}${entry.count === 1 ? "개 설정" : "개 설정"}`
 
     return (
       <div key={key} className="min-w-max">

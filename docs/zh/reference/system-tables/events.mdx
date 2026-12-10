@@ -2797,13 +2797,37 @@ FileCache::assertCacheCorrectness 耗费的时间
 
 因缓存锁竞争严重而未进行空间预留的次数
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+后台空闲空间维护任务交由淘汰线程处理的 File 段批次数
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 后台可用空间维护任务 (收集、移除或完成) 捕获的异常数量
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+后台淘汰线程未能移除的 File 段数量
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+后台空闲空间维护任务因缓存已超出可用空间目标、但没有可淘汰的 File 段而停止的次数
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+后台空闲空间维护任务发现缓存的可用空间已达到目标、无需驱逐任何内容的次数
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+后台空闲空间维护任务因淘汰线程未能及时取走已收集的批次而停止的次数
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 后台线程执行空闲空间保持任务的次数
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+后台空闲空间维护任务因未能在 `keep_free_space_state_lock_timeout_ms` 内获取缓存状态锁而放弃执行的次数
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -5033,6 +5057,10 @@ OneLake catalog 通过 Entra ID refresh token 授权发起的访问令牌请求�
 
 收集按哈希归属的分段所花费的时间
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+在基于执行计划的并行副本中，副本因其表的 schema 与下发的执行计划中的 schema 不一致而被排除在查询之外的次数。
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 处理副本通知所用的时间
@@ -5800,6 +5828,10 @@ ReadWriteBufferFromHTTP 发出的 HTTP 请求数
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 从可刷新materialized view 执行 SELECT 时隐式触发 SYNC REPLICA 的次数
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+`match` 使用已编译为比特流的正则表达式进行搜索的行数 (对应设置 `compile_regular_expressions_to_bitstreams`) 。
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -7137,6 +7169,18 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 表函数调用次数。
 
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+从磁盘解码 `bitpacking` 或 `pfor` 文本索引倒排列表时，在其 bitmap 中创建的 array 容器数量。
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+在从磁盘解码的 `bitpacking` 或 `pfor` 文本索引倒排列表的 bitmap 中创建的 bitset 容器数量。
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+在从磁盘解码的 `bitpacking` 或 `pfor` 文本索引倒排列表的 bitmap 中创建的 run 容器数量。一个 run 容器可将最多 65536 个连续的行 ID 作为一个范围进行存储。
+
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
 为跳过文本索引中的字典块而根据 LIKE 模式构建 DFA 的次数。复用已构建的 DFA 不计入此数。
@@ -7688,6 +7732,10 @@ Vortex 扫描通过 ClickHouse 读取缓冲区发出的读取请求数
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex 扫描产出的拆分数量
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+与 `ORDER BY ... LIMIT` 的动态阈值进行比较，并跳过超出该阈值的区域 (zone) 和行的 Vortex 扫描次数
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

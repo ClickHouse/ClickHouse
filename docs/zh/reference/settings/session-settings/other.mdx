@@ -1435,6 +1435,21 @@ a   Tuple(
 
 在 `readonly = 1` 时，不要将 `readonly` 本身设为可修改：否则会话可以执行 `SET readonly = 0` 将其清除，除非同一约束同时禁止取值 `0`。请参阅[设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly)。
 
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增的仅用于测试的设置。"}]}]} />
+
+仅用于测试。在执行每个查询之前，按此概率对当前数据库中的每个表执行 `DETACH` 后再重新 `ATTACH`，无论查询使用了哪些表，也无论查询属于何种类型。
+
+仅重新附加 `Atomic` 和 `Ordinary` 数据库中的表，`system` 数据库除外。以下对象会被跳过：仅在内存中保存数据的表 (`Memory`、`Buffer`、`Set` 以及 `persistent = 0` 的 `Join`) 、字典、带有操作锁的表 (例如执行 `SYSTEM STOP MERGES` 之后) 、当前正被其他查询或 DDL 使用的表，以及用户自身无权执行 `DETACH` 和 `ATTACH` 的表。带有操作锁的 materialized view 或别名所对应的表同样会被跳过。在事务内不会重新附加任何表。此设置仅影响初始查询，不影响内部查询和次级查询。
+
+可选值：
+
+* 0 — 已禁用。
+* 范围 [0..1] 内的正浮点数。
+
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
 <SettingsInfoBlock type="UInt64" default_value="10" />
