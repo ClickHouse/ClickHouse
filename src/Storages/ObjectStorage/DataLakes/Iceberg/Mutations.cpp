@@ -46,6 +46,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -121,6 +123,9 @@ struct DataFileWriteResultWithStats
 };
 
 using DeletedPositionsByDataFile = std::map<String, roaring::Roaring64Map>;
+
+/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` column.
+using RecordedTruncateValues = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<size_t, Field>>>;
 
 static Block getPositionDeleteFileSampleBlock()
 {
@@ -541,7 +546,8 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
-    std::optional<ChunkPartitioner> & chunk_partitioner)
+    std::optional<ChunkPartitioner> & chunk_partitioner,
+    const RecordedTruncateValues & recorded_truncate_values)
 {
     chassert(commands.size() == 1);
     DataFileWriteResultWithStats delete_files;
@@ -615,7 +621,6 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
 
             /// The rows of one data file come in runs.
             const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
-            auto & positions_by_data_file = deleted_positions[partition_key];
             size_t run_begin = 0;
             while (run_begin < num_rows)
             {
@@ -638,7 +643,15 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
                         ++run_end;
                 }
 
-                positions_by_data_file[String(file_paths.getDataAt(run_begin))].addMany(run_end - run_begin, positions + run_begin);
+                String data_file_path(file_paths.getDataAt(run_begin));
+                auto delete_partition_key = partition_key;
+                if (auto it = recorded_truncate_values.find(data_file_path); it != recorded_truncate_values.end())
+                    for (const auto & [index, value] : it->second)
+                    {
+                        chassert(index < delete_partition_key.size());
+                        delete_partition_key[index] = value;
+                    }
+                deleted_positions[delete_partition_key][data_file_path].addMany(run_end - run_begin, positions + run_begin);
                 run_begin = run_end;
             }
         }
@@ -716,9 +729,8 @@ static std::optional<IcebergPathFromMetadata> getCurrentManifestListPath(const P
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id
-            && snapshot->has(f_manifest_list))
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id)
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     return std::nullopt;
 }
@@ -1288,6 +1300,7 @@ namespace
 /// the `mutate` retry loop so validation is bound to the exact metadata version
 /// that will be written, closing the TOCTOU gap where a concurrent writer commits
 /// incompatible files after a pre-check. See issue #102508 and the PR #105893 review.
+/// Also collects the `truncate` values that position deletes take from their data files.
 void validateSnapshotForMutation(
     Poco::JSON::Object::Ptr metadata,
     ObjectStoragePtr object_storage,
@@ -1295,7 +1308,9 @@ void validateSnapshotForMutation(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    bool allow_deletion_vectors)
+    bool allow_deletion_vectors,
+    const Poco::JSON::Object::Ptr & partition_spec,
+    RecordedTruncateValues & recorded_truncate_values)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1320,6 +1335,16 @@ void validateSnapshotForMutation(
     if (!current_snapshot || !current_snapshot->has(f_manifest_list))
         return;
 
+    const auto spec_fields = partition_spec && partition_spec->has(f_fields) ? partition_spec->getArray(f_fields) : nullptr;
+    auto is_current_spec_field = [&](const PartitionSpecsEntry & field)
+    {
+        if (!spec_fields || static_cast<size_t>(field.tuple_index) >= spec_fields->size())
+            return false;
+        const auto spec_field = spec_fields->getObject(static_cast<UInt32>(field.tuple_index));
+        return spec_field->getValue<Int32>(f_source_id) == field.source_id
+            && Poco::toLower(spec_field->getValue<String>(f_partition_transform)) == Poco::toLower(field.transform_name);
+    };
+
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
     auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
     for (const auto & manifest_list_entry : manifest_list_entries)
@@ -1337,6 +1362,45 @@ void validateSnapshotForMutation(
                     "but data file `{}` has format `{}`",
                     file_entry->parsed_entry->file_path_key.serialize(),
                     file_format);
+
+            const auto & partition_value = file_entry->normalized_partition_key_value;
+            for (const auto & partition_field : *file_entry->common_partition_specification)
+            {
+                const auto transform = parseTransformAndArgument(partition_field.transform_name);
+                if (!transform || transform->transform_name != "icebergTruncate" || !transform->argument
+                    || partition_field.tuple_index < 0 || static_cast<size_t>(partition_field.tuple_index) >= partition_value.size())
+                    continue;
+
+                const auto source = persistent_table_components.schema_processor->tryGetFieldCharacteristics(
+                    current_schema_id, partition_field.source_id);
+                if (!source)
+                    continue;
+                const WhichDataType source_type(removeNullable(source->type));
+                if (!source_type.isInt32() && !source_type.isInt64())
+                    continue;
+
+                const auto & value = partition_value[partition_field.tuple_index];
+                if (value.getType() != Field::Types::Int64)
+                    continue;
+
+                const Int64 recorded_value = value.safeGet<Int64>();
+                if (source_type.isInt32()
+                    && (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max()))
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
+                        "which does not fit the Iceberg `int` type (written by an older ClickHouse version). "
+                        "Copy the rows into a new table to mutate them",
+                        file_entry->parsed_entry->file_path_key.serialize(),
+                        partition_field.partition_name,
+                        recorded_value);
+
+                /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
+                /// so a `long` truncation of its rows may give another value.
+                if (source_type.isInt64() && is_current_spec_field(partition_field))
+                    recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
+                        partition_field.tuple_index, value);
+            }
         }
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
@@ -1425,12 +1489,24 @@ void mutate(
             }
         }
 
+        /// The validation resolves source types in this schema, which a concurrent commit may have just added.
+        if (current_schema)
+            persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
+
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
         /// data files between iterations is caught by the next retry.
+        RecordedTruncateValues recorded_truncate_values;
         validateSnapshotForMutation(
-            metadata, object_storage, persistent_table_components, context, log, static_cast<Int32>(current_schema_id),
-            /* allow_deletion_vectors */ format_version >= 3);
+            metadata,
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            static_cast<Int32>(current_schema_id),
+            /* allow_deletion_vectors */ format_version >= 3,
+            partititon_spec,
+            recorded_truncate_values);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
@@ -1522,7 +1598,8 @@ void mutate(
             filename_generator,
             persistent_table_components.path_resolver,
             format_settings,
-            chunk_partitioner);
+            chunk_partitioner,
+            recorded_truncate_values);
         if (!delete_files)
             break;
 

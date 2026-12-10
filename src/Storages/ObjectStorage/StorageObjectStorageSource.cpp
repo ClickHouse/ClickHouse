@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include <base/pathToString.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -254,6 +256,34 @@ namespace
     {
         auto pos = glob_path.find_first_of("*?{");
         return pos == String::npos ? glob_path.size() : pos;
+    }
+
+    /// Whether the key has a segment `.`, `..` or an empty one, starting with the segment where the first
+    /// wildcard of the glob path is. A wildcard matches them as text, but a storage that is a file system
+    /// (`HDFS`, `SFTP`) resolves them instead of taking them for names: `/data/../file` is `/file` there.
+    /// So the listings of such a storage never have such a key, while it can name any file.
+    bool keyHasDotOrEmptySegmentUnderGlob(std::string_view key, std::string_view glob_path)
+    {
+        const size_t first_glob_pos = glob_path.find_first_of("*?{");
+        if (first_glob_pos == std::string_view::npos)
+            return false;
+
+        /// The segments before it are literal: the same in the glob path and in every key that it matches.
+        const size_t last_literal_separator = glob_path.rfind('/', first_glob_pos);
+        size_t pos = last_literal_separator == std::string_view::npos ? 0 : last_literal_separator + 1;
+        if (!key.starts_with(glob_path.substr(0, pos)))
+            return true;
+
+        while (true)
+        {
+            const size_t end = std::min(key.find('/', pos), key.size());
+            const std::string_view segment = key.substr(pos, end - pos);
+            if (segment.empty() || segment == "." || segment == "..")
+                return true;
+            if (end == key.size())
+                return false;
+            pos = end + 1;
+        }
     }
 
     /// Hidden paths are skipped under the per-engine `*_skip_hidden_files` setting, and unconditionally
@@ -794,6 +824,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_)
@@ -807,6 +838,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , format_settings(format_settings_)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , parser_shared_resources(std::move(parser_shared_resources_))
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
@@ -1257,6 +1289,17 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
                     if (!RE2::FullMatch(path_for_matching, matcher))
                         continue;
 
+                    /// The match is a match of text: `/data/*/file` matches `/data/../file`. A storage that is
+                    /// a file system would read `/file` for this key, which is outside of the glob, and which
+                    /// no listing gives, so it must not be read. In an object storage it can be the name of
+                    /// an object, which a listing finds. The listing is right in both cases, so it decides.
+                    if (keyHasDotOrEmptySegmentUnderGlob(path_for_matching, reading_path.path))
+                    {
+                        matched_key.reset();
+                        validated_paths.reset();
+                        break;
+                    }
+
                     if (matched_key)
                     {
                         matched_key.reset();
@@ -1625,7 +1668,8 @@ Chunk StorageObjectStorageSource::generate()
             /// from different files in DeltaLake) are squashed together during INSERT, the squashing code
             /// doesn't properly handle merging Const columns with different constant values.
             /// By converting to full columns here, we ensure the values are preserved correctly.
-            if (chunk.hasColumns())
+            /// Not for the one chunk of a cached row count (no input format): nothing reads its columns.
+            if (chunk.hasColumns() && !(count_in_one_chunk && !reader.getInputFormat()))
             {
                 size_t chunk_num_rows = chunk.getNumRows();
                 auto columns = chunk.detachColumns();
@@ -1825,6 +1869,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         parser_shared_resources,
         format_filter_info,
         need_only_count,
+        count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format);
 }
@@ -1845,6 +1890,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     FormatParserSharedResourcesPtr parser_shared_resources,
     FormatFilterInfoPtr format_filter_info,
     bool need_only_count,
+    bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
     bool prefetch_input_format)
 {
@@ -1867,10 +1913,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     {
         if (!format_filter_info || !format_filter_info->top_k_filter)
             return false;
-        /// Only the Parquet reader consumes the filter, and a data lake table configured as `Parquet`
-        /// can also contain files of other formats (e.g. ORC in Iceberg). Such a file is read as
-        /// without TopN, so it keeps using the query condition cache.
-        if (!boost::iequals(object->getFileFormat().value_or(configuration->format), "Parquet"))
+        /// Only the Parquet and Vortex readers consume the filter, and a data lake table can also contain
+        /// files of other formats (e.g. ORC in Iceberg). Such a file is read as without TopN, so it keeps
+        /// using the query condition cache.
+        const auto file_format = object->getFileFormat().value_or(configuration->format);
+        if (!boost::iequals(file_format, "Parquet") && !boost::iequals(file_format, "Vortex"))
             return false;
         if (object->data_lake_metadata && object->data_lake_metadata->schema_transform)
             return false;
@@ -1904,6 +1951,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::shared_ptr<NamesAndTypesList> initial_schema;
     bool reads_file_under_own_names = false;
+    bool object_read_authorized = false;
 
     while (true)
     {
@@ -1911,6 +1959,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         if (!object_info || object_info->getPath().empty())
             return {};
+        object_read_authorized = false;
         if (!object_info->getObjectMetadata())
         {
             bool with_tags = read_from_format_info.requested_virtual_columns.contains("_tags");
@@ -1936,16 +1985,29 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     continue;
 
                 object_info->setObjectMetadata(metadata.value());
+                object_read_authorized = true;
             }
             else
             {
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
+                object_read_authorized = true;
             }
         }
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0
             && object_info->getObjectMetadata()->is_size_known)
             continue;
+
+        /// Before the shortcuts below that answer from a cache without reading the object (the query condition cache,
+        /// the row-count cache), see `authorizeObjectRead`.
+        if (!object_read_authorized && object_storage->getType() == ObjectStorageType::GCS)
+        {
+            auto metadata_object = object_info->relative_path_with_metadata;
+            metadata_object.relative_path = object_info->isArchive() ? object_info->getPathToArchive() : object_info->getPath();
+            if (!authorizeObjectRead(*object_storage, metadata_object, /* must_exist */ !query_settings.ignore_non_existent_file))
+                continue;
+            object_read_authorized = true;
+        }
 
         /// A file the iterator has split into buckets is read in parts, and an entry describes a whole file.
         /// The key is final once the iterator has returned an object (see `ObjectStorageTopKQueryConditionCacheKey`).
@@ -2119,13 +2181,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
         /// Instead, we use special ConstChunkGenerator that will generate chunks
         /// with max_block_size rows until total number of rows is reached.
+        /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
 
         auto names_and_types = read_from_format_info.columns_description.getAllPhysical();
         ColumnsWithTypeAndName columns;
         for (const auto & [name, type] : names_and_types)
             columns.emplace_back(type->createColumn(), type, name);
         builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
-                              std::make_shared<const Block>(columns), *num_rows_from_cache, max_block_size)));
+            std::make_shared<const Block>(columns), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size)));
     }
     else
     {
@@ -2158,7 +2221,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context_, format_settings);
             read_buf = createReadBuffer(
                 object_info->relative_path_with_metadata, object_storage, context_, log,
-                read_settings, !headers_requested);
+                read_settings, !headers_requested, object_read_authorized);
         }
 
         Block initial_header = read_from_format_info.format_header;
@@ -2337,6 +2400,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     nullptr, nullptr);
                 result->current_schema_column_mapper
                     = filter_over_file_columns ? nullptr : format_filter_info->current_schema_column_mapper;
+                if (top_k_filter_allowed)
+                    result->top_k_filter = format_filter_info->top_k_filter;
                 return result;
             }
 
@@ -2884,13 +2949,26 @@ std::optional<ObjectMetadata> tryGetObjectMetadataForRead(
     return object_storage.tryGetObjectMetadata(object, with_tags);
 }
 
+bool authorizeObjectRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool must_exist)
+{
+    if (object_storage.getType() != ObjectStorageType::GCS)
+        return true;
+    if (must_exist)
+    {
+        (void)getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
+        return true;
+    }
+    return tryGetObjectMetadataForRead(object_storage, object, /*with_tags=*/ false).has_value();
+}
+
 std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     RelativePathWithMetadata & object_info,
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context_,
     const LoggerPtr & log,
     const std::optional<ReadSettings> & read_settings,
-    bool allow_page_cache)
+    bool allow_page_cache,
+    bool read_is_authorized)
 {
     const auto & settings = context_->getSettingsRef();
     const auto & effective_read_settings = read_settings.has_value() ? read_settings.value() : context_->getReadSettings();
@@ -2922,11 +3000,14 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (!use_distributed_cache)
     {
         filesystem_cache_name = settings[Setting::filesystem_cache_name].value;
+        /// The cache key is `hash(path, etag)`, so any backend with a strong etag can be cached.
+        /// The native GCS one is the object generation, which changes on every overwrite.
         use_filesystem_cache = !reads_explicit_object_version
             && effective_read_settings.enable_filesystem_cache
             && !filesystem_cache_name.empty()
             && (object_storage->getType() == ObjectStorageType::Azure
-                || object_storage->getType() == ObjectStorageType::S3);
+                || object_storage->getType() == ObjectStorageType::S3
+                || object_storage->getType() == ObjectStorageType::GCS);
     }
 
     /// The page cache goes on top of the distributed cache as for `MergeTree` (with `use_page_cache_with_distributed_cache`),
@@ -2949,9 +3030,11 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// 4. object etag to detect a concurrent in-place overwrite during the read
     /// Whether the read is pinned to the generation of the object seen at listing time. Each backend
     /// that supports it has its own setting, because they are documented per backend and a user may
-    /// want to opt out of the check for one store but not the other.
+    /// want to opt out of the check for one store but not the other. The native GCS backend shares
+    /// `s3_validate_etag_on_read` with S3: its etag is the object generation, and `GCSObjectStorage`
+    /// pins every read request to it with `IfGenerationMatch`.
     bool validate_etag_on_read = false;
-    if (object_storage->getType() == ObjectStorageType::S3)
+    if (object_storage->getType() == ObjectStorageType::S3 || object_storage->getType() == ObjectStorageType::GCS)
         validate_etag_on_read = settings[Setting::s3_validate_etag_on_read];
     else if (object_storage->getType() == ObjectStorageType::Azure)
         validate_etag_on_read = settings[Setting::azure_validate_etag_on_read];
@@ -2993,15 +3076,19 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
-        else if (!metadata_is_fetched_by_this_read)
+        else if (!metadata_is_fetched_by_this_read && !read_is_authorized)
         {
-            /// This `HEAD` only authorizes the read. Keep the tags of the previous metadata: they are read for the
-            /// `_tags` virtual column, and a `HEAD` without tags would replace them with an empty map.
-            ObjectAttributes tags = std::move(object_info.metadata->tags);
-            object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
-            object_info.metadata->tags = std::move(tags);
+            /// This `HEAD` only authorizes the read, so its result is discarded: the read stays pinned to the generation in
+            /// the metadata it already has (the deferred pass of lazy materialization must read the generation the main
+            /// pass has read), and the page cache key uses that generation too.
+            (void)getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         }
     }
+
+    /// Whatever serves the data: the filesystem cache and the caches of the input formats (such as the Parquet footer and
+    /// columns caches) can answer without a request of this reader. See `authorizeObjectRead`.
+    if (!read_is_authorized && !metadata_is_fetched_by_this_read)
+        authorizeObjectRead(*object_storage, object_info, /* must_exist */ true);
 
     if (use_page_cache && !object_info.metadata->getContentCacheToken())
     {
@@ -3019,7 +3106,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         {
             pin_read_to_etag_for_page_cache = true;
         }
-        else if ((object_storage->getType() == ObjectStorageType::S3 || object_storage->getType() == ObjectStorageType::Azure)
+        else if ((object_storage->getType() == ObjectStorageType::S3
+                || object_storage->getType() == ObjectStorageType::Azure
+                || object_storage->getType() == ObjectStorageType::GCS)
             && !validate_etag_on_read)
         {
             LOG_DEBUG(log, "Cannot use page cache, the read is not validated against the etag "
@@ -3104,8 +3193,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     StoredObject stored_object(object_info.getPath(), object_info.getPath(), stored_object_size, object_info.read_source_index);
 
     /// Pin the read to the object generation seen here (etag from the LIST/HEAD): a GET with a
-    /// different ETag means an in-place overwrite, reported as S3_OBJECT_CHANGED_DURING_READ or
-    /// AZURE_OBJECT_CHANGED_DURING_READ instead of torn cross-generation data.
+    /// different ETag (or, for native GCS, a failed `IfGenerationMatch`) means an in-place overwrite,
+    /// reported as S3_OBJECT_CHANGED_DURING_READ or AZURE_OBJECT_CHANGED_DURING_READ instead of torn
+    /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
@@ -3808,6 +3898,15 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
     }
 }
 
+/// Whether the metadata of an archive must be fetched before opening it: it is absent, or it is the placeholder that
+/// `KeysIterator` returns with `skip_object_metadata` (e.g. for `s3Cluster` with `{a,b}`), whose size of 0 is not the
+/// real size of the archive.
+static bool needsArchiveMetadata(const ObjectInfoPtr & object_info)
+{
+    const auto & metadata = object_info->getObjectMetadata();
+    return !metadata || !metadata->is_fetched;
+}
+
 static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 {
     const auto object_metadata = object_info->getObjectMetadata();
@@ -4003,7 +4102,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
                     return {};
                 }
 
-                if (!archive_object->getObjectMetadata())
+                if (needsArchiveMetadata(archive_object))
                     archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
                 archive_reader = createArchiveReader(archive_object);
@@ -4031,7 +4130,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
             if (!archive_object)
                 return {};
 
-            if (!archive_object->getObjectMetadata())
+            if (needsArchiveMetadata(archive_object))
                 archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
             archive_reader = createArchiveReader(archive_object);
