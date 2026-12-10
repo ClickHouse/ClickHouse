@@ -34,19 +34,23 @@ std::string normalizeZeroSign(const std::string & row)
 
 }
 
-bool OracleCompare::equalBagsUpToZeroSign(const Rows & a, const Rows & b)
+bool OracleCompare::equalUpToZeroSign(const Rows & a, const Rows & b, ResultShape shape)
 {
     if (a == b)
         return true;
-    if (a.size() != b.size())
+    /// A set can lose rows to the normalization (`-0` and `0` become one), a bag or a sequence cannot.
+    if (shape != ResultShape::SortedSet && a.size() != b.size())
         return false;
-    auto normalize = [](const Rows & rows)
+    auto normalize = [shape](const Rows & rows)
     {
         Rows normalized;
         normalized.reserve(rows.size());
         for (const auto & row : rows)
             normalized.push_back(normalizeZeroSign(row));
-        std::sort(normalized.begin(), normalized.end());
+        if (shape != ResultShape::Ordered)
+            std::sort(normalized.begin(), normalized.end());
+        if (shape == ResultShape::SortedSet)
+            normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
         return normalized;
     };
     return normalize(a) == normalize(b);

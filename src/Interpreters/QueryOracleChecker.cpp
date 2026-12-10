@@ -1728,7 +1728,8 @@ bool QueryOracleChecker::checkTLPWhere(const ASTSelectQuery & select, const Cont
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
         String message = fmt::format(
             "TLP WHERE oracle mismatch!\n"
@@ -1929,7 +1930,7 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
     auto & part_rows = *part_rows_opt;
 
     /// DISTINCT keeps the first of the rows of one value, and so may each partition: `-0` or `0`.
-    if (!OracleCompare::equalBagsUpToZeroSign(ref_rows, part_rows))
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "TLP DISTINCT oracle mismatch!\n"
@@ -2010,7 +2011,8 @@ bool QueryOracleChecker::checkTLPGroupBy(const ASTSelectQuery & select, const Co
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows, ResultShape::SortedSet))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "TLP GROUP BY oracle mismatch!\n"
@@ -2077,7 +2079,8 @@ bool QueryOracleChecker::checkTLPHaving(const ASTSelectQuery & select, const Con
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "TLP HAVING oracle mismatch!\n"
@@ -2158,7 +2161,7 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
         auto & variant_rows = *variant_rows_opt;
 
         /// Another plan can read the rows in another order, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
-        if (!OracleCompare::equalBagsUpToZeroSign(default_rows, variant_rows))
+        if (!OracleCompare::equalUpToZeroSign(default_rows, variant_rows))
         {
             throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
                 "DQP oracle mismatch! Setting: {}\n"
@@ -2478,7 +2481,7 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     auto & meta_rows = *meta_rows_opt;
 
     /// `min` and `max` keep the first of `-0` and `0`, which differs between the partitions and the whole.
-    if (!OracleCompare::equalBagsUpToZeroSign(ref_rows, meta_rows))
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, meta_rows))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "TLP Aggregate oracle mismatch!\n"
@@ -2620,7 +2623,8 @@ bool QueryOracleChecker::checkIdentityWhere(const ASTSelectQuery & select, const
 
     auto check_variant = [&](const String & name, const String & sql, const std::vector<String> & rows)
     {
-        if (ref_rows != rows)
+        /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+        if (!OracleCompare::equalUpToZeroSign(ref_rows, rows))
         {
             throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
                 "Identity WHERE ({}) oracle mismatch!\n"
@@ -2710,7 +2714,8 @@ bool QueryOracleChecker::checkSubqueryWrap(const ASTSelectQuery & select, const 
     auto & ref_rows = *ref_rows_opt;
     auto & wrapped_rows = *wrapped_rows_opt;
 
-    if (ref_rows != wrapped_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, wrapped_rows))
     {
         /// Both sides read the very same relation (`T` vs `SELECT * FROM (T)`) and
         /// the comparison is over sorted row-sets, so ordering is already
@@ -2816,7 +2821,8 @@ bool QueryOracleChecker::checkGroupByKeyPermutation(const ASTSelectQuery & selec
     if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag))
         return false;
 
-    if (!OracleCompare::equal(*ref_rows_opt, *perm_rows_opt))
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *perm_rows_opt))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "GROUP BY key permutation oracle mismatch!\n"
@@ -2915,7 +2921,7 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
         return false;
 
     /// DISTINCT keeps the first of `-0` and `0`, GROUP BY makes the key `0`: the same group.
-    if (!OracleCompare::equalBagsUpToZeroSign(*ref_rows_opt, *gb_rows_opt))
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *gb_rows_opt))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "DISTINCT-via-GROUP-BY oracle mismatch!\n"
@@ -2994,7 +3000,8 @@ bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select,
     if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag, ref_overlay))
         return false;
 
-    if (!OracleCompare::equal(*ref_rows_opt, *pw_rows_opt))
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *pw_rows_opt))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "PREWHERE-equivalence oracle mismatch!\n"
@@ -3135,7 +3142,8 @@ bool QueryOracleChecker::checkSkipIndexEquivalence(const ASTSelectQuery & select
     if (!OracleExec::isStable(sql, *off_rows_opt, context, ResultShape::SortedBag, off))
         return false;
 
-    if (!OracleCompare::equal(*off_rows_opt, *on_rows_opt))
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*off_rows_opt, *on_rows_opt))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "skip-index-equivalence oracle mismatch!\n"
@@ -3254,7 +3262,7 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
         return false;
 
     /// A flipped setting can change the order of the rows, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
-    if (!OracleCompare::equalBagsUpToZeroSign(*off_rows_opt, *on_rows_opt))
+    if (!OracleCompare::equalUpToZeroSign(*off_rows_opt, *on_rows_opt))
     {
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "setting-flip-sweep oracle mismatch!\n"
