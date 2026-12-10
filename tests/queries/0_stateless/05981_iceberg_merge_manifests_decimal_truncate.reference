@@ -1,0 +1,18 @@
+wide decimal
+2	1	2
+1	0	3
+1.25	1
+-25.03	2
+123456789012345678.91	3
+2
+3
+truncated value with more digits than the type
+3	3	0
+1
+2
+3
+NOT_IMPLEMENTED
+3	3	0
+1
+2
+3
