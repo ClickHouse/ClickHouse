@@ -562,31 +562,29 @@ bool alternativeCanHoldComposite(const DataTypePtr & from, const DataTypePtr & v
     return true;
 }
 
-/// Whether a value of type `from` converted to `unwrapped_to` becomes a string: `unwrapped_to` is a string, or
-/// a `Variant` whose only alternative that can hold such a value is `String` (`Variant(String, UInt8)`, and
-/// `Variant(String, Array(UInt8))` for a `JSON` value). A `Variant` holding `from` itself, or a composite or
-/// `JSON` alternative that could take it, keeps the value.
-bool convertsToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
-{
-    if (isStringOrFixedString(unwrapped_to))
-        return true;
-    const auto * variant_to = typeid_cast<const DataTypeVariant *>(unwrapped_to.get());
-    if (!variant_to || variant_to->tryGetVariantDiscriminator(from->getName()) || !variant_to->tryGetVariantDiscriminator("String"))
-        return false;
-    return std::ranges::none_of(variant_to->getVariants(), [&](const DataTypePtr & variant)
-    {
-        return alternativeCanHoldComposite(from, variant);
-    });
-}
-
 /// A `JSON` value, or a composite holding a `Variant`/`Dynamic`/`JSON`, converted to a `String` as a whole
 /// is rendered from its column: its `Field` keeps none of the members' alternatives, so it cannot be
-/// rendered as `CAST` renders it. The same holds for the `String` alternative of a `Variant` target.
+/// rendered as `CAST` renders it.
 bool isRenderedFromColumnToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
 {
     if (!isObject(from) && !((isArray(from) || isTuple(from) || isMap(from)) && containsAlternatives(from)))
         return false;
-    return convertsToString(from, unwrapped_to);
+    return isStringOrFixedString(unwrapped_to);
+}
+
+/// A `JSON` value, or a composite holding a `Variant`/`Dynamic`/`JSON`, converted to a `Variant` that does
+/// not have its type as an alternative. Which alternative takes it depends on the value: `[18262]` fits the
+/// `Array(UInt8)` alternative of `Variant(String, Array(UInt8))`, but `[toDate('2020-01-01')]` held in an
+/// `Array(Dynamic)` does not, and goes to the `String` alternative as its text. So the alternative is chosen
+/// per value by `convertCompositeToVariant`, and the member is converted to `to` as a whole.
+const DataTypeVariant * getVariantTargetOfComposite(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
+{
+    if (!isObject(from) && !((isArray(from) || isTuple(from) || isMap(from)) && containsAlternatives(from)))
+        return nullptr;
+    const auto * variant_to = typeid_cast<const DataTypeVariant *>(unwrapped_to.get());
+    if (!variant_to || variant_to->tryGetVariantDiscriminator(from->getName()))
+        return nullptr;
+    return variant_to;
 }
 
 /// `resolveActiveAlternative` recovers the alternative of a top-level `Variant`/`Dynamic` only. Inside a
@@ -611,6 +609,9 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
     }
 
     const DataTypePtr unwrapped_to = removeLowCardinalityAndNullable(to);
+
+    if (getVariantTargetOfComposite(from, unwrapped_to))
+        return to;
 
     if (isRenderedFromColumnToString(from, unwrapped_to))
         return std::make_shared<DataTypeString>();
@@ -706,6 +707,66 @@ bool convertAlternative(
     return !field.isNull() || (canContainNull(*to) && !strict);
 }
 
+/// Converts `field`, read from row `row` of `column` of the composite or `JSON` type `from`, to the alternative of
+/// `variant_to` that takes it, as `convertFieldToType` chooses one for a `Variant`: first an alternative that holds
+/// the value as it is, then, in order, the first one it converts to exactly, then, unless `strict`, the first one it
+/// converts to at all. Each attempt converts the members with their own alternatives as the source types, so a
+/// `Date` member is checked as a `Date`, not as its day number, and a `String` alternative takes the value's text
+/// as `CAST` renders it. Returns false when no alternative takes it.
+bool convertCompositeToVariant(
+    Field & field,
+    const IColumn & column,
+    size_t row,
+    const DataTypePtr & from,
+    const DataTypeVariant & variant_to,
+    const FormatSettings & format_settings,
+    bool strict,
+    bool convert_inexact_floats)
+{
+    /// As in `convertFieldToType`, which converts to each alternative with `tryConvertFieldToType`, an alternative
+    /// that the value cannot be converted to (`JSON` to `Array(UInt8)`) is skipped, whatever the reason.
+    const auto try_alternative = [&](const DataTypePtr & variant, bool strict_pass, bool convert)
+    {
+        if (!isStringOrFixedString(variant) && !alternativeCanHoldComposite(from, variant))
+            return false;
+        Field candidate = field;
+        try
+        {
+            const DataTypePtr source = rewriteNestedAlternativesType(from, variant);
+            if (source != from
+                && !rewriteNestedAlternatives(
+                    candidate, column, row, from, variant, format_settings, strict_pass, strict_pass ? false : convert_inexact_floats))
+                return false;
+            if (convert)
+                candidate = convertFieldToType(
+                    candidate, *variant, source.get(), format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
+        }
+        catch (...) // Ok: a try-pattern, as `tryConvertFieldToType`
+        {
+            return false;
+        }
+        if (candidate.isNull() || !variant->createColumn()->tryInsert(candidate))
+            return false;
+        field = std::move(candidate);
+        return true;
+    };
+
+    const auto & variants = variant_to.getVariants();
+    /// The text of the value is not the value as it is: as in `convertFieldToType`, the `String` alternative
+    /// accepts it only in the conversion pass, in its place in the order of the alternatives.
+    for (const auto & variant : variants)
+        if (!isStringOrFixedString(variant) && try_alternative(variant, /*strict_pass=*/true, /*convert=*/false))
+            return true;
+    for (const auto & variant : variants)
+        if (try_alternative(variant, /*strict_pass=*/true, /*convert=*/true))
+            return true;
+    if (!strict)
+        for (const auto & variant : variants)
+            if (try_alternative(variant, /*strict_pass=*/false, /*convert=*/true))
+                return true;
+    return false;
+}
+
 bool rewriteNestedAlternatives(
     Field & field,
     const IColumn & column,
@@ -732,6 +793,9 @@ bool rewriteNestedAlternatives(
     }
 
     const DataTypePtr unwrapped_to = removeLowCardinalityAndNullable(to);
+
+    if (const auto * variant_to = getVariantTargetOfComposite(from, unwrapped_to))
+        return convertCompositeToVariant(field, column, row, from, *variant_to, format_settings, strict, convert_inexact_floats);
 
     if (isRenderedFromColumnToString(from, unwrapped_to))
     {
