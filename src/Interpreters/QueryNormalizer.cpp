@@ -26,6 +26,7 @@ extern const SettingsBool prefer_column_name_to_alias;
 
 namespace ErrorCodes
 {
+    extern const int TOO_BIG_AST;
     extern const int TOO_DEEP_AST;
     extern const int CYCLIC_ALIASES;
     extern const int UNKNOWN_QUERY_PARAMETER;
@@ -80,6 +81,25 @@ private:
 };
 
 
+namespace
+{
+
+/// Returns a copy of the aliased expression that is put instead of an identifier. The size is checked before
+/// the copy, and for all the copies together: an expression that is used many times fits alone, but its copies do not.
+ASTPtr cloneAliasedExpression(const ASTPtr & alias_node, QueryNormalizer::Data & data)
+{
+    const size_t max_elements = data.settings.max_expanded_ast_elements;
+
+    /// The copy replaces one element.
+    data.expanded_elements += alias_node->checkSize(max_elements) - 1;
+    if (data.expanded_elements > max_elements)
+        throw Exception(ErrorCodes::TOO_BIG_AST, "AST is too big after the expansion of aliases. Maximum: {}", max_elements);
+
+    return alias_node->clone();
+}
+
+}
+
 void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
 {
     /// We do handle cycles via tracking current_asts
@@ -132,9 +152,7 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
             if (!is_cycle)
             {
                 /// In a construct like "a AS b", where a is an alias, you must set alias b to the result of substituting alias a.
-                /// Check size of the alias before cloning too large alias AST
-                alias_node->checkSize(data.settings.max_expanded_ast_elements);
-                ast = alias_node->clone();
+                ast = cloneAliasedExpression(alias_node, data);
                 ast->setAlias(node_alias);
 
                 /// If the cloned AST was finished, this one should also be considered finished
@@ -149,10 +167,8 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
         }
         else
         {
-            /// Check size of the alias before cloning too large alias AST
-            alias_node->checkSize(data.settings.max_expanded_ast_elements);
             auto alias_name = ast->getAliasOrColumnName();
-            ast = alias_node->clone();
+            ast = cloneAliasedExpression(alias_node, data);
             ast->setAlias(alias_name);
 
             /// If the cloned AST was finished, this one should also be considered finished
