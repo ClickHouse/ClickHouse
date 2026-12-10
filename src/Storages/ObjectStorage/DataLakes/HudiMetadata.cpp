@@ -487,7 +487,7 @@ parq::SchemaElement & addElement(ParquetSchemaOfAvro & schema, const String & na
 
 String fullNameOfAvroType(const Poco::JSON::Object::Ptr & definition, const String & enclosing_namespace)
 {
-    const auto name = definition->getValue<String>("name");
+    auto name = definition->getValue<String>("name");
     if (name.contains('.'))
         return name;
     const auto name_space = definition->optValue<String>("namespace", enclosing_namespace);
@@ -757,7 +757,10 @@ void addAvroTypeByName(
     const String & enclosing_namespace)
 {
     if (const auto physical_type = physicalTypeOfAvroPrimitive(type))
-        return addAvroPrimitive(schema, type, *physical_type, nullptr, name, repetition);
+    {
+        addAvroPrimitive(schema, type, *physical_type, nullptr, name, repetition);
+        return;
+    }
     /// `null` is a primitive type too, so it never refers to a type named `null`. It is not supported outside a union.
     if (type == "null")
         throw unsupportedAvroType(schema, "the type 'null'");
@@ -785,21 +788,42 @@ void addAvroTypeByDefinition(
 {
     const auto inner_type = definition->get("type");
     if (!inner_type.isString())
-        return addAvroType(schema, inner_type, name, repetition, enclosing_namespace);
+    {
+        addAvroType(schema, inner_type, name, repetition, enclosing_namespace);
+        return;
+    }
 
     const auto & type = inner_type.extract<String>();
     if (type == "record")
-        return addAvroRecord(schema, definition, name, repetition, enclosing_namespace);
+    {
+        addAvroRecord(schema, definition, name, repetition, enclosing_namespace);
+        return;
+    }
     if (type == "array")
-        return addAvroArray(schema, definition, name, repetition, enclosing_namespace);
+    {
+        addAvroArray(schema, definition, name, repetition, enclosing_namespace);
+        return;
+    }
     if (type == "map")
-        return addAvroMap(schema, definition, name, repetition, enclosing_namespace);
+    {
+        addAvroMap(schema, definition, name, repetition, enclosing_namespace);
+        return;
+    }
     if (type == "enum")
-        return addAvroEnum(schema, definition, name, repetition, enclosing_namespace);
+    {
+        addAvroEnum(schema, definition, name, repetition, enclosing_namespace);
+        return;
+    }
     if (type == "fixed")
-        return addAvroFixed(schema, definition, name, repetition, enclosing_namespace);
+    {
+        addAvroFixed(schema, definition, name, repetition, enclosing_namespace);
+        return;
+    }
     if (const auto physical_type = physicalTypeOfAvroPrimitive(type))
-        return addAvroPrimitive(schema, type, *physical_type, definition, name, repetition);
+    {
+        addAvroPrimitive(schema, type, *physical_type, definition, name, repetition);
+        return;
+    }
     /// The Java library of Avro also reads an object whose `type` is the name of a type defined earlier.
     addAvroTypeByName(schema, type, name, repetition, enclosing_namespace);
 }
@@ -813,9 +837,15 @@ void addAvroType(
 {
     checkStackSize();
     if (type.type() == typeid(Poco::JSON::Array::Ptr))
-        return addAvroUnion(schema, type.extract<Poco::JSON::Array::Ptr>(), name, repetition, enclosing_namespace);
+    {
+        addAvroUnion(schema, type.extract<Poco::JSON::Array::Ptr>(), name, repetition, enclosing_namespace);
+        return;
+    }
     if (type.isString())
-        return addAvroTypeByName(schema, type.extract<String>(), name, repetition, enclosing_namespace);
+    {
+        addAvroTypeByName(schema, type.extract<String>(), name, repetition, enclosing_namespace);
+        return;
+    }
     if (type.type() != typeid(Poco::JSON::Object::Ptr))
         throw unsupportedAvroType(schema, "a type that is neither a name, an object nor a union");
     addAvroTypeByDefinition(schema, type.extract<Poco::JSON::Object::Ptr>(), name, repetition, enclosing_namespace);
