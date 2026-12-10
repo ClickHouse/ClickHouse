@@ -16,24 +16,6 @@ extern const int UNKNOWN_IDENTIFIER;
 namespace DB::MongoProtocol
 {
 
-namespace
-{
-
-/// Whether the collection has a column of that name. A data skipping index is created on a column,
-/// while a Mongo application may create an index on a field no document has mentioned yet, which
-/// the schema of a ClickHouse table cannot express.
-bool fieldIsAColumn(const CollectionRef & collection, const String & field, std::shared_ptr<QueryExecutor> executor)
-{
-    auto answer = executor->execute(fmt::format(
-        "SELECT count() > 0 FROM system.columns WHERE database = {} AND table = {} AND name = {} FORMAT TSV",
-        quoteString(collection.database),
-        quoteString(collection.collection),
-        quoteString(field)));
-    return answer.starts_with('1');
-}
-
-}
-
 std::vector<Document> IndexHandler::handle(const std::vector<OpMessageSection> & sections, std::shared_ptr<QueryExecutor> executor)
 {
     auto collection = getCollectionRef(sections[0].documents[0], "createIndexes");
@@ -124,19 +106,22 @@ std::vector<Document> IndexHandler::handle(const std::vector<OpMessageSection> &
             if (!objectExists(executor, "TABLE", collection.getQualifiedName()))
                 throw missing_collection_error();
 
-            if (!fieldIsAColumn(collection, column_name, executor))
-                throw missing_field_error();
-
             auto sql_query = fmt::format(
                 "ALTER TABLE {} ADD INDEX IF NOT EXISTS {} ({}) TYPE bloom_filter(0.02) GRANULARITY 8",
                 collection.getQualifiedName(),
                 backQuoteIfNeed(column_name),
                 backQuoteIfNeed(column_name));
 
-            /// Another session may drop the collection, or the column, between the probes above
-            /// and the `ALTER`. The probes are repeated on such an error, so that the command
-            /// answers what the probes would have, rather than leak the `UNKNOWN_TABLE` or
-            /// `UNKNOWN_IDENTIFIER` of the `ALTER`.
+            /** Whether the field is a column is answered by the `ALTER` itself rather than by a
+              * probe of `system.columns`: that probe would need the right to see the metadata of
+              * the table, which is not what creating an index asks for, so a user allowed to add
+              * the index but not to list the columns would be told the field does not exist. The
+              * expression of the index is the column alone, so an `UNKNOWN_IDENTIFIER` of the
+              * `ALTER` means the column is missing. Another session may also drop the collection
+              * between the probe above and the `ALTER`; the probe is repeated on such an error,
+              * so that the command answers what it would have, rather than leak the
+              * `UNKNOWN_TABLE` of the `ALTER`.
+              */
             try
             {
                 executor->execute(sql_query);
@@ -145,7 +130,7 @@ std::vector<Document> IndexHandler::handle(const std::vector<OpMessageSection> &
             {
                 if (failedOnMissingCollection(e, executor, collection))
                     throw missing_collection_error();
-                if (e.code() == ErrorCodes::UNKNOWN_IDENTIFIER && !fieldIsAColumn(collection, column_name, executor))
+                if (e.code() == ErrorCodes::UNKNOWN_IDENTIFIER)
                     throw missing_field_error();
                 throw;
             }
