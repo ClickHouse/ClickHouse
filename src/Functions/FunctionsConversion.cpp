@@ -4619,8 +4619,13 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
 template <typename EnumTypeFrom, typename EnumTypeTo>
 void FunctionCast::checkEnumToEnumConversion(const EnumTypeFrom * from_type, const EnumTypeTo * to_type) const
 {
-    const auto & from_values = from_type->getValues();
-    const auto & to_values = to_type->getValues();
+    /// `getValues` is sorted by value, but `std::set_intersection` needs both ranges sorted by name.
+    /// Otherwise it can skip a member whose value changed, and the renumbering is not rejected.
+    auto by_name = [] (const auto & left, const auto & right) { return left.first < right.first; };
+    auto from_values = from_type->getValues();
+    auto to_values = to_type->getValues();
+    std::sort(from_values.begin(), from_values.end(), by_name);
+    std::sort(to_values.begin(), to_values.end(), by_name);
 
     using ValueType = std::common_type_t<typename EnumTypeFrom::FieldType, typename EnumTypeTo::FieldType>;
     using NameValuePair = std::pair<std::string, ValueType>;
@@ -4628,8 +4633,7 @@ void FunctionCast::checkEnumToEnumConversion(const EnumTypeFrom * from_type, con
 
     EnumValues name_intersection;
     std::set_intersection(std::begin(from_values), std::end(from_values),
-        std::begin(to_values), std::end(to_values), std::back_inserter(name_intersection),
-        [] (auto && from, auto && to) { return from.first < to.first; });
+        std::begin(to_values), std::end(to_values), std::back_inserter(name_intersection), by_name);
 
     for (const auto & name_value : name_intersection)
     {
