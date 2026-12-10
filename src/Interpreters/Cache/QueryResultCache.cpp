@@ -1,7 +1,11 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/parseAggregateFunctionParameters.h>
 #include <Analyzer/Utils.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
@@ -56,6 +60,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <base/defines.h> /// chassert
+#include <Poco/String.h>
 
 
 namespace ProfileEvents
@@ -1005,6 +1010,95 @@ std::optional<NameSet> collectNamesMatchableByAdditionalTableFilters(
     }
 }
 
+/// Does the filter expression use an aggregate function that can be non-deterministic? The text check
+/// (`astContainsNonDeterministicFunctions`) does not see it: the overload resolver of
+/// `arrayReduce('groupArraySample(1)', ...)` is deterministic, the function it builds is not, and an unseeded
+/// aggregate function such as `groupArraySample(1)(x)` in a subquery is not a regular function at all. The
+/// planner checks the resolved filter of the query it plans (`buildFilterQueryTree`), but a filter applied
+/// behind a view boundary, or seen through `system.tables.modification_hash`, is never resolved there. The
+/// filter is not resolved here either - its columns belong to the table it is applied to - so the aggregate
+/// function is built from its name and parameters with `UInt64` arguments: its determinism depends only on
+/// them. A function that cannot be built that way is assumed non-deterministic (fail closed).
+static bool astHasPossiblyNonDeterministicAggregateFunction(const IAST & ast, const ContextPtr & context)
+{
+    const auto & factory = AggregateFunctionFactory::instance();
+
+    auto is_non_deterministic = [&](const String & name, const Array & parameters, size_t num_arguments)
+    {
+        try
+        {
+            DataTypes argument_types(num_arguments, std::make_shared<DataTypeUInt64>());
+            AggregateFunctionProperties properties;
+            return !factory.get(name, NullsAction::EMPTY, argument_types, parameters, properties)->isDeterministic();
+        }
+        catch (...)
+        {
+            /// Ok to fail closed: the function cannot be built without the actual argument types.
+            return true;
+        }
+    };
+
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        const size_t num_arguments = function->arguments ? function->arguments->children.size() : 0;
+        /// The functions that build an aggregate function from its name, and the number of their arguments
+        /// before the arguments of the aggregate function.
+        const String lower_name = Poco::toLower(function->name);
+        size_t leading_arguments = 0;
+        if (lower_name == "arrayreduce" || lower_name == "initializeaggregation")
+            leading_arguments = 1;
+        else if (lower_name == "arrayreduceinranges")
+            leading_arguments = 2;
+
+        if (leading_arguments)
+        {
+            if (num_arguments < leading_arguments)
+                return true;
+            const auto * name_literal = function->arguments->children.front()->as<ASTLiteral>();
+            if (!name_literal || name_literal->value.getType() != Field::Types::String)
+                return true;
+            try
+            {
+                String aggregate_function_name;
+                Array parameters;
+                getAggregateFunctionNameAndParametersArray(
+                    name_literal->value.safeGet<String>(), aggregate_function_name, parameters, "modification hash", context);
+                if (is_non_deterministic(aggregate_function_name, parameters, num_arguments - leading_arguments))
+                    return true;
+            }
+            catch (...)
+            {
+                /// Ok to fail closed: the query reports the error itself.
+                return true;
+            }
+        }
+        else if (factory.isAggregateFunctionName(function->name))
+        {
+            Array parameters;
+            if (function->parameters)
+            {
+                try
+                {
+                    parameters = getAggregateFunctionParametersArray(function->parameters, "modification hash", context);
+                }
+                catch (...)
+                {
+                    /// Ok to fail closed: the query reports the error itself.
+                    return true;
+                }
+            }
+            if (is_non_deterministic(function->name, parameters, num_arguments))
+                return true;
+        }
+    }
+
+    for (const auto & child : ast.children)
+        if (astHasPossiblyNonDeterministicAggregateFunction(*child, context))
+            return true;
+
+    return false;
+}
+
 /// Hashes the dependencies of the given filters, applying the same rules as to the query itself (fail
 /// closed on non-deterministic functions, `dictGet`-like calls, SQL UDFs, ...). Their hashes are sorted
 /// (keeping multiplicity) the same way as the per-table hashes: they only capture the state of the tables
@@ -1019,6 +1113,9 @@ static std::optional<std::vector<UInt128>> computeFiltersModificationHashes(cons
         /// A subquery of the filter (`x IN (SELECT ... SETTINGS ...)`) is planned under its own settings
         /// too, the same as a subquery of the query itself. See `astHasScopeSettingsDifferentFromContext`.
         if (astHasScopeSettingsDifferentFromContext(*filter_ast, context->getSettingsRef()))
+            return {};
+
+        if (astHasPossiblyNonDeterministicAggregateFunction(*filter_ast, context))
             return {};
 
         auto filter_hash = computeReferencedTablesModificationHashImpl(filter_ast->clone(), context);
