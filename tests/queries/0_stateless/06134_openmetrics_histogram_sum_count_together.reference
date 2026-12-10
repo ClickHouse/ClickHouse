@@ -1,0 +1,11 @@
+# TYPE h histogram
+h_bucket{le="+Inf",job="a"} 3 1
+h_count{job="a"} 3 1
+h_sum{job="a"} 2.5 1
+h_bucket{le="+Inf",job="b"} 1 1
+# EOF
+# TYPE g gaugehistogram
+g_bucket{le="+Inf"} 3 1
+g_gcount 3 1
+g_gsum -2.5 1
+# EOF
