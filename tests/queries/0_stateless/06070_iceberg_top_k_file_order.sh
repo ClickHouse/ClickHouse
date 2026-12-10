@@ -123,6 +123,17 @@ ${CLICKHOUSE_CLIENT} --query "
             'identity_partition', 'two_manifests', 's_ASC', 's_DESC', 'f_ASC', 's_collate')
     ORDER BY 1"
 
+# Written by Iceberg Java before 1.5, which names the file counts of the manifest list `added_data_files_count` etc.:
+# one data manifest of 9 files.
+for pruning in 0 1
+do
+    echo "old_writer_${pruning}: $(${CLICKHOUSE_LOCAL} --query "
+        SELECT order_id FROM icebergLocal('${CUR_DIR}/data_iceberg/dremio/v2/multi_rowgroup_orders_with_deletes')
+        ORDER BY order_id LIMIT 3 SETTINGS ${SETTINGS}, max_threads = 1, use_iceberg_top_k_file_pruning = ${pruning};
+        SELECT 'pruned', value > 0 FROM system.events WHERE event = 'IcebergTopKPrunedFiles'
+        SETTINGS system_events_show_zero_values = 1" | tr '\t\n' '  ' | sed 's/ $//')"
+done
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_06070"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE tp_06070"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t2_06070"

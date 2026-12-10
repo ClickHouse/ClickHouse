@@ -297,6 +297,13 @@ ManifestFileCacheKeys getManifestList(
         /// `sequence_number`/`content` columns.
         const Int64 manifest_list_format_version = manifest_list_deserializer.getFormatVersionFromManifestFileMetadata();
 
+        /// Iceberg Java before 1.5 names the file counts `added_data_files_count` etc.
+        auto files_count_field = [&](const char * name, const char * old_name)
+        { return manifest_list_deserializer.hasPath(name) ? name : old_name; };
+        const char * added_files_count_field = files_count_field(f_added_files_count, f_added_data_files_count);
+        const char * existing_files_count_field = files_count_field(f_existing_files_count, f_existing_data_files_count);
+        const char * deleted_files_count_field = files_count_field(f_deleted_files_count, f_deleted_data_files_count);
+
         ManifestFileCacheKeys manifest_file_cache_keys;
 
         insertRowToLogTable(
@@ -361,7 +368,7 @@ ManifestFileCacheKeys getManifestList(
             Int32 partition_spec_id = static_cast<Int32>(
                 manifest_list_deserializer.getValueFromRowByName(i, f_partition_spec_id, TypeIndex::Int32).safeGet<Int32>());
             Int64 live_files_count = 0;
-            for (const auto * count_field : {f_added_files_count, f_existing_files_count})
+            for (const auto * count_field : {added_files_count_field, existing_files_count_field})
             {
                 if (!manifest_list_deserializer.hasPath(count_field))
                     continue;
@@ -378,7 +385,7 @@ ManifestFileCacheKeys getManifestList(
                         count_field);
             }
             Int64 entries_count = 0;
-            for (const auto * count_field : {f_added_files_count, f_existing_files_count, f_deleted_files_count})
+            for (const auto * count_field : {added_files_count_field, existing_files_count_field, deleted_files_count_field})
             {
                 auto count = manifest_list_deserializer.hasPath(count_field)
                     ? manifest_list_deserializer.getValueFromRowByName(i, count_field) : Field();
