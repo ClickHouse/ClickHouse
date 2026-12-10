@@ -628,7 +628,14 @@ void DatabaseOnDisk::renameTable(
         to_database.getDatabaseName(),
         to_table_name,
         from_atomic_to_ordinary ? UUIDHelpers::Nil : (from_ordinary_to_atomic ? new_uuid : source_table_id.uuid));
-    auto prepared_rekey = NamedCollectionFactory::instance().prepareRekeyDependencies(source_table_id, destination_table_id);
+    /// A dictionary defined in the configuration files with the same qualified name as a table without a UUID
+    /// records its entries exactly like the table: the ones of the collections that only the dictionary uses
+    /// stay under the old name, where `DROP NAMED COLLECTION` checks them against its definition.
+    const auto dictionary_collections = source_table_id.hasUUID()
+        ? std::vector<String>{}
+        : getCollectionsOfSameNameConfigDictionary(local_context, *this, source_table_id.database_name, source_table_id.table_name);
+    auto prepared_rekey = NamedCollectionFactory::instance().prepareRekeyDependencies(
+        source_table_id, destination_table_id, dictionary_collections);
 
     detachTable(local_context, table_name);
 

@@ -875,7 +875,7 @@ NamedCollectionFactory::PreparedDependencyReplacement NamedCollectionFactory::pr
 }
 
 NamedCollectionFactory::PreparedDependencyReplacement NamedCollectionFactory::prepareRekeyDependencies(
-    const StorageID & from_table_id, const StorageID & to_table_id)
+    const StorageID & from_table_id, const StorageID & to_table_id, const std::vector<String> & dictionary_collections)
 {
     std::lock_guard lock(mutex);
 
@@ -892,11 +892,15 @@ NamedCollectionFactory::PreparedDependencyReplacement NamedCollectionFactory::pr
     else
     {
         /// Like in `removeDependencies`: entries with UUIDs belong to tables of `Atomic` databases.
+        /// The entries of the collections that only a same-name configuration dictionary references are
+        /// the dictionary's: the loader keeps identifying it by the old name, so they must not follow the table.
         const auto & name_idx = dependencies.get<TableName>();
         auto range = name_idx.equal_range(std::tie(from_table_id.database_name, from_table_id.table_name));
         for (auto it = range.first; it != range.second; ++it)
         {
-            if (it->table_id.uuid == UUIDHelpers::Nil)
+            if (it->table_id.uuid == UUIDHelpers::Nil
+                && std::find(dictionary_collections.begin(), dictionary_collections.end(), it->collection_name)
+                    == dictionary_collections.end())
                 prepared.active.emplace_back(*it, NamedCollectionDependency(it->collection_name, to_table_id));
         }
     }

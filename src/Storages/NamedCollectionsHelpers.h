@@ -21,6 +21,7 @@ namespace DB
 
 class ASTCreateQuery;
 class ASTSetQuery;
+class IDatabase;
 
 namespace ErrorCodes
 {
@@ -120,6 +121,17 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// without loading the dictionary, so this works for a dictionary that has never been loaded.
 std::vector<String> getNamedCollectionsReferencedByDictionaryConfig(
     const Poco::Util::AbstractConfiguration & config, const std::string & key_in_config);
+
+/// The collections whose dependency entries without a UUID under the name of a table without a UUID belong
+/// to a dictionary defined in the configuration files with the same qualified name, rather than to the
+/// table: such a dictionary registers its entries under the identifier from its definition, exactly like a
+/// table of an `Ordinary` database. These are the collections that the current definition of the dictionary
+/// references and the definition of the table does not. An entry of a collection that both reference
+/// follows the table, which keeps needing it, while the dictionary stays protected by its definition.
+/// `RENAME TABLE` leaves the entries of these collections under the old name, where `DROP NAMED COLLECTION`
+/// checks them against the definition of the dictionary.
+std::vector<String> getCollectionsOfSameNameConfigDictionary(
+    const ContextPtr & context, const IDatabase & database, const String & database_name, const String & table_name);
 
 /// Parses the ast as a key-value pair.
 /// Throws an exception if the key cannot be parsed as a string literal.

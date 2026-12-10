@@ -3,6 +3,8 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExternalDictionariesLoader.h>
+#include <Databases/IDatabase.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
@@ -627,6 +629,36 @@ std::vector<String> getNamedCollectionsReferencedByDictionaryConfig(
             collection_names.push_back(std::move(collection_name));
     }
     return collection_names;
+}
+
+std::vector<String> getCollectionsOfSameNameConfigDictionary(
+    const ContextPtr & context, const IDatabase & database, const String & database_name, const String & table_name)
+{
+    std::vector<String> result;
+
+    const auto & dictionaries_loader = context->getExternalDictionariesLoader();
+    const auto dictionary_name = database_name + "." + table_name;
+    if (!dictionaries_loader.has(dictionary_name))
+        return result;
+
+    const auto load_result = dictionaries_loader.getLoadResult(dictionary_name);
+    if (!load_result.config)
+        return result;
+
+    auto dictionary_collections = getNamedCollectionsReferencedByDictionaryConfig(*load_result.config->config, load_result.config->key_in_config);
+    if (dictionary_collections.empty())
+        return result;
+
+    std::vector<String> table_collections;
+    if (const auto create_query = database.tryGetCreateTableQuery(table_name, context))
+        table_collections = getNamedCollectionsReferencedByTableDefinition(create_query->as<const ASTCreateQuery &>());
+
+    for (auto & collection_name : dictionary_collections)
+    {
+        if (std::find(table_collections.begin(), table_collections.end(), collection_name) == table_collections.end())
+            result.push_back(std::move(collection_name));
+    }
+    return result;
 }
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)

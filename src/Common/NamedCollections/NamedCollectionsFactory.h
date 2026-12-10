@@ -199,8 +199,11 @@ public:
     /// identity the dependency is keyed by: the move into `Atomic` assigns a fresh UUID to the table and
     /// the move out of it drops the UUID, while the rename interpreter only knows the names. Prepares the
     /// re-keying of the entries of the moved table to its new `StorageID`, so that a later `DETACH`,
-    /// `DROP` or `RENAME` still finds them.
-    PreparedDependencyReplacement prepareRekeyDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
+    /// `DROP` or `RENAME` still finds them. For a table without a UUID, `dictionary_collections` lists the
+    /// collections whose entries without a UUID under its name belong to a dictionary defined in the
+    /// configuration files with the same qualified name (see `prepareRenameDependencies`): they stay where they are.
+    PreparedDependencyReplacement prepareRekeyDependencies(
+        const StorageID & from_table_id, const StorageID & to_table_id, const std::vector<String> & dictionary_collections);
     /// Applies a prepared change. An entry that is gone meanwhile is skipped. Does not allocate and does not throw.
     void commitDependencyReplacement(PreparedDependencyReplacement & prepared) noexcept;
     std::vector<StorageID> getDependents(const String & collection_name) const;

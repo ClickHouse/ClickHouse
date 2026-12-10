@@ -1795,10 +1795,16 @@ def test_drop_collection_replaced_in_config_dictionary_source(cluster):
 
 
 @pytest.mark.parametrize(
-    "database_engine, rename_table",
-    [("Atomic", False), ("Atomic", True), ("Ordinary", True)],
+    "database_engine, rename_to",
+    [
+        ("Atomic", None),
+        ("Atomic", "config_dict_db.unrelated"),
+        ("Ordinary", "config_dict_db.unrelated"),
+        # A move into an `Atomic` database re-keys the entries of the table to its new UUID.
+        ("Ordinary", "config_dict_atomic_db.unrelated"),
+    ],
 )
-def test_drop_collection_replaced_in_database_qualified_config_dictionary_source(cluster, database_engine, rename_table):
+def test_drop_collection_replaced_in_database_qualified_config_dictionary_source(cluster, database_engine, rename_to):
     """Like `test_drop_collection_replaced_in_config_dictionary_source`, but for the dictionary
     `config_dict_db.config_dict_in_database`, whose definition sets a `<database>`, while an unrelated
     table has the same qualified name. The table neither registered the entry of the old collection
@@ -1828,6 +1834,8 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
         settings={"allow_deprecated_database_ordinary": 1},
     )
     node.query("CREATE TABLE config_dict_db.config_dict_in_database (key UInt64) ENGINE = Memory")
+    node.query("DROP DATABASE IF EXISTS config_dict_atomic_db")
+    node.query("CREATE DATABASE config_dict_atomic_db ENGINE = Atomic")
 
     # The load registers the dependency and then fails to connect, which does not matter here.
     node.query_and_get_error(
@@ -1837,9 +1845,9 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
         "DROP NAMED COLLECTION config_dict_db_collection"
     )
 
-    if rename_table:
+    if rename_to:
         node.query(
-            "RENAME TABLE config_dict_db.config_dict_in_database TO config_dict_db.unrelated"
+            f"RENAME TABLE config_dict_db.config_dict_in_database TO {rename_to}"
         )
         # The dictionary still uses the collection.
         assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
@@ -1878,6 +1886,7 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
             "SYSTEM RELOAD DICTIONARY 'config_dict_db.config_dict_in_database'"
         )
         node.query("DROP DATABASE IF EXISTS config_dict_db")
+        node.query("DROP DATABASE IF EXISTS config_dict_atomic_db")
 
     # The definition references the old collection again, so the new one is no longer used.
     node.query("DROP NAMED COLLECTION config_dict_db_collection_new")

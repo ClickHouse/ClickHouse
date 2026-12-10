@@ -39,47 +39,6 @@ namespace FailPoints
     extern const char rename_table_pause_after_locks[];
 }
 
-namespace
-{
-
-/// The collections whose dependency entries without a UUID under the name of a table without a UUID belong
-/// to a dictionary defined in the configuration files with the same qualified name, rather than to the
-/// table: such a dictionary registers its entries under the identifier from its definition, exactly like a
-/// table of an `Ordinary` database. These are the collections that the current definition of the dictionary
-/// references and the definition of the table does not. An entry of a collection that both reference
-/// follows the table, which keeps needing it, while the dictionary stays protected by its definition.
-std::vector<String> getCollectionsOfSameNameConfigDictionary(
-    const ContextPtr & context, const IDatabase & database, const String & database_name, const String & table_name)
-{
-    std::vector<String> result;
-
-    const auto & dictionaries_loader = context->getExternalDictionariesLoader();
-    const auto dictionary_name = database_name + "." + table_name;
-    if (!dictionaries_loader.has(dictionary_name))
-        return result;
-
-    const auto load_result = dictionaries_loader.getLoadResult(dictionary_name);
-    if (!load_result.config)
-        return result;
-
-    auto dictionary_collections = getNamedCollectionsReferencedByDictionaryConfig(*load_result.config->config, load_result.config->key_in_config);
-    if (dictionary_collections.empty())
-        return result;
-
-    std::vector<String> table_collections;
-    if (const auto create_query = database.tryGetCreateTableQuery(table_name, context))
-        table_collections = getNamedCollectionsReferencedByTableDefinition(create_query->as<const ASTCreateQuery &>());
-
-    for (auto & collection_name : dictionary_collections)
-    {
-        if (std::find(table_collections.begin(), table_collections.end(), collection_name) == table_collections.end())
-            result.push_back(std::move(collection_name));
-    }
-    return result;
-}
-
-}
-
 InterpreterRenameQuery::InterpreterRenameQuery(const ASTPtr & query_ptr_, ContextPtr context_)
     : WithContext(context_), query_ptr(query_ptr_)
 {
