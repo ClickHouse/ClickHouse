@@ -1,0 +1,201 @@
+---
+title: 'ClickHouse prend-il en charge la confidentialité persistante parfaite ?'
+sidebarTitle: 'Confidentialité persistante parfaite'
+slug: /resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy
+description: "Chaque connexion TLS 1.3 et chaque session SSH de ClickHouse bénéficient de la confidentialité persistante : une clé privée volée demain ne permet pas de déchiffrer le trafic enregistré aujourd'hui. Cette page retrace l'histoire de la confidentialité persistante et des incidents où elle faisait défaut, puis énumère les garanties offertes par ClickHouse."
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['forward secrecy', 'perfect forward secrecy', 'PFS', 'TLS', 'TLS 1.3', 'ECDHE', 'Diffie-Hellman', 'key exchange', 'Heartbleed', 'Lavabit']
+---
+
+Oui. La confidentialité persistante (forward secrecy) garantit que les clés qui chiffrent une connexion ne peuvent pas être récupérées par la suite, pas même par quelqu&#39;un qui obtiendrait la clé privée à long terme du serveur. Une personne qui enregistre votre trafic chiffré aujourd&#39;hui et dérobe la clé du serveur l&#39;année prochaine ne pourra toujours pas lire ce qu&#39;elle a enregistré.
+
+Dans ClickHouse :
+
+* **Chaque connexion TLS 1.3 bénéficie de la confidentialité persistante.** C&#39;est ce que ClickHouse négocie par défaut, en tant que serveur comme en tant que client, et aucun paramètre de ClickHouse ne permet de désactiver cette propriété.
+* **Chaque session SSH bénéficie de la confidentialité persistante.**
+* **Les connexions TLS 1.2 bénéficient de la confidentialité persistante avec les clients actuels**, et [une seule ligne de configuration](#make-it-unconditional) suffit à la rendre systématique.
+* **Les clés de session ne quittent jamais le processus.** Elles ne sont pas écrites sur disque, et la fonctionnalité de journalisation des clés d&#39;OpenSSL est exclue à la compilation.
+
+La suite de cette page explique le principe, relate ce qui s&#39;est produit lorsque la confidentialité persistante faisait défaut, puis détaille les [garanties](#what-clickhouse-guarantees), avec les commandes permettant de les vérifier.
+
+## Le principe {#the-idea}
+
+Un client et un serveur disposent de deux méthodes pour convenir des clés d&#39;une session chiffrée.
+
+Dans la première, le client choisit un secret aléatoire, le chiffre avec la clé publique contenue dans le certificat du serveur, puis le lui envoie. Seul le serveur peut le déchiffrer, et les deux parties en dérivent les clés de session. C&#39;est l&#39;échange de clés RSA, qui a protégé pendant de nombreuses années la majeure partie du trafic chiffré sur Internet. Cette méthode est simple et rapide, mais elle présente une propriété facile à négliger : la même clé privée permet de déverrouiller toutes les sessions que le serveur a pu établir. Quiconque enregistre le trafic puis obtient un jour cette unique clé, que ce soit par vol, à la faveur d&#39;un bogue logiciel ou sur décision de justice, peut tout déchiffrer, jusqu&#39;au jour de la création de la clé.
+
+Dans la seconde, chaque partie génère une nouvelle paire de clés réservée à cette seule connexion, échange les moitiés publiques et calcule un secret partagé à l&#39;aide de l&#39;algorithme Diffie-Hellman. Une fois la poignée de main terminée, les clés privées temporaires sont détruites. La clé à long terme du serveur n&#39;a plus qu&#39;un seul rôle : signer la poignée de main, afin de prouver au client qu&#39;il communique bien avec le bon serveur. Elle ne chiffre rien. Une fois la connexion terminée, plus personne ne peut en dériver les clés : ni le serveur, ni le client, ni un attaquant qui détiendrait la clé privée du certificat et un enregistrement complet du trafic.
+
+La seconde approche assure la confidentialité persistante (*forward secrecy*). La confidentialité d&#39;une conversation terminée ne dépend d&#39;aucun secret encore existant.
+
+## Un bref historique {#a-short-history}
+
+Le mécanisme est aussi ancien que la cryptographie à clé publique. Whitfield Diffie et Martin Hellman ont publié le protocole d’accord de clé qui porte leur nom [en 1976](https://doi.org/10.1109/TIT.1976.1055638). Le nom de la propriété est venu plus tard : Christoph Günther a introduit l’expression « perfect forward secrecy » en 1989, et en 1992, Diffie, Paul van Oorschot et Michael Wiener en ont donné [la définition](https://people.scs.carleton.ca/~paulv/papers/sts-final.pdf) qui fait encore référence aujourd’hui :
+
+> An authenticated key exchange protocol provides perfect forward secrecy if disclosure of long-term secret keying material does not compromise the secrecy of the exchanged keys from earlier runs.
+
+Le mot « perfect » est un héritage historique, et il est souvent omis aujourd’hui.
+
+SSL 3.0 proposait des suites de chiffrement Diffie-Hellman éphémères dès 1996, mais presque personne ne les utilisait. Le calcul supplémentaire était coûteux pour les serveurs de l’époque, et le risque semblait théorique : qui enregistrerait du trafic chiffré pendant des années dans l’espoir d’obtenir un jour une clé ?
+
+Il a fallu quinze ans et plusieurs incidents pour répondre à cette question :
+
+* **2011.** Google [a activé la confidentialité persistante](https://security.googleblog.com/2011/11/protecting-data-for-long-term-with.html) pour Gmail et ses autres services HTTPS le 2011-11-22, en faisant valoir que le trafic enregistré aujourd’hui ne devait pas devenir lisible si une clé venait à être compromise.
+* **2013.** Les documents divulgués par Edward Snowden ont montré que l’enregistrement de trafic chiffré à grande échelle n’avait rien d’hypothétique : les règles de la NSA [autorisaient l’agence à stocker](https://www.propublica.org/article/the-nsas-secret-campaign-to-crack-undermine-internet-encryption) toute communication chiffrée qu’elle collectait. En octobre de la même année, [SSL Pulse](https://www.ssllabs.com/ssl-pulse/) constatait que 54 % des sites HTTPS les plus populaires ne prenaient en charge la confidentialité persistante avec aucun navigateur. Twitter l’a activée en novembre, et d’autres ont suivi.
+* **2018.** TLS 1.3 a tranché la question au sein même du protocole. La [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) la cite parmi les principales différences avec TLS 1.2 : « Static RSA and Diffie-Hellman cipher suites have been removed; all public-key based key exchange mechanisms now provide forward secrecy. » La même année, la part des sites sans confidentialité persistante dans SSL Pulse était de 4.5 %, et en 2025, de 0.2 %.
+
+Cette suppression était délibérée, et elle a été contestée. Pendant la conception de TLS 1.3, une association d’institutions financières [a demandé à l’IETF](https://mailarchive.ietf.org/arch/msg/tls/KQIyNhPk8K6jOoe2ScdPZ8E08RE/) de freiner la norme, car leurs outils de supervision déchiffraient le trafic interne à l’aide des clés privées des serveurs. L’IETF n’a pas cédé. Une variante du protocole reposant sur une clé à longue durée de vie a ensuite été publiée par un autre organisme de normalisation, l’ETSI, sous le nom ETS, et elle s’est vu attribuer un identifiant de vulnérabilité précisément en raison de cette propriété : [CVE-2019-9191](https://www.cve.org/CVERecord?id=CVE-2019-9191), « does not provide per-session forward secrecy ». ClickHouse ne l’implémente pas.
+
+## En son absence {#when-it-was-missing}
+
+### Une seule clé pour un mois de messages : Enigma, 1941 {#enigma}
+
+Bien avant que le terme n&#39;existe, la Marine allemande distribuait les réglages de ses machines Enigma sous forme de listes de clés imprimées valables un mois. En 1941, la Royal Navy s&#39;empara de deux navires météorologiques qui transportaient de telles listes : le München le 1941-05-07 et le Lauenburg le 1941-06-28. Grâce aux clés saisies, Bletchley Park [put lire en temps réel le trafic naval de juin et juillet 1941](https://uboat.net/technical/enigma_breaking.htm), ce dont il était jusque-là incapable. Un secret de longue durée qui permet de déchiffrer tout ce qui a été transmis sous sa protection est l&#39;exact opposé de la confidentialité persistante (forward secrecy).
+
+### Enregistrés dans les années 1940, déchiffrés jusqu&#39;en 1980 : Venona {#venona}
+
+Le 1943-02-01, l&#39;armée américaine a lancé un projet visant à déchiffrer les télégrammes diplomatiques soviétiques chiffrés. Le chiffrement reposait sur un masque jetable (one-time pad), inviolable lorsqu&#39;il est correctement utilisé, mais le fabricant des masques avait produit certaines pages en double. Cette faille a suffi pour permettre aux analystes de dépouiller les archives, lentement, pendant des décennies. [Le projet s&#39;est poursuivi jusqu&#39;au 1980-10-01](https://www.nsa.gov/portals/75/documents/about/cryptologic-heritage/historical-figures-publications/publications/coldwar/venona_story.pdf) et, au bout du compte, il avait permis de déchiffrer, au moins en partie, environ 3,000 télégrammes envoyés entre 1940 et 1948.
+
+Venona est la démonstration classique qu&#39;un adversaire patient conserve le texte chiffré, et que « personne ne peut le lire aujourd&#39;hui » ne veut pas dire « personne ne le lira jamais ».
+
+### Une seule ordonnance judiciaire pour 400,000 boîtes de messagerie : Lavabit, 2013 {#lavabit}
+
+Lavabit était un fournisseur de messagerie électronique comptant plus de 400,000 utilisateurs. À l&#39;été 2013, le gouvernement américain, dans le cadre d&#39;une enquête visant l&#39;un d&#39;entre eux, dont il a été largement rapporté qu&#39;il s&#39;agissait d&#39;Edward Snowden, a obtenu une ordonnance judiciaire exigeant la clé TLS privée du service. Son fondateur, Ladar Levison, a d&#39;abord remis la clé sous la forme d&#39;une impression de onze pages en corps 4. [Le tribunal lui a infligé une astreinte](https://www.ca4.uscourts.gov/Opinions/Published/134625.P.pdf) de 5,000 dollars par jour jusqu&#39;à ce qu&#39;il la fournisse sous une forme exploitable, ce qu&#39;il a fait deux jours plus tard, avant de fermer le service.
+
+Cette clé n&#39;était pas celle d&#39;une seule boîte de messagerie. Elle protégeait les connexions de tous les utilisateurs. Et sa portée s&#39;étendait au passé : comme Moxie Marlinspike l&#39;a [souligné](https://web.archive.org/web/20250823203237/https://www.dailydot.com/unclick/moxie-marlinspike-critique-lavabit/) quelques mois plus tard, « comme Lavabit ne privilégiait pas les suites de chiffrement SSL avec PFS, le gouvernement aurait pu remonter dans le temps et déchiffrer le trafic antérieur grâce à la clé SSL de Lavabit. »
+
+### Le bogue qui a fait fuiter des clés privées : Heartbleed, 2014 {#heartbleed}
+
+Le 2014-04-07, un bogue d&#39;OpenSSL a été rendu public : il permettait à n&#39;importe qui sur Internet de lire des fragments de la mémoire d&#39;un serveur vulnérable. Quatre jours plus tard, dans le cadre d&#39;un [challenge organisé par Cloudflare](https://blog.cloudflare.com/the-results-of-the-cloudflare-challenge/), deux personnes sont parvenues, chacune de leur côté, à extraire ainsi la clé privée d&#39;un serveur.
+
+Pour les serveurs qui utilisaient l&#39;échange de clés RSA, ce fut une double catastrophe : la clé volée permettait à la fois d&#39;usurper l&#39;identité du serveur à l&#39;avenir et de déchiffrer tout ce qui avait été enregistré par le passé. Remplacer le certificat ne réglait que le premier problème. Comme le précisait [l&#39;annonce](https://heartbleed.com/), cela « will still leave any traffic intercepted by the attacker in the past still vulnerable to decryption ». La même page indiquait le remède :
+
+> Use of Perfect Forward Secrecy (PFS), which is unfortunately rare but powerful, should protect past communications from retrospective decryption.
+
+Les serveurs qui utilisaient des échanges de clés assurant la confidentialité persistante (forward secrecy) ont eux aussi dû remplacer leurs certificats, mais leur trafic passé est resté protégé. Avec Heartbleed, la confidentialité persistante est passée du statut de recommandation à celui d&#39;exigence.
+
+### Des clés volées en masse : le casse des cartes SIM, 2015 {#sim-card-heist}
+
+En février 2015, The Intercept a [révélé](https://theintercept.com/2015/02/19/great-sim-heist/), sur la foi de documents divulgués, que l&#39;agence britannique GCHQ, avec le soutien de la NSA, s&#39;était introduite dans le réseau de Gemalto, le plus grand fabricant de cartes SIM, afin de copier les clés stockées sur les cartes et partagées avec les opérateurs mobiles. Gemalto a reconnu qu&#39;une intrusion avait probablement eu lieu, mais a contesté que des clés aient été volées à grande échelle.
+
+Le chiffrement entre un téléphone et le réseau mobile est dérivé de cette seule et unique clé à longue durée de vie, et l&#39;article en expose clairement les conséquences :
+
+> Comme les communications mobiles n&#39;utilisent pas la PFS, si une agence de renseignement intercepte « passivement » les communications d&#39;une personne pendant un an et obtient ensuite la clé de chiffrement permanente, elle peut revenir en arrière et déchiffrer l&#39;ensemble de ces communications.
+
+### Une confidentialité persistante court-circuitée : Logjam, 2015 {#logjam}
+
+Les clés éphémères ne suffisent pas si tout le monde effectue l&#39;échange dans le même groupe faible. L&#39;article [Logjam](https://weakdh.org/), intitulé « Imperfect Forward Secrecy », a montré en mai 2015 que des serveurs du monde entier partageaient une poignée de nombres premiers Diffie-Hellman de 1024 bits, et qu&#39;un attaquant disposant des moyens d&#39;un État pouvait effectuer une seule fois par nombre premier la partie coûteuse du calcul, puis casser des connexions individuelles à moindre coût. Casser le nombre premier le plus répandu permettrait d&#39;écouter passivement 18 % du million de sites HTTPS les plus visités, et en casser un second, 66 % des serveurs VPN et 26 % des serveurs SSH.
+
+La confidentialité persistante exige des paramètres robustes tout autant que des clés temporaires. C&#39;est pourquoi les protocoles modernes utilisent des courbes elliptiques et des groupes standardisés d&#39;au moins 2048 bits.
+
+### Autres cas où elle est absente {#other-places}
+
+* **Les e-mails chiffrés** avec PGP ou S/MIME n&#39;offrent pas de confidentialité persistante : un message est chiffré avec la clé à long terme du destinataire. La messagerie instantanée a pris le chemin inverse : Off-the-Record Messaging a fait de la confidentialité persistante un objectif de conception [dès 2004](https://otr.cypherpunks.ca/otr-wpes.pdf), et le protocole Signal a poursuivi dans cette voie.
+* **Le Wi-Fi protégé par un mot de passe partagé** (WPA2-Personal) n&#39;offre pas non plus de confidentialité persistante : quiconque connaît le mot de passe et a enregistré la poignée de main d&#39;un appareil peut déchiffrer son trafic. WPA3 a remplacé cette poignée de main par une autre qui assure la confidentialité persistante.
+* **L&#39;échange de clés RSA n&#39;a cessé d&#39;être cassé.** En décembre 2017, [ROBOT](https://robotattack.org/) a ressuscité une attaque de 1998 contre le chiffrement RSA dans TLS, et celle-ci fonctionnait notamment contre les serveurs de Facebook. Pour un serveur qui ne prenait en charge que l&#39;échange de clés RSA, écrivaient les auteurs, « an attacker can passively record traffic and later decrypt it » (un attaquant peut enregistrer passivement le trafic et le déchiffrer ultérieurement).
+* **Les outils de débogage** le montrent clairement. Wireshark [peut déchiffrer](https://wiki.wireshark.org/TLS) une session TLS enregistrée si vous lui fournissez la clé privée du serveur, mais uniquement si la session n&#39;a pas utilisé d&#39;échange de clés éphémère, et jamais avec TLS 1.3.
+
+## Ce que garantit ClickHouse {#what-clickhouse-guarantees}
+
+### TLS 1.3 : toujours {#tls-13-always}
+
+ClickHouse négocie TLS 1.3 avec chaque pair qui le prend en charge. En TLS 1.3, aucun échange de clés ne se fait sans clés éphémères ; cette propriété ne dépend donc ni de la configuration, ni de la suite de chiffrement, ni du type de certificat :
+
+* **Chaque échange de clés est éphémère.** Par défaut, il s’agit de l’échange hybride `X25519MLKEM768`, ou bien de X25519 ou d’une courbe NIST si le client ne prend pas en charge l’échange hybride.
+* **La clé privée du certificat sert uniquement à signer la poignée de main.** Son vol permet d’usurper l’identité du serveur jusqu’au remplacement du certificat, mais ne permet de rien déchiffrer.
+* **Les sessions reprises effectuent un nouvel échange de clés.** TLS 1.3 propose un mode de reprise de session sans échange de clés. ClickHouse ne le propose pas en tant que client et ne l’utilise pas en tant que serveur, même si le client le demande.
+* **Les données précoces (0-RTT) sont désactivées.** Il s’agit de la seule partie de TLS 1.3 qui n’offre pas de confidentialité persistante (forward secrecy), et ClickHouse ne les accepte pas.
+
+Aucun paramètre de ClickHouse ne modifie ce comportement. Le seul moyen de le contourner est délibéré et se situe en dehors de la configuration ClickHouse : un fichier de configuration OpenSSL, transmis via la variable d’environnement `OPENSSL_CONF`, qui active la reprise sans échange de clés avec `Options = AllowNoDHEKEX,PreferNoDHEKEX`. Ne le faites pas.
+
+L’échange de clés hybride prolonge cette garantie dans l’avenir. Un échange classique offrant la confidentialité persistante peut toujours être cassé par un ordinateur quantique, à partir d’un enregistrement, sans qu’aucune clé ait été volée. `X25519MLKEM768` protège également contre ce risque : voir [ClickHouse utilise-t-il la cryptographie post-quantique ?](/fr/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+### Toutes les interfaces, dans les deux sens {#all-interfaces-both-directions}
+
+Il en va de même pour chaque port TLS du serveur : l’interface HTTPS, le protocole natif, le port interserveur utilisé par la réplication, les protocoles réseau MySQL et PostgreSQL, gRPC, ainsi que les ports client et Raft de ClickHouse Keeper.
+
+Cela vaut également lorsque ClickHouse joue le rôle de client : pour `clickhouse-client`, pour les connexions entre serveurs lors des requêtes distribuées et de la réplication, ainsi que pour les connexions HTTPS sortantes vers le stockage d’objet et les autres sources externes.
+
+### SSH : toujours {#ssh-always}
+
+L&#39;[interface SSH](/fr/concepts/features/connect-to-clickhouse/protocols/ssh) garantit la confidentialité persistante (forward secrecy) pour chaque session. Toutes les méthodes d&#39;échange de clés proposées par le serveur sont éphémères, et la clé d’hôte ne sert qu&#39;à signer.
+
+### Les clés de session restent en mémoire {#session-keys-stay-in-memory}
+
+* Les clés éphémères et les clés de session n&#39;existent que dans la mémoire du processus et sont détruites à la fermeture de la connexion.
+* ClickHouse ne les écrit jamais sur le disque ni dans les logs. Le mécanisme `SSLKEYLOGFILE` d&#39;OpenSSL, que d&#39;autres programmes prennent en charge pour exporter les clés de session à des fins de débogage, est exclu de la compilation de ClickHouse : définir cette variable reste sans effet.
+
+### TLS 1.2 : avec les clients actuels {#tls-12}
+
+TLS 1.2 reste accepté par défaut, pour assurer la compatibilité avec les anciens clients. TLS 1.0 et TLS 1.1 sont refusés.
+
+En TLS 1.2, l&#39;échange de clés fait partie de la suite de chiffrement. Avec la configuration par défaut, le serveur choisit la suite de chiffrement la plus robuste prise en charge par les deux parties et, à robustesse égale, une suite avec un échange de clés éphémère sur courbe elliptique (ECDHE). Les bibliothèques TLS, drivers et navigateurs actuels proposent ECDHE avec leurs algorithmes de chiffrement les plus robustes : leurs connexions bénéficient donc de la confidentialité persistante (forward secrecy). Le serveur n&#39;accepte pas les suites Diffie-Hellman sur corps fini, celles visées par l&#39;attaque Logjam.
+
+Deux aspects de l&#39;ancien protocole sont plus faibles qu&#39;en TLS 1.3 :
+
+* **L&#39;échange de clés RSA reste possible.** Si le serveur dispose d&#39;un certificat avec une clé RSA et que la suite la plus robuste proposée par un client utilise l&#39;échange de clés RSA, la connexion est établie sans confidentialité persistante. Cela suppose un client qui ne propose que l&#39;échange de clés RSA, ou qui ne propose ECDHE qu&#39;avec des algorithmes de chiffrement plus faibles. En tant que client, ClickHouse propose ECDHE en priorité et accepte l&#39;échange de clés RSA si le serveur le sélectionne.
+* **La reprise de session réutilise les clés.** Une session TLS 1.2 peut être reprise à partir du cache de session du serveur ou à l&#39;aide d&#39;un ticket de session, sans nouvel échange de clés. Ces deux éléments n&#39;existent que dans la mémoire du serveur : le cache, et la clé qui chiffre les tickets.
+
+Aucun de ces deux points ne s&#39;applique à TLS 1.3.
+
+Ce choix par le serveur découle du paramètre `preferServerCiphers`, défini dans le fichier de configuration par défaut. Sans lui, le serveur suit l&#39;ordre de préférence du client.
+
+### Rendre cette garantie inconditionnelle {#make-it-unconditional}
+
+Pour garantir la confidentialité persistante (forward secrecy) de chaque connexion, quelles que soient les suites proposées par les clients, n&#39;acceptez que TLS 1.3. Dans la configuration du serveur :
+
+```xml
+<clickhouse>
+    <openSSL>
+        <server>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </server>
+        <client>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </client>
+    </openSSL>
+</clickhouse>
+```
+
+La partie `server` couvre les connexions que le serveur accepte, et la partie `client` celles qu&#39;il établit. La partie `client` a la même signification dans la configuration de `clickhouse-client`. Le port gRPC ne lit pas ce paramètre et n&#39;en a pas besoin : il n&#39;accepte que des suites de chiffrement assurant la confidentialité persistante (forward secrecy).
+
+Si vous devez conserver TLS 1.2 pour d&#39;anciens clients, excluez plutôt l&#39;échange de clés RSA. L&#39;une ou l&#39;autre des mesures suivantes suffit :
+
+* Limitez les suites de chiffrement de TLS 1.2 aux suites éphémères avec `<cipherList>ECDHE+AESGCM:ECDHE+CHACHA20</cipherList>`, au même endroit que `disableProtocols` ci-dessus.
+* Utilisez un certificat doté d&#39;une clé ECDSA. L&#39;échange de clés RSA nécessite une clé RSA et devient impossible sans elle.
+
+## Ce que la confidentialité persistante ne couvre pas {#what-forward-secrecy-does-not-cover}
+
+* **Données au repos.** Les données stockées doivent rester lisibles : leur clé doit donc être conservée. Elles sont protégées par la clé elle-même et par sa rotation : un [disque chiffré](/fr/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) accepte plusieurs clés et écrit les nouvelles données avec la clé en vigueur.
+* **Un endpoint compromis.** Un attaquant qui contrôle le serveur ou le client pendant une session lit les données en clair. La confidentialité persistante protège le passé, pas le présent.
+* **Usurpation d’identité.** Une clé privée volée permet toujours à un attaquant de se faire passer pour le serveur lors de nouvelles connexions, tant que le certificat n’a pas été révoqué et remplacé.
+* **Autres sauts.** Si un proxy ou un répartiteur de charge termine la connexion TLS en amont de ClickHouse, l’échange de clés sur ce saut est celui qui y est configuré.
+
+## Comment vérifier {#how-to-check}
+
+Connectez-vous avec `openssl s_client` et examinez le protocole ainsi que l&#39;échange de clés :
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+`Protocol version: TLSv1.3` suffit : la connexion bénéficie de la confidentialité persistante. Avec TLS 1.2, c&#39;est la suite de chiffrement qui l&#39;indique : les noms commençant par `ECDHE` offrent la confidentialité persistante.
+
+Pour vérifier que le serveur refuse l&#39;échange de clés RSA une fois la [confidentialité persistante rendue inconditionnelle](#make-it-unconditional), demandez explicitement cet échange. La poignée de main doit échouer :
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -tls1_2 -cipher AES256-GCM-SHA384 </dev/null
+```

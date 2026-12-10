@@ -1,0 +1,139 @@
+---
+title: 'كيفية تقليل استخدام الذاكرة في INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)'
+sidebarTitle: 'استخدام الذاكرة في INSERT ... SELECT'
+slug: /resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select
+description: 'لماذا قد يفشل INSERT INTO ... SELECT بالخطأ MEMORY_LIMIT_EXCEEDED، وكيف توازن الإعدادات max_insert_threads وmax_threads وmin_insert_block_size_rows بين استهلاك الذاكرة من جهة والسرعة وعدد أجزاء البيانات من جهة أخرى.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Settings', 'Performance and Optimizations']
+keywords: ['MEMORY_LIMIT_EXCEEDED', 'INSERT SELECT', 'max_insert_threads', 'min_insert_block_size_rows', 'min_insert_block_size_bytes', 'max_threads', 'OvercommitTracker']
+---
+
+يحتفظ الاستعلام `INSERT INTO ... SELECT` في الذاكرة بالصفوف التي ستتحول إلى أجزاء بيانات جديدة: إذ يحتفظ كل خيط تنفيذ إدراج بكتلة يصل حجمها إلى [`min_insert_block_size_rows`](/ar/reference/settings/session-settings/min-insert#min_insert_block_size_rows) صفًا أو [`min_insert_block_size_bytes`](/ar/reference/settings/session-settings/min-insert#min_insert_block_size_bytes) بايتًا. وإذا فشل الاستعلام بالخطأ `MEMORY_LIMIT_EXCEEDED` (الرمز 241)، فابدأ بتقليل عدد خيوط تنفيذ الإدراج، ثم قلّل حجم الكتل.
+
+## الـ error {#the-error}
+
+```text
+Code: 241. DB::Exception: Query memory limit exceeded: would use 497.40 MiB (attempt to allocate chunk of 92.08 MiB), maximum: 476.84 MiB. (MEMORY_LIMIT_EXCEEDED)
+```
+
+تدل الكلمات الأولى على الحد الذي جرى بلوغه: `Query` تعني [`max_memory_usage`](/ar/reference/settings/session-settings/max-memory-usage#max_memory_usage)، و`User` تعني [`max_memory_usage_for_user`](/ar/reference/settings/session-settings/max-memory-usage#max_memory_usage_for_user)، و`(total)` تعني الحد الأقصى للذاكرة على مستوى الخادم. وإذا انتهت الرسالة بـ `OvercommitTracker decision: Query was selected to stop by OvercommitTracker`، فهذا يعني أن حد المستخدم أو حد الخادم قد بُلغ، وأن هذا الاستعلام هو الذي وقع عليه الاختيار لإيقافه؛ راجع [الإفراط في تخصيص الذاكرة](/ar/concepts/features/configuration/settings/memory-overcommit).
+
+## أين تذهب الذاكرة {#where-the-memory-goes}
+
+1. يقرأ جزء `SELECT` المصدر باستخدام عدد من خيوط التنفيذ يصل إلى [`max_threads`](/ar/reference/settings/session-settings/max-threads#max_threads).
+2. تتدفق الصفوف إلى عدد من تدفقات الإدراج المتوازية يصل إلى [`max_insert_threads`](/ar/reference/settings/session-settings/max-insert#max_insert_threads)، على ألا يتجاوز عدد التدفقات التي ينتجها `SELECT`.
+3. يجمع كل تدفق إدراج الصفوف حتى يبلغ `min_insert_block_size_rows` صفًا (1048449 افتراضيًا) أو `min_insert_block_size_bytes` بايتًا (268402944 افتراضيًا، أي نحو 256 MiB)، أيهما يتحقق أولًا. ثم يفرز الكتلة ويكتبها كجزء بيانات جديد، أو كجزء بيانات واحد لكل تقسيم تمسّه الكتلة.
+
+يحتفظ التدفق بأكثر من كتلة واحدة من هذا النوع في آنٍ واحد، لأنه يجمع الكتلة التالية في أثناء كتابة الكتلة السابقة. لذا تبلغ ذروة الاستهلاك بضعة أضعاف حجم الكتلة مضروبةً في عدد تدفقات الإدراج.
+
+القيمة الافتراضية لـ `max_insert_threads` هي `0`، وتعني عدد أنوية CPU، ولذلك يكتب `INSERT ... SELECT` البيانات بالتوازي. وقبل الإصدار 26.8 كانت القيمة الافتراضية `1`. ويسرد [مرجع الإعدادات](/ar/reference/settings/session-settings/max-insert#max_insert_threads) القيم الافتراضية الأدنى التي تستخدمها ClickHouse Cloud.
+
+## مثال {#example}
+
+أنشئ جدولًا مصدرًا يضم 6 ملايين صف، بحجم يبلغ نحو 120 بايت لكل صف، إضافةً إلى نسخة فارغة منه:
+
+```sql
+CREATE TABLE events_src
+(
+    id UInt64,
+    ts DateTime,
+    user_id UInt32,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_src
+SELECT
+    number AS id,
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100) AS ts,
+    number % 10000 AS user_id,
+    repeat(hex(cityHash64(number)), 6) AS message
+FROM numbers(6000000);
+
+CREATE TABLE events_dst AS events_src;
+```
+
+عند استخدام أربعة خيوط تنفيذ وحدٍّ أقصى للذاكرة قدره 500 MB، يفشل نسخ الجدول ويظهر الـ error الموضّح أعلاه:
+
+```sql
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 4;
+```
+
+عند استخدام خيط تنفيذ إدراج واحد تنجح العملية، وكذلك ينجح الإدراج المتوازي عند استخدام كتل أصغر:
+
+```sql
+TRUNCATE TABLE events_dst;
+
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 1;
+
+TRUNCATE TABLE events_dst;
+
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 4, min_insert_block_size_rows = 100000;
+```
+
+تنطبق عبارة `SETTINGS` الواردة في نهاية الاستعلام على كلٍّ من جزء `SELECT` وجزء `INSERT`.
+
+## تكلفة كل إعداد {#what-each-setting-costs}
+
+يعرض الجدول التالي ذروة استهلاك الذاكرة (`memory_usage` في [`system.query_log`](/ar/reference/system-tables/query_log)) وعدد أجزاء البيانات الجديدة لعملية النسخ نفسها دون تحديد حد أقصى للذاكرة. هذه الأرقام مأخوذة من جهاز اختبار واحد وستختلف على جهازك، لكن اتجاه كل تغيير يبقى هو نفسه.
+
+| `max_threads` | `max_insert_threads` | `min_insert_block_size_rows` | ذروة استهلاك الذاكرة | أجزاء البيانات الجديدة |
+| ------------- | -------------------- | ---------------------------- | -------------------- | ---------------------- |
+| 4             | 4                    | default                      | 989 MiB              | 6                      |
+| 4             | 1                    | default                      | 390 MiB              | 6                      |
+| 1             | 1                    | default                      | 359 MiB              | 6                      |
+| 4             | 4                    | 100000                       | 243 MiB              | 57                     |
+| 1             | 1                    | 100000                       | 52 MiB               | 57                     |
+| 1             | 1                    | 1000                         | 12 MiB               | 733                    |
+
+* **تقليل خيوط تنفيذ الإدراج** يخفض استهلاك الذاكرة دون تغيير عدد أجزاء البيانات، لكن عملية الإدراج تستغرق وقتًا أطول. ويحقق ضبط `max_threads = 1` الأثر نفسه، لأن عملية الإدراج لا يمكن أن تستخدم تدفقات أكثر من استعلام `SELECT`، لكنه يجعل القراءة أيضًا أحادية الخيط.
+* **الكتل الأصغر** تخفض استهلاك الذاكرة أكثر، لكن كل كتلة تصبح جزء بيانات مستقلًا: فالكتل الأصغر بعشر مرات تعني أجزاء بيانات أكثر بعشر مرات على عمليات الدمج في الخلفية معالجتها. أما في حالة الصفوف العريضة، فخفّض `min_insert_block_size_bytes` بدلًا من عدد الصفوف.
+* **لا تبالغ في خفض القيم.** فالكتل لا تُقسَّم، بل تُجمَّع فقط، لذا فإن قيمة مثل `min_insert_block_size_rows = 1000` تحوّل كل كتلة ينتجها `SELECT` إلى جزء بيانات مستقل: 733 جزءًا بدلًا من 6 في هذا الاختبار. وفي جدول كبير، قد يؤدي ذلك إلى تأخير عمليات الإدراج وظهور الخطأ [`TOO_MANY_PARTS`](/ar/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts).
+
+يمكنك قياس استعلامك بالطريقة نفسها:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    type,
+    formatReadableSize(memory_usage) AS memory,
+    written_rows,
+    ProfileEvents['InsertedWideParts'] + ProfileEvents['InsertedCompactParts'] AS new_parts,
+    Settings['max_insert_threads'] AS max_insert_threads,
+    Settings['min_insert_block_size_rows'] AS min_insert_block_size_rows
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+    AND query_kind = 'Insert'
+    AND query LIKE 'INSERT INTO events_dst%'
+ORDER BY event_time_microseconds;
+```
+
+بالنسبة إلى عمليات الإدراج الثلاث في المثال، يُعيد الاستعلام ما يلي (تتفاوت أرقام الذاكرة ببضع عشرات من الميغابايتات من تشغيل إلى آخر):
+
+```text
+   ┌─type─────────────────────┬─memory─────┬─written_rows─┬─new_parts─┬─max_insert_threads─┬─min_insert_block_size_rows─┐
+1. │ ExceptionWhileProcessing │ 407.37 MiB │      3069867 │         0 │ 4                  │                            │
+2. │ QueryFinish              │ 391.06 MiB │      6000000 │         6 │ 1                  │                            │
+3. │ QueryFinish              │ 228.04 MiB │      6000000 │        57 │ 4                  │ 100000                     │
+   └──────────────────────────┴────────────┴──────────────┴───────────┴────────────────────┴────────────────────────────┘
+```
+
+## أمور أخرى يجب التحقق منها {#other-things-to-check}
+
+* **لا يتم التراجع عن عملية `INSERT ... SELECT` الفاشلة.** تبقى الكتل التي كُتبت قبل وقوع الخطأ في جدول الهدف. احذفها قبل إعادة المحاولة، على سبيل المثال باستخدام `TRUNCATE TABLE` إذا كان الجدول فارغًا في الأصل.
+* **قد يكون استعلام `SELECT` نفسه هو المستهلك للذاكرة.** إذا كان يتضمن `GROUP BY` أو `ORDER BY` أو `JOIN`، فراجع [تم تجاوز حد الذاكرة المسموح به للاستعلام](/ar/resources/support-center/knowledge-base/performance-optimization/memory-limit-exceeded-for-query).
+* **جداول الهدف العريضة وكثرة التقسيمات.** تُقسَّم كل كتلة وفقًا لمفتاح التقسيم الخاص بجدول الهدف، ويحجز كل جزء بيانات مفتوح مخازن كتابة مؤقتة لكل عمود. راجع [لماذا يستهلك `INSERT` صغير في جدول يحتوي على عدد كبير من الأعمدة كل هذه الذاكرة؟](/ar/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table)
+* أما الإعدادات التي تجعل عمليات الإدراج أكبر وأسرع بدلًا من ذلك، فهي موضّحة في [كيف أحل خطأ `TOO_MANY_PARTS` أثناء تنفيذ `INSERT ... SELECT`؟](/ar/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)

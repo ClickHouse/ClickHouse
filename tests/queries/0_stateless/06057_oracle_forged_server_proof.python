@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+
+# A server that speaks the Oracle Net protocol up to the end of the logon, where an Oracle server has to prove
+# that it knows the password of the user: it sends the parameter `AUTH_SVR_RESPONSE`, a text encrypted with
+# the key of the session, and only a party that has the verifier of the password can derive that key.
+# This server does not have the verifier. What it sends for the proof depends on the name of the service
+# that the client asks for:
+#   forged_proof - a value of the size of a proof;
+#   short_proof - a value that is too short for a proof;
+#   no_proof - nothing: the reply does not have the parameter.
+
+import os
+import socket
+import struct
+import sys
+import threading
+
+port_file = sys.argv[1]
+
+# The bytes below that are not about the password are the ones that Oracle Database 23ai sends.
+
+# The accept packet. It tells the version 319 of the protocol, after which the length of a packet takes four bytes.
+ACCEPT = bytes.fromhex(
+    "003d000002000000013f00010000000001000000003dc50000000000000000000000ffff0000ffff001a000000a2b5d1df44"
+    "852f19532b5c0e2866941d"
+)
+
+# The reply to the negotiation of the protocol: the banner, the character sets and the capabilities of the server.
+PROTOCOL = bytes.fromhex(
+    "0106004c696e7578333930782f4c696e75782d322e342e78006903010a006603400301400366030166034803014803660301"
+    "660352030152036603016603610301610366030166031f03081f0366030100640000006001240f050b0c030c0c0504050d06"
+    "09070805050505050f05050505050a050505050504050607080823472347081123081141b0470083036907d0030000000000"
+    "00000000000000000000000000000000000000000000000000000000000000003706010101ef2f011c010101010101017fff"
+    "031003030101ff01ffff010f0101ff01060df6097f050fff0d0b02ff030000000000070202040d0201000118007f01020000"
+    "0000"
+)
+
+# The reply to the negotiation of the data types: a list of the representations of the types, here an empty one.
+DATA_TYPES = b"\x02\x00\x00"
+
+# The result of a call that has succeeded, which ends the reply to a call.
+CALL_SUCCEEDED = bytes.fromhex("0401010110000000000000000000000000000000000000000100000000000000000000")
+
+# The type of the verifier of a password that is derived with PBKDF2 (the password version 12C).
+VERIFIER_12C = 0x4815
+
+
+def receive_exactly(connection, size):
+    data = b""
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("the client has closed the connection")
+        data += chunk
+    return data
+
+
+def receive_packet(connection, length_size):
+    """A packet has a header of eight bytes that starts with the length of the packet."""
+    header = receive_exactly(connection, 8)
+    return receive_exactly(connection, int.from_bytes(header[:length_size], "big") - 8)
+
+
+def send_messages(connection, messages):
+    """A data packet: the header with the length and the type 6, the flags of the data, and the messages."""
+    connection.sendall(struct.pack(">IBBH", 8 + 2 + len(messages), 6, 0, 0) + b"\x00\x00" + messages)
+
+
+def number(value):
+    """An integer of a variable size: the number of its bytes, and the bytes."""
+    data = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return bytes([len(data)]) + data
+
+
+def text(value):
+    """A text with its length written twice, as an integer of a variable size and as a byte."""
+    return number(len(value)) + (bytes([len(value)]) + value.encode() if value else b"")
+
+
+def parameters(*items):
+    """The message with the parameters of a session: the number of them, and for each a name, a value and flags."""
+    return b"\x08" + number(len(items)) + b"".join(text(name) + text(value) + number(flags) for name, value, flags in items)
+
+
+def serve(connection):
+    try:
+        connection.settimeout(60)
+
+        # The connect packet, and the connect data in the next packet if it is long.
+        connect_data = receive_packet(connection, 2)
+        if b"SERVICE_NAME=" not in connect_data:
+            connect_data = receive_packet(connection, 2)
+        connection.sendall(ACCEPT)
+
+        receive_packet(connection, 4)
+        send_messages(connection, PROTOCOL)
+
+        receive_packet(connection, 4)
+        send_messages(connection, DATA_TYPES)
+
+        # The first phase of the logon. The server sends its part of the key of the session, encrypted with the key
+        # that is derived from the verifier of the password, and the salts and the numbers of iterations
+        # of the derivations. A server that does not have the verifier can only send something of the same form.
+        receive_packet(connection, 4)
+        send_messages(
+            connection,
+            parameters(
+                ("AUTH_SESSKEY", "0123456789ABCDEF" * 4, 0),
+                ("AUTH_VFR_DATA", "FEDCBA9876543210" * 2, VERIFIER_12C),
+                ("AUTH_PBKDF2_CSK_SALT", "00112233445566778899AABBCCDDEEFF", 0),
+                ("AUTH_PBKDF2_VGEN_COUNT", "4096", 0),
+                ("AUTH_PBKDF2_SDER_COUNT", "3", 0),
+            )
+            + CALL_SUCCEEDED,
+        )
+
+        # The second phase of the logon. The client has sent its part of the key of the session and the password,
+        # both encrypted. A real server answers with the parameters of the new session, and the proof is one of them.
+        receive_packet(connection, 4)
+        session = [("AUTH_VERSION_NO", "387596288", 0), ("AUTH_SESSION_ID", "1", 0), ("AUTH_SERIAL_NUM", "1", 0)]
+        if b"SERVICE_NAME=forged_proof)" in connect_data:
+            session.append(("AUTH_SVR_RESPONSE", "0F1E2D3C4B5A69788796A5B4C3D2E1F0" * 3, 0))
+        elif b"SERVICE_NAME=short_proof)" in connect_data:
+            session.append(("AUTH_SVR_RESPONSE", "0F1E2D3C4B5A69788796A5B4C3D2E1F0", 0))
+        send_messages(connection, parameters(*session) + CALL_SUCCEEDED)
+
+        # A client that has accepted the session sends the next call. This server has nothing to answer.
+        receive_packet(connection, 4)
+    except (OSError, ConnectionError):
+        # The client has closed the connection.
+        pass
+    finally:
+        connection.close()
+
+
+listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+listener.bind(("127.0.0.1", 0))
+listener.listen(16)
+
+with open(port_file + ".tmp", "w") as f:
+    f.write(str(listener.getsockname()[1]))
+os.rename(port_file + ".tmp", port_file)
+
+listener.settimeout(120)
+while True:
+    try:
+        client, _ = listener.accept()
+    except OSError:
+        break
+    threading.Thread(target=serve, args=(client,), daemon=True).start()

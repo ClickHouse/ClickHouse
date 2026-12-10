@@ -968,6 +968,207 @@ void checkSchema(const Poco::JSON::Object & schema, bool is_table_schema)
             *violation);
 }
 
+/// What a name mapping has an entry for: a field of a struct, the element of a list, the key or the value of a map.
+struct NameMappingTarget
+{
+    Int32 id;
+    String name;
+    Poco::Dynamic::Var type;
+};
+
+/// nullopt for a type that is not a valid struct, list or map: this is called for a schema that may not be checked yet.
+std::optional<std::vector<NameMappingTarget>> tryGetNameMappingTargets(const Poco::JSON::Object::Ptr & type)
+{
+    std::vector<NameMappingTarget> targets;
+    const auto add_target = [&](const Poco::JSON::Object::Ptr & object, const char * id_key, const String & name, const char * type_key)
+    {
+        const auto id = tryGetInt32Value(object, id_key);
+        if (!id || !object->has(type_key))
+            return false;
+        targets.emplace_back(*id, name, object->get(type_key));
+        return true;
+    };
+
+    if (const auto fields = type->getArray(f_fields))
+    {
+        for (UInt32 i = 0; i < fields->size(); ++i)
+        {
+            const auto field = fields->getObject(i);
+            if (!field || !field->has(f_name) || !add_target(field, f_id, field->get(f_name).toString(), f_type))
+                return {};
+        }
+    }
+    else if (type->has(f_element_id))
+    {
+        if (!add_target(type, f_element_id, f_element, f_element))
+            return {};
+    }
+    else if (!add_target(type, f_key_id, f_key, f_key) || !add_target(type, f_value_id, f_value, f_value))
+    {
+        return {};
+    }
+    return targets;
+}
+
+/// Whether the entries of a name mapping give every field of the type the one name the schema gives it, and give the name
+/// of none of its fields to another field id. `entries` is nullptr if the mapping has no entries at this level.
+bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, const Poco::JSON::Object::Ptr & type)
+{
+    checkStackSize();
+
+    const auto maybe_targets = tryGetNameMappingTargets(type);
+    if (!maybe_targets)
+        return false;
+    const auto & targets = *maybe_targets;
+    std::unordered_set<Int32> mapped_ids;
+    for (UInt32 i = 0; entries && i < entries->size(); ++i)
+    {
+        const auto entry = entries->getObject(i);
+        if (!entry)
+            return false;
+        const auto names = entry->getArray(f_names);
+        const auto field_id = tryGetInt32Value(entry, f_field_id);
+        const auto target = std::ranges::find_if(targets, [&](const auto & candidate) { return field_id && candidate.id == *field_id; });
+        if (target == targets.end())
+        {
+            /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
+            /// the field that the schema has under this name.
+            for (UInt32 j = 0; names && j < names->size(); ++j)
+                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == names->get(j).toString(); }))
+                    return false;
+            continue;
+        }
+        if (!names || names->size() != 1 || names->get(0).toString() != target->name || !mapped_ids.insert(target->id).second)
+            return false;
+        if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
+            && !nameMappingNamesFieldsAsSchema(entry->getArray(f_fields), target->type.extract<Poco::JSON::Object::Ptr>()))
+            return false;
+    }
+    /// By the mapping, a field without an entry is in no data file without field ids, whatever the names of its columns are.
+    return mapped_ids.size() == targets.size();
+}
+
+enum class NameMappingOfSchema
+{
+    Absent,
+    NamesFieldsAsSchema,
+    Other,
+};
+
+/// What `schema.name-mapping.default` of the table says about the names of the fields of `schema`.
+NameMappingOfSchema getNameMappingOfSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto properties = metadata_object->getObject(f_properties);
+    if (!properties || !properties->has(f_name_mapping_default))
+        return NameMappingOfSchema::Absent;
+
+    Poco::Dynamic::Var mapping;
+    try
+    {
+        mapping = Poco::JSON::Parser().parse(properties->get(f_name_mapping_default).toString());
+    }
+    catch (const Poco::Exception &)
+    {
+        /// The table is readable with a mapping that is not JSON as long as nothing depends on it, and this answer makes
+        /// the caller refuse what would depend on it.
+        return NameMappingOfSchema::Other;
+    }
+    if (mapping.type() == typeid(Poco::JSON::Array::Ptr)
+        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema))
+        return NameMappingOfSchema::NamesFieldsAsSchema;
+    return NameMappingOfSchema::Other;
+}
+
+std::optional<Int64> tryGetInt64Value(const Poco::JSON::Object::Ptr & object, const char * key)
+{
+    if (!object || !object->has(key))
+        return {};
+    const auto & value = object->get(key);
+    /// Poco counts `bool` as an integer type.
+    if (!value.isInteger() || value.isBoolean())
+        return {};
+    if (value.isSigned())
+        return value.convert<Int64>();
+    const auto unsigned_value = value.convert<UInt64>();
+    if (unsigned_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        return {};
+    return static_cast<Int64>(unsigned_value);
+}
+
+/// Raises `max_field_id` to the largest field id of a struct, list or map type. Returns false if the type is not valid.
+bool collectMaxFieldId(const Poco::JSON::Object::Ptr & type, Int64 & max_field_id)
+{
+    checkStackSize();
+
+    const auto targets = tryGetNameMappingTargets(type);
+    if (!targets)
+        return false;
+    for (const auto & target : *targets)
+    {
+        max_field_id = std::max<Int64>(max_field_id, target.id);
+        if (target.type.type() == typeid(Poco::JSON::Object::Ptr)
+            && !collectMaxFieldId(target.type.extract<Poco::JSON::Object::Ptr>(), max_field_id))
+            return false;
+    }
+    return true;
+}
+
+/// The ids of the snapshots of the metadata, if it records that `schema` has not changed since their data files were written:
+/// - no field has been dropped: `last-column-id` is the largest field id of the schema;
+/// - every commit that the metadata records (the ones of `metadata-log` and the last one) after the first snapshot is
+///   a snapshot: such a commit has the time of its snapshot, and another one, like a change of the schema, does not;
+/// - every snapshot is among these commits, so the record of the commits is complete from the first snapshot on.
+std::optional<std::unordered_set<Int64>> tryGetSnapshotsWrittenWithSchema(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    Int64 max_field_id = 0;
+    if (!collectMaxFieldId(schema, max_field_id) || tryGetInt64Value(metadata_object, f_last_column_id) != max_field_id)
+        return {};
+
+    std::unordered_set<Int64> commit_times;
+    const auto last_updated_time = tryGetInt64Value(metadata_object, f_last_updated_ms);
+    if (!last_updated_time)
+        return {};
+    commit_times.insert(*last_updated_time);
+    if (const auto metadata_log = metadata_object->getArray(f_metadata_log))
+    {
+        for (UInt32 i = 0; i < metadata_log->size(); ++i)
+        {
+            const auto time = tryGetInt64Value(metadata_log->getObject(i), f_timestamp_ms);
+            if (!time)
+                return {};
+            commit_times.insert(*time);
+        }
+    }
+
+    std::unordered_set<Int64> snapshot_ids;
+    std::unordered_set<Int64> snapshot_times;
+    if (const auto snapshots = metadata_object->getArray(f_snapshots))
+    {
+        for (UInt32 i = 0; i < snapshots->size(); ++i)
+        {
+            const auto snapshot = snapshots->getObject(i);
+            const auto id = tryGetInt64Value(snapshot, f_metadata_snapshot_id);
+            const auto time = tryGetInt64Value(snapshot, f_timestamp_ms);
+            if (!id || !time)
+                return {};
+            snapshot_ids.insert(*id);
+            snapshot_times.insert(*time);
+        }
+    }
+    if (snapshot_times.empty())
+        return snapshot_ids;
+
+    const Int64 first_snapshot_time = *std::ranges::min_element(snapshot_times);
+    for (const auto time : snapshot_times)
+        if (!commit_times.contains(time))
+            return {};
+    for (const auto time : commit_times)
+        if (time > first_snapshot_time && !snapshot_times.contains(time))
+            return {};
+    return snapshot_ids;
+}
+
 }
 
 namespace Iceberg
@@ -1026,6 +1227,7 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
 
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
+    processed_metadata_json_cells.clear();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
@@ -1635,6 +1837,31 @@ Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 
     return it->second;
 }
 
+bool IcebergSchemaProcessor::isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const
+{
+    SharedLockGuard lock(mutex);
+    return std::ranges::any_of(
+        processed_metadata_json_cells,
+        [&](const auto & processed_cell) { return !processed_cell.owner_before(metadata_cell) && !metadata_cell.owner_before(processed_cell); });
+}
+
+void IcebergSchemaProcessor::processMetadataJSONOnce(
+    const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process)
+{
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    std::lock_guard processing_lock(metadata_json_processing_mutex);
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    process();
+
+    std::lock_guard lock(mutex);
+    std::erase_if(processed_metadata_json_cells, [](const auto & processed_cell) { return processed_cell.expired(); });
+    processed_metadata_json_cells.push_back(metadata_cell);
+}
+
 void IcebergSchemaProcessor::registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id)
 {
     std::lock_guard lock(mutex);
@@ -1674,6 +1901,44 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    if (metadata_object->has(f_schemas))
+        return nullptr;
+    const auto schema = metadata_object->getObject(f_schema);
+    if (!schema)
+        return nullptr;
+
+    LegacySchemaScope scope;
+    scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
+    switch (getNameMappingOfSchema(metadata_object, schema))
+    {
+        case NameMappingOfSchema::NamesFieldsAsSchema:
+        {
+            scope.of_any_snapshot = true;
+            break;
+        }
+        case NameMappingOfSchema::Other:
+        {
+            scope.needs_name_mapping = true;
+            break;
+        }
+        case NameMappingOfSchema::Absent:
+        {
+            if (auto snapshot_ids = tryGetSnapshotsWrittenWithSchema(metadata_object, schema))
+                scope.snapshot_ids = std::move(*snapshot_ids);
+            break;
+        }
+    }
+    return std::make_shared<const LegacySchemaScope>(std::move(scope));
+}
+
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::getLegacySchemaScope() const
+{
+    SharedLockGuard lock(mutex);
+    return legacy_schema_scope;
+}
+
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
 {
     if (metadata_object->has(f_schemas))
@@ -1684,6 +1949,15 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
             auto schema = schemas->getObject(j);
             addIcebergTableSchema(schema);
         }
+        std::lock_guard lock(mutex);
+        has_metadata_with_schemas = true;
+        legacy_schema_scope = nullptr;
+    }
+    else if (auto scope = makeLegacySchemaScope(metadata_object))
+    {
+        std::lock_guard lock(mutex);
+        if (!has_metadata_with_schemas)
+            legacy_schema_scope = std::move(scope);
     }
     if (metadata_object->has(f_snapshots))
     {
@@ -1697,7 +1971,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
     }
 
-    const auto specs = metadata_object->getArray(f_partition_specs);
+    const auto specs = tryGetPartitionSpecs(metadata_object);
     if (!specs)
         return;
     for (UInt32 i = 0; i < specs->size(); ++i)
@@ -1772,6 +2046,26 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
         for (size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<Int32>(1000 + i);
     return result;
+}
+
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_partition_specs))
+        return metadata->getArray(f_partition_specs);
+
+    if (tryGetInt32Value(metadata, f_format_version) != 1)
+        return nullptr;
+
+    auto fields = metadata->getArray(f_partition_spec);
+    if (!fields)
+        return nullptr;
+
+    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+    spec->set(f_spec_id, 0);
+    spec->set(f_fields, fields);
+    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+    specs->add(spec);
+    return specs;
 }
 
 
@@ -1933,6 +2227,7 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
     column_mapper->setIcebergInitialDefaults(IcebergSchemaProcessor::collectIcebergInitialDefaults(fields));
+    column_mapper->setIcebergSchema();
     return column_mapper;
 }
 

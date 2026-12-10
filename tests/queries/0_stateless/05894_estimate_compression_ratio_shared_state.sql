@@ -37,3 +37,13 @@ LIMIT 1;
 SELECT finalizeAggregation(CAST(CAST(s AS String) AS AggregateFunction(estimateCompressionRatio('LZ4', 1024), UInt64)))
     = (SELECT estimateCompressionRatio('LZ4', 1024)(number) FROM numbers(1000))
 FROM (SELECT estimateCompressionRatioState('LZ4', 1024)(number) AS s FROM numbers(1000));
+
+-- A state read as a GROUP BY key on every row is measured once, not once per row.
+SELECT count()
+FROM
+(
+    SELECT number, (SELECT estimateCompressionRatioState('ZSTD')(number) FROM numbers(130000)) AS k
+    FROM numbers(100000)
+    GROUP BY number, k
+)
+SETTINGS max_execution_time = 20;

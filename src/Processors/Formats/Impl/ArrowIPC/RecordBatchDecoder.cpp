@@ -74,6 +74,8 @@ static DataTypePtr rawByteLeafType(const IColumn & column)
         case TypeIndex::UInt128: return std::make_shared<DataTypeUInt128>();
         case TypeIndex::Int256: return std::make_shared<DataTypeInt256>();
         case TypeIndex::UInt256: return std::make_shared<DataTypeUInt256>();
+        case TypeIndex::Int512: return std::make_shared<DataTypeInt512>();
+        case TypeIndex::UInt512: return std::make_shared<DataTypeUInt512>();
         default: return nullptr;
     }
 }
@@ -230,6 +232,8 @@ size_t rawByteWidth(const WhichDataType & which)
         return 16;
     if (which.isInt256() || which.isUInt256())
         return 32;
+    if (which.isInt512() || which.isUInt512())
+        return 64;
     return 0;
 }
 
@@ -424,6 +428,8 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
         case TypeIndex::Int128: copy(assert_cast<ColumnVector<Int128> &>(*out).getData()); break;
         case TypeIndex::UInt128: copy(assert_cast<ColumnVector<UInt128> &>(*out).getData()); break;
         case TypeIndex::Int256: copy(assert_cast<ColumnVector<Int256> &>(*out).getData()); break;
+        case TypeIndex::Int512: copy(assert_cast<ColumnVector<Int512> &>(*out).getData()); break;
+        case TypeIndex::UInt512: copy(assert_cast<ColumnVector<UInt512> &>(*out).getData()); break;
         default: copy(assert_cast<ColumnVector<UInt256> &>(*out).getData()); break;
     }
     return out;
@@ -717,7 +723,7 @@ std::optional<IColumn::Filter> emptyInvisibleSlots(
 }
 
 std::optional<InvisibleRowsMask> RecordBatchDecoder::buildOffsetsChildInvisibleMask(
-    size_t rows, Int64 base, Int64 prev, const PaddedPODArray<UInt64> & offsets, const InvisibleRowsMask * invisible_rows) const
+    size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets, const InvisibleRowsMask * invisible_rows) const
 {
     const size_t child_rows = peekNodeRows();
     const bool has_unreferenced_rows = static_cast<size_t>(base) > 0 || static_cast<size_t>(prev) < child_rows;
