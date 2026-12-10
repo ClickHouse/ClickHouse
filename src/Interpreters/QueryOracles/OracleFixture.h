@@ -56,6 +56,13 @@ public:
     /// As `execute`, but reports the error of a statement that ran and failed.
     OracleExec::StatementOutcome tryExecute(const std::string & sql, const SettingsOverlay & overlay = {});
 
+    /// Create an auxiliary object whose lifetime is bound to this fixture but which is not a table
+    /// (a row policy, dictionary, view, etc.): `create_sql` runs now and, only if it succeeds,
+    /// `drop_sql` is queued for teardown. All teardown (tables and auxiliaries) runs in reverse
+    /// creation order on destruction, so an auxiliary created after its backing table is dropped
+    /// first. Fail-close: returns false and queues nothing if the create fails.
+    bool createAuxiliary(const std::string & create_sql, const std::string & drop_sql);
+
     /// Disarm all drops so the created tables survive for reproduction after a mismatch.
     void preserve() { preserved = true; }
 
@@ -64,7 +71,7 @@ private:
     std::string feature;
     std::string name_tag;
     size_t next_name_number = 0;
-    std::vector<std::string> created;   /// owned names, dropped in reverse order
+    std::vector<std::string> teardown;  /// full DROP statements, executed in reverse creation order
     std::vector<std::string> allocated;          /// names handed out by allocName
     std::unordered_set<std::string> armed;       /// allocated names whose CREATE succeeded
     bool valid_ = false;

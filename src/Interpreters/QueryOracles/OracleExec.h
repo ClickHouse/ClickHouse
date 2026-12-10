@@ -96,11 +96,11 @@ public:
         const std::string & sql, const ContextMutablePtr & base_context,
         const SettingsOverlay & overlay = {});
 
-    /// The teardown of a fixture: a `DROP` statement, run by its interpreter rather than by
-    /// `executeQuery`, so that the caller's quota neither counts it nor refuses it. A probe can use up
-    /// the quota of the caller, and the tables it made must still be dropped. The interpreter checks
-    /// the caller's access rights as usual. Fail-close: false on any error and on a statement that is
-    /// not a `DROP`, never throws.
+    /// The teardown of a fixture: a `DROP` statement (of a table, a dictionary, a row policy, ...),
+    /// run by its interpreter rather than by `executeQuery`, so that the caller's quota neither counts
+    /// it nor refuses it. A probe can use up the quota of the caller, and the objects it made must
+    /// still be dropped. The interpreter checks the caller's access rights as usual. Fail-close: false
+    /// on any error and on a statement that is not a `DROP`, never throws.
     static bool executeTeardownStatement(const std::string & sql, const ContextMutablePtr & base_context);
 
     /// Re-execution stability guard: re-runs `reference_sql` once with the same shape/overlay and

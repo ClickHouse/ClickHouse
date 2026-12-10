@@ -136,12 +136,12 @@ OracleFixture::OracleFixture(std::string_view feature_, const ContextMutablePtr 
 
 OracleFixture::~OracleFixture()
 {
-    /// Drop in reverse creation order. The drops are not subject to the caller's quota, which the
+    /// Run the teardown in reverse creation order. It is not subject to the caller's quota, which the
     /// probe may have used up (see `executeTeardownStatement`). It is fail-close and never throws,
-    /// so this is destructor-safe; a failed drop leaves the table behind.
+    /// so this is destructor-safe; a failed drop leaves the object behind.
     if (!preserved)
-        for (auto it = created.rbegin(); it != created.rend(); ++it)
-            OracleExec::executeTeardownStatement("DROP TABLE IF EXISTS " + *it + " SYNC", base_context);
+        for (auto it = teardown.rbegin(); it != teardown.rend(); ++it)
+            OracleExec::executeTeardownStatement(*it, base_context);
 
     /// A preserved or left-behind table keeps its name taken: `canCreateTables` refuses to create it again.
     std::lock_guard lock(live_names_mutex);
@@ -164,7 +164,7 @@ std::string OracleFixture::allocName(std::string_view suffix)
             }
         } while (!live_names.insert(name).second);
     }
-    /// Only remembered here; `execute` moves it to `created` once a CREATE naming it succeeds.
+    /// Only remembered here; `execute` arms its DROP once a CREATE naming it succeeds.
     allocated.push_back(name);
     return name;
 }
@@ -261,10 +261,18 @@ std::vector<std::string> OracleFixture::armDropsForCreate(const std::string & sq
         if (armed.contains(name) || !sqlNamesIdentifier(sql, name))
             continue;
         armed.insert(name);
-        created.push_back(name);
+        teardown.push_back("DROP TABLE IF EXISTS " + name + " SYNC");
         armed_now.push_back(name);
     }
     return armed_now;
+}
+
+bool OracleFixture::createAuxiliary(const std::string & create_sql, const std::string & drop_sql)
+{
+    if (!OracleExec::executeStatement(create_sql, base_context))
+        return false;
+    teardown.push_back(drop_sql);
+    return true;
 }
 
 }

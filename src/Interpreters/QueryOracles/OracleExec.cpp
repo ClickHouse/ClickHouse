@@ -6,6 +6,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTDropQuery.h>
+#include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -277,7 +278,7 @@ bool OracleExec::executeTeardownStatement(const std::string & sql, const Context
             parser, begin, end, "", DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
         /// Only the teardown bypasses `executeQuery`: everything else a fixture runs is charged to the caller.
         const auto * drop = ast->as<ASTDropQuery>();
-        if (!drop || drop->kind != ASTDropQuery::Kind::Drop)
+        if ((!drop || drop->kind != ASTDropQuery::Kind::Drop) && !ast->as<ASTDropAccessEntityQuery>())
             return false;
 
         auto interpreter = InterpreterFactory::instance().get(ast, oracle_context);
