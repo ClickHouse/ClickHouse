@@ -4230,6 +4230,15 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// A NULL input converts to NULL only when the target is Nullable.
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    /// For a Nullable result, the nested columns of the arguments are converted, so `toDate(toNullable(d))` is
+    /// `toNullable(toDate(d))`. Except:
+    /// - from a string, where a value that does not parse becomes NULL: `toInt64(toNullable('abc'))` is NULL, but `toInt64('abc')` throws;
+    /// - in `toString`, which does not convert the nested columns: it handles Nullable arguments in its own code.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return !std::is_same_v<ToDataType, DataTypeString> && isNullableOrLowCardinalityNullable(result_type)
+            && !arguments.empty() && !isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
@@ -6480,7 +6489,7 @@ private:
     WrapperType createStringToEnumWrapper(bool requested_result_is_nullable) const;
 
     template <typename ColumnNumberType, typename EnumType>
-    WrapperType createNumberToEnumWrapper() const;
+    WrapperType createNumberToEnumWrapper(bool requested_result_is_nullable) const;
 
     template <typename EnumType>
     WrapperType createEnumToStringWrapper() const;
