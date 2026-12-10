@@ -310,7 +310,11 @@ bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
         || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
 }
 
-void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
+void optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    const bool remove_unused_columns,
+    const bool suppress_for_vector_search,
+    const FindSingleNodeRead * find_single_node_read)
 {
     /// Assume that there are at least 2 nodes:
     /// 1. FilterNode - parent_node
@@ -369,10 +373,18 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
-    /// Candidate parallel-replica plans have not applied filters yet. Keep their existing
-    /// column-size estimates until pruning filters or analyzed parts are available.
-    const bool use_pruned_parts = read_from_merge_tree_step
+    /// A read of the probe plan of automatic parallel replicas has no index analysis of its own, which would size the
+    /// conditions over whole parts and could order them unlike the single-node read it stands for: then the plans would
+    /// not match. It orders them by what that read ordered its own by.
+    const bool is_analyzed = read_from_merge_tree_step
         && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
+    std::shared_ptr<const ReadFromMergeTree::PrewhereSizing> single_node_sizing;
+    if (read_from_merge_tree_step && !is_analyzed && find_single_node_read && *find_single_node_read)
+        if (const auto * single_node_read = (*find_single_node_read)(*read_from_merge_tree_step))
+            single_node_sizing = single_node_read->getPrewhereSizing();
+
+    /// Otherwise a read without index analysis keeps the column sizes of the whole table.
+    const bool use_pruned_parts = is_analyzed && !single_node_sizing;
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
@@ -383,11 +395,21 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
             *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
         return;
 
-    auto column_sizes = use_pruned_parts
-        ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
-        : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
-    if (column_sizes.empty())
-        return;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
+    if (single_node_sizing)
+    {
+        column_compressed_sizes = single_node_sizing->column_compressed_sizes;
+    }
+    else
+    {
+        auto column_sizes = use_pruned_parts
+            ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
+            : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+        if (column_sizes.empty())
+            return;
+        for (const auto & [name, sizes] : column_sizes)
+            column_compressed_sizes[name] = sizes.data_compressed;
+    }
 
     /// These two optimizations conflict:
     /// - vector search lookups
@@ -397,20 +419,23 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (suppress_for_vector_search && read_from_merge_tree_step && shouldSuppressPrewhereForVectorSearch(*read_from_merge_tree_step, settings))
         return;
 
-    /// Extract column compressed sizes
-    UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
-    for (const auto & [name, sizes] : column_sizes)
-        column_compressed_sizes[name] = sizes.data_compressed;
-
     /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
     ConditionSelectivityEstimatorPtr selectivity_estimator;
-    if (has_multiple_conditions && read_from_merge_tree_step)
+    if (single_node_sizing)
+    {
+        selectivity_estimator = single_node_sizing->selectivity_estimator;
+    }
+    else if (has_multiple_conditions && read_from_merge_tree_step)
     {
         if (!use_pruned_parts)
             selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(queried_columns, &filter_root_node);
         else if (prewhere_parts.use_statistics)
             selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
     }
+
+    if (read_from_merge_tree_step && !single_node_sizing)
+        read_from_merge_tree_step->setPrewhereSizing(
+            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, selectivity_estimator));
 
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
