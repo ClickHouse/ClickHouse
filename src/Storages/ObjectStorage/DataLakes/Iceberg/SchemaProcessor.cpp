@@ -41,6 +41,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatFactory.h>
 
 #include <IO/ReadHelpers.h>
@@ -1232,7 +1233,6 @@ void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
     std::erase_if(clickhouse_types_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
-    std::erase_if(clickhouse_ids_by_source_names, [schema_id](const auto & item) { return item.first.first == schema_id; });
 }
 
 void IcebergSchemaProcessor::addIcebergTableSchema(
@@ -1364,7 +1364,6 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
         auto type = getFieldType(field, f_type, required, current_full_name, true);
         clickhouse_schema->push_back(NameAndTypePair{name, type});
         clickhouse_types_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, type};
-        clickhouse_ids_by_source_names[{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
     }
     clickhouse_table_schemas_by_ids[schema_id] = clickhouse_schema;
     iceberg_table_schemas_by_ids[schema_id] = schema_ptr;
@@ -1423,10 +1422,53 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetColumnIDByName(Int32 schema_i
 {
     SharedLockGuard lock(mutex);
 
-    auto it = clickhouse_ids_by_source_names.find({schema_id, name});
-    if (it == clickhouse_ids_by_source_names.end())
+    auto schema_it = iceberg_table_schemas_by_ids.find(schema_id);
+    if (schema_it == iceberg_table_schemas_by_ids.end())
         return {};
-    return it->second;
+
+    auto find_field = [](const Poco::JSON::Array::Ptr & fields, std::string_view field_name) -> Poco::JSON::Object::Ptr
+    {
+        for (UInt32 field_index = 0; field_index < fields->size(); ++field_index)
+        {
+            auto field = fields->getObject(field_index);
+            if (field->getValue<String>(f_name) == field_name)
+                return field;
+        }
+        return nullptr;
+    };
+
+    const auto fields = schema_it->second->getArray(f_fields);
+    if (auto field = find_field(fields, name))
+        return field->getValue<Int32>(f_id);
+
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        auto field = find_field(fields, column_name);
+        if (!field)
+            continue;
+
+        const auto & type = clickhouse_types_by_source_ids.at({schema_id, field->getValue<Int32>(f_id)}).type;
+        auto subcolumn = type->tryGetSubcolumnInfo(subcolumn_name);
+        if (!subcolumn)
+            continue;
+
+        for (const auto & substream : subcolumn->substreams_path)
+        {
+            if (substream.type == ISerialization::Substream::NullableElements)
+                continue;
+            if (substream.type != ISerialization::Substream::TupleElement || !field->isObject(f_type))
+                return {};
+
+            const auto field_type = field->getObject(f_type);
+            if (field_type->getValue<String>(f_type) != f_struct)
+                return {};
+            field = find_field(field_type->getArray(f_fields), substream.name_of_substream);
+            if (!field)
+                return {};
+        }
+        return field->getValue<Int32>(f_id);
+    }
+    return {};
 }
 
 NamesAndTypesList IcebergSchemaProcessor::tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const
@@ -1556,9 +1598,6 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
                 element_types.push_back(getFieldType(field, f_type, required, current_full_name, true));
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_types_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, element_types.back()};
-
-                TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_ids_by_source_names)
-                [{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
             }
             else
             {
