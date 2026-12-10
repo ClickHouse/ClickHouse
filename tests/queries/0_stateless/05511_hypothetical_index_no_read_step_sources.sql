@@ -19,7 +19,7 @@ SELECT 'a subquery';
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM (SELECT a FROM t_empty) WHERE a = 1) WHERE explain LIKE '  reason:%';
 
 SELECT 'a join with a table function';
-SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty, numbers(10) WHERE a = 1) WHERE explain LIKE '  reason:%';
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty, numbers(10) AS n WHERE a = 1) WHERE explain LIKE '  reason:%';
 
 SELECT 'a union with a constant';
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty WHERE a = 1 UNION ALL SELECT 1) WHERE explain LIKE '  reason:%';
