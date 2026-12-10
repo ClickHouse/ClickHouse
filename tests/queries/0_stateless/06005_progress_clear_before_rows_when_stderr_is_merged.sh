@@ -13,6 +13,6 @@ ${CLICKHOUSE_LOCAL} --progress=err --max_block_size 1 --query "SELECT number FRO
             mixed += gsub(/[^[:cntrl:]]\033\[K[0-9]/, "");
         }
         END {
-            print (progress > 0 ? "progress rendered" : "progress not rendered");
+            print (progress >= 10 ? "progress rendered" : "progress not rendered: " progress);
             print (mixed == 0 ? "no rows mixed with progress" : "rows mixed with progress: " mixed);
         }'
