@@ -122,6 +122,9 @@ public:
         bool stores_data_on_disk = false;
         /// Whether the engine may back a temporary table (opt-in).
         bool supports_temporary = false;
+        /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
+        /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
+        bool supports_quantized_codec = false;
     };
 
     using CreatorFn = std::function<StoragePtr(const Arguments & arguments)>;
@@ -171,6 +174,7 @@ public:
         .get_create_access_fn = nullptr,
         .stores_data_on_disk = false,
         .supports_temporary = false,
+        .supports_quantized_codec = false,
     }, Documentation documentation = {});
 
     [[nodiscard]] const Storages & getAllStorages() const
