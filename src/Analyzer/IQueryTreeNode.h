@@ -87,7 +87,7 @@ struct ConvertToASTOptions
 class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
 {
 public:
-    virtual ~IQueryTreeNode() = default;
+    virtual ~IQueryTreeNode();
 
     /// Get query tree node type
     virtual QueryTreeNodeType getNodeType() const = 0;
