@@ -22,8 +22,8 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
 SET max_threads = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
--- One thread on each of 3 replicas needs 3 tasks. A task is 16 marks: the part of 256 marks has 16 of them. The parts
--- of 8 marks last for one request.
+-- One thread on each of 3 replicas needs 3 tasks. A task is 16 marks on a local disk and at most 42 (256 / 3 replicas
+-- / 2) on a remote one: the part of 256 marks has at least 6 of them. The parts of 8 marks last for one request.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 1024, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 1024, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;
