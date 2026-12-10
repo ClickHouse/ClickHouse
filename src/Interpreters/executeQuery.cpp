@@ -88,6 +88,7 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
+#include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/SessionQueryIdsHistory.h>
 #include <IO/AsyncReadCounters.h>
@@ -596,6 +597,14 @@ String formatQueryForLogging(const String & query, const Settings & settings)
     return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
+/// Adds the row to `system.query_log`, and to the rows a stateless worker forwards to the coordinator if the row is
+/// of a task whose rows the coordinator asked for.
+static void addToQueryLog(QueryLog & query_log, const QueryLogElement & elem)
+{
+    query_log.add([&](QueryLogElement & e) { e = elem; });
+    ForwardedQueryLogRegistry::instance().add(elem);
+}
+
 QueryLogElement logQueryStart(
     const std::chrono::time_point<std::chrono::system_clock> & query_start_time,
     const ContextMutablePtr & context,
@@ -680,7 +689,7 @@ QueryLogElement logQueryStart(
                     "Not adding query settings to 'system.query_log' since setting `log_query_settings` is false"
                     " (the setting was changed for the query).");
 
-            query_log->add([&](QueryLogElement & e) { e = elem; });
+            addToQueryLog(*query_log, elem);
         }
         else if (elem.type < settings[Setting::log_queries_min_type])
         {
@@ -1145,7 +1154,7 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
-                query_log->add([&](QueryLogElement & e) { e = elem; });
+                addToQueryLog(*query_log, elem);
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
         }
@@ -1323,7 +1332,7 @@ void logQueryException(
             elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
 
         attachQueryPlan(context, elem);
-        query_log->add([&](QueryLogElement & e) { e = elem; });
+        addToQueryLog(*query_log, elem);
         logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
     }
 
@@ -1493,7 +1502,7 @@ void logExceptionBeforeStart(
                     " (the setting was changed for the query).");
 
             attachQueryPlan(context, elem);
-            query_log->add([&](QueryLogElement & e) { e = elem; });
+            addToQueryLog(*query_log, elem);
             logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
         }
         else if (!settings[Setting::log_queries])

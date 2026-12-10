@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Core/Field.h>
 #include <Core/QueryLogElementType.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/ClientInfo.h>
@@ -135,6 +136,11 @@ struct QueryLogElement
     /// row for a query that threw, this is the plan it had built by then, which it may never have run.
     /// Only filled when `log_query_plans` is enabled.
     String query_plan;
+
+    /// A row a stateless worker forwarded to this server, one value per column of this server's layout of
+    /// `system.query_log`. When not empty, `appendToBlock` inserts it and ignores the other members. The values are
+    /// read from columns, so none is a `CustomType`, which a log element must not hold.
+    std::vector<Field> forwarded_row;
 
     static std::string name() { return "QueryLog"; }
 

@@ -12241,6 +12241,10 @@ Name of the stateless-worker cluster to execute this query's distributed plan on
 With `make_distributed_plan`, send join runtime filters built in one stage to the stages that read the probe side, so those stages filter rows before sending them. If a filter does not arrive, rows pass unfiltered. Requires `enable_join_runtime_filters`.
 )", EXPERIMENTAL, \
         {"26.10", false, false, "New experimental setting."}) \
+    DECLARE(Bool, distributed_plan_forward_worker_query_log, true, R"(
+Add the rows of `system.query_log` of the tasks of a distributed query plan that run on stateless workers to the `system.query_log` of the coordinator. A worker sends the rows of a task when the task ends. Each task has a `QueryStart` row and a `QueryFinish` or `ExceptionWhileProcessing` row, with the worker's `hostname`; find them by `initial_query_id`. They are logged with the query's `log_queries` and `log_queries_min_type` settings, and only if the coordinator has a `system.query_log`.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New setting to add the rows of system.query_log of the tasks that run on stateless workers to the system.query_log of the coordinator. New feature, so the previous value equals the default."}) \
     DECLARE(UInt64, distributed_plan_max_buffered_log_rows, 100000, R"(
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \

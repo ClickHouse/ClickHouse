@@ -3,6 +3,7 @@
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <IO/Progress.h>
 #include <Common/ThreadPool.h>
+#include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <base/types.h>
 #include <base/defines.h>
@@ -46,6 +47,8 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `startTask`).
         std::optional<TaskLogsPayload> logs;
+        /// The task's rows of `system.query_log`; set only for an ended task whose rows are collected.
+        ConstBlockPtr query_log;
         /// What the coordinator asked to collect at `start`; empty for an unknown task id.
         TaskCollectors collectors;
     };
@@ -100,6 +103,8 @@ private:
         InternalTextLogsQueuePtr logs_queue;
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
+        /// Created only when the task's rows of `system.query_log` are collected; rendered once the task has ended.
+        ForwardedQueryLogRowsPtr query_log_rows;
     };
 
     using TaskStatePtr = std::shared_ptr<TaskState>;

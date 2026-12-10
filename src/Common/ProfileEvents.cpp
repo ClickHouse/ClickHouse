@@ -1681,6 +1681,8 @@ The server successfully detected this situation and will download merged part fr
     \
     M(DistributedPlanRemoteTasks, "Number of tasks dispatched to remote workers when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.", ValueType::Number) \
     M(DistributedPlanLocalExecution, "Set to 1 when a make_distributed_plan query was executed in-process via the local executor (distributed_plan_execute_locally) instead of being dispatched to remote workers.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRows, "Number of rows of `system.query_log` that stateless workers forwarded for the tasks of distributed query plans and that this server, as the coordinator, added to its own `system.query_log`.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRejectedPayloads, "Number of payloads of `system.query_log` rows from stateless worker tasks that this server, as the coordinator, did not write, because it could not read them or they did not belong to the task.", ValueType::Number) \
     M(DistributedPlanHostsUsed, "Number of distinct hosts that were assigned at least one task when executing a query with make_distributed_plan.", ValueType::Number) \
     M(DistributedPlanWorkerPartsReceived, "Number of data parts the coordinator assigned to a worker of a distributed query plan, summed over the bucketed reads a query runs on that worker. A part assigned to several buckets counts once per read.", ValueType::Number) \
     M(DistributedPlanWorkerPartsScanned, "Number of the assigned data parts the worker keeps to read.", ValueType::Number) \

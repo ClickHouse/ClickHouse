@@ -28,6 +28,7 @@ namespace
 {
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
+constexpr std::string_view COLLECTOR_QUERY_LOG = "query_log";
 
 constexpr std::string_view META_BEGIN_OFFSET = "begin_offset";
 constexpr std::string_view META_DROPPED_TOTAL = "dropped_total";
@@ -75,6 +76,8 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
     {
         if (name == COLLECTOR_LOGS)
             result.logs = true;
+        else if (name == COLLECTOR_QUERY_LOG)
+            result.query_log = true;
         /// Any other name belongs to a collector this build does not have. A newer coordinator sent
         /// it; it learns from the missing payload that we did not collect it.
     }
@@ -83,7 +86,18 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
 
 String TaskCollectors::toString() const
 {
-    return logs ? String(COLLECTOR_LOGS) : String();
+    String result;
+    auto append = [&](std::string_view name)
+    {
+        if (!result.empty())
+            result += ',';
+        result += name;
+    };
+    if (logs)
+        append(COLLECTOR_LOGS);
+    if (query_log)
+        append(COLLECTOR_QUERY_LOG);
+    return result;
 }
 
 void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors & collectors) const
@@ -102,6 +116,10 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors &
         /// Present on every reply while logs are collected, also when the task has nothing to send.
         writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
     }
+
+    /// Only in the status of an ended task that logged rows, so a running task costs nothing here.
+    if (collectors.query_log && query_log)
+        writeTaskQueryLogPayloadFrame(out, *query_log);
 
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
@@ -123,7 +141,23 @@ void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
 void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
 {
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
+    {
         logs = readTaskLogsPayload(payload);
+    }
+    else if (tag == TASK_STATUS_PAYLOAD_QUERY_LOG)
+    {
+        /// The rows are observability data: a payload this build cannot read, for example a column of a type it does
+        /// not know, must not fail the query. The rows are not written, and the coordinator reports why.
+        /// The rest of the frame is skipped by length.
+        try
+        {
+            query_log = std::make_shared<const Block>(readTaskQueryLogPayload(payload));
+        }
+        catch (...)
+        {
+            query_log_error = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+        }
+    }
 }
 
 void DistributedQueryTaskStatus::forEachTaskStatusPayload(ReadBuffer & in)
@@ -160,6 +194,24 @@ void writeTaskLogsPayloadFrame(WriteBuffer & out, const TaskLogsPayload & logs)
     writeTaskLogsPayload(logs, payload);
     payload.finalize();
     writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_LOGS, payload.stringView());
+}
+
+void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const Block & rows)
+{
+    WriteBufferFromOwnString payload;
+    writeNativeBlock(rows, payload);
+    payload.finalize();
+    writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_LOG, payload.stringView());
+}
+
+Block readTaskQueryLogPayload(ReadBuffer & in)
+{
+    Block rows = readNativeBlock(in);
+    if (rows.rows() > MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Expected at most {} rows of system.query_log for a stateless worker task, got {}",
+            MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK, rows.rows());
+    return rows;
 }
 
 void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out)
