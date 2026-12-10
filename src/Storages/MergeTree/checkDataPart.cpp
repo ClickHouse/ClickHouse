@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Poco/Logger.h>
 #include <optional>
 
@@ -27,8 +28,6 @@
 #include <azure/core/credentials/credentials.hpp>
 #endif
 #include <Poco/Net/NetException.h>
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -227,7 +226,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
             if (const auto * disk_storage = dynamic_cast<const DataPartStorageOnDiskBase *>(&storage))
             {
                 auto disk = disk_storage->getDisk();
-                auto path = fs::path(storage.getRelativePath()) / name;
+                const String path = pathToString(pathFromString(storage.getRelativePath()) / pathFromString(name));
                 if (disk->existsFile(path))
                 {
                     size_t size = disk->getFileSize(path);
@@ -484,6 +483,9 @@ static IMergeTreeDataPart::Checksums checkDataPart(
                 projection_columns, projection->getType(),
                 projection->getFileNamesWithoutChecksums(),
                 read_settings, require_checksums, is_cancelled, noop, /* throw_on_broken_projection */false);
+
+            if (String reason = data_part->getProjectionPartDeletedRowsReason(*projection); !reason.empty())
+                throw Exception(ErrorCodes::BROKEN_PROJECTION, "{}", reason);
         }
         catch (...)
         {

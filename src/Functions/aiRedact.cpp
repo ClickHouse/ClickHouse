@@ -35,11 +35,10 @@ class FunctionAiRedact final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiRedact";
 
-    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiRedact) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiRedact);
         return std::make_shared<FunctionAiRedact>(context_);
     }
 
@@ -51,10 +50,10 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String or Nullable(String)"},
-            {"categories", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArrayOfStringsOrEmpty), &isColumnConst, "const Array(String)"},
+            {"categories", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArrayOfStringsOrEmpty), &isConstArgumentColumn, "const Array(String)"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 

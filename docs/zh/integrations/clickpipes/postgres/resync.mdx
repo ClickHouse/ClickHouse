@@ -18,10 +18,15 @@ integration:
 
 1. 现有的 ClickPipe 会被删除，并启动一个新的“重新同步” ClickPipe。因此，执行重新同步时，也会一并识别源表结构的变更。
 2. 重新同步 ClickPipe 会创建 (或替换) 一组新的目标端表，这些表的名称与原始表相同，只是在末尾加上了 `_resync` 后缀。
-3. 对这些 `_resync` 表执行初始加载。
-4. 然后将 `_resync` 表与原始表进行交换。交换前，原始表中的软删除行会先转移到 `_resync` 表中。
+3. 对管道中每张表对应的 `_resync` 表执行初始加载。各表按照 [snapshot number of tables in parallel](/zh/integrations/clickpipes/postgres/parallel-initial-load#tables-parallel-pg-snapshot) 设置进行加载 (默认每次加载一张表)，因此在轮到某张 `_resync` 表之前，该表会一直为空。
+4. 所有表加载完成后，将 `_resync` 表与原始表进行交换，并删除原始表。原始表中已软删除的行 (`_peerdb_is_deleted = 1`) 不会被保留：快照中只包含源端实际存在的行。
+5. 如果已启用 CDC (变更数据捕获) ，所有表的 CDC 会从快照所在的位置开始，并重放该位置之后在源端提交的变更。在此之前提交的变更已包含在快照中，不会被重放。
 
 原始 ClickPipe 的所有设置都会保留在重新同步 ClickPipe 中。UI 中原始 ClickPipe 的统计信息会被清空。
+
+<Warning>
+  重新同步会重新加载管道中的所有表，即使您只需要其中一张。在交换完成之前，原始表会保留旧数据，且不会接收任何变更。如果已启用 CDC，Postgres 还会在整个重新同步期间为新的 replication slot 保留 WAL，因此请确保 `max_slot_wal_keep_size` 和源端存储足以支撑重新加载所有表所需的时间。仅快照模式的管道不会创建 replication slot。快照期间无法暂停管道，因此无法从正在运行的重新同步中移除表。如需仅重新加载单张表，请改为参阅[重新同步特定表](/zh/integrations/clickpipes/postgres/table-resync)。
+</Warning>
 
 <div id="use-cases-postgres-resync">
   ### 重新同步 ClickPipe 的使用场景 {#use-cases-postgres-resync}
@@ -54,5 +59,5 @@ integration:
 5. 转到 **Metrics** 选项卡。
 6. 大约 5 秒后 (以及刷新页面后) ，管道状态应为 **Setup** 或 **Snapshot**。
 7. 可在 **表** 选项卡的 **Initial Load Stats** 部分查看重新同步的初始加载进度。
-8. 初始加载完成后，管道会以原子方式将 `_resync` 表与原始表进行交换。在交换期间，状态将为 **重新同步**。
-9. 交换完成后，管道将进入 **Running** 状态，并在启用时执行 CDC (变更数据捕获) 。
+8. 所有表的初始加载完成后，管道会使用原子性的 [`EXCHANGE TABLES`](/zh/reference/statements/exchange) 语句，逐个将每个 `_resync` 表与其原始表进行交换。交换期间不会出现空表，但在短时间内，部分表已是新数据，而其他表仍是旧数据。在交换期间，状态将为 **重新同步**。
+9. 交换完成后，如果启用了 CDC (变更数据捕获) ，管道将进入 **Running** 状态；如果是仅快照管道，则进入 **Completed** 状态。CDC 会先重放自快照创建以来在源端已提交的变更，因此在这些积压变更处理完毕之前，表中的数据会落后于源端。

@@ -71,8 +71,9 @@ public:
     /** Compile module. In compile function client responsibility is to fill module with necessary
       * IR code, then it will be compiled by CHJIT instance.
       * Return compiled module.
+      * The SLP vectorizer takes time superlinear in the size of a basic block: code that has its vectors already can skip it.
       */
-    CompiledModule compileModule(std::function<void (llvm::Module &)> compile_function);
+    CompiledModule compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization = true);
 
     /** Delete compiled module. Pointers to functions from module become invalid after this call.
       * It is client responsibility to be sure that there are no pointers to compiled module code.
@@ -93,11 +94,11 @@ private:
 
     std::unique_ptr<llvm::Module> createModuleForCompilation(llvm::LLVMContext & context);
 
-    CompiledModule compileModule(std::unique_ptr<llvm::Module> module);
+    CompiledModule compileModule(std::unique_ptr<llvm::Module> module, bool slp_vectorization);
 
     std::string getMangledName(const std::string & name_to_mangle) const;
 
-    void runOptimizationPassesOnModule(llvm::Module & module) const;
+    void runOptimizationPassesOnModule(llvm::Module & module, bool slp_vectorization) const;
 
     static std::unique_ptr<llvm::TargetMachine> getTargetMachine();
 
