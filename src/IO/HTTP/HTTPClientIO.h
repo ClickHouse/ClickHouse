@@ -59,12 +59,20 @@ private:
     /// Sends without blocking while it watches for a response. Returns the bytes sent: fewer than `size`
     /// when an error response stopped the body.
     size_t sendBody(const char * data, size_t size);
-    /// Gives the response bytes that have arrived to the parser. Returns true when the whole header of
-    /// an error response has arrived.
-    bool checkResponse();
-    /// After a send error, reads what has arrived. Returns true when the whole header of an error
-    /// response has arrived.
-    bool checkResponseAfterSendError();
+    /// What the response bytes that have arrived so far say.
+    enum class EarlyResponse
+    {
+        /// No whole header yet: the body and the watching go on.
+        None,
+        /// The whole header of an error: the body stops.
+        Error,
+        /// The whole header of a success: the body goes on, and the response is read after it.
+        Success,
+    };
+    /// Gives the response bytes that have arrived to the parser.
+    [[nodiscard]] EarlyResponse readEarlyResponse();
+    /// After a send error, reads what has arrived.
+    [[nodiscard]] EarlyResponse readEarlyResponseAfterSendError();
 
     Poco::Net::HTTPClientSession & session;
     const Poco::Net::HTTPClientSession::BodyEncoding encoding;

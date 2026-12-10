@@ -128,34 +128,29 @@ HTTPRequestBodyWriteBuffer::~HTTPRequestBodyWriteBuffer()
     cancel();
 }
 
-bool HTTPRequestBodyWriteBuffer::checkResponse()
+HTTPRequestBodyWriteBuffer::EarlyResponse HTTPRequestBodyWriteBuffer::readEarlyResponse()
 {
     feedHTTPResponseParser(session);
     const auto & parser = session.responseParser();
     /// Only the whole header decides. A server can send the status line and then read the body before the
     /// rest of the header, as the ClickHouse server does to decide on keep-alive.
     if (!parser.complete())
-        return false;
+        return EarlyResponse::None;
     if (parser.response().getStatus() >= Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
-        return true;
-
-    /// The rest of a response that is not an error comes after the body: stop reading it now.
-    response_header_complete = true;
-    return false;
+        return EarlyResponse::Error;
+    return EarlyResponse::Success;
 }
 
-bool HTTPRequestBodyWriteBuffer::checkResponseAfterSendError()
+HTTPRequestBodyWriteBuffer::EarlyResponse HTTPRequestBodyWriteBuffer::readEarlyResponseAfterSendError()
 {
-    /// A success that is complete cannot stand for a body that did not arrive.
     if (response_header_complete)
-        return false;
+        return EarlyResponse::Success;
     while (true)
     {
         const int received = session.fillBufferNow();
-        if (checkResponse())
-            return true;
-        if (received <= 0 || response_header_complete)
-            return false;
+        const EarlyResponse early = readEarlyResponse();
+        if (early != EarlyResponse::None || received <= 0)
+            return early;
     }
 }
 
@@ -231,11 +226,15 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
         {
             if (session.fillBufferNow() < 0)
                 peer_closed = true;
-            if (checkResponse())
+            const EarlyResponse early = readEarlyResponse();
+            if (early == EarlyResponse::Error)
             {
                 stopped = true;
                 return total - size;
             }
+            /// The rest of a success comes after the body: stop reading it now.
+            if (early == EarlyResponse::Success)
+                response_header_complete = true;
         }
 
         if (!(ready & select_write))
@@ -245,8 +244,9 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
         note_progress();
         if (sent < 0)
         {
-            /// An answer that arrived before the reset is the result, not the send error.
-            if (checkResponseAfterSendError())
+            /// An error that arrived before the reset is the result, not the send error. A success cannot
+            /// stand for a body that did not arrive.
+            if (readEarlyResponseAfterSendError() == EarlyResponse::Error)
             {
                 stopped = true;
                 return total - size;
