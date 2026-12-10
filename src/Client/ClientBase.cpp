@@ -1416,7 +1416,7 @@ try
         /// The result of a query that the AI agent runs without asking the user is chosen by the
         /// model, which the data it reads can prompt-inject, and the formats write the bytes of a
         /// value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
-        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So no
+        /// even the `Pretty` formats keep SGR sequences, so that the data can carry a visualization. So no
         /// control character of the data of such a query may reach the terminal (`INTO OUTFILE` is
         /// not allowed for it, so the output is the terminal or the pager), while the result has
         /// to look like the result of the same query typed by the user.
