@@ -310,6 +310,16 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
 }
 
 /**
+ * The workflow row is updated when a job starts and when it ends, but the job report only when the job
+ * publishes one, so a row whose status differs from the job report is newer. Return that row, or null.
+ */
+function newerRow(row, jobJson) {
+  if (!row || row.status === jobJson.status) return null;
+  console.log(`Note: the workflow report says '${row.name}' is ${row.status}, but its job report, from an earlier attempt, says ${jobJson.status}; showing the workflow row.\n`);
+  return row;
+}
+
+/**
  * Fetch a report JSON, resolving which of the two S3 layouts this workflow used.
  * Returns { url, text }. Throws listing every URL tried when none of them resolves, so a genuinely
  * missing report is never reported as a layout problem (or the other way round).
@@ -990,8 +1000,6 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Check if this is a direct JSON URL or an HTML URL with parameters
     const isDirectJsonUrl = inputUrl.includes('.json') || !inputUrl.includes('?');
-    // The URL of a job report that was fetched without reading its workflow report.
-    let jobJsonUrl = null;
 
     if (isDirectJsonUrl) {
       // Direct JSON URL - fetch it directly
@@ -1006,8 +1014,7 @@ async function fetchReport(inputUrl, options = {}) {
       }
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
-      targetData = jsonData;
-      jobJsonUrl = inputUrl;
+      targetData = newerRow(await findWorkflowRow(inputUrl, jsonData, options.credentials), jsonData) || jsonData;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
@@ -1080,16 +1087,23 @@ async function fetchReport(inputUrl, options = {}) {
       }
 
       jsonData = JSON.parse(fetchResults[0]);
+      // name_0 may be a job rather than a workflow.
+      const name0Row = newerRow(await findWorkflowRow(json0.url, jsonData, options.credentials), jsonData);
+      if (name0Row) {
+        if (nameParams.length > 1 && isUnfinishedStatus(name0Row.status)) {
+          throw new Error(`'${nameParams[0]}' is not finished (${name0Row.status}), so '${nameParams[1]}' has no results yet`);
+        }
+        jsonData = name0Row;
+        fetchResults[1] = null;
+      }
 
       // Resolve target data: use dedicated name_1 JSON if available, fall back to navigating name_0.results
       targetData = jsonData;
-      if (nameParams.length === 1) jobJsonUrl = json0.url;
       if (nameParams.length > 1) {
-        const json1Text = fetchResults[1];
-        // A rerun updates the workflow row when it starts, but the job report only when it ends.
+        const job1 = fetchResults[1] && JSON.parse(fetchResults[1]);
         const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
-        if (json1Text && !(row && isUnfinishedStatus(row.status))) {
-          targetData = JSON.parse(json1Text);
+        if (job1 && !newerRow(row, job1)) {
+          targetData = job1;
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
           const found = jsonData.results.find(r => r.name === nameParams[1]);
@@ -1120,12 +1134,6 @@ async function fetchReport(inputUrl, options = {}) {
           targetData = found;
         }
       }
-    }
-
-    // A rerun updates the workflow row when it starts, but the job report only when it ends.
-    if (jobJsonUrl) {
-      const row = await findWorkflowRow(jobJsonUrl, jsonData, options.credentials);
-      if (row && isUnfinishedStatus(row.status)) targetData = row;
     }
 
     // Parse test results
