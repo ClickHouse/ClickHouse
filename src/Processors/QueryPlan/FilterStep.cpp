@@ -336,17 +336,21 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
             for (const auto * child : node->children)
                 arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
 
-            const auto & function = *node->function_base;
-            if (function.isStateful()
-                || function.hasObservableSideEffects()
-                || !function.isDeterministicInScopeOfQuery()
-                || function.isSuitableForShortCircuitArgumentsExecution(arguments)
-                || function.canThrow(arguments))
+            if (!canFunctionBeMovedToTheFrontOfAndChain(*node->function_base, arguments))
                 return false;
         }
 
         return true;
     });
+}
+
+bool canFunctionBeMovedToTheFrontOfAndChain(const IFunctionBase & function, const DataTypesWithConstInfo & arguments)
+{
+    return !function.isStateful()
+        && !function.hasObservableSideEffects()
+        && function.isDeterministicInScopeOfQuery()
+        && !function.isSuitableForShortCircuitArgumentsExecution(arguments)
+        && !function.canThrow(arguments);
 }
 
 /// Is the atom heavy, that is, does it contain functions that are worth to execute lazily (like `JSONExtractString`)?

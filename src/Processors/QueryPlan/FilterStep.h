@@ -20,6 +20,9 @@ struct FilterDAGOutputPruningResult
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? See the definition.
 bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
 
+/// Can a call of the function with these arguments be evaluated before the atoms that precede it in the AND chain?
+bool canFunctionBeMovedToTheFrontOfAndChain(const IFunctionBase & function, const DataTypesWithConstInfo & arguments);
+
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep
 {
