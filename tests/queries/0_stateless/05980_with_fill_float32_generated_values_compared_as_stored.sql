@@ -32,6 +32,17 @@ SELECT 'later key to', groupArray((a, b)) FROM (
 SELECT 'later key below precision', groupArray((a, toFloat64(b))) FROM (
     SELECT * FROM values('a Int64, b Float32', (1, 1e8), (2, 1e8)) ORDER BY a WITH FILL, b WITH FILL FROM 100000000 TO 100000016 STEP 1);
 
+-- The last value stored before TO or the staleness border gets all values of the later keys, also when the Float64
+-- step that reached it is at or past the border.
+SELECT 'later keys at to', groupArray((toFloat64(a), b)) FROM (
+    SELECT * FROM values('a Float32, b Int64', (0.1, 0)) ORDER BY a WITH FILL TO 0.7 STEP 0.1, b WITH FILL FROM 0 TO 3) WHERE a > 0.65;
+SELECT 'later keys at to, step on to', groupArray((toFloat64(a), b)) FROM (
+    SELECT * FROM values('a Float32, b Int64', (5, 2)) ORDER BY a WITH FILL FROM 0 TO 0.7 STEP 0.1, b WITH FILL FROM 0 TO 3) WHERE a > 0.65 AND a < 1;
+SELECT 'later keys at to, desc', groupArray((toFloat64(a), b)) FROM (
+    SELECT * FROM values('a Float32, b Int64', (-5, 2)) ORDER BY a DESC WITH FILL FROM 0.5 TO 0.4 STEP -0.1, b WITH FILL FROM 0 TO 3) WHERE a > 0;
+SELECT 'later keys at staleness', groupArray((toFloat64(a), b)) FROM (
+    SELECT * FROM values('a BFloat16, b Int64', (0.1, 0)) ORDER BY a WITH FILL STEP 0.1 STALENESS 0.3, b WITH FILL FROM 0 TO 3) WHERE a > 0.35;
+
 -- Staleness.
 SELECT 'staleness', groupArray(a) FROM (SELECT * FROM values('a Float32', (0.1), (0.2), (0.5)) ORDER BY a WITH FILL STEP 0.1 STALENESS 0.95);
 SELECT 'staleness jump', groupArray(a) FROM (SELECT * FROM values('a Float32', (0.1), (0.5)) ORDER BY a WITH FILL STEP 0.1 STALENESS 0.15);

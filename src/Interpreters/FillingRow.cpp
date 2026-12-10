@@ -448,7 +448,8 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
             continue;
 
         Field narrowed;
-        if (!less(narrows ? storedValue(next_value, i, narrowed) : next_value, constraints[i], getDirection(i)))
+        const Field & stored_next_value = narrows ? storedValue(next_value, i, narrowed) : next_value;
+        if (!less(stored_next_value, constraints[i], getDirection(i)))
             continue;
 
         /// A step that turns back overflowed the arithmetic of the fill (the `Int64` carrier of the integer types,
@@ -456,6 +457,10 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         /// filling of this column has passed its constraint and stops here, like it does at any other overshoot.
         if (!less(row[i], next_value, getDirection(i)))
             continue;
+
+        /// The next calls compare the cursor with the constraint: a step stored before it, but not before it itself, moves there.
+        if (narrows && !less(next_value, constraints[i], getDirection(i)))
+            next_value = stored_next_value;
 
         /// The column is walked towards its constraint one step at a time, independently of the data, so a
         /// constraint past the range of the column type is checked once when the walk starts - otherwise it
@@ -520,6 +525,8 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 
     if (narrows && equals(stored_next_value, next_original_row[pos]))
         next_value = next_original_row[pos];
+    else if (narrows && !constraints[pos].isNull() && !less(next_value, constraints[pos], getDirection(pos)))
+        next_value = stored_next_value; /// See the same step above.
 
     row[pos] = next_value;
     if (equals(row[pos], next_original_row[pos]))
