@@ -28,6 +28,7 @@ DROP TABLE IF EXISTS t_probe_width_memory_one;
 DROP TABLE IF EXISTS t_probe_width_arrays;
 DROP TABLE IF EXISTS t_probe_width_grown;
 DROP TABLE IF EXISTS t_probe_width_one_block;
+DROP TABLE IF EXISTS t_probe_width_stale;
 DROP TABLE IF EXISTS t_probe_width_facts;
 DROP TABLE IF EXISTS t_probe_width_facts_small;
 DROP TABLE IF EXISTS t_probe_width_spill_dim;
@@ -197,14 +198,19 @@ SELECT count() FROM (SELECT number FROM numbers(650000) WHERE number % 100 = 0) 
 SELECT 'probe of small blocks, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(650000) WHERE number % 100 = 0) AS l JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0);
 
--- The rows of the previous run replace a wrong estimate.
-SELECT 'ties estimated as one row, estimated', countIf(explain LIKE '%l[no_stats~1] ⋈ %')
-FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
-SELECT 'ties estimated as one row, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
-FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
-SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k FORMAT Null;
-SELECT 'ties estimated as one row, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
-FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+-- The rows of the previous run replace a wrong estimate: the cached size of a table that had one row.
+CREATE TABLE t_probe_width_stale (k UInt64) ENGINE = Memory;
+INSERT INTO t_probe_width_stale VALUES (0);
+SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_stale AS r ON l.k = r.k FORMAT Null;
+TRUNCATE TABLE t_probe_width_stale;
+INSERT INTO t_probe_width_stale SELECT number FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT 'stale size of one row, estimated', countIf(explain LIKE '%r[cache~1] ⋈ %')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_stale AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
+SELECT 'stale size of one row, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_stale AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
+SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_stale AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true' FORMAT Null;
+SELECT 'stale size of one row, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_stale AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
 
 -- A remote probe of two shards and a remote right side, whose cached size makes the layout serial.
 CREATE TABLE t_probe_width_facts (k UInt64, s String) ENGINE = MergeTree ORDER BY k
@@ -304,6 +310,7 @@ DROP TABLE t_probe_width_memory_one;
 DROP TABLE t_probe_width_arrays;
 DROP TABLE t_probe_width_grown;
 DROP TABLE t_probe_width_one_block;
+DROP TABLE t_probe_width_stale;
 DROP TABLE t_probe_width_facts;
 DROP TABLE t_probe_width_facts_small;
 DROP TABLE t_probe_width_spill_dim;

@@ -165,6 +165,12 @@ public:
     [[nodiscard]] bool hasImpreciseEstimate() const { return imprecise_estimate; }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     [[nodiscard]] std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
+    /// The row count of an input is assumed (`RowEstimateSource::AssumedSelectivity`), directly or through the joins below it.
+    [[nodiscard]] bool hasAssumedInputRows() const
+    {
+        return left_relation.source == RowEstimateSource::AssumedSelectivity
+            || right_relation.source == RowEstimateSource::AssumedSelectivity;
+    }
 
     void setOptimized(
         std::optional<UInt64> estimated_rows_ = {},
