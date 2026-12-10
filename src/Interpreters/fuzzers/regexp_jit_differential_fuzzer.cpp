@@ -171,7 +171,7 @@ void checkHaystack(const Engines & engines, const uint8_t * begin, size_t size)
     VectorWithMemoryTracking<std::string_view> groups(num_captures);
 
     /// The buffer of a `ColumnString` holds the strings; here, the buffer is the haystack itself.
-    RegexpJITSearcher searcher(*engines.matcher, begin, size);
+    RegexpJITSearcher searcher(*engines.matcher, reinterpret_cast<const UInt8 *>(begin), size);
 
     const uint8_t * pos = begin;
     /// A non-empty match advances `pos`, so there are at most `size + 1` iterations.
