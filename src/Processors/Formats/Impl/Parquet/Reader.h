@@ -677,7 +677,6 @@ struct Reader
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
     std::optional<size_t> top_k_primitive_idx;
-    /// The pages of the sort column are skipped by their column index bounds (see applyColumnIndex).
     bool top_k_page_skip = false;
     bool top_k_dictionary_bound = false;
     /// TopN dynamic filtering: whether this file physically stores the sort column. If it doesn't,

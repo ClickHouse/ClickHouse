@@ -1484,8 +1484,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                     }
                 }
 
-                /// Page bounds enclose the rows in the sort order except for `String` (truncated), floats (`nan`) and
-                /// `UUID` (bytewise). A statistics-only read (`filter_rows = false`) must return all rows it reads.
+                /// Page bounds do not enclose the rows in the sort order for `String` (truncated), floats (`nan`) and `UUID` (bytewise).
                 if (top_k_primitive_idx.has_value() && options.format.parquet.page_filter_push_down
                     && format_filter_info->top_k_filter->filter_rows)
                 {
@@ -2111,7 +2110,7 @@ void Reader::initializePrefetches()
                 && primitive_columns[column_idx].levels.back().rep == 0 && !hasOneDataPage(column.meta->meta_data))
                 column.locate_pages_from_headers = true;
 
-            /// Column index. For the TopN sort column also without a filter: its pages beyond the threshold are skipped.
+            /// Column index.
             const bool top_k_pages = top_k_page_skip && column_idx == *top_k_primitive_idx;
             column.use_column_index = (!primitive_columns[column_idx].column_index_conditions.empty() || top_k_pages)
                 && (column.offset_index_prefetch || !column.offset_index.page_locations.empty())
@@ -3248,9 +3247,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         size_t pruned_pages = 0;
         size_t pruned_pages_by_join_runtime_filter = 0;
 
-        /// TopN dynamic filtering: a page whose minimum (ascending) or maximum (descending) of the sort column is beyond
-        /// the threshold holds no row of the result, so its rows are skipped in every column, like a page the filter rules
-        /// out. The threshold is the one published when the row group gets here.
+        /// TopN: a page whose sort column minimum (ascending) or maximum (descending) is beyond the threshold holds no row of the result.
         const ITopKThresholdTracker * top_k_tracker = is_top_k_column && format_filter_info->top_k_filter->threshold_tracker->isSet()
             ? format_filter_info->top_k_filter->threshold_tracker.get()
             : nullptr;
@@ -3299,14 +3296,11 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             if (first_failed == column_info.column_index_conditions.end() && top_k_tracker && !always_null
                 && !(nullable_column && can_be_null))
             {
-                /// Both bounds must decode exactly into the output block type, as for the row group in `getTopKSortColumnRange`.
-                /// The decoding for the conditions above may leave one bound at an infinity (e.g. inverted `UInt64` statistics
-                /// read as `DateTime` decode to [-inf, 1]), and then the other bound does not enclose the rows of the page.
+                /// Not `range`: one of its bounds may be an infinity, and then the other one does not enclose the page.
                 auto page_range = decodeExactStatisticsRange(
                     column_info, column_index.min_values[page_idx], column_index.max_values[page_idx], output_block_type);
                 if (page_range && adjustRangeFromIndexIfNeeded(*page_range, column_info, /*can_be_null=*/ false))
                 {
-                    /// A value equal to the threshold may still enter the heap by the other sort columns.
                     const Field & boundary = top_k_ascending ? page_range->left : page_range->right;
                     pruned_by_top_k = !top_k_tracker->isValueInsideThreshold(boundary);
                 }
