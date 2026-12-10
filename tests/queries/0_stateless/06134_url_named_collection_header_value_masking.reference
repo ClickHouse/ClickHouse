@@ -1,0 +1,15 @@
+SHOW CREATE TABLE
+CREATE TABLE default.t_quoted\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+CREATE TABLE default.t_indexed\n(\n    `x` UInt8\n)\nENGINE = URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
+CREATE TABLE default.t_bare\n(\n    `x` UInt8\n)\nENGINE = URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
+CREATE TABLE default.t_expr\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+system.tables
+t_bare	URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
+t_expr	URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+t_indexed	URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
+t_quoted	URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+EXPLAIN QUERY TREE
+0	1
+0	1
+query_log
+0	1

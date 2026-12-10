@@ -3621,6 +3621,11 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
+                else if (key.starts_with("headers.") && key.ends_with(".value"))
+                {
+                    /// A header value set through the collection keys, hidden like a value of `headers(...)`.
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
                 else if (key == "url")
                 {
                     String url;
