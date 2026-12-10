@@ -8,7 +8,7 @@
 #include <base/errnoToString.h>
 #include <unordered_map>
 #include <mutex>
-#include <IO/PlatformFileIO.h>
+#include <unistd.h>
 #include <fcntl.h>
 
 
@@ -39,7 +39,7 @@ namespace ErrorCodes
 std::future<IAsynchronousReader::Result> SynchronousReader::submit(Request request)
 {
     /// If size is zero, then read() cannot be distinguished from EOF
-    chassert(request.size);
+    assert(request.size);
 
 #if defined(POSIX_FADV_WILLNEED)
     int fd = assert_cast<const LocalFileDescriptor &>(*request.descriptor).fd;
@@ -66,7 +66,7 @@ IAsynchronousReader::Result SynchronousReader::execute(Request request)
 
         {
             CurrentMetrics::Increment metric_increment{CurrentMetrics::Read};
-            res = platformPRead(fd, request.buf, request.size, request.offset);
+            res = ::pread(fd, request.buf, request.size, request.offset);
         }
         if (!res)
             break;

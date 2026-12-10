@@ -2,9 +2,11 @@
 
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupImpl.h>
-#include <Backups/BackupPathUtils.h>
 #include <Common/Exception.h>
 #include <IO/NullWriteBuffer.h>
+#include <filesystem>
+
+namespace fs = std::filesystem;
 
 
 namespace DB
@@ -15,7 +17,6 @@ namespace ErrorCodes
     extern const int BACKUP_ENTRY_NOT_FOUND;
     extern const int BACKUP_NOT_FOUND;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 
@@ -34,7 +35,7 @@ void BackupWriterNull::copyDataToFile(const String & /* path_in_backup */, const
     /// no op
 }
 
-void BackupWriterNull::copyFileFromDiskWithFallback(
+void BackupWriterNull::copyFileFromDisk(
     const String & /* path_in_backup */,
     DiskPtr /* src_disk */,
     const String & /* src_path */,
@@ -83,14 +84,12 @@ std::unique_ptr<ReadBuffer> BackupWriterNull::readFile(const String & file_name,
 
 bool BackupWriterNull::fileContentsEqual(const String & file_name, const String & /* expected_file_contents */, String & /* actual_file_contents */)
 {
-    if (backupPathBaseName(file_name) == ".lock")
+    if (fs::path{file_name}.filename() == ".lock")
         return true; /// To pass the check for the ".lock" file in BackupImpl::checkLockFile().
 
     throw Exception(ErrorCodes::BACKUP_ENTRY_NOT_FOUND, "Backup entry {} not found (Null backup is always empty)", file_name);
 }
 
-
-void registerBackupEngineNull(BackupFactory & factory);
 
 void registerBackupEngineNull(BackupFactory & factory)
 {
@@ -108,16 +107,7 @@ void registerBackupEngineNull(BackupFactory & factory)
         return std::make_unique<BackupImpl>(params, BackupImpl::ArchiveParams{}, writer);
     };
 
-    auto destination_identity_fn = [](const BackupInfo &, ContextPtr) -> Strings
-    {
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Null backup destinations do not have a persistent identity");
-    };
-
-    /// No external location: nothing to authorize against the SOURCES grant model.
-    auto source_access_fn = [](const BackupInfo &, ContextPtr, IBackup::OpenMode)
-        -> std::optional<BackupFactory::SourceAccessTarget> { return std::nullopt; };
-
-    factory.registerBackupEngine("Null", creator_fn, destination_identity_fn, source_access_fn, credentialFreeBackupSecretArguments(0));
+    factory.registerBackupEngine("Null", creator_fn);
 }
 
 }

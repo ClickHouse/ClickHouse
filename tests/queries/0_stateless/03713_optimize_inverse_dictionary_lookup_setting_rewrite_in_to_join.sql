@@ -1,11 +1,12 @@
 -- Tags: no-replicated-database, no-parallel-replicas
--- no-parallel, no-parallel-replicas: Dictionary is not created in parallel replicas.
+-- no-replicated-database: EXPLAIN output differs for replicated database.
+-- no-parallel-replicas: Dictionary is not available on parallel-replica workers.
 
+SET enable_analyzer = 1;
 SET optimize_inverse_dictionary_lookup = 1;
 SET optimize_or_like_chain = 0;
-SET optimize_rewrite_like_perfect_affix = 0;
 
--- The `IN (SELECT ... FROM dictionary(...))` rewrite is applied here too.
+-- Expect no rewrite of dictGet(...) = 'constant'
 SET rewrite_in_to_join = 1;
 
 DROP DICTIONARY IF EXISTS colors;
@@ -54,28 +55,21 @@ INSERT INTO t VALUES
     (4, 'd'),
     (5, 'R');
 
-SELECT 'Less, LHS - plan';
+SELECT 'Equality, LHS - plan';
 EXPLAIN SYNTAX run_query_tree_passes=1
 SELECT color_id, payload
 FROM t
-WHERE dictGetString('colors', 'name', color_id) < 'red'
+WHERE dictGetString('colors', 'name', color_id) = 'red'
 ORDER BY color_id, payload;
 
-SELECT 'Less, LHS';
+SELECT 'Equality, LHS';
 SELECT color_id, payload
 FROM t
-WHERE dictGetString('colors', 'name', color_id) < 'red'
+WHERE dictGetString('colors', 'name', color_id) = 'red'
 ORDER BY color_id, payload;
-
-SELECT 'Like, LHS - plan';
-EXPLAIN SYNTAX run_query_tree_passes=1
+SELECT 'Equality, LHS, opt off';
 SELECT color_id, payload
 FROM t
-WHERE dictGetString('colors', 'name', color_id) LIKE 'r%'
-ORDER BY color_id, payload;
-
-SELECT 'Like, LHS';
-SELECT color_id, payload
-FROM t
-WHERE dictGetString('colors', 'name', color_id) LIKE 'r%'
-ORDER BY color_id, payload;
+WHERE dictGetString('colors', 'name', color_id) = 'red'
+ORDER BY color_id, payload
+SETTINGS optimize_inverse_dictionary_lookup = 0;

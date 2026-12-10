@@ -14,7 +14,6 @@
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/Context.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/UserDefined/FunctionProperties.h>
 
 namespace DB
 {
@@ -56,19 +55,15 @@ public:
         }
         else if (const auto * function = typeid_cast<const ASTFunction *>(node.get()))
         {
-            /// `exists` is not registered in `FunctionFactory`, because the analyzer rewrites it.
-            /// Its argument is always a subquery, which may be nondeterministic.
-            if (function->name == "exists")
-                data.result.subquery = true;
-            /// `lambda` and `untuple` are not registered in `FunctionFactory` either. They are not looked up: whether they are
-            /// deterministic depends only on the functions in the body or in the argument, which are visited as children.
-            else if (function->name != "lambda" && function->name != "untuple")
+            /// Property of being deterministic for lambda expression is completely determined
+            /// by the contents of its definition, so we just proceed to it.
+            if (function->name != "lambda")
             {
-                /// NOTE It may be an aggregate function, so the lookup may throw.
+                /// NOTE It may be an aggregate function, so get(...) may throw.
                 /// However, an aggregate function can be used only in subquery and we do not go into subquery.
-                const auto properties = getFunctionProperties(function->name, data.context);
-                if (!properties.is_deterministic)
-                    data.result.nondeterministic_function_name = properties.name;
+                const auto func = FunctionFactory::instance().get(function->name, data.context);
+                if (!func->isDeterministic())
+                    data.result.nondeterministic_function_name = func->getName();
             }
         }
     }
@@ -152,22 +147,19 @@ FirstNonDeterministicFunctionResult findFirstNonDeterministicFunction(const Muta
     {
         case MutationCommand::UPDATE:
         {
-            auto alter = command.ast();
-            auto update_assignments_ast = alter->update_assignments->clone();
+            auto update_assignments_ast = command.ast->as<const ASTAlterCommand &>().update_assignments->clone();
             FirstNonDeterministicFunctionFinder(finder_data).visit(update_assignments_ast);
 
             if (finder_data.result.nondeterministic_function_name)
                 return finder_data.result;
 
-            ASTPtr predicate_ast(alter->predicate);
-            FirstNonDeterministicFunctionFinder(finder_data).visit(predicate_ast);
-            return finder_data.result;
+            /// Currently UPDATE and DELETE both always have predicates so we can use fallthrough
+            [[fallthrough]];
         }
 
         case MutationCommand::DELETE:
         {
-            auto alter = command.ast();
-            ASTPtr predicate_ast(alter->predicate);
+            auto predicate_ast = command.predicate->clone();
             FirstNonDeterministicFunctionFinder(finder_data).visit(predicate_ast);
             return finder_data.result;
         }
@@ -216,7 +208,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
     {
         Scalars scalars;
         Scalars local_scalars;
-        /// The rewritten command is stored, so read table names in its subqueries as written.
+
         ExecuteScalarSubqueriesVisitor::Data data{
             WithContext{context},
             /*subquery_depth=*/0,
@@ -225,8 +217,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
             /*only_analyze=*/false,
             /*is_create_parameterized_view=*/false,
             /*replace_only_to_literals=*/true,
-            settings[Setting::mutations_max_literal_size_to_replace],
-            /*allow_compound_table_identifier_qualification=*/ false};
+            settings[Setting::mutations_max_literal_size_to_replace]};
 
         ExecuteScalarSubqueriesVisitor visitor(data);
         visit(visitor);
