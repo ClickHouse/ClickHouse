@@ -7,6 +7,10 @@
 #include <Common/typeid_cast.h>
 #include <base/unaligned.h>
 
+#include <algorithm>
+#include <bit>
+#include <cstring>
+
 
 namespace DB
 {
@@ -20,11 +24,13 @@ namespace
 {
 
 /// The order-preserving transform of a number of type `T`: the bits of its radix sort key (see
-/// `RadixSort.h`).
+/// `RadixSort.h`). `encodeValue` gives them in the width of the number.
 template <typename Key, typename T, template <typename> typename Transform>
 struct OrderedNumberBits
 {
-    static Key encode(const char * value) { return static_cast<Key>(Transform<T>::forward(unalignedLoad<T>(value))); }
+    using Value = T;
+    static T encodeValue(const char * value) { return Transform<T>::forward(unalignedLoad<T>(value)); }
+    static Key encode(const char * value) { return static_cast<Key>(encodeValue(value)); }
     static void decode(Key bits, char * value) { unalignedStore<T>(value, Transform<T>::backward(static_cast<T>(bits))); }
 };
 
@@ -86,8 +92,10 @@ ALWAYS_INLINE void addBits(Key & key, const Key & part, size_t bits, size_t shif
 /// Calls `f` with the transform that maps a value of a fixed-size key column, at a pointer to its `size`
 /// bytes, to an unsigned integer in a way that keeps the order, so that a smaller value gets a smaller
 /// integer. The transform has `Key encode(const char * value)` and its reverse
-/// `void decode(Key bits, char * value)`, which writes the `size` bytes of the value. `encodeFixedSizeKeys`
-/// builds disk keys from these integers, and `decodeFixedSizeKeys` turns them back into values.
+/// `void decode(Key bits, char * value)`, which writes the `size` bytes of the value. The transform of a
+/// number also has `Value`, the type of the number, and `Value encodeValue(const char * value)`, which gives
+/// the same bits in that type. `encodeFixedSizeKeys` builds disk keys from these integers, and
+/// `decodeFixedSizeKeys` turns them back into values.
 template <typename Key, typename F>
 void callWithOrderedBits(const IColumn & column, size_t size, F && f)
 {
@@ -125,6 +133,47 @@ void callWithOrderedBits(const IColumn & column, size_t size, F && f)
         call_with_number_bits.template operator()<RadixSortIdentityTransform>();
 }
 
+/// Builds the keys of `columns`, which have no `NULL`, on a little-endian machine. Every part then takes
+/// whole bytes: the key holds the bits of a part from the bit `shift` on (see `addBits`) in its bytes from
+/// `shift / 8` on. So each column takes one pass that stores its values there in their own width.
+template <typename Key>
+ColumnPtr encodeFixedSizeKeysByBytes(const ColumnRawPtrs & columns, const Sizes & key_sizes, size_t rows, size_t key_bits)
+{
+    static_assert(std::endian::native == std::endian::little);
+
+    /// The bytes above the parts stay zero.
+    auto keys = key_bits < 8 * sizeof(Key) ? ColumnVector<Key>::create(rows, Key(0)) : ColumnVector<Key>::create(rows);
+    char * key_bytes = reinterpret_cast<char *>(keys->getData().data());
+    size_t shift = key_bits;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        const char * column_data = columns[i]->getRawData().data();
+        const size_t size = key_sizes[i];
+        shift -= 8 * size;
+        char * part_bytes = key_bytes + shift / 8;
+        callWithOrderedBits<Key>(*columns[i], size, [&](const auto & bits)
+        {
+            using Bits = std::decay_t<decltype(bits)>;
+            if constexpr (requires { typename Bits::Value; })
+            {
+                using Value = typename Bits::Value;
+                for (size_t row = 0; row < rows; ++row)
+                    unalignedStore<Value>(part_bytes + row * sizeof(Key), Bits::encodeValue(column_data + row * sizeof(Value)));
+            }
+            else
+            {
+                /// The bytes of a `FixedString` or an `IPv6`, in the low bytes of their big-endian value.
+                for (size_t row = 0; row < rows; ++row)
+                {
+                    const Key part = bits.encode(column_data + row * size);
+                    memcpy(part_bytes + row * sizeof(Key), &part, size);
+                }
+            }
+        });
+    }
+    return keys;
+}
+
 }
 
 template <typename Key>
@@ -156,8 +205,7 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
             return column->getPtr();
 
         /// The disk key of a signed integer as wide as `Key` is the integer with its sign bit flipped, so
-        /// such a column takes one pass that the compiler vectorizes, where the general loop below takes a
-        /// part per row.
+        /// such a column takes one typed pass that the compiler vectorizes, on either byte order.
         if constexpr (sizeof(Key) <= sizeof(UInt64))
         {
             if (const auto * column = typeid_cast<const ColumnVector<std::make_signed_t<Key>> *>(key_columns[0]))
@@ -170,6 +218,14 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
                 return keys;
             }
         }
+    }
+
+    /// Without `NULL`, a typed pass per column stores the values, where the loop below adds each part to a
+    /// zeroed key at a shift known only at run time.
+    if constexpr (std::endian::native == std::endian::little)
+    {
+        if (!null_map && std::ranges::none_of(null_maps, [](const NullMap * map) { return map != nullptr; }))
+            return encodeFixedSizeKeysByBytes<Key>(value_columns, key_sizes, rows, key_bits);
     }
 
     const size_t num_keys = null_map ? rows - countBytesInFilter(*null_map) : rows;
