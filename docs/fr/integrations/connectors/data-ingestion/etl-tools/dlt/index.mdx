@@ -1,0 +1,50 @@
+---
+sidebarTitle: 'Vue d’ensemble'
+slug: /integrations/dlt
+title: 'dltHub et ClickHouse'
+description: 'Utilisez dlt et dltHub pour charger dans ClickHouse des données issues d’API, de bases de données, de fichiers et de sources SaaS.'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'agents', 'ClickHouse Agents', 'MCP', 'clickhousectl', 'ontology', 'etl', 'data ingestion']
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/fr/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+## Vue d’ensemble {#overview}
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> est une bibliothèque Python open-source qui charge des données depuis des API, des bases de données, des fichiers et des sources SaaS vers une destination telle que ClickHouse. Elle infère le schéma, crée les tables et gère le chargement incrémental.
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> fournit une infrastructure gérée et des outils agentiques pour votre entrepôt de données. Ses kits d’outils pour agents construisent un pipeline dlt à partir d’une requête formulée en langage naturel, et un environnement d’exécution géré se charge de le déployer, de le planifier et de le surveiller.
+
+ClickHouse est une <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">destination prise en charge par dlt</a> : vous pouvez donc utiliser l’une ou l’autre de ces options avec ClickHouse Cloud ou avec un ClickHouse autogéré.
+
+## Pourquoi utiliser dltHub avec ClickHouse {#why-dlthub}
+
+* **Des pipelines à partir d’un prompt** : les kits d’outils créent des pipelines vers ClickHouse à partir d’API REST, de bases de données SQL et de systèmes de fichiers.
+* **Du poste de travail à la production** : exécutez vos pipelines sur une instance ClickHouse locale, puis sur ClickHouse Cloud, avant de les déployer sur l’environnement d’exécution dltHub. La CLI `dlthub` suit le même modèle que [`clickhousectl`](/fr/concepts/features/connect-to-clickhouse/native-tools/clickhousectl).
+* **Des secrets tenus à l’écart de l’agent** : une compétence provisionne ou réutilise un service ClickHouse à partir d’un jeton à usage unique et transmet les identifiants au pipeline.
+* **Des réponses plus pertinentes de ClickHouse Agents** : les kits d’outils associent vos données à une ontologie et à un modèle de données canonique stockés dans votre dépôt, puis les inscrivent à chaque exécution dans des `COMMENT` sur chaque table et chaque colonne. ClickHouse Agents les consulte avant d’écrire une requête.
+* **Des définitions partagées** : les commentaires sont stockés dans ClickHouse, si bien que tous les utilisateurs et tous les outils peuvent les lire. Les fichiers sources restent dans votre dépôt et sont donc préservés même si une table est supprimée.
+* **Vérification de l’état de santé des pipelines** : installez les kits d’outils en tant que compétences dans ClickHouse Agents et utilisez le serveur MCP dltHub pour vérifier le dernier chargement et les éventuelles exécutions en échec.
+
+## Premiers pas {#get-started}
+
+<CardGroup cols={2}>
+  <Card title="Tutoriel : déployer un pipeline sur dltHub" href="/fr/integrations/connectors/data-ingestion/etl-tools/dlt/tutorial">
+    Chargez les données d’une API dans ClickHouse Cloud, puis planifiez et exécutez le pipeline dans l’environnement d’exécution dltHub.
+  </Card>
+
+  <Card title="dlt OSS" href="/fr/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss">
+    Utilisez la bibliothèque Python open-source dlt pour charger des données dans ClickHouse.
+  </Card>
+</CardGroup>
+
+## Pages associées {#related-pages}
+
+* <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">Kits d’outils pour agents dltHub</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">Référence de la destination ClickHouse de dlt</a>

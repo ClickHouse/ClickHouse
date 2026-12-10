@@ -8,6 +8,7 @@
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
+#include <Disks/DiskFromAST.h>
 
 #include <Core/Settings.h>
 #include <Interpreters/InterpreterAlterQuery.h>
@@ -177,6 +178,12 @@ namespace Setting
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool stop_refreshable_materialized_views_on_startup;
     extern const SettingsBool use_legacy_to_time;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
 }
 
 namespace ServerSetting
@@ -1177,6 +1184,63 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & create) const
+{
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`) and require all parts of the table to be
+    /// written with these columns. If the server configuration enables them, write them to the definition of a new table:
+    /// only then it is known that the table had them from the start, whatever happens to the configuration later.
+    ///
+    /// It is done here, on the initiator and before the query is sent to the other hosts (`ON CLUSTER`) or replicas
+    /// (a `Replicated` database), so all of them get the definition of the initiator and not one from their own configuration.
+    /// A table restored from a backup or recovered from stored metadata is not a new table.
+    const auto context = getContext();
+    if (context->isDDLOrOnClusterInternal() || isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata() || is_restore_from_backup)
+        return;
+
+    /// A system log replaces its table if the stored definition differs from the one it has built.
+    if (is_system_log_table)
+        return;
+
+    if (!create.storage || !create.storage->engine || !endsWith(create.storage->engine->name, "MergeTree"))
+        return;
+
+    /// The old syntax of the engine has no SETTINGS clause. Indices and projections exist only in the new syntax.
+    const auto & engine = *create.storage->engine;
+    const bool has_engine_arguments = engine.arguments && !engine.arguments->children.empty();
+    const bool has_indices_or_projections = create.columns_list
+        && ((create.columns_list->indices && !create.columns_list->indices->children.empty())
+            || (create.columns_list->projections && !create.columns_list->projections->children.empty()));
+    if (has_engine_arguments && !create.storage->isExtendedStorageDefinition() && !has_indices_or_projections)
+        return;
+
+    const bool replicated = startsWith(engine.name, "Replicated");
+    const auto & server_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
+
+    auto add_if_enabled_and_absent = [&](std::string_view name, bool enabled)
+    {
+        if (!enabled)
+            return;
+
+        if (create.storage->settings)
+        {
+            for (const auto & change : create.storage->settings->changes)
+                if (MergeTreeSettings::resolveName(change.name) == name)
+                    return;
+        }
+        else
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            create.storage->set(create.storage->settings, settings_ast);
+        }
+
+        create.storage->settings->changes.push_back(SettingChange{name, Field(UInt64(1))});
+    };
+
+    add_if_enabled_and_absent("enable_block_number_column", server_settings[MergeTreeSetting::enable_block_number_column]);
+    add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -1365,8 +1429,19 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     properties.indices.push_back(index);
             }
 
-            /// Copy projections.
-            properties.projections = as_storage_metadata->getProjections().clone();
+            /// Copy projections. Like the indices above, the copied projections become fresh metadata of the new table, so they
+            /// are analysed like on a plain `CREATE`, e.g. the aggregates in them are checked against the settings of the query.
+            if (is_fresh_definition)
+            {
+                const auto & projections = as_storage_metadata->getProjections();
+                for (const auto & projection : projections)
+                    properties.projections.add(ProjectionDescription::getProjectionFromAST(
+                        projection.definition_ast, properties.columns, nullptr, getContext(), mode));
+                for (const auto & definition_ast : projections.getUnavailableDefinitions())
+                    properties.projections.addUnavailable(definition_ast->clone());
+            }
+            else
+                properties.projections = as_storage_metadata->getProjections().clone();
 
             /// CREATE TABLE AS should copy PRIMARY KEY, ORDER BY, and similar clauses.
             /// Note: only supports the source table engine is using the new syntax.
@@ -1676,6 +1751,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     validateTableStructure(create, properties, mode);
 
+    if (mode == LoadingStrictnessLevel::CREATE)
+        materializeBlockColumnSettings(create);
+
     chassert(as_database_saved.empty() && as_table_saved.empty());
     std::swap(create.as_database, as_database_saved);
     std::swap(create.as_table, as_table_saved);
@@ -1726,7 +1804,10 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     {
         DataTypeValidationSettings validation_settings(settings);
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
+        {
             validateDataType(name_and_type_pair.type, validation_settings);
+            validateAggregateFunctionTypes(name_and_type_pair.type, settings);
+        }
     }
 }
 
@@ -1963,6 +2044,77 @@ namespace
         source_ast->elements = make_intrusive<ASTExpressionList>();
         source_ast->children.push_back(source_ast->elements);
         dict.set(dict.source, source_ast);
+        /// The SQL security of a dictionary belongs to its `ClickHouse` source, which is gone.
+        create_query.reset(create_query.sql_security);
+    }
+
+    /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
+    /// this server and names no credentials: then there is no user to authenticate as. It is like a refreshable
+    /// materialized view: the data is loaded in the background and is shared by everyone who reads the dictionary.
+    /// Refuses the clause where it cannot be applied, and writes the default one (the creator is the definer)
+    /// if `access_control_improvements.dictionaries_without_credentials_use_sql_security` is enabled.
+    /// A dictionary without the clause reads such a source as the `default` user with an empty password.
+    void prepareSQLSecurityOfDictionary(
+        ASTCreateQuery & create, const ContextPtr & context, const String & database_name, LoadingStrictnessLevel mode)
+    {
+        /// A replayed definition was checked where it was created, and it keeps what was written there.
+        if (!isFreshDefinition(mode))
+            return;
+
+        const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
+
+        if (!create.sql_security)
+        {
+            /// Without a user there is nobody to be the definer (a query of the server itself, or a host of
+            /// an `ON CLUSTER` query that does not run as the initiator's user).
+            if (!without_credentials || !context->getUserID()
+                || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+                return;
+
+            /// A source that is another server, or that takes credentials from its named collection,
+            /// authenticates there as before.
+            if (!getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials())
+                return;
+
+            create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+        }
+        /// Not on `RESTORE`: the definition was checked where it was created, and the address of its source may not
+        /// resolve yet. The source refuses the clause that it cannot apply when it is created.
+        else if (mode != LoadingStrictnessLevel::RESTORE)
+        {
+            static constexpr auto what_it_does = "it sets the user who runs the queries of the source on this server";
+
+            if (!without_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: {}",
+                    what_it_does);
+
+            const auto endpoint = getClickHouseDictionarySourceEndpoint(create, context, database_name);
+            if (endpoint.has_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source takes `user` or `password` "
+                    "from a named collection: {}", what_it_does);
+            if (!endpoint.is_local)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source is another server: {}",
+                    what_it_does);
+        }
+
+        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        if (!sql_security.type)
+        {
+            sql_security.type = SQLSecurityType::DEFINER;
+            if (!sql_security.definer)
+                sql_security.is_definer_current_user = true;
+        }
+
+        if (sql_security.type == SQLSecurityType::INVOKER)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "SQL SECURITY INVOKER can't be specified for a dictionary: its data is loaded once for all users");
+
+        /// `processSQLSecurityOption` would turn it into `SQL SECURITY INVOKER`.
+        if (sql_security.is_definer_current_user && context->getUserName().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot resolve DEFINER = CURRENT_USER of a dictionary without a current user");
     }
 
     ASTs * getEngineArgsFromCreateQuery(ASTCreateQuery & create_query)
@@ -2413,6 +2565,19 @@ void releaseQueryStorageSnapshots(const ContextPtr & context)
 
 }
 
+LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const
+{
+    const auto & txn = getContext()->getZooKeeperMetadataTransaction();
+    const bool is_secondary_query = txn && !txn->isInitialQuery();
+    /// A replay on a secondary replica or from stored metadata is not user input.
+    const bool full_definition = create.attach && !create.attach_short_syntax && !isStubAttach(create) && !is_secondary_query
+        && !is_restore_from_backup && !getContext()->isRecoveryFromStoredMetadata();
+    /// A replica that recovers re-creates the tables from the database's stored metadata, like a secondary replica.
+    const bool is_replay = is_secondary_query || getContext()->isRecoveryFromStoredMetadata();
+    return getLoadingStrictnessLevel(
+        create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_replay, full_definition, is_restore_from_backup);
+}
+
 BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 {
     auto component_guard = Coordination::setCurrentComponent("InterpreterCreateQuery::createTable");
@@ -2439,13 +2604,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     auto database_name = create.database ? create.getDatabase() : current_database;
 
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
-    /// A replay on a secondary replica or from stored metadata is not user input.
-    const bool full_definition = create.attach && !create.attach_short_syntax && !isStubAttach(create) && !is_secondary_query
-        && !is_restore_from_backup && !getContext()->isRecoveryFromStoredMetadata();
-    /// A replica that recovers re-creates the tables from the database's stored metadata, like a secondary replica.
-    const bool is_replay = is_secondary_query || getContext()->isRecoveryFromStoredMetadata();
-    auto mode = getLoadingStrictnessLevel(
-        create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_replay, full_definition, is_restore_from_backup);
+    auto mode = getTableLoadingStrictnessLevel(create);
 
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
@@ -2453,6 +2612,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+
+    /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
+    /// without the user, so they could neither check the clause nor tell who the definer is.
+    if (create.is_dictionary)
+        prepareSQLSecurityOfDictionary(create, getContext(), database_name, mode);
 
     /// A `Null` table that replaces an external engine runs nothing as a definer.
     if (create.sql_security && !create.supportSQLSecurity() && create.storage
@@ -2596,13 +2760,14 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         fs::path user_files = pathFromString(getContext()->getUserFilesPath()).lexically_normal();
         fs::path root_path = pathFromString(getContext()->getPath()).lexically_normal();
         fs::path attach_from_path = pathFromString(create.attach_from_path);
+        const bool check_user_files = getContext()->getApplicationType() != Context::ApplicationType::LOCAL;
 
         if (!getContext()->isDDLOrOnClusterInternal())
         {
             fs::path data_path = attach_from_path.lexically_normal();
             if (data_path.is_relative())
                 data_path = (user_files / data_path).lexically_normal();
-            if (!fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
+            if (check_user_files && !fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
                 throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
                                 "Data directory {} must be inside {} to attach it", pathToGenericString(data_path), pathToGenericString(user_files));
 
@@ -2612,7 +2777,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         else
         {
             fs::path data_path = (root_path / attach_from_path).lexically_normal();
-            if (!fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
+            if (check_user_files && !fileOrSymlinkPathStartsWith(pathToGenericString(data_path), pathToGenericString(user_files)))
                 throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
                                 "Data directory {} must be inside {} to attach it", pathToGenericString(data_path), pathToGenericString(user_files));
         }
@@ -2699,8 +2864,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
     /// `CREATE TABLE ... AS` materializes copied columns and key expressions only there. A replayed
-    /// definition (short attach, metadata load, backup restore) already records its spelling.
+    /// definition (short attach, metadata load, backup restore, the target that a refreshable view
+    /// recreates) already records its spelling.
     if (!create.is_clone_as && !create.attach_short_syntax && !is_restore_from_backup
+        && !getContext()->isRecoveryFromStoredMetadata()
         && getContext()->getSettingsRef()[Setting::use_legacy_to_time]
         && replaceLegacyToTime(*query_ptr))
     {
@@ -2830,7 +2997,14 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
-        return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
+        return database->tryEnqueueReplicatedDDL(
+            query_ptr,
+            getContext(),
+            QueryFlags{
+                .internal = internal,
+                .distributed_backup_restore = is_restore_from_backup,
+                .run_as_submitting_user = DiskFromAST::usesCustomDisk(query_ptr, getContext())},
+            std::move(guard));
     }
 
     if (!create.cluster.empty())
@@ -4582,7 +4756,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), /*is_replayed_definition=*/ false))
+                create.as_table_function->ptr(), getContext(),
+                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the
@@ -4595,6 +4770,9 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Settings that send the table's data elsewhere, e.g. the move destination of a queue, need the grants of that place.
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
     required_access.append_range(StorageFactory::instance().getCreateAccess(create));
+
+    if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
+        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
 }

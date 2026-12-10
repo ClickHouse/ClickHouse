@@ -18,6 +18,8 @@
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
+#include <Interpreters/FileCache/FileCacheEfficiency.h>
+#include <Interpreters/FileCache/FileCacheSegmentSizes.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/FileCache/SplitFileCachePriority.h>
@@ -47,6 +49,7 @@ struct FileCacheReserveStat
         size_t evicting_count = 0;
         size_t moving_count = 0;
         size_t invalidated_count = 0;
+        size_t locked_key_count = 0;
 
         size_t candidates_iteration_steps = 0;
         size_t clients_iterated = 0;
@@ -60,6 +63,7 @@ struct FileCacheReserveStat
             evicting_count += other.evicting_count;
             moving_count += other.moving_count;
             invalidated_count += other.invalidated_count;
+            locked_key_count += other.locked_key_count;
             candidates_iteration_steps += other.candidates_iteration_steps;
             clients_iterated += other.clients_iterated;
             return *this;
@@ -83,6 +87,7 @@ struct FileCacheReserveStat
         Evicting,
         Moving,
         Invalidated,
+        LockedKey,
     };
     void update(size_t size, FileSegmentKind kind, State state);
 
@@ -231,6 +236,9 @@ public:
 
     size_t getReserveGranularity() const { return reserve_granularity.load(std::memory_order_relaxed); }
 
+    FileCacheEfficiency & getEfficiency() { return efficiency; }
+    FileCacheSegmentSizes & getSegmentSizes() { return segment_sizes; }
+
     bool tryReserve(
         FileSegment & file_segment,
         size_t size,
@@ -337,6 +345,8 @@ private:
     const bool skip_cache_on_disk_failure;
     std::atomic<bool> expose_eviction_metrics;
     std::atomic<bool> expose_eviction_metrics_per_user;
+    FileCacheSegmentSizes segment_sizes;
+    FileCacheEfficiency efficiency;
 
     String name;
     LoggerPtr log;

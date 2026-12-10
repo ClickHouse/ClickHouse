@@ -61,6 +61,7 @@
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
+    M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \
     M(PackedPartsBufferedBytes, "Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.") \
     M(TemporaryFilesUnknown, "Number of temporary files created without known purpose") \
     M(Read, "Number of read (read, pread, io_getevents, etc.) syscalls in fly") \
@@ -370,7 +371,6 @@
     M(KafkaConsumers, "Number of active Kafka consumers") \
     M(KafkaConsumersWithAssignment, "Number of active Kafka consumers which have some partitions assigned.") \
     M(KafkaProducers, "Number of active Kafka producer created") \
-    M(KafkaLibrdkafkaThreads, "Number of active librdkafka threads") \
     M(KafkaBackgroundReads, "Number of background reads currently working (populating materialized views from Kafka)") \
     M(KafkaConsumersInUse, "Number of consumers which are currently used by direct or background reads") \
     M(KafkaWrites, "Number of currently running inserts to Kafka") \
@@ -461,6 +461,8 @@
     M(QueryCacheEntries, "Total number of entries in the query cache") \
     M(QueryConditionCacheBytes, "Total size of the query condition cache in bytes") \
     M(QueryConditionCacheEntries, "Total number of entries in the query condition cache") \
+    M(AICallResultCacheBytes, "Total size of the AI call result cache in bytes") \
+    M(AICallResultCacheCells, "Total number of entries in the AI call result cache") \
     M(EncryptionHeaderCacheBytes, "Total size of the encryption header cache in bytes") \
     M(EncryptionHeaderCacheEntries, "Total number of entries in the encryption header cache") \
     M(TimeSeriesMetricFamiliesDeduplicationCacheEntries, "Number of entries in the deduplication caches of the metric families tables of TimeSeries tables") \
@@ -623,6 +625,12 @@
     M(StatelessWorkerThreads, "Number of threads in the stateless worker thread pool.") \
     M(StatelessWorkerThreadsActive, "Number of threads in the stateless worker thread pool running a task.") \
     M(StatelessWorkerThreadsScheduled, "Number of queued or active jobs in the stateless worker thread pool.") \
+    M(StatelessWorkerProbeThreads, "Number of threads in the pool that checks whether newly leased stateless workers are reachable.") \
+    M(StatelessWorkerProbeThreadsActive, "Number of threads in the pool that checks whether newly leased stateless workers are reachable, running a check.") \
+    M(StatelessWorkerProbeThreadsScheduled, "Number of queued or running reachability checks of newly leased stateless workers.") \
+    M(StatelessWorkerDiscoveryClientThreads, "Number of threads in the pool that sends lease requests to the stateless worker discovery service.") \
+    M(StatelessWorkerDiscoveryClientThreadsActive, "Number of threads in the pool that sends lease requests to the stateless worker discovery service, running a request.") \
+    M(StatelessWorkerDiscoveryClientThreadsScheduled, "Number of queued or running lease requests to the stateless worker discovery service.") \
     M(StatelessWorkerInUse, "Number of stateless workers currently in use by running queries.") \
     M(StatelessWorkerIdle, "Number of stateless workers currently held by the server but not used by any running query.") \
     M(StatelessWorkerServerActiveTasks, "Number of query execution tasks currently active on a stateless worker (accepted from a tenant and not yet released).") \

@@ -2800,8 +2800,11 @@ void JoinStepLogical::buildPhysicalJoin(
         join_settings.join_algorithms.insert(join_settings.join_algorithms.begin(), *planned);
     }
 
-    UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
-    UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
+    /// A subquery can disable the statistics of its joins: the setting of the query is not enough.
+    const bool collect_hash_table_stats
+        = optimization_settings.collect_hash_table_stats_during_joins && join_settings.collect_hash_table_stats_during_joins;
+    UInt64 hash_table_key_hash = collect_hash_table_stats ? join_step->getRightHashTableCacheKey() : 0;
+    UInt64 join_output_key_hash = collect_hash_table_stats ? join_step->getJoinOutputCacheKey() : 0;
 
     if (!join_step->join_algorithm_params)
     {
@@ -2817,16 +2820,32 @@ void JoinStepLogical::buildPhysicalJoin(
         if (join_step->right_relation.estimated_rows)
             join_step->join_algorithm_params->rhs_size_estimation = join_step->right_relation.estimated_rows;
 
-        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
-        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+        if (join_output_key_hash)
+            join_step->join_algorithm_params->previous_run = getHashJoinMatchHint(StatsCollectingParams{
+                /*key_=*/join_output_key_hash,
+                /*enable=*/optimization_settings.collect_hash_table_stats_during_joins,
+                optimization_settings.max_entries_for_hash_table_stats,
+                optimization_settings.max_size_to_preallocate_for_joins});
+
         const auto & probe = join_step->left_relation;
         const auto & build = join_step->right_relation;
         const auto & op = join_step->getJoinOperator();
-        join_step->join_algorithm_params->keep_probe_width = (probe.estimated_rows
-            && (*probe.estimated_rows <= 1
-                || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
-                    && *probe.estimated_rows <= join_settings.max_block_size)))
-            || (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness));
+        const auto & previous_run = join_step->join_algorithm_params->previous_run;
+        size_t & probe_streams_cutoff = join_step->join_algorithm_params->probe_streams_cutoff;
+        if (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness))
+            probe_streams_cutoff = 0;
+        else if (previous_run)
+            probe_streams_cutoff
+                = previous_run->probe_rows > join_settings.max_block_size ? optimization_settings.max_threads : previous_run->probe_blocks;
+        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
+        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+        else if (probe.estimated_rows
+                 && (*probe.estimated_rows <= 1
+                     || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
+                         && *probe.estimated_rows <= join_settings.max_block_size)))
+            probe_streams_cutoff = 0;
+        else
+            probe_streams_cutoff = 2;
 
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;

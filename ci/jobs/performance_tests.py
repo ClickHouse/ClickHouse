@@ -35,7 +35,7 @@ from ci.jobs.scripts.dataset_download import (
     download_and_extract_datasets,
     iceberg_database_queries,
 )
-from ci.jobs.scripts.perf import s3_service, test_discovery
+from ci.jobs.scripts.perf import code_layout, s3_service, test_discovery
 from ci.praktika._environment import _Environment
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -2620,6 +2620,7 @@ def build_dashboard_results_children(regressions):
                 f"{DASHBOARD_GATE_METRIC} {row['old']} -> {row['new']} "
                 f"({row['diff_percent'] * 100:+.1f}%), {row['tier']}: {row['reason']}"
                 + (f". {row['confirmation']}" if row.get("confirmation") else "")
+                + (f". {row['layout']}" if row.get("layout") else "")
             ),
         )
         sub.set_label(
@@ -4424,6 +4425,13 @@ def main():
                     dashboard_regressions = confirm_dashboard_regressions(
                         dashboard_regressions, info.pr_number, perf_wd, end
                     )
+                    if get_perf_arch() == "amd":
+                        blocking = [row for row in dashboard_regressions if not row["confirmation_passed"]]
+                        notes = code_layout.branch_alias_notes(
+                            perf_wd, [(row["test"], row["query_index"]) for row in blocking]
+                        )
+                        for row in blocking:
+                            row["layout"] = notes.get((row["test"], row["query_index"]))
                 except PerfDashboardUnavailable as e:
                     print(f"ERROR: {e}")
                     slower = shared = None

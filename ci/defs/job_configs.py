@@ -356,7 +356,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
-    pre_hooks=[SELECT_TESTS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -365,6 +365,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/integration_test_job.py",
             "./ci/jobs/scripts/integration_tests_configs.py",
             "./ci/jobs/scripts/integration_coverage_export.py",
+            "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+            "./ci/jobs/scripts/log_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
             # The pre-hook runs that selection host-side; its result decides
@@ -435,7 +437,11 @@ class JobConfigs:
         name=JobNames.CODE_REVIEW,
         runs_on=RunnerLabels.ARM_SMALL_REVIEW,
         command="python3 ./ci/jobs/codex_review_job.py",
-        allow_failure=True,
+        # Not allow_failure: a red review (unresolved blocking threads, or the AI
+        # review itself failing) must turn `Mergeable Check` red, so a PR cannot be
+        # merged without a passing review. The job still fails open at the pipeline
+        # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
+        # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
     )
     fast_test = Job.Config(
@@ -765,15 +771,16 @@ class JobConfigs:
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
-            # No artifact: `clickhouse.exe` is not something to hand to anyone yet. See
-            # docs/resources/develop-contribute/build/build-cross-windows.mdx.
+            # `clickhouse.exe` is published although the port is not finished: nothing else in CI
+            # uses it, but it is what lets the port be tried on a real Windows machine without
+            # a cross-build. See docs/resources/develop-contribute/build/build-cross-windows.mdx.
             #
             # An `amd64` runner, unlike every other cross-build here, because this job also runs
             # the binary it produced (see `build_clickhouse.py`): an `x86_64` PE needs an
             # `x86_64` host, and Wine on ARM ships no `x86` emulator. Cross-compiling is
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
-            provides=[],
+            provides=[ArtifactNames.CH_AMD_WINDOWS],
             runs_on=RunnerLabels.AMD_LARGE,
         ),
     )

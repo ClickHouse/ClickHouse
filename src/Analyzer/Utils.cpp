@@ -55,6 +55,7 @@
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageView.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -277,9 +278,9 @@ std::optional<String> getInFunctionNameForPassCreatedNode(
     return String(null_in_function_name);
 }
 
-void makeUniqueColumnNamesInBlock(Block & block)
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names)
 {
-    NameSet block_column_names;
+    NameSet block_column_names = taken_names;
     size_t unique_column_name_counter = 1;
 
     for (auto & column_with_type : block)
@@ -1444,7 +1445,7 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Table
     return buildSubqueryToReadColumnsFromTableExpression(columns_to_select, table_node, context);
 }
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context)
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context)
 {
     String database_name = context->getCurrentDatabase();
     String table_name;
@@ -1460,7 +1461,21 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
         table_name = table_identifier[1];
     }
 
-    return { database_name, table_name };
+    if (is_compound_name || table_name == table_function_name)
+        return {database_name, table_name};
+
+    auto is_parameterized_view = [&](const String & database, const String & table)
+    {
+        StoragePtr storage = table.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
+        const auto * view = storage ? storage->as<StorageView>() : nullptr;
+        return view && view->isParameterizedView();
+    };
+
+    /// A view whose own name has a dot: `` `v.x`(...) ``.
+    if (!is_parameterized_view(database_name, table_name) && is_parameterized_view(context->getCurrentDatabase(), table_function_name))
+        return {context->getCurrentDatabase(), table_function_name};
+
+    return {database_name, table_name};
 }
 
 bool hasUnknownColumn(const QueryTreeNodePtr & node, QueryTreeNodePtr table_expression)
@@ -1798,6 +1813,7 @@ UInt32 decimalFieldScale(const Field & field)
         case Field::Types::Decimal64: return field.safeGet<DecimalField<Decimal64>>().getScale();
         case Field::Types::Decimal128: return field.safeGet<DecimalField<Decimal128>>().getScale();
         case Field::Types::Decimal256: return field.safeGet<DecimalField<Decimal256>>().getScale();
+        case Field::Types::Decimal512: return field.safeGet<DecimalField<Decimal512>>().getScale();
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -1813,6 +1829,7 @@ String decimalFieldToText(const Field & field)
         case Field::Types::Decimal64: { const auto & d = field.safeGet<DecimalField<Decimal64>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal128: { const auto & d = field.safeGet<DecimalField<Decimal128>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal256: { const auto & d = field.safeGet<DecimalField<Decimal256>>(); writeText(d.getValue(), d.getScale(), wb); break; }
+        case Field::Types::Decimal512: { const auto & d = field.safeGet<DecimalField<Decimal512>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
     return wb.str();
@@ -1841,6 +1858,7 @@ ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
         case Field::Types::Decimal64: return makeDecimalLiteralASTImpl<Decimal64>(field, type);
         case Field::Types::Decimal128: return makeDecimalLiteralASTImpl<Decimal128>(field, type);
         case Field::Types::Decimal256: return makeDecimalLiteralASTImpl<Decimal256>(field, type);
+        case Field::Types::Decimal512: return makeDecimalLiteralASTImpl<Decimal512>(field, type);
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -1913,6 +1931,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
             /// Reconstruct with the value's exact decimal type so it stays a valid Variant member.
             return makeDecimalLiteralAST((*column)[row], *type);
         case TypeIndex::QBit:

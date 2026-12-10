@@ -93,7 +93,7 @@ using ElementTypesWithFastPath = TypeList<
     UInt8, UInt16, UInt32, UInt64,
     Int8, Int16, Int32, Int64,
     Float32, Float64,
-    Decimal32, Decimal64, Decimal128, Decimal256,
+    Decimal32, Decimal64, Decimal128, Decimal256, Decimal512,
     DateTime64,
     Int128, UInt128, Int256, UInt256>;
 
@@ -109,7 +109,7 @@ bool tryEachType(TypeList<Ts...>, F && try_one)
 }
 
 /// The loops over arrays of numbers only copy the elements, so they depend on the size of an element and not
-/// on its type. They are compiled for the six sizes of `ElementTypesWithFastPath` and not for each of its 19 types,
+/// on its type. They are compiled for the seven sizes of `ElementTypesWithFastPath` and not for each of its 20 types,
 /// and the loops over arrays of arrays of numbers, which copy ranges of elements, take the size at run time.
 /// The columns of these types, `ColumnVector` and `ColumnDecimal`, are accessed through `ColumnFixedSizeHelper`,
 /// which does not need the type.
@@ -153,6 +153,7 @@ void dispatchByElementSize(size_t element_size, Function && function)
         case 8: function.template operator()<8>(); return;
         case 16: function.template operator()<16>(); return;
         case 32: function.template operator()<32>(); return;
+        case 64: function.template operator()<64>(); return;
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of an element of an array of numbers: {}", element_size);
     }
 }
@@ -2266,12 +2267,14 @@ bool castColumnNumeric(const IColumn * column, F && f)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<UUID>,
         ColumnVector<IPv4>,
         ColumnVector<IPv6>>(column, std::forward<F>(f));

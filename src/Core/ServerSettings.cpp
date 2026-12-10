@@ -11,6 +11,7 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/ServerSettings.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <IO/MMappedFileCache.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
@@ -244,6 +245,25 @@ Maximum number of idle standby threads to keep in the thread pool for requests t
     DECLARE(UInt64, ai_function_thread_pool_queue_size, 10'000, R"(
 The maximum number of jobs that can be scheduled on the thread pool for requests to AI providers.
 )", 0) \
+    DECLARE(UInt64, ai_call_result_cache_size, DEFAULT_AI_CALL_RESULT_CACHE_MAX_SIZE, R"(
+Maximum size in bytes of the cache of AI provider responses shared by all queries, see [`use_ai_call_result_cache`](/reference/settings/session-settings). 0 disables the cache.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
+    DECLARE(UInt64, ai_call_result_cache_ttl, DEFAULT_AI_CALL_RESULT_CACHE_TTL, R"(
+Time in seconds after which a response in the AI call result cache is not used anymore and the request is sent to the provider again, for example because the provider may have updated the model behind the same name. 0 (the default) means that responses never expire.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
+    DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
+Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
+
+When all threads are busy, a dictionary that already has a running update leaves the new request to it. A dictionary without a running update waits up to `update_queue_push_timeout_milliseconds` of the layout for a thread. Then the lookup and the other queued requests of this dictionary fail with `CANNOT_SCHEDULE_TASK`. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
+
+A change of this setting needs a server restart.
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_free_size, 0, R"(
 Maximum number of idle standby threads to keep in the thread pool for parsing input.
 )", 0) \
@@ -356,7 +376,8 @@ Recommendations for using object storage as `tmp_policy`:
 </Note>
 
 <Note>
-- Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+- `tmp_path` is not used if `tmp_policy` is set.
+- `tmp_policy` can be used together with [`temporary_data_in_cache`](/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): temporary data is then written to the cache, and the data that the cache has no space for is written to the volume of the policy.
 - `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` and are ignored.
 - Policy should have exactly *one volume*
 
@@ -409,12 +430,18 @@ See also:
 )", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
-In this section, you should specify the disk name with the type `cache`.
+In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
 In that case, the cache and temporary data will share the same space, and the disk cache can be evicted to create temporary data.
 
 <Note>
-Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+`tmp_path` is not used if `temporary_data_in_cache` is set.
 </Note>
+
+If the cache has no space for the temporary data of a query, the query fails with the `NOT_ENOUGH_SPACE` error.
+To avoid that, set [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy) as well, for example, with a disk in object storage.
+A temporary file is then written to the cache while the cache, and the filesystem of the cache, have space for it, and the rest of the file is written to the volume of the policy.
+The space of the cache for temporary data is limited by the `max_size` of the cache, so [`min_free_disk_space_for_temporary_data`](/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) is checked only on the volume of the policy, when the file starts its part there.
+The profile events `ExternalProcessingFilesFallbackFromCache` and `ExternalProcessingCompressedBytesFallbackFromCache` show how much temporary data did not fit in the cache.
 
 **Example**
 
@@ -425,7 +452,7 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 <storage_configuration>
     <disks>
         <local_disk>
-            <type>local</type>
+            <type>local_blob_storage</type>
             <path>/local_disk/</path>
         </local_disk>
 
@@ -441,6 +468,50 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 </storage_configuration>
 
 <temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+</clickhouse>
+```
+
+**Example**
+
+Temporary data is stored in the cache `tiny_local_cache`, and the data that the cache has no space for is stored in the object storage of `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+    <disks>
+        <local_disk>
+            <type>local_blob_storage</type>
+            <path>/local_disk/</path>
+        </local_disk>
+
+        <tiny_local_cache>
+            <type>cache</type>
+            <disk>local_disk</disk>
+            <path>/tiny_local_cache/</path>
+            <max_size>10G</max_size>
+        </tiny_local_cache>
+
+        <s3_tmp>
+            <type>s3_plain</type>
+            <endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+            <access_key_id>...</access_key_id>
+            <secret_access_key>...</secret_access_key>
+        </s3_tmp>
+    </disks>
+
+    <policies>
+        <tmp_in_s3>
+            <volumes>
+                <main>
+                    <disk>s3_tmp</disk>
+                </main>
+            </volumes>
+        </tmp_in_s3>
+    </policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
 </clickhouse>
 ```
 )", 0) \
@@ -1670,8 +1741,10 @@ until all the dictionaries finish their loading (successfully or not) before rec
 ```
 )", 0) \
     DECLARE(Bool, process_query_plan_packet, false, R"(
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
@@ -1946,7 +2019,7 @@ Note that configuration files that are loaded separately from the main server co
 Path on the local filesystem to store temporary data for processing large queries.
 
 <Note>
-- Only one option can be used to configure temporary data storage: tmp_path, tmp_policy, temporary_data_in_cache.
+- `tmp_path` is not used if `tmp_policy` or `temporary_data_in_cache` is set.
 - The trailing slash is mandatory.
 </Note>
 
@@ -3942,6 +4015,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     auto cache_max_size = [](const auto & cache) { return std::to_string(cache ? cache->maxSizeInBytes() : 0); };
     auto cache_max_count = [](const auto & cache) { return std::to_string(cache ? cache->maxCount() : 0); };
     const auto query_result_cache = context->getQueryResultCache();
+    const auto ai_call_result_cache = context->getAICallResultCache();
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -4020,6 +4094,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"index_uncompressed_cache_size", {cache_max_size(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)), ChangeableWithoutRestart::Yes}},
             {"mmap_cache_size", {cache_max_size(context->getMMappedFileCache()), ChangeableWithoutRestart::Yes}},
             {"query_condition_cache_size", {cache_max_size(context->getQueryConditionCache()), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_size", {cache_max_size(ai_call_result_cache), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_ttl", {std::to_string(ai_call_result_cache ? ai_call_result_cache->getTTL() : 0), ChangeableWithoutRestart::Yes}},
             {"encryption_header_cache_size", {cache_max_size(context->getEncryptionHeaderCache()), ChangeableWithoutRestart::Yes}},
             {"primary_index_cache_size", {cache_max_size(context->getPrimaryIndexCache()), ChangeableWithoutRestart::Yes}},
             {"statistics_cache_size", {cache_max_size(context->getStatisticsCache()), ChangeableWithoutRestart::Yes}},

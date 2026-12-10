@@ -11,6 +11,7 @@
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/IStorageWriteSession.h>
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -293,6 +294,10 @@ public:
     /// Same as getColumnSizes() but may return nullopt in some specific engines like Merge/Alias,
     /// and covers only the data visible to the user of `query_context`.
     virtual std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & /*query_context*/) const { return getColumnSizes(); }
+
+    /// The physical columns that `read` with `query_context` cannot read, e.g. of a type the read path chosen by the
+    /// settings of the query does not support. A query that needs no column reads another column to count its rows.
+    virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
@@ -911,6 +916,11 @@ public:
     };
     virtual std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & /*column_name*/, ContextPtr) const { return {}; }
+
+    /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
+    /// together with the number of rows, taken from the table metadata without reading the data.
+    virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)

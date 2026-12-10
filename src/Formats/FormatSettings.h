@@ -386,6 +386,8 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         size_t local_read_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_column_chunk_bytes_for_page_read = 4ul << 20;
         size_t memory_low_watermark = 2ul << 20;
         size_t memory_high_watermark = 4ul << 30;
 
@@ -621,6 +623,17 @@ struct FormatSettings : FormatSettingsEnums
         String input_table_name;
         String output_table_name = "table";
     } sqlite{};
+
+    struct
+    {
+        String sheet;
+        String range;
+        /// Not set means automatic detection.
+        std::optional<bool> header;
+        bool skip_empty_rows = true;
+        String output_sheet_name = "Sheet1";
+        bool output_write_header = true;
+    } excel{};
 
     struct
     {

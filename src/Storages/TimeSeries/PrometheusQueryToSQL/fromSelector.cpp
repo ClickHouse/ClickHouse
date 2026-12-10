@@ -30,7 +30,7 @@ namespace
                                     bool filter_stale_markers,
                                     ConverterContext & context)
     {
-        auto node_range = context.node_range_getter.get(node);
+        auto node_range = context.node_range_getter.getEvaluationRange(node);
         if (node_range.empty())
             return SQLQueryPiece{node, ResultType::RANGE_VECTOR, StoreMethod::EMPTY};
 

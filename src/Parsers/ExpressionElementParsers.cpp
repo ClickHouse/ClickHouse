@@ -1517,16 +1517,16 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
 
     static const std::unordered_set<std::string_view> decimal_names
     {
-        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256",
+        "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256", "DECIMAL512",
         /// Aliases registered by `DataTypesDecimal`.
         "DEC", "NUMERIC", "FIXED",
     };
 
     if (decimal_names.contains(name))
         return NumeralReader::Decimal;
-    if (name == "INT128" || name == "INT256")
+    if (name == "INT128" || name == "INT256" || name == "INT512")
         return NumeralReader::SignedInteger;
-    if (name == "UINT128" || name == "UINT256")
+    if (name == "UINT128" || name == "UINT256" || name == "UINT512")
         return NumeralReader::UnsignedInteger;
 
     return NumeralReader::None;

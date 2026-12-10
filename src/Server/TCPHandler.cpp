@@ -675,10 +675,14 @@ void TCPHandler::runImpl()
 
             if (query_state->stage == QueryProcessingStage::QueryPlan)
             {
-                if (!session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                /// A plan from another server of a cluster, which has proven that it knows the cluster secret, is always
+                /// accepted. A plan from a client is accepted only with `process_query_plan_packet`.
+                if (!is_interserver_authenticated
+                    && !session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Reading of QueryPlan packet is disabled. "
-                        "Enable process_query_plan_packet in server config or disable serialize_query_plan setting.");
+                        "Reading of QueryPlan packet from a client is disabled. "
+                        "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
+                        "or disable serialize_query_plan setting.");
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {
@@ -2630,7 +2634,7 @@ ClusterFunctionReadTaskResponsePtr TCPHandler::receiveClusterFunctionReadTaskRes
         case Protocol::Client::ReadTaskResponse:
         {
             auto task = std::make_shared<ClusterFunctionReadTaskResponse>();
-            task->deserialize(*in);
+            task->deserialize(*in, state.query_context);
             state.at_packet_boundary = true;
             return task;
         }
