@@ -89,16 +89,22 @@ def forge(label, table, flags):
                   # an empty `Data` block ends the external tables
                   + vu(2) + sb("") + vu(1) + NUL + vu(2) + struct.pack("<i", -1) + vu(0) + vu(0) + vu(0))
         code = None
-        if rv(f) == 2:   # 2 == Protocol::Server::Exception, thrown while building the plan
+        packet = rv(f)
+        if packet == 2:   # 2 == Protocol::Server::Exception, thrown while building the plan
             code = int.from_bytes(f.read(4), "little")
         else:
             # the packets are not parsed, as in 05791_aggregating_step_argument_types.sh
-            data = b""
+            data = bytes([packet])
             while True:
+                s.settimeout(1 if data.endswith(b"\x05") else 60)
                 try:
                     chunk = f.read1(65536)
                 except socket.timeout:
-                    break
+                    # nothing came after `EndOfStream` (5): the query is done
+                    if data.endswith(b"\x05"):
+                        break
+                    print(label, "timeout")
+                    return
                 if not chunk:
                     print(label, "connection lost")
                     return
@@ -107,7 +113,6 @@ def forge(label, table, flags):
                 if position >= 4:
                     code = int.from_bytes(data[position - 4:position], "little")
                     break
-                s.settimeout(1 if data.endswith(b"\x05") else 60)
         names = {117: "INCORRECT_DATA", 128: "TOO_LARGE_ARRAY_SIZE"}
         print(label, "accepted" if code is None else names.get(code, code))
 

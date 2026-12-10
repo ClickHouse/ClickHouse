@@ -61,6 +61,18 @@ SELECT count(), arraySort(groupUniqArray(y)) FROM (SELECT * FROM t_sizes_plan_tu
 SELECT arraySort(groupArray(explain)) FROM (SELECT DISTINCT trim(explain) AS explain FROM (EXPLAIN header = 1 SELECT count(), groupUniqArray(y) FROM (SELECT * FROM t_sizes_plan_tuple) ARRAY JOIN arr AS x ARRAY JOIN arr2 AS y) WHERE match(explain, '^\\W*(Header: )?(arr|tup)[.\\w]* '));
 DROP TABLE t_sizes_plan_tuple;
 
+SELECT '-- two arrays in one step, the sizes are still compared';
+DROP TABLE IF EXISTS t_sizes_plan_two;
+CREATE TABLE t_sizes_plan_two (id UInt64, a Array(UInt64), b Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sizes_plan_two VALUES (1, [1, 2], [3, 4]);
+-- the plan removes the sorting of the subquery, then nothing reads y
+SET query_plan_remove_redundant_sorting = 1;
+SELECT sum(x) FROM (SELECT x FROM t_sizes_plan_two ARRAY JOIN a AS x, b AS y ORDER BY y);
+SELECT countIf(explain LIKE '%ARRAY JOIN a, b.size0 (only sizes)%') FROM (EXPLAIN actions = 1 SELECT sum(x) FROM (SELECT x FROM t_sizes_plan_two ARRAY JOIN a AS x, b AS y ORDER BY y));
+INSERT INTO t_sizes_plan_two VALUES (2, [1, 2], [3]);
+SELECT sum(x) FROM (SELECT x FROM t_sizes_plan_two ARRAY JOIN a AS x, b AS y ORDER BY y); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+DROP TABLE t_sizes_plan_two;
+
 SELECT '-- small blocks';
 SELECT count(), sum(id) FROM t_sizes_plan ARRAY JOIN arr SETTINGS max_block_size = 1;
 SELECT count(), sum(id) FROM t_sizes_plan LEFT ARRAY JOIN arr SETTINGS max_block_size = 1;

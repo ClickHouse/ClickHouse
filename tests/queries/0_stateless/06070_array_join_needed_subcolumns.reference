@@ -34,6 +34,9 @@ arr.size0
 ['Header: arr.size0 UInt64','tup.a UInt64']
 8	['u','v','x','y']
 ['Header: arr.size0 UInt64','arr2 Array(String)']
+-- two arrays in one step, the sizes are still compared
+3
+1
 -- small blocks
 4	6
 5	8
