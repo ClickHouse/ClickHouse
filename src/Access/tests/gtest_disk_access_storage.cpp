@@ -39,6 +39,33 @@ std::shared_ptr<User> makeUser(const String & name)
 
 }
 
+namespace DB::ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+TEST(AccessEntityIO, RejectsExplicitFunctionGrantsWhenDisabled)
+{
+    for (const char * definition : {
+             "ATTACH ROLE r; ATTACH GRANT FUNCTION ON hex TO r;",
+             "ATTACH USER u; ATTACH REVOKE FUNCTION ON * FROM u;",
+             "ATTACH USER u IDENTIFIED WITH plaintext_password BY 'p' GRANTS (FUNCTION ON hex);"})
+    {
+        SCOPED_TRACE(definition);
+        try
+        {
+            deserializeAccessEntity(definition);
+            ADD_FAILURE() << "Expected SUPPORT_IS_DISABLED";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+        }
+    }
+
+    EXPECT_NO_THROW(deserializeAccessEntity("ATTACH ROLE r; ATTACH GRANT ALL ON *.* TO r;"));
+}
+
 TEST(AccessEntityIO, RejectsQueryParameters)
 {
     EXPECT_THROW(deserializeAccessEntity("ATTACH ROLE {r:Identifier};"), Exception);

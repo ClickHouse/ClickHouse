@@ -1105,7 +1105,9 @@ it is not re-read by `SYSTEM RELOAD CONFIG`, so changing the list requires a res
 
 While the list is empty, `GRANT` and `REVOKE` of `FUNCTION`, and the `GRANTS` clause with it, are rejected:
 servers which do not support this privilege cannot read users and roles which have it. So in a cluster, list
-the functions after every server is upgraded. `GRANT ALL` is not affected.
+the functions after every server is upgraded. This also applies to grants loaded from `users.xml`, access
+storage, or a backup. Before clearing the list, remove explicit `FUNCTION` grants and revokes from users,
+roles, and authentication methods. `GRANT ALL` is not affected.
 
 Aliases: `EXECUTE FUNCTION`, `USE FUNCTION`.
 

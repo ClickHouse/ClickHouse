@@ -409,6 +409,7 @@ namespace
     /// Updates grants of a specified user or role.
     void updateFromQuery(IAccessEntity & grantee, const ASTGrantQuery & query)
     {
+        AccessControl::checkFunctionGrantsAreEnabled(query.access_rights_elements);
         query.access_rights_elements.throwIfFilterIsNotCompilable();
 
         AccessRightsElements elements_to_grant;

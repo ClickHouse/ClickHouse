@@ -243,8 +243,8 @@ public:
     /// Throws if `elements` grant or revoke `FUNCTION` while `functions_requiring_grant` is empty. A server
     /// which does not know this privilege cannot read `ATTACH GRANT FUNCTION ...` and may skip the whole user
     /// or role, so the privilege is usable only after the administrator has enabled the feature, which is to
-    /// be done once every server of the cluster supports it. Only for the statements which change access
-    /// rights: what is already stored is loaded whatever the setting.
+    /// be done once every server of the cluster supports it. This applies to grants in SQL, configuration,
+    /// and stored user and role definitions, including authentication-method grants.
     static void checkFunctionGrantsAreEnabled(const AccessRightsElements & elements);
     /// Read once at server start; `SYSTEM RELOAD CONFIG` does not re-read it, as for every other
     /// setting of the `access_control_improvements` section.

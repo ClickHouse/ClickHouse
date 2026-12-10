@@ -126,6 +126,7 @@ namespace
         if (query.grantees)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "You can't specify grantees in query using config file");
 
+        AccessControl::checkFunctionGrantsAreEnabled(query.access_rights_elements);
         query.access_rights_elements.throwIfFilterIsNotCompilable();
         AccessControl::canonicalizeFunctionNames(query.access_rights_elements);
 

@@ -503,6 +503,7 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
 
 AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & query, ContextPtr context, bool validate, std::optional<time_t> now)
 {
+    AccessControl::checkFunctionGrantsAreEnabled(query.grants);
     auto auth_data = fromASTImpl(query, context, validate, now);
 
     if (!query.grants.structurallyEmpty())

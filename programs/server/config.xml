@@ -920,7 +920,9 @@
              The list is read at server start only. Empty by default for backward compatibility.
              While it is empty, GRANT and REVOKE of FUNCTION are rejected, because servers without this
              privilege cannot read users and roles which have it: in a cluster, list the functions after
-             every server is upgraded. GRANT ALL includes FUNCTION ON *. Example:
+             every server is upgraded. Before clearing the list, remove explicit FUNCTION grants and revokes,
+             including grants on authentication methods, so stored users and roles can still be loaded.
+             GRANT ALL includes FUNCTION ON *. Example:
              <functions_requiring_grant>
                  <function>decrypt</function>
                  <function>tryDecrypt</function>

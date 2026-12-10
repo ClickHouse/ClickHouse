@@ -2,6 +2,7 @@
 #include <Access/UsersConfigAccessStorage.h>
 #include <Access/Role.h>
 #include <Access/User.h>
+#include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <gtest/gtest.h>
 #include <sstream>
@@ -23,6 +24,24 @@ std::shared_ptr<const EntityT> loadWithGrants(const String & grants)
     storage.setConfig(*config);
     return storage.tryRead<EntityT>("e");
 }
+}
+
+namespace DB::ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+TEST(UsersConfigGrants, RejectsExplicitFunctionGrantWhenDisabled)
+{
+    try
+    {
+        loadWithGrants<User>("<query>GRANT FUNCTION ON hex</query>");
+        FAIL() << "Expected SUPPORT_IS_DISABLED";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
 }
 
 TEST(UsersConfigGrants, RevokeFilterOfSourceGrantedWithoutFilter)
