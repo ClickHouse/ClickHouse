@@ -470,7 +470,7 @@ void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries_in_ini
         }
         catch (...) // NOLINT(bugprone-empty-catch)
         {
-            /// The object is unloaded anyway; the other finalizers have already run.
+            /// Ok: the object is unloaded anyway; the other finalizers have already run.
         }
     }
 
