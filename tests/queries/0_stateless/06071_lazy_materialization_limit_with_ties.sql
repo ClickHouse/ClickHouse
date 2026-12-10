@@ -71,6 +71,13 @@ SELECT countIf(explain LIKE '%Lazily read columns:%') FROM (
     EXPLAIN actions = 1 SELECT l.a AS a, l.heavy AS heavy, r.rheavy AS rheavy FROM l JOIN r ON l.k = r.k ORDER BY r.rs, l.s LIMIT 4 WITH TIES)
 SETTINGS join_algorithm = 'full_sorting_merge';
 
+SELECT '-- query_plan_lazy_materialization_with_ties = 0: no lazy read';
+SELECT countIf(explain LIKE '%Lazily read columns:%') FROM (EXPLAIN actions = 1 SELECT a, s, heavy FROM l ORDER BY s LIMIT 3 WITH TIES)
+SETTINGS query_plan_lazy_materialization_with_ties = 0;
+SELECT countIf(explain LIKE '%Lazily read columns:%') FROM (
+    EXPLAIN actions = 1 SELECT l.a AS a, l.heavy AS heavy, r.rheavy AS rheavy FROM l JOIN r ON l.k = r.k ORDER BY r.rs, l.s LIMIT 4 WITH TIES)
+SETTINGS query_plan_lazy_materialization_with_ties = 0;
+
 SELECT '-- a read in order with a filter: no lazy read';
 -- The read in order sends the rows as it reads them, and the lazy read would keep the whole group of ties, 66666 rows of
 -- 1000 bytes each, in memory. The memory use is not checked: random settings change it too much.

@@ -547,7 +547,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     /// of any size where the read without it keeps one block. This pass runs after `optimizeReadInOrder`, and a source of
     /// this pass reports an order to `applyOrder`, which runs later, only when it reads in order. So the type is final.
     if (limit_step->withTies()
-        && !(sorting_step && sorting_step->getType() == SortingStep::Type::Full && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
+        && !(settings.lazy_materialization_with_ties && sorting_step && sorting_step->getType() == SortingStep::Type::Full && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
         return false;
 
     const auto limit = limit_step->getLimit();

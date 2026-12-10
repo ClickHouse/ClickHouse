@@ -663,6 +663,7 @@ std::unordered_map<String, CHSetting> performanceSettings
             {"0", "1", "'auto'"},
             false)},
        {"query_plan_lazy_materialization_for_join", trueOrFalseSetting},
+       {"query_plan_lazy_materialization_with_ties", trueOrFalseSetting},
        {"query_plan_lift_up_array_join", trueOrFalseSetting},
        {"query_plan_lift_up_union", trueOrFalseSetting},
        {"query_plan_lower_array_join_function", trueOrFalseSetting},

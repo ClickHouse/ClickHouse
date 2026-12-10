@@ -22,6 +22,9 @@
 0
 0
 0
+-- query_plan_lazy_materialization_with_ties = 0: no lazy read
+0
+0
 -- a read in order with a filter: no lazy read
 0
 66666	3603802925240576987

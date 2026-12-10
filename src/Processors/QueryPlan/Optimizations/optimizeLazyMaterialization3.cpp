@@ -1720,7 +1720,7 @@ bool optimizeLazyMaterialization3(
     /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`, see `sort_key_positions`.
     if (limit_step->withTies())
     {
-        if (!sorting_step)
+        if (!settings.lazy_materialization_with_ties || !sorting_step)
             return false;
 
         const auto & sort_description = sorting_step->getSortDescription();
