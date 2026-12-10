@@ -18,6 +18,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -563,10 +564,23 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
         && anyInTypeTree(*from_type, [](const IDataType & type) { return isFixedString(type); }))
         return std::nullopt;
 
+    /// And in the opposite orientation: for an `Array(FixedString(2))` expression, `x = ['a\0']` and `x = ['a\0\0']`
+    /// both hold for `['a']`, but the conversion keeps the oversized string, so the converted constants differ.
+    const auto bare_expr_type = removeLowCardinalityAndNullable(expr_type);
+    if (!isFixedString(bare_expr_type) && anyInTypeTree(*expr_type, [](const IDataType & type) { return isFixedString(type); }))
+        return std::nullopt;
+
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(
         fixedStringConstantAsComparedWith(constant_node->getValue(), from_type, expr_type), *expr_type, from_type.get());
     if (converted.isNull())
+        return std::nullopt;
+
+    /// A string converted to `FixedString(N)` is zero-padded to `N` bytes, which represents every value it matches,
+    /// but a longer one is kept as is, while it still equals the value of its first `N` bytes if the rest are zeros.
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(bare_expr_type.get());
+        fixed_string_type && converted.getType() == Field::Types::String
+        && converted.safeGet<String>().size() != fixed_string_type->getN())
         return std::nullopt;
 
     return converted;
