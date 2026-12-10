@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-struct EngineBuilder;
+struct ExclusiveEngineBuilder;
 struct SharedExternEngine;
 
 #if USE_AZURE_BLOB_STORAGE
@@ -54,7 +54,7 @@ protected:
     /// Create "EngineBuilder" which allows to work with
     /// delta-kernel-rs ffi api and performs all interactions
     /// with object storage layer.
-    [[nodiscard]] virtual ::EngineBuilder * createBuilder() const = 0;
+    [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
 public:
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
