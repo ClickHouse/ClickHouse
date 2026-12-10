@@ -348,10 +348,6 @@ private:
 
     void resolveQuery(const QueryTreeNodePtr & query_node, IdentifierResolveScope & scope);
 
-    /// A `SELECT` executes its functions as the user, and a function checks the privileges that depend on its arguments
-    /// when it is executed, so the analysis does not check them. This checks them if another server executes the functions.
-    void checkDeferredArgumentsAccess(const QueryTreeNodePtr & node, const ContextPtr & context) const;
-
     void resolveUnion(const QueryTreeNodePtr & union_node, IdentifierResolveScope & scope);
 
     /// Lambdas that are currently in resolve process.
@@ -434,9 +430,6 @@ private:
     std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
 
     const bool only_analyze;
-
-    /// Whether functions are built without `IFunctionOverloadResolver::checkArgumentsAccessOnBuild`.
-    bool defer_arguments_access_check = false;
 
     /// @sa the constructor.
     const std::optional<Names> identifier_typo_hint_columns;

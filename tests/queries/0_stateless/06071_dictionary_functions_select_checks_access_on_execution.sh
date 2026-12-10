@@ -8,7 +8,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # that is not read. It needs the `dictGet` grant only for the functions that it executes.
 
 username="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-dictionary="${CLICKHOUSE_DATABASE}.d"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${username};
@@ -39,13 +38,11 @@ ${CLICKHOUSE_CLIENT} -m --query "
     GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.dst TO ${username};
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.plain TO ${username};
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v TO ${username};
-    GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO ${username};
-    GRANT SELECT ON system.one TO ${username};
 "
 
 function as_user()
 {
-    echo "$1" | sed "s/${CLICKHOUSE_DATABASE}/current_database/g"
+    echo "$1"
     local output
     output=$(${CLICKHOUSE_CLIENT} --user "${username}" --query "$1" 2>&1)
     if grep -q -F "ACCESS_DENIED" <<< "${output}"
@@ -87,18 +84,10 @@ as_user "ALTER TABLE t UPDATE x = name WHERE 1 SETTINGS mutations_sync = 2"
 as_user "ALTER TABLE t UPDATE x = 'c' WHERE has SETTINGS mutations_sync = 2"
 as_user "SELECT id, x FROM t"
 
-# A shard may execute the query as another user, so the grant is checked for every function of such a query.
-echo "--- no grants, a shard executes the query"
-query_over_shard="SELECT dictHas('${dictionary}', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0"
-as_user "SELECT dummy FROM remote('127.0.0.2', system.one)"
-as_user "${query_over_shard}"
-as_user "SELECT dummy FROM (SELECT dummy, dictHas('${dictionary}', toUInt64(dummy + 1)) AS has FROM remote('127.0.0.2', system.one))"
-
 echo "--- dictGet"
-${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON ${dictionary} TO ${username}"
+${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.d TO ${username}"
 as_user "SELECT name FROM v"
 as_user "SELECT name, has, nested, in_lambda FROM t"
-as_user "${query_over_shard}"
 as_user "ALTER TABLE t UPDATE x = name WHERE 1 SETTINGS mutations_sync = 2"
 as_user "SELECT id, x FROM t"
 

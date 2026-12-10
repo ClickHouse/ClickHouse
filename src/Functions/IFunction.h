@@ -483,11 +483,7 @@ class IFunctionOverloadResolver : public std::enable_shared_from_this<IFunctionO
 public:
     virtual ~IFunctionOverloadResolver() = default;
 
-    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
-
-    /// Builds the function without `checkArgumentsAccessOnBuild`, for a caller that defers this check or does not need it,
-    /// see `QueryAnalyzer::checkDeferredArgumentsAccess`.
-    FunctionBasePtr buildWithoutArgumentsAccessCheck(const ColumnsWithTypeAndName & arguments) const;
+    virtual FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
 
     /// Checks the privileges required to use the function. `build` calls it before anything else.
     /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
@@ -597,9 +593,6 @@ public:
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
 protected:
-
-    /// Builds the function. `build` and `buildWithoutArgumentsAccessCheck` call it after the checks of the privileges.
-    virtual FunctionBasePtr buildWithoutAccessChecks(const ColumnsWithTypeAndName & arguments) const;
 
     virtual FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & /* arguments */, const DataTypePtr & /* result_type */) const;
 

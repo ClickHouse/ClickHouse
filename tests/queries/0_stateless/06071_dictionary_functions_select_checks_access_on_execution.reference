@@ -49,20 +49,11 @@ ALTER TABLE t UPDATE x = 'c' WHERE has SETTINGS mutations_sync = 2
 ACCESS_DENIED
 SELECT id, x FROM t
 1	a
---- no grants, a shard executes the query
-SELECT dummy FROM remote('127.0.0.2', system.one)
-0
-SELECT dictHas('current_database.d', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0
-ACCESS_DENIED
-SELECT dummy FROM (SELECT dummy, dictHas('current_database.d', toUInt64(dummy + 1)) AS has FROM remote('127.0.0.2', system.one))
-ACCESS_DENIED
 --- dictGet
 SELECT name FROM v
 secret
 SELECT name, has, nested, in_lambda FROM t
 secret	1	secret!	['secret']
-SELECT dictHas('current_database.d', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0
-1
 ALTER TABLE t UPDATE x = name WHERE 1 SETTINGS mutations_sync = 2
 
 SELECT id, x FROM t

@@ -77,9 +77,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
-#include <Interpreters/Cluster.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/ProcessList.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -144,7 +142,6 @@ namespace Setting
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsString cluster_for_parallel_replicas;
 }
 
 
@@ -441,26 +438,6 @@ void QueryAnalyzer::applyRootScopeRestrictions(const QueryTreeNodePtr & node, Id
         union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
 }
 
-/// Whether `context` belongs to a statement that is a `SELECT`. It stores no expression and executes its functions as the user.
-static bool isContextOfSelectQuery(const ContextPtr & context)
-{
-    const auto process_list_element = context->getProcessListElementSafe();
-    return process_list_element && process_list_element->getQueryKind() == IAST::QueryKind::Select;
-}
-
-/// Whether parallel replicas may execute the functions of a query as another user.
-/// A cluster without a secret runs queries as the user from its configuration.
-static bool mayReadFromParallelReplicasAsAnotherUser(const ContextPtr & context)
-{
-    const auto & settings = context->getSettingsRef();
-    const auto & cluster_name = settings[Setting::cluster_for_parallel_replicas].value;
-    if (settings[Setting::allow_experimental_parallel_reading_from_replicas] == 0 || cluster_name.empty())
-        return false;
-
-    const auto cluster = context->tryGetCluster(cluster_name);
-    return cluster && cluster->getSecret().empty();
-}
-
 void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
 {
     IdentifierResolveScope & scope = createIdentifierResolveScope(node, /*parent_scope=*/ nullptr);
@@ -469,8 +446,6 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
 
     if (!scope.context)
         scope.context = context;
-
-    defer_arguments_access_check = isContextOfSelectQuery(scope.context);
 
     if (!scope.context->getSettingsRef()[Setting::enable_identifier_resolve_cache])
         scope.disableIdentifierCachePermanently();
@@ -552,7 +527,6 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
     }
 
     restoreReplacedTableStoragesIfNeeded(node);
-    checkDeferredArgumentsAccess(node, scope.context);
     validateCorrelatedSubqueries(node, scope.context);
     inlineMaterializedCTEIfNeeded(node, context);
 }
@@ -604,43 +578,6 @@ void QueryAnalyzer::resolveConstantExpression(QueryTreeNodePtr & node, const Tab
 
     restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);
-}
-
-void QueryAnalyzer::checkDeferredArgumentsAccess(const QueryTreeNodePtr & node, const ContextPtr & context) const
-{
-    if (!defer_arguments_access_check)
-        return;
-
-    /// A shard or a replica may run the query as another user, so the check that a function does there is not enough.
-    bool another_server_executes_functions = mayReadFromParallelReplicasAsAnotherUser(context);
-    if (!another_server_executes_functions)
-    {
-        traverseQueryTree(node, Everything{}, [&](const QueryTreeNodePtr & current_node)
-        {
-            if (const auto * table_node = current_node->as<TableNode>())
-            {
-                another_server_executes_functions |= table_node->getStorage()->isRemote();
-            }
-            else if (const auto * table_function_node = current_node->as<TableFunctionNode>())
-            {
-                const auto & storage = table_function_node->getStorage();
-                another_server_executes_functions |= storage && storage->isRemote();
-            }
-        });
-    }
-
-    if (!another_server_executes_functions)
-        return;
-
-    traverseQueryTree(node, Everything{}, [&](const QueryTreeNodePtr & current_node)
-    {
-        const auto * function_node = current_node->as<FunctionNode>();
-        if (!function_node || !function_node->isOrdinaryCall())
-            return;
-
-        if (auto function = FunctionFactory::instance().tryGet(function_node->getFunctionName(), context))
-            function->checkArgumentsAccessOnBuild(function_node->getArgumentColumns());
-    });
 }
 
 /** Append the immediate child table expressions of a join-tree internal node to `children`.

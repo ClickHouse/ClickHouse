@@ -910,7 +910,7 @@ public:
         return calculateResultType(columns);
     }
 
-    FunctionBasePtr buildWithoutAccessChecks(const ColumnsWithTypeAndName & arguments) const override
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
         DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
         NullPresence null_presence = getNullPresense(arguments);

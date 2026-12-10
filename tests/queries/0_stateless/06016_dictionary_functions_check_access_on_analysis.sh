@@ -83,7 +83,7 @@ as_user "CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dic
 # A shard resolves such a name in its default database, so the grant for the dictionary there allows the query.
 echo "--- dictionary in the default database of the server"
 dictionary_in_default="d_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-query_over_shard="SELECT dictHas('${dictionary_in_default}', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0"
+query_over_shard="DESCRIBE (SELECT dictHas('${dictionary_in_default}', toUInt64(dummy + 1)) AS has FROM remote('127.0.0.2', system.one))"
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP DICTIONARY IF EXISTS default.${dictionary_in_default};
     CREATE DICTIONARY default.${dictionary_in_default} (id UInt64, value String)

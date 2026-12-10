@@ -945,17 +945,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
 {
     checkAccessOnBuild();
     checkArgumentsAccessOnBuild(arguments);
-    return buildWithoutAccessChecks(arguments);
-}
 
-FunctionBasePtr IFunctionOverloadResolver::buildWithoutArgumentsAccessCheck(const ColumnsWithTypeAndName & arguments) const
-{
-    checkAccessOnBuild();
-    return buildWithoutAccessChecks(arguments);
-}
-
-FunctionBasePtr IFunctionOverloadResolver::buildWithoutAccessChecks(const ColumnsWithTypeAndName & arguments) const
-{
     FunctionBasePtr base;
 
     /// Use FunctionBaseDynamicAdaptor if default implementation for Dynamic is enabled and we have Dynamic type in arguments.
