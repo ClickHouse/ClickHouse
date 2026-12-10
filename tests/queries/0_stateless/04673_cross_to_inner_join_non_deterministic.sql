@@ -82,5 +82,16 @@ FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
     SELECT l.x FROM t_guard_l AS l, t_guard_r AS r WHERE l.k = r.k AND l.x + r.y > 1 AND l.t = r.t
     SETTINGS cross_to_inner_join_rewrite = 1);
 
+SELECT l.x, r.y FROM t_guard_l AS l CROSS JOIN t_guard_r AS r WHERE l.x + r.k = 2 AND l.d * 100 >= r.d AND l.k = r.k ORDER BY ALL
+SETTINGS cross_to_inner_join_rewrite = 1, query_plan_merge_filters = 1;
+
+SELECT position(explain, 'INNER JOIN') > 0
+    AND position(explain, 'WHERE') > 0
+    AND position(explain, 'WHERE') < position(explain, 'equals(plus(__table1.x, __table2.k), 2)')
+    AND position(explain, 'equals(plus(__table1.x, __table2.k), 2)') < position(explain, 'greaterOrEquals(multiply(__table1.d, 100), __table2.d)')
+FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
+    SELECT l.x FROM t_guard_l AS l, t_guard_r AS r WHERE l.x + r.k = 2 AND l.d * 100 >= r.d AND l.k = r.k
+    SETTINGS cross_to_inner_join_rewrite = 1);
+
 DROP TABLE t_guard_l;
 DROP TABLE t_guard_r;

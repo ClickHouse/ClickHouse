@@ -79,8 +79,7 @@ void extractJoinConditions(
     const QueryTreeNodePtr & node,
     QueryTreeNodes & equi_conditions,
     QueryTreeNodes & other,
-    ConditionPositions & positions,
-    bool & kept_behind_condition)
+    ConditionPositions & positions)
 {
     auto * func = node->as<FunctionNode>();
     if (!func || func->getFunctionName() != "and")
@@ -106,13 +105,12 @@ void extractJoinConditions(
         else
         {
             other.push_back(node);
-            kept_behind_condition = true;
         }
     }
     else if (func->getFunctionName() == "and")
     {
         for (const auto & arg : args)
-            extractJoinConditions(arg, equi_conditions, other, positions, kept_behind_condition);
+            extractJoinConditions(arg, equi_conditions, other, positions);
     }
     else
     {
@@ -434,8 +432,7 @@ public:
         QueryTreeNodes equi_conditions;
         QueryTreeNodes other_conditions;
         ConditionPositions positions;
-        bool kept_behind_condition = false;
-        extractJoinConditions(where_node, equi_conditions, other_conditions, positions, kept_behind_condition);
+        extractJoinConditions(where_node, equi_conditions, other_conditions, positions);
         if (equi_conditions.empty())
         {
             checkNotRewritten(cross_join_node.getJoinTypes(), join_tree_node);
@@ -454,9 +451,8 @@ public:
         auto table_node = rebuildJoins(tables_with_conditions);
         query_node->getJoinTreeNode() = table_node;
 
-        /// The equality kept in WHERE must stay behind the conditions written before it.
-        if (kept_behind_condition)
-            std::ranges::stable_sort(other_conditions, {}, [&](const auto & condition) { return positions.at(condition.get()); });
+        /// WHERE keeps the written order of its conditions, so each one still filters the rows the later ones see.
+        std::ranges::stable_sort(other_conditions, {}, [&](const auto & condition) { return positions.at(condition.get()); });
         where_node = makeConjunction(other_conditions);
     }
 
