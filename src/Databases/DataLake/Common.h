@@ -15,7 +15,7 @@ String trim(const String & str);
 /// Returned views point into `type_str`.
 std::vector<std::string_view> splitTypeArguments(std::string_view type_str);
 
-DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix = "");
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix = "", const String & timezone_for_timestamptz = "UTC");
 
 /// Converts Iceberg types to Glue/Hive strings; ClickHouse reads exact types from `metadata.json`.
 String icebergTypeToGlueType(const Poco::Dynamic::Var & type);

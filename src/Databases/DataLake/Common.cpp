@@ -83,7 +83,7 @@ std::vector<std::string_view> splitTypeArguments(std::string_view type_str)
     return args;
 }
 
-DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix)
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix, const String & timezone_for_timestamptz)
 {
     /// Catalog controls nesting depth of this type string.
     checkStackSize();
@@ -97,7 +97,7 @@ DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String 
     {
         const size_t open = name.find('<');
         std::string_view inner = name.substr(open + 1, name.size() - open - 2);
-        return std::make_shared<DB::DataTypeArray>(getType(inner, nullable));
+        return std::make_shared<DB::DataTypeArray>(getType(inner, nullable, "", timezone_for_timestamptz));
     }
 
     if (name.starts_with("map<") && name.ends_with(">"))
@@ -108,7 +108,8 @@ DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String 
         if (args.size() != 2)
             throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Invalid data type {}", type_name);
 
-        return std::make_shared<DB::DataTypeMap>(getType(args[0], false), getType(args[1], nullable));
+        return std::make_shared<DB::DataTypeMap>(
+            getType(args[0], false, "", timezone_for_timestamptz), getType(args[1], nullable, "", timezone_for_timestamptz));
     }
 
     if (name.starts_with("struct<") && name.ends_with(">"))
@@ -130,12 +131,12 @@ DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String 
             String full_field_name = prefix.empty() ? field_name : prefix + "." + field_name;
 
             field_names.push_back(full_field_name);
-            field_types.push_back(getType(field_type, nullable, full_field_name));
+            field_types.push_back(getType(field_type, nullable, full_field_name, timezone_for_timestamptz));
         }
         return std::make_shared<DB::DataTypeTuple>(field_types, field_names);
     }
 
-    auto type = DB::Iceberg::IcebergSchemaProcessor::getSimpleType(String(name));
+    auto type = DB::Iceberg::IcebergSchemaProcessor::getSimpleType(String(name), /*allow_geo_parser=*/ true, timezone_for_timestamptz);
     return nullable ? DB::makeNullable(type) : type;
 }
 

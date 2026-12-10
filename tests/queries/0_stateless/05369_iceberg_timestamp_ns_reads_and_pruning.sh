@@ -89,14 +89,14 @@ for table in unpartitioned bucket identity; do
     cp -R "${DIR}/${table}" "${DIR}/insert_${table}"
     $CH --query "CREATE TABLE ${table} ENGINE = IcebergLocal('${DIR}/insert_${table}/')"
     $CH --query "INSERT INTO ${table} (id, ts, tstz) VALUES (11, '2025-01-01 00:00:00.123456789', '2025-01-01 00:00:00.123456789')" 2>&1 \
-        | grep -o -m1 'Unsupported type for iceberg DateTime64(9)'
+        | grep -o -m1 "Unsupported type for iceberg DateTime64(9, 'UTC')"
     for settings in "" "SETTINGS ${NO_PRUNING}"; do
         $CH --query "SELECT '${table}', groupArray(id), max(ts) FROM ${table} WHERE ts > '2024-06-01' AND ts < '2262-01-01' ${settings}"
     done
     $CH --query "DROP TABLE ${table}"
 done
 
-# The declared precision is replaced: the table itself becomes DateTime64(6), digits below a microsecond are
+# The declared precision is replaced: the table itself becomes DateTime64(6, 'UTC'), digits below a microsecond are
 # dropped on INSERT, and bounds are written in microseconds.
 echo "DateTime64 columns created by ClickHouse are stored as microsecond timestamp"
 for precision in 9 3; do
