@@ -1113,8 +1113,6 @@ public:
     /// Makes this query context a part of the query that owns `group`, scheduled under the settings of that
     /// query, not its own. Call after `makeQueryContext` and before the group is created.
     void setParentSchedulingGroup(QuerySchedulingGroupPtr group);
-    /// The group set by `setParentSchedulingGroup`, or `nullptr` if this query context is not a part of another query.
-    QuerySchedulingGroupPtr getParentSchedulingGroup() const;
     /// Marks the query as a metadata query (see `is_metadata_query`).
     /// Must be called before the workload classifier is first acquired.
     void setMetadataQuery();

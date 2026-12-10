@@ -3081,12 +3081,6 @@ void Context::setParentSchedulingGroup(QuerySchedulingGroupPtr group)
     parent_scheduling_group = std::move(group);
 }
 
-QuerySchedulingGroupPtr Context::getParentSchedulingGroup() const
-{
-    std::lock_guard lock(mutex);
-    return parent_scheduling_group;
-}
-
 void Context::setMetadataQuery()
 {
     std::lock_guard lock(mutex);
