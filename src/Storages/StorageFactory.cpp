@@ -181,9 +181,14 @@ DiskPtr StorageFactory::Arguments::getDisk(const String & name) const
 std::pair<DiskPtr, CustomDiskRegistrationPtr> StorageFactory::Arguments::getDiskWithCustomDiskRegistration(const String & name) const
 {
     auto result = getContext()->getDiskWithCustomDiskRegistration(name);
+    /// The same checks as in `getDisk`.
     /// A short `ATTACH` uses the disk of its own stored definition, so its hosts are exempt like loading at start.
     if (!isLoadingFromExistingMetadata(mode))
+    {
         DiskFromAST::ensureDiskIsAllowed(result.first, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+        if (!query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(result.first, getLocalContext());
+    }
     return result;
 }
 
