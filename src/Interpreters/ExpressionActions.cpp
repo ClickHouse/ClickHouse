@@ -1957,7 +1957,12 @@ void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
             /// only afterwards. So cost it over the rows of the blocks it was wrapped into `ColumnFunction`s for.
             auto input_rows = state.current_round_block_rows;
             auto estimated_full_execution_elapsed = round_per_row_elapsed * static_cast<double>(input_rows);
-            if (estimated_full_execution_elapsed >= static_cast<double>(round_profile.execution_elapsed))
+            /// Require the eager execution to save a noticeable part of the time. Without a margin, an action whose
+            /// lazy execution skips no rows and has no measurable overhead is estimated to cost the same eagerly,
+            /// and the rounding of the floating point estimate decides the switch at random.
+            static constexpr double min_relative_gain_to_switch = 0.05;
+            if (estimated_full_execution_elapsed
+                >= static_cast<double>(round_profile.execution_elapsed) * (1.0 - min_relative_gain_to_switch))
             {
                 state.non_beneficial_rounds = 0;
                 /// The lazy execution is beneficial again (the workload has changed), so after a future switch to
