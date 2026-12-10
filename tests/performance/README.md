@@ -27,7 +27,8 @@ the median runtime of each test in the PR runs of the same architecture with its
 largest recorded number of queries, from 8 days to 1 day before the workflow run
 started, so that a rerun of some shards with the same selection keeps the
 placement of the others. A test without such a runtime gets the upper quartile, a
-test changed since, or absent from, the coverage timings at least that.
+test changed since, or absent from, the coverage timings at least that. When no
+test has such a runtime, the coverage timings are used instead.
 
 The `pr-performance` label runs the full test suite on eight ARM shards; AMD
 uses coverage selection on six shards. Changes that coverage cannot see use the
