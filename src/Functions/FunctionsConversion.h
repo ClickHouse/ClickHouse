@@ -1662,18 +1662,18 @@ struct ConvertThroughParsingImpl
             vec_null_map_to = &col_null_map_to->getData();
         }
 
-        const ColumnString::Chars * chars = nullptr;
-        const IColumn::Offsets * offsets = nullptr;
+        std::optional<ColumnString::CharsView> chars;
+        std::optional<IColumn::OffsetsView> offsets;
         size_t fixed_string_size = 0;
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            chars = &col_from_string->getChars();
-            offsets = &col_from_string->getOffsets();
+            chars = col_from_string->getChars();
+            offsets = col_from_string->getOffsets();
         }
         else
         {
-            chars = &col_from_fixed_string->getChars();
+            chars = col_from_fixed_string->getChars();
             fixed_string_size = col_from_fixed_string->getN();
         }
 
@@ -3298,7 +3298,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3434,7 +3434,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const ColumnFixedString::Chars & data_from = col_from->getChars();
+                ColumnFixedString::CharsView data_from = col_from->getChars();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = col_from->size();
@@ -3484,7 +3484,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3846,7 +3846,9 @@ struct ConvertImplGenericFromString
         const IDataType & data_type_to = *result_type;
         auto res = data_type_to.createColumn();
         auto serialization = data_type_to.getDefaultSerialization();
-        const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (column_nullable)
+            null_map = column_nullable->getNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -3857,7 +3859,7 @@ struct ConvertImplGenericFromString
         IColumn & column_to,
         const ISerialization & serialization_from,
         size_t input_rows_count,
-        const PaddedPODArray<UInt8> * null_map,
+        std::optional<NullMapView> null_map,
         const IDataType * result_type,
         const FunctionConvertSettings & settings)
     {

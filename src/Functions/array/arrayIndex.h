@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 #include <Functions/IFunction.h>
@@ -172,7 +173,11 @@ private:
     }
 
 public:
-    static void vector(
+    /// It is called once for a block, from the code for every pair of types of the array and of the needle, so there is
+    /// nothing to gain from inlining it. Yet the search in 1-byte elements is small enough for the compiler to inline:
+    /// `executeIntegral` of `has` then gets 17 copies of it (10 KiB of code), and `has(materialize(range(10)), 5)` takes
+    /// 7% more CPU cycles on x86-64 in such a copy than in the function of its own, with the same instructions per row.
+    static NO_INLINE void vector(
         PaddedSpan<const T> data,
         ColumnArray::OffsetsView offsets,
         T value,
@@ -210,7 +215,6 @@ private:
     using ResultArr = PaddedPODArray<ResultType>;
 
     using ArrOffset = ColumnArray::Offset;
-    using ArrOffsets = ColumnArray::Offsets;
 
     static bool compare(const Initial & left, PaddedSpan<const Result> right, size_t, size_t i)
     {
@@ -285,8 +289,8 @@ public:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const NullMap * const null_map_data,
-        const NullMap * const null_map_item,
+        const UInt8 * null_map_data,
+        const UInt8 * null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -346,8 +350,8 @@ private:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const NullMap * const null_map_data,
-        const NullMap * const null_map_item,
+        const UInt8 * null_map_data,
+        const UInt8 * null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -356,7 +360,7 @@ private:
           *   2. Target is not a column or an array.
           */
         if constexpr (
-            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedPODArray<Result>>
+            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedSpan<const Result>>
             && !std::is_same_v<Target, IColumn> && Case == 1)
         {
             return lowerBound(data, target, array_size, current_offset);
@@ -364,16 +368,16 @@ private:
         return linearSearch<Case>(data, target, array_size, null_map_data, null_map_item, row_index, current_offset);
     }
 
-    static constexpr bool hasNull(const NullMap * const null_map, size_t i) noexcept { return (*null_map)[i]; }
+    static constexpr bool hasNull(const UInt8 * null_map, size_t i) noexcept { return null_map[i]; }
 
     template <size_t Case, typename Data, typename Target>
     static void process(
         const Data & data,
-        const ArrOffsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const Target & target,
         ResultArr & result,
-        [[maybe_unused]] const NullMap * const null_map_data,
-        [[maybe_unused]] const NullMap * const null_map_item)
+        [[maybe_unused]] const UInt8 * null_map_data,
+        [[maybe_unused]] const UInt8 * null_map_item)
     {
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
@@ -399,20 +403,24 @@ public:
     template <typename Data, typename Target>
     static void vector(
         const Data & data,
-        const ArrOffsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const Target & value,
         ResultArr & result,
-        const NullMap * const null_map_data,
-        const NullMap * const null_map_item)
+        const std::optional<NullMapView> & null_map_data,
+        const std::optional<NullMapView> & null_map_item)
     {
+        /// The functions above take a null map as a pointer to its bytes, which is null if there is no map.
+        /// They are instantiated for every pair of types and for each of the four cases, and the search loop reads the map
+        /// for every element. An optional view there is 24 bytes that are passed in memory, with a check of presence
+        /// at every access, and the code of the instantiations was larger by one fifth.
         if (!null_map_data && !null_map_item)
-            process<1>(data, offsets, value, result, null_map_data, null_map_item);
-        else if (!null_map_data && null_map_item)
-            process<2>(data, offsets, value, result, null_map_data, null_map_item);
-        else if (null_map_data && !null_map_item)
-            process<3>(data, offsets, value, result, null_map_data, null_map_item);
+            process<1>(data, offsets, value, result, nullptr, nullptr);
+        else if (!null_map_data)
+            process<2>(data, offsets, value, result, nullptr, null_map_item->data());
+        else if (!null_map_item)
+            process<3>(data, offsets, value, result, null_map_data->data(), nullptr);
         else
-            process<4>(data, offsets, value, result, null_map_data, null_map_item);
+            process<4>(data, offsets, value, result, null_map_data->data(), null_map_item->data());
     }
 };
 
@@ -425,7 +433,7 @@ struct Null
     static void process(
         ColumnArray::OffsetsView offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] const NullMap * null_map_data)
+        [[maybe_unused]] std::optional<NullMapView> null_map_data)
     {
         const size_t size = offsets.size();
 
@@ -478,8 +486,8 @@ private:
         ColumnString::CharsView item_values,
         OffsetT<IsConst> item_offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] const NullMap * data_map,
-        [[maybe_unused]] const NullMap * item_map)
+        [[maybe_unused]] std::optional<NullMapView> data_map,
+        [[maybe_unused]] std::optional<NullMapView> item_map)
     {
         const size_t size = offsets.size();
         result.resize(size);
@@ -575,7 +583,7 @@ private:
         ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
         ColumnString::OffsetsView str_offsets, ColumnString::CharsView values,
         OffsetT<IsConst> item_offsets,
-        PaddedPODArray<ResultType> & result, const NullMap * data_map, const NullMap * item_map)
+        PaddedPODArray<ResultType> & result, std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
     {
         if (data_map && item_map)
             processImpl<IsConst, true, true>(data, offsets, str_offsets, values, item_offsets, result, data_map, item_map);
@@ -592,7 +600,7 @@ public:
         ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
         ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
         Offset item_offsets, PaddedPODArray<ResultType> & result,
-        const NullMap * data_map, const NullMap * item_map)
+        std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
     {
         invokeCheckNullMaps<true>(data, offsets, string_offsets, item_values, item_offsets, result, data_map, item_map);
     }
@@ -601,7 +609,7 @@ public:
         ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
         ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
         ColumnString::OffsetsView item_offsets, PaddedPODArray<ResultType> & result,
-        const NullMap * data_map, const NullMap * item_map)
+        std::optional<NullMapView> data_map, std::optional<NullMapView> item_map)
     {
         invokeCheckNullMaps<false>(data, offsets, string_offsets, item_values, item_offsets, result, data_map, item_map);
     }
@@ -730,7 +738,7 @@ private:
     using ResultColumnType = ColumnVector<ResultType>;
     using ResultColumnPtr = decltype(ResultColumnType::create());
 
-    using NullMaps = std::pair<const NullMap *, const NullMap *>;
+    using NullMaps = std::pair<std::optional<NullMapView>, std::optional<NullMapView>>;
 
     static bool allowArguments(const DataTypePtr & inner_type, const DataTypePtr & arg)
     {
@@ -1034,31 +1042,31 @@ private:
      * for the items). By convention they are passed as the third and the fourth argument, respectively
      * (counting from 1).
      *
-     * @return {nullptr, nullptr} if there are less than 3 arguments.
-     * @return {null_map_data, nullptr} if there are three arguments
-     * @return {nullptr, null_map_item} if there are four arguments but the third is missing.
+     * @return no null maps if there are less than 3 arguments.
+     * @return only null_map_data if there are three arguments
+     * @return only null_map_item if there are four arguments but the third is missing.
      * @return {null_map_data, null_map_item} if there are four arguments.
      */
     static NullMaps getNullMaps(const ColumnsWithTypeAndName & arguments)
     {
         if (arguments.size() < 3)
-            return {nullptr, nullptr};
+            return {};
 
-        const NullMap * null_map_data = nullptr;
-        const NullMap * null_map_item = nullptr;
+        std::optional<NullMapView> null_map_data;
+        std::optional<NullMapView> null_map_item;
 
         if (const auto & data_map = arguments[2].column; data_map)
-            null_map_data = &assert_cast<const ColumnUInt8 &>(*data_map).getData();
+            null_map_data = assert_cast<const ColumnUInt8 &>(*data_map).getData();
 
         if (const auto & item_map = arguments[3].column; item_map)
-            null_map_item = &assert_cast<const ColumnUInt8 &>(*item_map).getData();
+            null_map_item = assert_cast<const ColumnUInt8 &>(*item_map).getData();
 
         return {null_map_data, null_map_item};
     }
 
     /// Under a NULL, the nested column of a `Nullable` argument holds an unspecified value: for an `Enum` it is usually 0,
     /// which the enum may not declare, and casting it throws. Put the type's default there; the null map hides it.
-    static ColumnPtr getColumnWithDefaultsUnderNulls(const ColumnPtr & column, const NullMap * null_map, const DataTypePtr & type)
+    static ColumnPtr getColumnWithDefaultsUnderNulls(const ColumnPtr & column, std::optional<NullMapView> null_map, const DataTypePtr & type)
     {
         if (!null_map || type->isDefaultInsertTrivial() || memoryIsZero(null_map->data(), 0, null_map->size()))
             return column;
@@ -1075,11 +1083,13 @@ private:
         return patched;
     }
 
-    struct ExecutionData
+    /// It is an aggregate with references and a span, so it cannot be created without its members,
+    /// while the check proposes to initialize the span with `{}`.
+    struct ExecutionData /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
         const IColumn & left;
         const IColumn & right;
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         NullMaps null_maps;
     };
 
@@ -1163,7 +1173,7 @@ private:
                 item_arg_const->template getValue<Resulting>(),
                 result.getData(),
                 data.null_maps.first,
-                nullptr);
+                std::nullopt);
         }
         else if (const auto * item_arg_vector = checkAndGetColumn<ColumnVector<Resulting>>(&data.right))
             Impl::Main<ConcreteAction, false, Initial, Resulting>::vector(
@@ -1247,8 +1257,8 @@ private:
             col_array->getOffsets(),
             index, /** Assuming LowCardinality has index of NULL always as zero. */
             col_result->getData(),
-            nullptr,
-            nullptr);
+            std::nullopt,
+            std::nullopt);
 
         if (col_array_const)
             return ColumnConst::create(std::move(col_result), left_size);
@@ -1612,11 +1622,11 @@ private:
         }
 
         /// Null map of the 2nd function argument, if it applies.
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
 
         if (arguments.size() > 2)
             if (const auto & col = arguments[3].column; col)
-                null_map = &assert_cast<const ColumnUInt8 &>(*col).getData();
+                null_map = assert_cast<const ColumnUInt8 &>(*col).getData();
 
         const size_t size = item_arg->size();
         auto col_res = ResultColumnType::create(size);
@@ -1723,7 +1733,7 @@ private:
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
         if (const_needle_null_map)
-            null_map_item = &assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
+            null_map_item = assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
         auto col_res = ResultColumnType::create();
         auto one = ColumnUInt8::create(1, UInt8(1));
         const IColumn & found_value = *one;
@@ -1755,7 +1765,7 @@ private:
                 item_arg_const->getDataColumn(),
                 col_res->getData(), /// TODO This is wrong.
                 null_map_data,
-                nullptr);
+                std::nullopt);
         }
         else
         {
