@@ -102,6 +102,10 @@ private:
     void runImpl();
 
     WriteBuffer & getWriteBuffer();
+    /// Finishes the current compressed block (if the session is compressed), without flushing the socket.
+    /// A client polls the raw socket buffer, not the decompressed one, so a response that shares a block with the
+    /// previous responses would wait for the next packet. Each response must be its own block.
+    void endCompressedBlock();
     void flushWriteBuffer();
     void finalizeWriteBuffer();
     void cancelWriteBuffer() noexcept;
