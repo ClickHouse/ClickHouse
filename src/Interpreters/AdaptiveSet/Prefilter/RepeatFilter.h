@@ -70,8 +70,12 @@ public:
             consume(std::span<const Key>{batch.data(), batch.size()});
     }
 
-    /// The exact number of distinct keys in the set, a lower bound of the distinct keys of the stream.
+    /// The exact number of distinct keys in the set.
     [[nodiscard]] size_t getLocalDistinctCount() const { return local_keys.size(); }
+
+    /// A lower bound of the distinct keys of the stream: the most keys that the set held at once. The bound
+    /// stays when the set gives its keys up to the buckets.
+    [[nodiscard]] size_t getDistinctKeysLowerBound() const { return std::max(max_local_distinct_count, local_keys.size()); }
 
     /// Returns the bytes of the buffer of the set.
     [[nodiscard]] size_t getByteCount() const { return local_keys.getBufferSizeInBytes(); }
@@ -99,7 +103,10 @@ private:
         pos = local_keys.insert(pos, end, previous);
         setPreviousKey(previous);
         if (!local_keys.isActive())
+        {
+            max_local_distinct_count = std::max(max_local_distinct_count, local_keys.size());
             moveLocalKeys(buffered);
+        }
         return pos;
     }
 
@@ -177,6 +184,9 @@ private:
     bool has_previous_key = false;
 
     LocalKeys local_keys;
+
+    /// The most keys that the set held when it gave them up (see `getDistinctKeysLowerBound`).
+    size_t max_local_distinct_count = 0;
 
     /// The keys that the stream routed last, which it holds, and the gate that decides whether keys look them
     /// up.

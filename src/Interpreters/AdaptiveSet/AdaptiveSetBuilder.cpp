@@ -403,7 +403,7 @@ private:
         }
         routed.filter->append(fingerprint_data, *routed.keys);
         accountBufferedBytes(stream, bytes_before);
-        checkRowLimit(routed.filter->getLocalDistinctCount());
+        checkRowLimit(routed.filter->getDistinctKeysLowerBound());
         spillStreamIfNeeded(stream);
     }
 
