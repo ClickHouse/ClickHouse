@@ -60,8 +60,9 @@ def test_multiple_queries():
         except Exception as ex:
             print("Exception", ex)
 
-    # test that we didn't kill the server
-    node.query("SELECT 1")
+    # test that we didn't kill the server; freed pages of a query that died at the
+    # limit stay resident until jemalloc purges them, refusing new connections
+    node.query_with_retry("SELECT 1")
 
 
 def test_native_context_setup_error_with_throwing_allocations():

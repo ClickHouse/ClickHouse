@@ -30,6 +30,7 @@
 #    include <Common/CurrentMetrics.h>
 #    include <Common/HashTable/HashMap.h>
 #    include <Common/randomSeed.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace ProfileEvents
@@ -732,7 +733,7 @@ public:
     }
 
     template <typename FetchBlockFunc>
-    void fetchBlocks(size_t read_from_file_buffer_blocks_size, const PaddedPODArray<size_t> & blocks_to_fetch, FetchBlockFunc && func) const
+    void fetchBlocks(size_t read_from_file_buffer_blocks_size, PaddedSpan<const size_t> blocks_to_fetch, FetchBlockFunc && func) const
     {
         if (blocks_to_fetch.empty())
             return;
@@ -978,7 +979,7 @@ public:
     [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -988,7 +989,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertColumnsForKeysImpl(keys, columns);
@@ -996,7 +997,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) override
+    void insertDefaultKeys(PaddedSpan<const UInt64> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertDefaultKeysImpl(keys);
@@ -1015,7 +1016,7 @@ public:
     [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<std::string_view> & keys,
+        PaddedSpan<const std::string_view> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -1025,7 +1026,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertColumnsForKeysImpl(keys, columns);
@@ -1033,7 +1034,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
+    void insertDefaultKeys(PaddedSpan<const std::string_view> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -1113,7 +1114,7 @@ private:
 
     template <typename Result>
     Result fetchColumnsForKeysImpl(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) const
     {
@@ -1243,7 +1244,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(const PaddedPODArray<KeyType> & keys, Columns columns)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
     {
         size_t columns_to_serialize_size = columns.size();
         PaddedPODArray<std::string_view> temporary_column_data(columns_to_serialize_size);
@@ -1314,7 +1315,7 @@ private:
         }
     }
 
-    void insertDefaultKeysImpl(const PaddedPODArray<KeyType> & keys)
+    void insertDefaultKeysImpl(PaddedSpan<const KeyType> keys)
     {
         const auto now = std::chrono::system_clock::now();
 

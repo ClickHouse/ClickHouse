@@ -29,7 +29,9 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "1"},{"label": "Разрешить использование материализованных представлений с параллельными репликами"}]}]} />
 
-Разрешить использование материализованных представлений с параллельными репликами
+Позволяет запросам, читающим из materialized view, использовать параллельные реплики. В этом случае запрос выполняется над целевой таблицей materialized view.
+
+Обновляемые материализованные представления не используют параллельные реплики независимо от значения этой настройки.
 
 ## parallel_replicas_allow_merge_tables {#parallel_replicas_allow_merge_tables}
 
@@ -133,6 +135,16 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 Если установлено значение true, ClickHouse будет использовать алгоритм параллельных реплик и для нереплицируемых таблиц семейства MergeTree
 
+## parallel_replicas_for_object_storage_tables {#parallel_replicas_for_object_storage_tables}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Новая настройка для чтения таблиц с движком объектного хранилища с использованием параллельных реплик."}]}]} />
+
+Читает таблицу с движком объектного хранилища, для которого существует табличная функция `-Cluster` (`S3`, `AzureBlobStorage`, `HDFS`, `Iceberg`, `IcebergS3`, `IcebergAzure`, `IcebergHDFS`, `IcebergLocal`, `DeltaLake`, `DeltaLakeS3`, `DeltaLakeAzure`, `Hudi`, `Paimon`, `PaimonS3`, `PaimonAzure`, `PaimonHDFS`), с использованием реплик `cluster_for_parallel_replicas` — аналогично тому, как `parallel_replicas_for_cluster_engines` работает для табличных функций. Не действует, если настройка `parallel_replicas_for_cluster_engines` отключена.
+
+Реплика участвует в чтении, только если на ней есть эта таблица; при этом определение таблицы должно быть одинаковым на всех репликах.
+
 ## parallel_replicas_for_queries_with_multiple_tables {#parallel_replicas_for_queries_with_multiple_tables}
 
 <BetaBadge />
@@ -161,7 +173,9 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.9"},{"label": "0"},{"label": "Использовать локальный план для локальной реплики в запросе с параллельными репликами"}]}, {"id": "row-2","items": [{"label": "24.11"},{"label": "1"},{"label": "Использовать локальный план для локальной реплики в запросе с параллельными репликами"}]}, {"id": "row-3","items": [{"label": "24.10"},{"label": "1"},{"label": "Использовать локальный план для локальной реплики в запросе с параллельными репликами"}]}]} />
 
-Использовать локальный план для локальной реплики
+В запросе с параллельными репликами initiator выполняет свою часть чтения по локально построенному плану запроса, а не отправляет запрос самому себе по сети, что позволяет избежать накладных расходов на сетевой обмен. Используется, только если включена настройка `parallel_replicas_prefer_local_replica`.
+
+Автоматическое решение о том, использовать ли параллельные реплики (см. `automatic_parallel_replicas_mode`), принимается, только если эта настройка включена.
 
 ## parallel_replicas_mark_segment_size {#parallel_replicas_mark_segment_size}
 

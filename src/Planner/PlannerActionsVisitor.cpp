@@ -10,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/FieldToDataType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnSet.h>
@@ -57,6 +59,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -94,6 +97,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
 
 bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
         return true;
 
@@ -122,6 +127,8 @@ public:
 
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         auto it = node_to_name.find(node);
         if (it != node_to_name.end())
             return it->second;
@@ -222,6 +229,11 @@ public:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
+                if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+                {
+                    result = getStreamColumnName(*stream_column);
+                    break;
+                }
                 if (function_node.getFunctionName() == "__actionName")
                 {
                     /// Perform sanity check, because user may call this function with unexpected arguments
@@ -368,7 +380,7 @@ public:
 
                 buffer << ')';
 
-                if (function_node.isWindowFunction())
+                if (function_node.hasWindow())
                 {
                     buffer << " OVER (";
                     buffer << calculateWindowNodeActionName(function_node.getWindowNode());
@@ -1251,6 +1263,13 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
+                getStreamColumnAccessorName(*stream_column),
+                getStreamColumnName(*stream_column));
+
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
     /// WITH-aliases are shared by pointer in the query tree (a DAG), so without this we would
@@ -1286,7 +1305,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
      * are wrapped into Nullable but keep their names, and a lambda capture built over such a constant
      * fails with a type mismatch.
      */
-    bool is_input_node = function_node.isAggregateFunction() || function_node.isWindowFunction()
+    bool is_input_node = function_node.isAggregationCall() || function_node.isWindowCall()
         || actions_stack.front().containsInputOrConstantNode(function_node_name);
     if (is_input_node)
     {
