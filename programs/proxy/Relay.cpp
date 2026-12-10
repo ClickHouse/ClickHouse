@@ -161,7 +161,7 @@ int copyLoop(CopyDirection * d) noexcept
         }
         catch (...)  // NOLINT(bugprone-empty-catch)
         {
-            /// The relay is torn down anyway: a peer that has gone away cannot receive the alert.
+            /// Ok: the relay is torn down anyway, and a peer that has gone away cannot receive the alert.
         }
     }
 
