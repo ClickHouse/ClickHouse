@@ -783,22 +783,42 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
         /// The projection above is written with the names given to the columns from outside, while an `INTERPOLATE` item
         /// refers to its column by the name it has in this query. Rename the items as well, so that the query is valid
         /// for whoever parses it again, e.g. a shard.
+        /// Several projection columns can have the same name in this query, e.g. `SELECT x, x`, and an item interpolates
+        /// all of them, while from outside they have distinct names. Such an item becomes one item per column.
         if (!projection_column_names_before_override.empty())
         {
-            std::unordered_map<String, String> renamed_columns;
+            std::unordered_map<String, std::vector<String>> renamed_columns;
+            bool has_renamed_columns = false;
             for (size_t i = 0; i < projection_columns.size(); ++i)
-                if (projection_column_names_before_override[i] != projection_columns[i].name)
-                    renamed_columns.emplace(projection_column_names_before_override[i], projection_columns[i].name);
-
-            for (auto & interpolate_element_ast : interpolate_ast->children)
             {
-                auto & interpolate_element = interpolate_element_ast->as<ASTInterpolateElement &>();
-                auto it = renamed_columns.find(interpolate_element.column);
-                if (it == renamed_columns.end())
-                    continue;
+                renamed_columns[projection_column_names_before_override[i]].push_back(projection_columns[i].name);
+                has_renamed_columns |= projection_column_names_before_override[i] != projection_columns[i].name;
+            }
 
-                renameShortIdentifier(interpolate_element.expr, interpolate_element.column, it->second);
-                interpolate_element.column = it->second;
+            if (has_renamed_columns)
+            {
+                ASTs renamed_interpolate_elements;
+                renamed_interpolate_elements.reserve(interpolate_ast->children.size());
+                for (const auto & interpolate_element_ast : interpolate_ast->children)
+                {
+                    const auto & interpolate_element = interpolate_element_ast->as<const ASTInterpolateElement &>();
+                    auto it = renamed_columns.find(interpolate_element.column);
+                    if (it == renamed_columns.end())
+                    {
+                        renamed_interpolate_elements.push_back(interpolate_element_ast);
+                        continue;
+                    }
+
+                    for (const auto & new_name : it->second)
+                    {
+                        auto renamed_element_ast = interpolate_element_ast->clone();
+                        auto & renamed_element = renamed_element_ast->as<ASTInterpolateElement &>();
+                        renameShortIdentifier(renamed_element.expr, interpolate_element.column, new_name);
+                        renamed_element.column = new_name;
+                        renamed_interpolate_elements.push_back(std::move(renamed_element_ast));
+                    }
+                }
+                interpolate_ast->children = std::move(renamed_interpolate_elements);
             }
         }
 
