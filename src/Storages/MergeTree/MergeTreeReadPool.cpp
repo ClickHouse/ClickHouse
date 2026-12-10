@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <Storages/MergeTree/checkDataPart.h>
 #include <DataTypes/IDataType.h>
 #include <base/arithmeticOverflow.h>
 #include <base/range.h>
@@ -123,6 +124,13 @@ bool mayCutSharesByBytes(
     return true;
 }
 
+/// Queues a part whose marks fail to load or decode for a check, as the readers do.
+void reportBrokenPart(IMergeTreeDataPartInfoForReader & part)
+{
+    if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
+        part.reportBroken();
+}
+
 struct PartStreams
 {
     struct Stream
@@ -131,20 +139,29 @@ struct PartStreams
         UInt64 file_size = 0;
     };
 
+    MergeTreeDataPartInfoForReaderPtr part;
     VectorWithMemoryTracking<Stream> streams;
     size_t marks_count = 0;
 
     /// The bytes that the reader requests from the streams for the marks [begin, end).
     [[nodiscard]] UInt64 bytes(size_t begin, size_t end) const
     {
-        UInt64 result = 0;
-        for (const auto & stream : streams)
+        try
         {
-            const UInt64 left = begin == marks_count ? stream.file_size : stream.marks->getMark(begin, 0).offset_in_compressed_file;
-            const UInt64 right = end == marks_count ? stream.file_size : getRightOffsetOfGranules(*stream.marks, end, marks_count, stream.file_size);
-            result += right - left;
+            UInt64 result = 0;
+            for (const auto & stream : streams)
+            {
+                const UInt64 left = begin == marks_count ? stream.file_size : stream.marks->getMark(begin, 0).offset_in_compressed_file;
+                const UInt64 right = end == marks_count ? stream.file_size : getRightOffsetOfGranules(*stream.marks, end, marks_count, stream.file_size);
+                result += right - left;
+            }
+            return result;
         }
-        return result;
+        catch (...)
+        {
+            reportBrokenPart(*part);
+            throw;
+        }
     }
 };
 
@@ -189,9 +206,18 @@ VectorWithMemoryTracking<PartStreams> loadPartStreams(
     size_t loader_idx = 0;
     for (size_t i = 0; i < per_part_infos.size(); ++i)
     {
-        result[i].marks_count = per_part_infos[i]->data_part_info->getMarksCount();
-        for (const auto & [stream_name, file_size] : streams_per_part[i])
-            result[i].streams.push_back({loaders[loader_idx++]->loadMarks(), file_size});
+        result[i].part = per_part_infos[i]->data_part_info;
+        result[i].marks_count = result[i].part->getMarksCount();
+        try
+        {
+            for (const auto & [stream_name, file_size] : streams_per_part[i])
+                result[i].streams.push_back({loaders[loader_idx++]->loadMarks(), file_size});
+        }
+        catch (...)
+        {
+            reportBrokenPart(*result[i].part);
+            throw;
+        }
     }
     return result;
 }
