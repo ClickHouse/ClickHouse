@@ -1423,12 +1423,12 @@ equivalent dot syntax, following the same nullability rules as `json.key`: a pat
 `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row,
 while a non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
-For a path `a` without a type hint, chained bracket access is flattened into a single JSON path when
-`optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
+For a `JSON` column and a path `a` without a type hint, chained bracket access is flattened into a single
+JSON path when `optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
 Then `json['a']['b']` returns the value of the combined subcolumn `json.@a.b`, as `Dynamic`,
 for every row, including a row where `a` holds a scalar instead of an object.
-Otherwise, for example when the same query also reads the whole `json` column, `['b']` is applied
-to the `Dynamic` value of `json['a']`.
+Otherwise, for example for a `Nullable(JSON)` column or when the same query also reads the whole
+`json` column, `['b']` is applied to the `Dynamic` value of `json['a']`.
 Then a row where `a` holds a scalar follows the `dynamic_throw_on_type_mismatch` setting: by default,
 the query throws an exception.
 To avoid the exception, read `json.@a.b` directly.
