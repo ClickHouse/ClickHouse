@@ -1018,9 +1018,9 @@ private:
         });
         if (timeout != NO_WAIT && !pred())
         {
-            if (auto current = loading_id_by_thread.find(std::this_thread::get_id()); current != loading_id_by_thread.end())
+            if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
             {
-                size_t current_loading_id = current->second;
+                size_t current_loading_id = current.loading_id;
                 if (auto blocked = findLoadingWaitCycle(name, current_loading_id))
                 {
                     if (*blocked == name)
@@ -1165,6 +1165,19 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
+    /// The loading run by the current thread. Loading IDs are per dispatcher.
+    struct CurrentLoading
+    {
+        const LoadingDispatcher * dispatcher = nullptr;
+        size_t loading_id = 0;
+    };
+
+    static CurrentLoading & currentLoading()
+    {
+        thread_local CurrentLoading current;
+        return current;
+    }
+
     /// Does the loading, possibly in the separate thread.
     void doLoading(const String & name, size_t loading_id, bool forced_to_reload, size_t min_id_to_finish_loading_dependencies_, bool async, ThreadGroupPtr thread_group = {})
     {
@@ -1199,6 +1212,8 @@ private:
 
             auto previous_stop_token = std::exchange(current_loading_stop_token, info->stop_source.get_token());
             SCOPE_EXIT({ current_loading_stop_token = std::move(previous_stop_token); });
+            auto previous_loading = std::exchange(currentLoading(), CurrentLoading{this, loading_id});
+            SCOPE_EXIT({ currentLoading() = previous_loading; });
 
             /// Loading.
             auto [new_object, new_exception] = loadSingleObject(name, *info->config, previous_version_as_base_for_loading);
@@ -1215,11 +1230,8 @@ private:
         }
         catch (...)
         {
-            {
-                LoadingGuardForAsyncLoad lock(async, mutex);
-                finishLoadingSingleObject(name, loading_id, lock);
-            }
-            event.notify_all();
+            LoadingGuardForAsyncLoad lock(async, mutex);
+            finishLoadingSingleObject(name, loading_id, lock);
             throw;
         }
     }
@@ -1235,7 +1247,6 @@ private:
             return {};
 
         min_id_to_finish_loading_dependencies[std::this_thread::get_id()] = min_id_to_finish_loading_dependencies_;
-        loading_id_by_thread[std::this_thread::get_id()] = loading_id;
         return *info;
     }
 
@@ -1351,7 +1362,6 @@ private:
             info->loading_id = info->state_id;
         }
         min_id_to_finish_loading_dependencies.erase(std::this_thread::get_id());
-        loading_id_by_thread.erase(std::this_thread::get_id());
 
         /// Add `loading_id` to the list of recently finished loadings.
         /// This list is used to later put the threads which finished loading back to the thread pool.
@@ -1429,8 +1439,6 @@ private:
     std::unordered_map<size_t, ThreadFromGlobalPool> loading_threads;
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
-    /// The ID of the loading run by each loading thread.
-    UnorderedMapWithMemoryTracking<std::thread::id, size_t> loading_id_by_thread;
     /// The object a loading thread waits for in `loadImpl` and the `state_id` that ends the wait, by the ID of its loading.
     struct WaitedObject
     {
