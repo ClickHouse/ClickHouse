@@ -134,6 +134,11 @@ bool RemoteHostFilter::checkHostName(const std::string & host) const
     if (!is_initialized)
         return true;
 
+    /// A resolver takes the host as a C string and stops at the first NUL, so it would resolve another name than the
+    /// one checked here, as in `checkForDirectEntry`.
+    if (host.contains('\0'))
+        return false;
+
     std::lock_guard guard(hosts_mutex);
 
     if (primary_hosts.contains(host))
