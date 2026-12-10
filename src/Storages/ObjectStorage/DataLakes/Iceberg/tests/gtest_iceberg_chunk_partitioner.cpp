@@ -33,6 +33,8 @@ struct PartitionerFixture
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
         field->set("id", 1);
         field->set("name", "c0");
+        field->set("type", "string");
+        field->set("required", true);
         schema->add(field);
 
         Poco::JSON::Object::Ptr spec_field = new Poco::JSON::Object;
