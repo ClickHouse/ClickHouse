@@ -14,6 +14,10 @@ namespace DB
 /// The ClickHouse lexer reads a backslash as an escape, so every query text from the client must pass
 /// through this function before anything else scans it.
 ///
+/// Syntax that PostgreSQL does not have keeps its ClickHouse meaning: `//` comments, and backtick and
+/// Unicode-quoted tokens are copied unchanged. `# ` is an operator in PostgreSQL but a comment in ClickHouse,
+/// so it is rejected.
+///
 /// Throws `SYNTAX_ERROR` for an unterminated token and for a construct that has no safe conversion.
 String convertPostgreSQLQuoting(std::string_view query);
 

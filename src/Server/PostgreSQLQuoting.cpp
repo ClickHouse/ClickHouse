@@ -31,6 +31,22 @@ bool isDollarTagStart(char c)
     return isAlphaASCII(c) || c == '_' || static_cast<unsigned char>(c) >= 0x80;
 }
 
+/// `‘` or `“`, which the ClickHouse lexer reads as the start of a quoted token (with the same length check).
+bool isUnicodeOpeningQuote(std::string_view query, size_t pos)
+{
+    return pos + 5 < query.size() && query[pos] == '\xE2' && query[pos + 1] == '\x80'
+        && (query[pos + 2] == '\x98' || query[pos + 2] == '\x9C');
+}
+
+/// The end of a run of PostgreSQL identifier characters that starts at `pos`. The ClickHouse lexer reads an
+/// opening Unicode quote inside such a run as a quoted token, so the run stops there.
+size_t identifierRunEnd(std::string_view query, size_t pos)
+{
+    while (pos < query.size() && isIdentifierChar(query[pos]) && !isUnicodeOpeningQuote(query, pos))
+        ++pos;
+    return pos;
+}
+
 UInt32 hexValue(char c)
 {
     if (isNumericASCII(c))
@@ -45,8 +61,8 @@ UInt32 hexValue(char c)
 
 /// Appends `value` as a ClickHouse quoted token. A quote is escaped by doubling it, and every other escape starts
 /// with a backslash that is not a part of the value. So scanners with PostgreSQL rules and with ClickHouse rules
-/// find the same end of the token. Bytes that a ClickHouse scanner treats as delimiters never appear raw: newlines
-/// end `#` and `//` comments, backticks and the Unicode quotes `‘’“”` start or end quoted tokens.
+/// find the same end of the token. A newline never appears raw: a `--` comment ends at a carriage return for
+/// PostgreSQL but only at a newline for ClickHouse, which then skips the token as a part of the comment.
 void appendQuoted(std::string_view value, char quote, String & out)
 {
     static constexpr char hex_digits[] = "0123456789ABCDEF";
@@ -75,15 +91,8 @@ void appendQuoted(std::string_view value, char quote, String & out)
             out += "\\r";
         else if (c == '\t')
             out += "\\t";
-        else if (byte < 0x20 || byte == 0x7F || c == '`')
+        else if (byte < 0x20 || byte == 0x7F)
             append_hex_byte(byte);
-        else if (c == '\xE2' && i + 2 < value.size() && value[i + 1] == '\x80'
-            && (value[i + 2] == '\x98' || value[i + 2] == '\x99' || value[i + 2] == '\x9C' || value[i + 2] == '\x9D'))
-        {
-            for (size_t k = 0; k < 3; ++k)
-                append_hex_byte(static_cast<unsigned char>(value[i + k]));
-            i += 2;
-        }
         else
             out += c;
     }
@@ -286,6 +295,56 @@ String convertPostgreSQLQuoting(std::string_view query)
             result.append(query.substr(pos, end - pos));
             pos = end;
         }
+        else if (c == '/' && next == '/')
+        {
+            /// PostgreSQL has no `//` operator, so the ClickHouse comment stays. It runs to the next newline.
+            const size_t end = std::min(query.find('\n', pos), query.size());
+            result.append(query.substr(pos, end - pos));
+            pos = end;
+        }
+        else if (c == '#' && (next == ' ' || next == '!'))
+        {
+            throwSyntaxError("`#` is an operator in PostgreSQL but starts a comment in ClickHouse, so `# ` is not supported", pos);
+        }
+        else if (c == '`')
+        {
+            /// PostgreSQL has no backtick quoting, so the ClickHouse quoted identifier stays, with ClickHouse rules.
+            size_t end = pos + 1;
+            while (true)
+            {
+                if (end >= query.size())
+                    throwSyntaxError("Unterminated quoted identifier", pos);
+                if (query[end] == '\\')
+                    end += 2;
+                else if (query[end] != '`')
+                    ++end;
+                else if (end + 1 < query.size() && query[end + 1] == '`')
+                    end += 2;
+                else
+                    break;
+            }
+            result.append(query.substr(pos, end + 1 - pos));
+            pos = end + 1;
+        }
+        else if (isUnicodeOpeningQuote(query, pos))
+        {
+            /// The same for the Unicode quotes `‘...’` and `“...”`, which have no escapes. For PostgreSQL their bytes
+            /// are identifier characters, so an identifier run right after the closing quote is not a token start.
+            const auto closing_byte = static_cast<char>(static_cast<unsigned char>(query[pos + 2]) + 1);
+            size_t end = pos + 3;
+            while (true)
+            {
+                end = query.find('\xE2', end);
+                if (end == std::string_view::npos || end + 2 >= query.size())
+                    throwSyntaxError("Unterminated quoted string", pos);
+                if (query[end + 1] == '\x80' && query[end + 2] == closing_byte)
+                    break;
+                ++end;
+            }
+            const size_t run_end = identifierRunEnd(query, end + 3);
+            result.append(query.substr(pos, run_end - pos));
+            pos = run_end;
+        }
         else if (c == '$')
         {
             /// A dollar-quoted string `$tag$...$tag$` with a possibly empty tag. Otherwise the `$` is a separate
@@ -340,9 +399,7 @@ String convertPostgreSQLQuoting(std::string_view query)
             }
             else
             {
-                size_t end = pos + 1;
-                while (end < query.size() && isIdentifierChar(query[end]))
-                    ++end;
+                const size_t end = identifierRunEnd(query, pos + 1);
                 result.append(query.substr(pos, end - pos));
                 pos = end;
             }

@@ -17,6 +17,15 @@ a\b'c|x$$y|1
 > SELECT 'x`y' AS backtick, '‘q’ “w”' AS unicode_quotes, length('#!') AS hash
 backtick|unicode_quotes|hash
 x`y|‘q’ “w”|2
+> SELECT 1 AS one // note don't remove
+one
+1
+> SELECT 1 AS `isn't`, 2 AS `a\`b`, ‘it's’ AS u, “x” FROM (SELECT 3 AS x)
+isn't|a`b|u|x
+1|2|it's|3
+> SELECT 5 # 3
+ERROR
+`#` is an operator in PostgreSQL but starts a comment in ClickHouse, so `# ` is not supported at position 10 of the query
 > COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL '\N')
 \N
 > COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL E'\\N')
@@ -45,6 +54,9 @@ Inline data after `INSERT ... FORMAT JSONEachRow` is not supported over the Post
 ERROR
 Inline data after `INSERT ... FORMAT CSV` is not supported over the PostgreSQL protocol, use `COPY ... FROM STDIN`
 > INSERT INTO written FORMAT Values ('values row')
+> two lines with // comments that contain quotes
+number
+0
 > PREPARE and EXECUTE
 v
 a\bx\y

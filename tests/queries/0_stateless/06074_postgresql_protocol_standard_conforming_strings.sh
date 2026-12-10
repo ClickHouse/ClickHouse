@@ -31,8 +31,9 @@ function run_psql()
         --no-psqlrc --no-align --quiet --pset footer=off "$@" 2>&1 | sed -E 's/^ERROR: .*/ERROR/; s/^DB::Exception: //'
 }
 
-# Each line is one simple-query message. Inline rows after `INSERT ... FORMAT <name>` are rejected:
-# rows go through `COPY ... FROM STDIN`, `VALUES` rows are SQL literals.
+# Each line is one simple-query message. Syntax that PostgreSQL does not have keeps its ClickHouse meaning
+# (`//` comments, backtick and Unicode quotes); `# ` is rejected, it is an operator in PostgreSQL. Inline rows
+# after `INSERT ... FORMAT <name>` are rejected: rows go through `COPY ... FROM STDIN`, `VALUES` rows are SQL literals.
 while IFS= read -r query; do
     echo "> ${query}"
     run_psql -c "${query}"
@@ -44,6 +45,9 @@ SELECT E'a\tb' = concat('a', char(9), 'b') AS tab, E'it\'s' AS q, E'\\' AS bs, E
 SELECT 1 AS "a\b", 2 AS "x""y", "a\b" FROM (SELECT 3 AS "a\b")
 SELECT $$a\b'c$$ AS d, $tag$x$$y$tag$ AS t, length($$\$$) AS len
 SELECT 'x`y' AS backtick, '‘q’ “w”' AS unicode_quotes, length('#!') AS hash
+SELECT 1 AS one // note don't remove
+SELECT 1 AS `isn't`, 2 AS `a\`b`, ‘it's’ AS u, “x” FROM (SELECT 3 AS x)
+SELECT 5 # 3
 COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL '\N')
 COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL E'\\N')
 COPY (SELECT CAST(NULL AS Nullable(String)) AS v) TO STDOUT WITH (NULL '\\N')
@@ -56,6 +60,11 @@ INSERT INTO written FORMAT JSONEachRow {"s":"a\"; SELECT 'not executed' AS x; --
 EXPLAIN INSERT INTO written FORMAT CSV z
 INSERT INTO written FORMAT Values ('values row')
 SQL
+
+# A `//` comment with quotes in it must not hide the next line.
+echo "> two lines with // comments that contain quotes"
+run_psql -c "SELECT number FROM numbers(3) // don't expand
+WHERE number = 0 // don't remove"
 
 echo "> PREPARE and EXECUTE"
 run_psql <<'SQL'
