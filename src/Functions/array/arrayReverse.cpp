@@ -155,20 +155,38 @@ bool FunctionArrayReverse::executeArray(const IColumn & src_data, ColumnArray::O
     auto & res_nested_offsets = res_array.getOffsets();
     auto & res_nested = res_array.getData();
 
-    /// Not `reserve`: for nested arrays it reserves as many values as there are arrays, even if they are empty.
+    /// The result is empty and gets as many nested arrays as the source has.
+    /// Not `reserve` for the values: for nested arrays it reserves as many values as there are arrays, even if they are empty.
     /// `prepareForSquashing` reserves every descendant by the size of the corresponding source column.
-    res_nested_offsets.reserve(src_nested_offsets.size());
+    chassert(res_nested_offsets.empty());
+    res_nested_offsets.resize(src_nested_offsets.size());
     res_nested.prepareForSquashing({src_array->getDataPtr()}, 1);
+
+    ColumnArray::Offset * const res_nested_offsets_data = res_nested_offsets.data();
 
     ColumnArray::Offset src_prev_offset = 0;
     for (const auto src_offset : src_offsets)
     {
+        /// The nested arrays of one array take the same range of values in the source and in the result. A nested array
+        /// that begins `n` values after the beginning of this range in the source ends `n` values before its end in the
+        /// result, so its offset in the result is the sum of both ends of the range minus its beginning in the source.
+        ///
+        /// This way the offset is known before the call of `insertRangeFrom`, and nothing computed from the offsets read
+        /// for one nested array is needed after its call. What is needed after the call sits in registers that the callee
+        /// saves and restores, some of them as one pair. If the size of the nested array stayed there (to be added to the
+        /// last offset of the result after the call) in one pair with the position in the source offsets, the position
+        /// for the next nested array would wait for the reads of this one (`array_reverse_generic`).
+        const ColumnArray::Offset range_ends_sum
+            = src_nested_offsets[ssize_t(src_prev_offset) - 1] + src_nested_offsets[ssize_t(src_offset) - 1];
+        ColumnArray::Offset * res_nested_offset = res_nested_offsets_data + src_prev_offset;
+
         for (ssize_t i = ssize_t(src_offset) - 1; i >= ssize_t(src_prev_offset); --i)
         {
             const size_t nested_offset = src_nested_offsets[i - 1];
             const size_t nested_size = src_nested_offsets[i] - nested_offset;
+            *res_nested_offset = range_ends_sum - nested_offset;
+            ++res_nested_offset;
             res_nested.insertRangeFrom(src_nested, nested_offset, nested_size);
-            res_nested_offsets.push_back(res_nested_offsets.back() + nested_size);
         }
         src_prev_offset = src_offset;
     }
