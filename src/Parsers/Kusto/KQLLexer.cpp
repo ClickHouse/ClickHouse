@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -83,7 +84,7 @@ std::optional<Int64> kqlParseTimespanText(std::string_view text)
         text.remove_prefix(1);
     }
 
-    std::vector<std::string_view> parts;
+    VectorWithMemoryTracking<std::string_view> parts;
     size_t start = 0;
     for (size_t i = 0; i <= text.size(); ++i)
     {
@@ -210,9 +211,9 @@ const char * getKQLTokenName(KQLTokenType type)
     return "unknown token";
 }
 
-std::vector<KQLToken> KQLLexer::tokenize()
+VectorWithMemoryTracking<KQLToken> KQLLexer::tokenize()
 {
-    std::vector<KQLToken> tokens;
+    VectorWithMemoryTracking<KQLToken> tokens;
     while (true)
     {
         KQLToken token = nextToken();
