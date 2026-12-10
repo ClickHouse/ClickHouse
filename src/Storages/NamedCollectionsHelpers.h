@@ -75,12 +75,10 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// The dictionary's identity is derived from config_prefix, which has the form
 /// "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"); the first
 /// component is used as the dictionary root to call StorageID::fromDictionaryConfig.
-/// `register_dependency` is disabled to look at the collection of a dictionary that is not created yet.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    ContextPtr context,
-    bool register_dependency = true);
+    ContextPtr context);
 
 /// Parses the ast as a key-value pair.
 /// Throws an exception if the key cannot be parsed as a string literal.

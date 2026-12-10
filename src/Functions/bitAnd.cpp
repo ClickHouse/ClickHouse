@@ -12,26 +12,12 @@ namespace ErrorCodes
 namespace
 {
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `BitAndImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-NO_INLINE llvm::Value * compileBitAnd(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    if (!left->getType()->isIntegerTy())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitAndImpl expected an integral type");
-    return b.CreateAnd(left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct BitAndImpl
 {
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
     static constexpr bool allow_fixed_string = true;
     static constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
     /// Documentation-only: the legacy `BinaryArithmeticOverloadResolver`
     /// validator stays authoritative. It additionally casts `IPv4`/`IPv6`
     /// arguments to `UInt32`/`UInt128` (e.g. `bitAnd(ipv6, mask)`), which the
@@ -50,9 +36,11 @@ struct BitAndImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compileBitAnd(b, left, right, is_signed);
+        if (!left->getType()->isIntegerTy())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitAndImpl expected an integral type");
+        return b.CreateAnd(left, right);
     }
 #endif
 };

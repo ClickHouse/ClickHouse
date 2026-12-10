@@ -341,7 +341,8 @@ public:
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
-    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
+    void addJoinRuntimeFilterIndexAnalysisOnDataRead(
+        const String & filter_id, const String & column_name, const DataTypePtr & column_type, bool is_global_row_index = false);
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & getJoinRuntimeFiltersForIndexAnalysis() const
     {
         return join_runtime_filters_for_index_analysis;
@@ -362,7 +363,6 @@ public:
         const Names & all_column_names,
         LoggerPtr log,
         std::optional<Indexes> & indexes,
-        const IndexReadTasks & index_read_tasks,
         bool find_exact_ranges,
         bool is_parallel_reading_from_replicas_,
         bool allow_query_condition_cache_,
@@ -406,13 +406,7 @@ public:
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
-    /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
-    bool canReadInOrderWithPrefix(size_t prefix_size) const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
-    void copyVirtualRowConversions(const ReadFromMergeTree & other)
-    {
-        virtual_row_conversion = other.virtual_row_conversion;
-    }
     void resetVirtualRowConversions() { virtual_row_conversion = nullptr; }
 
     /// Whether every part surviving pruning has the value of its virtual row in the index.
@@ -443,21 +437,6 @@ public:
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
-
-    /// Signal that downstream needs multiple output streams (e.g. aggregation-in-order).
-    /// When set, PrefetchingConcatProcessor will not be used to avoid collapsing parallel streams.
-    void setPreferMultipleStreams() { prefer_multiple_streams = true; }
-    bool getPreferMultipleStreams() const { return prefer_multiple_streams; }
-
-    /// For optimizations that rebuild the reading step (e.g. lazy `FINAL`): carry over the fact that
-    /// reading in order was requested through `requestReadingInOrder`, together with the opt-outs
-    /// already stamped into `prefer_multiple_streams`, so the rebuilt read keeps the same
-    /// `PrefetchingConcatProcessor` eligibility as the original.
-    void setReadInOrderRequestedByPlanOptimizer() { read_in_order_requested_by_plan_optimizer = true; }
-    bool isReadInOrderRequestedByPlanOptimizer() const { return read_in_order_requested_by_plan_optimizer; }
-
-    void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
-    UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
 
     /// Cost heuristic for per-partition (independent) processing, shared by GROUP BY, DISTINCT and
     /// window functions.
@@ -494,7 +473,6 @@ public:
 
         filter_actions_dag = other.filter_actions_dag;
         query_info.filter_actions_dag = filter_actions_dag;
-        filter_actions_dag_conditions = other.filter_actions_dag_conditions;
 
         limit = other.limit;
         no_rows_needed = other.no_rows_needed;
@@ -523,11 +501,6 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
-    /// The number of the output ports of the read: its streams may be merged into fewer ports (see `output_streams_limit`).
-    [[nodiscard]] size_t getNumOutputStreams() const
-    {
-        return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
-    }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -547,8 +520,8 @@ public:
     /// Announce an empty read set to the parallel-replicas coordinator (what initializePipeline() sends
     /// when there are no ranges). Callable from the projection optimizer when it replaces this step and
     /// initializePipeline() will not run. No-op unless this is the initiator local plan; returns whether
-    /// an announcement was sent. `mode` overrides the coordination mode the read order implies.
-    bool announceEmptyReadRangesToCoordinatorIfInitiator(std::optional<CoordinationMode> mode = {});
+    /// an announcement was sent.
+    bool announceEmptyReadRangesToCoordinatorIfInitiator();
 
     bool isParallelReplicasLocalPlanForInitiator() const;
     bool isParallelReplicasLocalPlanForFollower() const;
@@ -690,9 +663,6 @@ public:
     bool canRemoveUnusedColumns() const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-    ReplacedColumns
-    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
-
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter_info.has_value(); }
     const std::optional<TopKFilterInfo> & getTopKFilterInfo() const { return top_k_filter_info; }
 
@@ -710,11 +680,6 @@ public:
     {
         if (top_k_filter_info.has_value())
             top_k_filter_info->dynamic_filter_pending = false;
-    }
-
-    bool filterActionsDAGWasBuiltFrom(const String & filter_column_name) const
-    {
-        return filter_actions_dag_conditions.contains(filter_column_name);
     }
 
     /// Carries the TopK stamp and the query condition cache gate over from a read step that this
@@ -836,9 +801,6 @@ private:
     /// The name this read is coordinated under, which every replica must announce identically.
     String getParallelReplicasStreamId() const;
 
-    /// `ClusterProxy::getReplicasCountForParallelReplicas`, cached: it may read Keeper.
-    size_t getReplicasCountForParallelReading();
-
     /// What removing the columns at `unneeded_output_positions` comes to, worked out without changing anything.
     struct ColumnPruning
     {
@@ -887,24 +849,10 @@ private:
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
 
-    /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
-    bool prefer_multiple_streams = false;
-
-    /// True when reading in order was requested through `requestReadingInOrder` (the query-plan
-    /// optimizer entry points: `optimizeReadInOrder`, `applyOrder`, and `ReadFromMerge` forwarding).
-    /// The legacy path (`InterpreterSelectQuery` with `query_plan_read_in_order = 0`, including the
-    /// `query_info.order_optimizer` branch of `ReadFromMerge::createChildrenPlans`) sets
-    /// `query_info.input_order_info` directly instead, bypassing the opt-outs that stamp
-    /// `prefer_multiple_streams`; PrefetchingConcat must stay disabled there.
-    bool read_in_order_requested_by_plan_optimizer = false;
-
     PartitionIdToMaxBlockPtr max_block_numbers_to_read;
 
     /// Pre-computed value, needed to trigger sets creating for PK
     mutable std::optional<Indexes> indexes;
-
-    /// Names of the filter conditions `filter_actions_dag` was built from, as of the call that built it.
-    UnorderedSetWithMemoryTracking<String> filter_actions_dag_conditions;
 
     /// Used for granule pruning in JOINs (enable_join_runtime_filters_index_analysis).
     /// Populated post-construction by addJoinRuntimeFilterIndexAnalysisOnDataRead during query-plan
@@ -1072,7 +1020,6 @@ private:
     ExpressionActionsPtr virtual_row_conversion;
 
     std::optional<size_t> number_of_current_replica;
-    std::optional<size_t> replicas_count_for_parallel_reading;
 
     std::optional<TopKFilterInfo> top_k_filter_info;
     std::shared_ptr<HypotheticalProjection> hypothetical_projection;

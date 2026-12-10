@@ -295,7 +295,7 @@ static void buildJoinClauseImpl(
     if (function_node)
     {
         function_name = function_node->getFunctionName();
-        if (!function_node->isOrdinaryCall())
+        if (!function_node->isOrdinaryFunction())
         {
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "Unexpected function '{}' in JOIN ON section, only ordinary functions are supported, in expression: {}",
@@ -499,7 +499,7 @@ static void buildJoinClause(
     if (function_node)
     {
         function_name = function_node->getFunctionName();
-        if (!function_node->isOrdinaryCall())
+        if (!function_node->isOrdinaryFunction())
         {
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "Unexpected function '{}' in JOIN ON section, only ordinary functions are supported, in expression: {}",
@@ -1211,9 +1211,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     const auto hash_join_match_hint = getHashJoinMatchHint(stats_collecting_params.match);
     const std::optional<UInt64> row_store_output
         = hash_join_match_hint ? std::optional<UInt64>(hash_join_match_hint->matches) : params.result_rows_estimation;
-    /// With both inputs sorted by a join key, the probe reads the build side in order, where columns are as cache friendly as
-    /// rows: the row store would only add the cost of building it.
-    const bool enable_row_store = params.enable_hash_join_row_store && !params.inputs_sorted_by_join_key
+    const bool enable_row_store = params.enable_hash_join_row_store
         && (row_store_ratio == 0.0
             || (params.rhs_size_estimation && row_store_output
                 && static_cast<double>(*row_store_output) >= static_cast<double>(*params.rhs_size_estimation) * row_store_ratio));
@@ -1226,14 +1224,10 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (!shouldPackStringJoinKeys(params, table_join->getRightHashKeyAvgBytes()))
         table_join->setPackedStringKeysInHashJoinEnabled(false);
 
-    const bool parallel_layout
-        = table_join->preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold);
-    auto build_layout = parallel_layout ? HashJoinBuildLayout::twoLevel(params.max_threads) : HashJoinBuildLayout::oneBucket(1);
-
-    /// `PARALLEL` tells the kinds that can have a parallel layout from the ones that always build one part.
-    if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO && !params.keep_probe_width
-        && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
-        build_layout = build_layout.withWideProbe();
+    const auto build_layout
+        = table_join->preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold)
+        ? HashJoinBuildLayout::twoLevel(params.max_threads)
+        : HashJoinBuildLayout::oneBucket(1);
 
     if (table_join->kind() == JoinKind::Paste)
         return std::make_shared<PasteJoin>(table_join, right_table_expression_header);

@@ -63,7 +63,6 @@
 #include <Server/DistributedQuery/StreamingExchangeSink.h>
 #include <Server/DistributedQuery/StreamingExchangeSource.h>
 #include <Server/DistributedQuery/tests/FakeExchangePeer.h>
-#include <base/sanitizer_defs.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
@@ -112,8 +111,7 @@ Chunk makeChunk(size_t first_value, size_t rows)
 }
 
 /// Pseudo-random values that do not compress; `state` carries the generator from chunk to chunk.
-/// A linear congruential generator; it wraps by design.
-Chunk NO_SANITIZE_UNSIGNED_OVERFLOW makeIncompressibleChunk(size_t rows, UInt64 & state)
+Chunk makeIncompressibleChunk(size_t rows, UInt64 & state)
 {
     auto column = ColumnUInt64::create();
     for (size_t row = 0; row < rows; ++row)
@@ -267,8 +265,7 @@ size_t countRows(const Chunks & chunks)
     return rows;
 }
 
-/// The checksum is a plain modulo-2^64 sum.
-UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW sumOfValues(const Chunks & chunks)
+UInt64 sumOfValues(const Chunks & chunks)
 {
     UInt64 sum = 0;
     for (const auto & chunk : chunks)
@@ -1098,12 +1095,9 @@ SocketBufferOptions buffersTheKernelKeeps(UInt64 sndbuf, UInt64 rcvbuf)
     return client_options;
 }
 
-/// The options of both ends of `accepted`'s connection: `accepted` itself and the socket of this process whose local and
-/// peer addresses are `accepted`'s peer and local addresses.
-std::vector<SocketBufferOptions> connectionSocketBuffers(const Poco::Net::Socket & accepted)
+/// Connected sockets whose local or peer port is `port`. The listening socket has no peer.
+std::vector<SocketBufferOptions> connectedSocketBuffers(UInt16 port)
 {
-    const Poco::Net::SocketAddress accepted_local = accepted.address();
-    const Poco::Net::SocketAddress accepted_peer = accepted.peerAddress();
     std::vector<SocketBufferOptions> found;
 
     const std::string fd_dir = std::filesystem::exists("/proc/self/fd") ? "/proc/self/fd" : "/dev/fd";
@@ -1126,9 +1120,9 @@ std::vector<SocketBufferOptions> connectionSocketBuffers(const Poco::Net::Socket
         if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &peer_len) != 0 || peer.ss_family != AF_INET)
             continue;
 
-        const Poco::Net::SocketAddress local_address(reinterpret_cast<const sockaddr *>(&local), local_len);
-        const Poco::Net::SocketAddress peer_address(reinterpret_cast<const sockaddr *>(&peer), peer_len);
-        if (fd != accepted.sockfd() && (local_address != accepted_peer || peer_address != accepted_local))
+        const auto local_port = ntohs(reinterpret_cast<sockaddr_in *>(&local)->sin_port);
+        const auto peer_port = ntohs(reinterpret_cast<sockaddr_in *>(&peer)->sin_port);
+        if (local_port != port && peer_port != port)
             continue;
 
         SocketBufferOptions options;
@@ -1220,6 +1214,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
         header, exchange.server.port(), /*source_hands_packets=*/ false, std::make_shared<CollectingSink>(header));
 
     const UInt64 sent_before = eventCount(ProfileEvents::StreamingExchangeSendBytes);
+    const UInt16 port = exchange.server.port();
 
     std::optional<int> sending_code;
     std::optional<int> receiving_code;
@@ -1256,9 +1251,9 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (std::chrono::steady_clock::now() < deadline)
         {
-            if (future_connection->isReady() && eventCount(ProfileEvents::StreamingExchangeSendBytes) > sent_before)
+            if (eventCount(ProfileEvents::StreamingExchangeSendBytes) > sent_before)
             {
-                open_sockets = connectionSocketBuffers(future_connection->getSocket());
+                open_sockets = connectedSocketBuffers(port);
                 if (open_sockets.size() >= 2)
                     break;
             }

@@ -1,7 +1,5 @@
 #include <Storages/Kafka/StorageKafka.h>
 
-#include <Access/DefinerDependencies.h>
-#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -12,7 +10,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSQLSecurity.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -20,7 +17,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaProducer.h>
 #include <Storages/Kafka/KafkaSettings.h>
@@ -34,7 +30,6 @@
 #include <cppkafka/configuration.h>
 #include <librdkafka/rdkafka.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -177,10 +172,8 @@ StorageKafka::StorageKafka(
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
-    const ASTPtr & sql_security_,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_,
-    bool schema_from_named_collection_)
+    const String & collection_name_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , kafka_settings(std::move(kafka_settings_))
@@ -202,7 +195,6 @@ StorageKafka::StorageKafka(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
-    , schema_from_named_collection(schema_from_named_collection_)
 {
     kafka_settings->sanityCheck(getContext());
 
@@ -217,8 +209,6 @@ StorageKafka::StorageKafka(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(StorageKafkaUtils::createVirtuals((*kafka_settings)[KafkaSetting::kafka_handle_error_mode]));
-    if (sql_security_)
-        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     auto task_count = thread_per_consumer ? num_consumers : 1;
@@ -233,10 +223,6 @@ StorageKafka::StorageKafka(
     for (size_t i = 0; i < num_consumers; ++i)
         consumers[i] = createKafkaConsumer(i);
 
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-
-    /// Must be the last statement: a joinable `ThreadFromGlobalPool` aborts if the constructor throws after it.
     cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this]()
     {
         DB::setThreadName(ThreadName::KAFKA_CLEANUP);
@@ -286,7 +272,7 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
     auto producer = std::make_unique<KafkaProducer>(
-        std::move(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
+        std::make_shared<cppkafka::Producer>(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
 
     LOG_TRACE(log, "Kafka producer created");
 
@@ -377,29 +363,6 @@ void StorageKafka::renameInMemory(const StorageID & new_table_id)
     const auto prev_storage_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
-}
-
-void StorageKafka::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
-{
-    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
-}
-
-void StorageKafka::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
-{
-    auto table_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
-    params.apply(new_metadata, local_context);
-    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
-    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
-    setInMemoryMetadata(new_metadata);
-}
-
-void StorageKafka::drop()
-{
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageKafka::cleanConsumers()
@@ -751,8 +714,8 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     auto kafka_context = Context::createCopy(getContext());
     kafka_context->makeQueryContext();
     kafka_context->applySettingsChanges(settings_adjustments);
-    const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, kafka_context, schema_from_named_collection);
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    kafka_context->forbidExpressionsInInputData();
 
     // Create a stream for each consumer and join them in a union stream
     // Only insert into dependent views and expect that input blocks contain virtual columns
@@ -774,8 +737,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     pipes.reserve(stream_count);
     for (size_t i = 0; i < stream_count; ++i)
     {
-        auto source = std::make_shared<KafkaSource>(
-            *this, storage_snapshot, kafka_context, block_io.pipeline.getHeader().getNames(), log, block_size, false, cycle_epoch, format_settings);
+        auto source = std::make_shared<KafkaSource>(*this, storage_snapshot, kafka_context, block_io.pipeline.getHeader().getNames(), log, block_size, false, cycle_epoch);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 

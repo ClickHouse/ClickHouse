@@ -1063,23 +1063,6 @@ escaped/whole-text formats are unaffected: there a large unquoted `DateTime64` n
 
 Path of the file used to record errors while reading text formats (CSV, TSV).
 
-## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}]}]}/>
-
-Enables or disables skipping the repeated occurrences of a field within one row of input data.
-
-When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
-
-Supported formats:
-
-- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
-- `BSONEachRow`
-- `TSKV`
-- `Form`
-
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1240,14 +1223,6 @@ For Values format: if the field could not be parsed by streaming parser, run SQL
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "New setting to push translatable parts of WHERE conditions on top-level integer, floating-point, string\/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the Vortex format scan, which may reduce the rows decoded; a condition that is only partly translatable is widened to one that keeps at least every matching row, and ClickHouse reapplies the full filter after the scan."}]}]}/>
 
 When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan.
-
-## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "New setting for the maximum number of rows in a block that the Vortex reader returns."}]}]}/>
-
-The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
 
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 

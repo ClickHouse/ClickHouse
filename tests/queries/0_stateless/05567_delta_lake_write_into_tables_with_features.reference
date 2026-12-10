@@ -12,13 +12,13 @@ insert	1000	new
 1
 1
 1
-type_widening: inserted
 -- unsupported features
+type_widening: (DELTA_KERNEL_ERROR)
 liquid_clustering: (DELTA_KERNEL_ERROR)
 iceberg_compat_v2: (NOT_IMPLEMENTED)
 column_mapping_id: (NOT_IMPLEMENTED)
 writer_features: (DELTA_KERNEL_ERROR)
-type_widening	5
+type_widening	4
 liquid_clustering	35
 iceberg_compat_v2	3
 column_mapping_id	8

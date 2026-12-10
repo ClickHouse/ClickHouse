@@ -19,7 +19,6 @@
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -65,6 +64,7 @@ public:
         DictionarySourcePtr source_ptr_,
         CacheDictionaryStoragePtr cache_storage_ptr_,
         CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+        ThreadPool & update_thread_pool_,
         CacheDictionaryConfiguration configuration_);
 
     ~CacheDictionary() override;
@@ -105,6 +105,7 @@ public:
                 getSourceAndUpdateIfNeeded()->clone(),
                 cache_storage_ptr,
                 update_queue.getConfiguration(),
+                update_queue.getThreadPool(),
                 configuration);
     }
 
@@ -144,8 +145,6 @@ public:
 
     std::exception_ptr getLastException() const override;
 
-    void shutdown() const override;
-
     bool hasHierarchy() const override { return dictionary_key_type == DictionaryKeyType::Simple && dict_struct.hierarchical_attribute_index.has_value(); }
 
     ColumnPtr getHierarchy(ColumnPtr key_column, const DataTypePtr & key_type) const override;
@@ -159,17 +158,17 @@ private:
     using FetchResult = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, SimpleKeysStorageFetchResult, ComplexKeysStorageFetchResult>;
 
     MutableColumns aggregateColumnsInOrderOfKeys(
-        PaddedSpan<const KeyType> keys,
+        const PaddedPODArray<KeyType> & keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns,
-        PaddedSpan<const KeyState> key_index_to_state,
+        const PaddedPODArray<KeyState> & key_index_to_state,
         IColumn::Filter * default_mask = nullptr) const;
 
     MutableColumns aggregateColumns(
-        PaddedSpan<const KeyType> keys,
+        const PaddedPODArray<KeyType> & keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
+        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask = nullptr) const;

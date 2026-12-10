@@ -17,7 +17,6 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
-#include <Interpreters/HashJoin/JoinGrowthBudget.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -30,7 +29,6 @@
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/HashTable/PartitionedFixedHashTable.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
-#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -84,7 +82,6 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
-    bool widen_probe = false;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -94,13 +91,6 @@ struct HashJoinBuildLayout
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
-    }
-
-    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
-    {
-        HashJoinBuildLayout layout = *this;
-        layout.widen_probe = true;
-        return layout;
     }
 };
 
@@ -235,21 +225,14 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
-    /// only if this join is and the shard has several streams.
-    std::shared_ptr<IJoin> cloneForShard(
+    /// `joinPipelinesByShards` never installs `NonJoinedBlocksTransform`: a clone reporting parallel
+    /// non-joined processing would skip the unmatched right rows of a RIGHT/FULL join.
+    std::shared_ptr<IJoin> cloneNoParallel(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
-        SharedHeader right_sample_block_,
-        size_t num_streams,
-        size_t /*total_streams*/) const override
+        SharedHeader right_sample_block_) const override
     {
-        return cloneWith(table_join_, right_sample_block_, layoutForShard(num_streams));
-    }
-
-    [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
-    {
-        return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
+        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
     }
 
     /** Add block of data from right hand of JOIN to the map.
@@ -278,7 +261,6 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
-    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -450,20 +432,15 @@ public:
             HashMapTable,
             BITS_FOR_BUCKET_SERIAL>>;
 
-    /// A bucket starts with 2 cells and gets its initial size at the first insert of its slot, see `BuildSlots::reserveOnFirstInsert`.
-    using JoinTwoLevelHashTableGrower = TwoLevelHashTableGrower<1>;
-
     template <typename Key, typename Mapped, typename Hash>
-    using JoinTwoLevelHashMap = std::conditional_t<
-        std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSet<Key, Hash, JoinTwoLevelHashTableGrower>,
-        TwoLevelHashMap<Key, Mapped, Hash, JoinTwoLevelHashTableGrower>>;
+    using JoinTwoLevelHashMap
+        = std::conditional_t<std::is_same_v<Mapped, VoidMapped>, TwoLevelHashSet<Key, Hash>, TwoLevelHashMap<Key, Mapped, Hash>>;
 
     template <typename Key, typename Mapped>
     using JoinTwoLevelHashMapWithSavedHash = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSetWithSavedHash<Key, DefaultHash<Key>, JoinTwoLevelHashTableGrower>,
-        TwoLevelHashMapWithSavedHash<Key, Mapped, DefaultHash<Key>, JoinTwoLevelHashTableGrower>>;
+        TwoLevelHashSetWithSavedHash<Key>,
+        TwoLevelHashMapWithSavedHash<Key, Mapped>>;
 
     template <typename Key, typename Mapped>
     using JoinFixedHashMap = std::conditional_t<
@@ -525,16 +502,14 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        void create(Type which, RobinHoodMode robin_hood_mode, HashTableGrowthBudget * growth_budget)
+        void create(Type which, bool robin_hood_allowed)
         {
-            visit(
-                which,
-                [robin_hood_mode, growth_budget]<typename Table>(std::shared_ptr<Table> & map)
-                {
-                    map = std::make_shared<Table>();
-                    if constexpr (requires { map->setRobinHoodMode(robin_hood_mode, growth_budget); })
-                        map->setRobinHoodMode(robin_hood_mode, growth_budget);
-                });
+            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
+            {
+                map = std::make_shared<Table>();
+                if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
+                    map->setRobinHoodAllowed(robin_hood_allowed);
+            });
         }
 
         /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
@@ -639,9 +614,6 @@ public:
         ~RightTableData();
 
         void spliceBuildStreamLists();
-
-        /// Declared before `tables`, whose growers point to it, so that it outlives them.
-        JoinGrowthBudget growth_budget;
 
         /// One table per `ON` disjunct:
         /// tab1 join tab2 on t1.x = t2.x or t1.y = t2.y
@@ -868,6 +840,8 @@ private:
 
     class ContinuationResult;
 
+    JoinResultPtr runJoinDispatch(ScatteredBlock block);
+
     bool preferUseMapsAll() const;
 
     bool canUseSetMaps() const;
@@ -884,23 +858,6 @@ public:
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
     void dropRightBlocksKeptForAnotherAlgorithm();
-
-    void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
-
-    /// What `halveHashTables` would do now: the bytes it would free, and the most one call allocates at once, its largest new
-    /// bucket buffer. Both are 0 unless the buckets are in the mode `RobinHoodMode::OnMemoryPressure`. Call it while no build
-    /// thread inserts.
-    struct Halving
-    {
-        size_t freed_bytes = 0;
-        size_t peak_bytes = 0;
-    };
-    Halving estimateHalvingHashTables() const;
-
-    /// Rebuilds each bucket in the Robin Hood mode in half its cells, if its keys fit there. It takes buckets from
-    /// `next_bucket` until none are left, so the threads that call it with the same `next_bucket` share the work. A halved bucket
-    /// doubles at its next growth, and every other bucket switches in place. Call it while no build thread inserts.
-    void halveHashTables(std::atomic<size_t> & next_bucket);
 
 private:
 

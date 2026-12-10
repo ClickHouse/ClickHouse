@@ -70,7 +70,7 @@ private:
     }
 
     template <typename FirstArgVectorType>
-    void vectorVector(const FirstArgVectorType & vec_from, ColumnVector<UInt8>::ContainerView vec_precision,
+    void vectorVector(const FirstArgVectorType & vec_from, const ColumnVector<UInt8>::Container & vec_precision,
                       ColumnString::Chars & vec_to, ColumnString::Offsets & result_offsets,
                       size_t input_rows_count) const
     {
@@ -116,7 +116,7 @@ private:
     }
 
     template <typename FirstArgVectorType>
-    void vectorVector(const FirstArgVectorType & vec_from, ColumnVector<UInt8>::ContainerView vec_precision,
+    void vectorVector(const FirstArgVectorType & vec_from, const ColumnVector<UInt8>::Container & vec_precision,
                       ColumnString::Chars & vec_to, ColumnString::Offsets & result_offsets, UInt8 from_scale,
                       size_t input_rows_count) const
     {

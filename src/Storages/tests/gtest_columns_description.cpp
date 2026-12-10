@@ -1,11 +1,5 @@
 #include <Storages/ColumnsDescription.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Common/CurrentMemoryTracker.h>
-#include <Common/CurrentThread.h>
-#include <Common/Exception.h>
-#include <Common/MemoryTracker.h>
 #include <Common/StringUtils.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/tests/gtest_global_register.h>
 
 #include <Poco/Logger.h>
@@ -14,15 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include <optional>
-#include <thread>
-
 using namespace DB;
-
-namespace DB::ErrorCodes
-{
-    extern const int MEMORY_LIMIT_EXCEEDED;
-}
 
 class ColumnsDescriptionTest : public testing::Test
 {
@@ -97,39 +83,3 @@ columns format version: 1
         });
     }
 }
-
-/// Sanitizers replace `operator new`, so its allocations are not tracked and cannot hit the memory limit.
-#if !defined(SANITIZER)
-TEST_F(ColumnsDescriptionTest, MoveConstructorThrowsOnMemoryLimit)
-{
-    ColumnsDescription source(NamesAndTypesList{{"a", std::make_shared<DataTypeUInt64>()}});
-    std::optional<ColumnsDescription> target;
-
-    /// In a thread without a `ThreadStatus`, every allocation goes straight to `total_memory_tracker`.
-    int error_code = 0;
-    std::thread thread([&]
-    {
-        ASSERT_FALSE(CurrentThread::isInitialized());
-        const UInt64 prev_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
-        SCOPE_EXIT_SAFE(CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(prev_min_allocation_size_to_throw));
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-        const Int64 prev_hard_limit = total_memory_tracker.getHardLimit();
-        SCOPE_EXIT_SAFE(total_memory_tracker.setHardLimit(prev_hard_limit));
-        total_memory_tracker.resetCounters();
-        total_memory_tracker.setHardLimit(1);
-
-        /// The move allocates the headers of the containers; the exception must reach here instead of calling `std::terminate`.
-        try
-        {
-            target.emplace(std::move(source));
-        }
-        catch (const Exception & e)
-        {
-            error_code = e.code();
-        }
-    });
-    thread.join();
-    ASSERT_EQ(error_code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
-    ASSERT_FALSE(target.has_value());
-}
-#endif

@@ -23,15 +23,6 @@ struct ConverterContext;
 /// vector or has no fixed @ modifier. This relies on `applyOffset` keeping the `Offset` node as the node of a range-vector piece.
 const PrometheusQueryTree::Offset * getFixedAtModifier(const SQLQueryPiece & argument);
 
-/// Throws `NOT_IMPLEMENTED` if `scalar_argument` varies with the evaluation time and the range vector has a fixed @
-/// modifier. `function_node` and `scalar_argument_description` are named in the message.
-void checkNoTimeVaryingArgumentWithFixedAt(
-    const PrometheusQueryTree::Node * function_node,
-    const SQLQueryPiece & scalar_argument,
-    std::string_view scalar_argument_description,
-    const SQLQueryPiece & range_argument,
-    const ConverterContext & context);
-
 /// Returns the grid a range function is aggregated on: its own evaluation range, the single point at a fixed @ timestamp,
 /// or its own evaluation range shifted back by an offset, because an offset keeps the timestamps of the samples.
 NodeEvaluationRange getRangeAggregationRange(

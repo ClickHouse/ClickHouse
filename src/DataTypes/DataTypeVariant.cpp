@@ -143,7 +143,7 @@ Field DataTypeVariant::getDefault() const
 
 bool DataTypeVariant::equals(const IDataType & rhs) const
 {
-    if (!typeidEquals(typeid(rhs), typeid(*this)))
+    if (typeid(rhs) != typeid(*this))
         return false;
 
     const DataTypeVariant & rhs_variant = static_cast<const DataTypeVariant &>(rhs);

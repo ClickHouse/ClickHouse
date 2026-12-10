@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -10,7 +9,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include "config.h"
@@ -19,7 +17,6 @@
 #include <Common/AsyncLoader.h>
 #include <Common/PoolId.h>
 #include <Common/SensitiveDataMasker.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/Macros.h>
 #include <Common/EventNotifier.h>
 #include <Common/FailPoint.h>
@@ -65,7 +62,6 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -173,6 +169,7 @@
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Storages/MaterializedView/RefreshSet.h>
+#include <Interpreters/SynonymsExtensions.h>
 #include <Interpreters/Lemmatizers.h>
 #include <Interpreters/ClusterDiscovery.h>
 #include <Interpreters/TransactionManager.h>
@@ -300,6 +297,9 @@ namespace CurrentMetrics
     extern const Metric IcebergCatalogThreads;
     extern const Metric IcebergCatalogThreadsActive;
     extern const Metric IcebergCatalogThreadsScheduled;
+    extern const Metric CacheDictionaryThreads;
+    extern const Metric CacheDictionaryThreadsActive;
+    extern const Metric CacheDictionaryThreadsScheduled;
     extern const Metric IndexMarkCacheBytes;
     extern const Metric IndexMarkCacheFiles;
     extern const Metric MarkCacheBytes;
@@ -308,8 +308,6 @@ namespace CurrentMetrics
     extern const Metric UniqueKeyIndexCacheEntries;
     extern const Metric DeleteBitmapCacheBytes;
     extern const Metric DeleteBitmapCacheEntries;
-    extern const Metric UniqueKeySSTReaderCacheBytes;
-    extern const Metric UniqueKeySSTReaderCacheEntries;
     extern const Metric UncompressedCacheBytes;
     extern const Metric UncompressedCacheCells;
     extern const Metric ColumnsCacheBytes;
@@ -494,6 +492,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 threadpool_writer_queue_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_pool_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_queue_size;
+    extern const ServerSettingsNonZeroUInt64 max_cache_dictionary_update_thread_pool_size;
     extern const ServerSettingsBool dictionaries_lazy_load;
     extern const ServerSettingsInt32 os_threads_nice_value_zookeeper_client_send_receive;
     extern const ServerSettingsBool enforce_keeper_component_tracking;
@@ -541,7 +540,6 @@ namespace ErrorCodes
     extern const int UNKNOWN_DISK;
     extern const int UNKNOWN_READ_METHOD;
     extern const int TIMEOUT_EXCEEDED;
-    extern const int INVALID_USAGE_OF_INPUT;
 }
 
 namespace
@@ -743,6 +741,9 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::unique_ptr<WasmModuleManager> wasm_module_manager;
 
 #if USE_NLP
+    mutable OnceFlag synonyms_extensions_initialized;
+    mutable std::optional<SynonymsExtensions> synonyms_extensions;
+
     mutable OnceFlag lemmatizers_initialized;
     mutable std::optional<Lemmatizers> lemmatizers;
 #endif
@@ -778,7 +779,6 @@ struct ContextSharedPart : boost::noncopyable
     mutable MarkCachePtr mark_cache TSA_GUARDED_BY(mutex);                            /// Cache of marks in compressed files.
     mutable UniqueKeyIndexCachePtr unique_key_index_cache TSA_GUARDED_BY(mutex);               /// RocksDB-compatible block cache over CacheBase for the UNIQUE KEY index (nullptr when RocksDB unavailable or disabled).
     mutable DeleteBitmapCachePtr delete_bitmap_cache TSA_GUARDED_BY(mutex);           /// UNIQUE KEY per-part delete-bitmap cache.
-    mutable UniqueKeySSTReaderCachePtr unique_key_sst_reader_cache TSA_GUARDED_BY(mutex);     /// Cache of opened UNIQUE KEY SST readers (nullptr when RocksDB unavailable or disabled).
     mutable PrimaryIndexCachePtr primary_index_cache TSA_GUARDED_BY(mutex);
     mutable StatisticsCachePtr statistics_cache TSA_GUARDED_BY(mutex);              /// Cache of column statistics of data parts.
     mutable SystemAllocatedMemoryHolderPtr untracked_memory_holder TSA_GUARDED_BY(mutex);
@@ -790,6 +790,8 @@ struct ContextSharedPart : boost::noncopyable
     mutable OnceFlag iceberg_catalog_threadpool_initialized;
     mutable OnceFlag build_vector_similarity_index_threadpool_initialized;
     mutable std::unique_ptr<ThreadPool> build_vector_similarity_index_threadpool; /// Threadpool for vector-similarity index creation.
+    mutable OnceFlag cache_dictionary_update_threadpool_initialized;
+    mutable std::unique_ptr<ThreadPool> cache_dictionary_update_threadpool; /// Threadpool for the updates of all cache dictionaries.
     mutable ColumnsCachePtr columns_cache TSA_GUARDED_BY(mutex);                      /// Cache of deserialized columns for MergeTree tables.
     mutable UncompressedCachePtr index_uncompressed_cache TSA_GUARDED_BY(mutex);      /// The cache of decompressed blocks for MergeTree indices.
     mutable bool index_uncompressed_cache_enabled TSA_GUARDED_BY(mutex) = false;      /// Whether index_uncompressed_cache should be used.
@@ -939,11 +941,6 @@ struct ContextSharedPart : boost::noncopyable
     std::optional<S3SettingsByEndpoint> storage_s3_settings TSA_GUARDED_BY(mutex);   /// Settings of S3 storage
     std::optional<AzureSettingsByEndpoint> storage_azure_settings TSA_GUARDED_BY(mutex);   /// Settings of AzureBlobStorage
     std::unordered_map<Context::WarningType, PreformattedMessage> warnings TSA_GUARDED_BY(mutex); /// Store warning messages about server.
-
-    /// Obsolete query-level settings that queries or settings profiles changed since the server start.
-    /// A separate mutex, because they are reported while the mutex of a (non-global) context is held.
-    mutable std::mutex used_obsolete_settings_mutex;
-    std::set<String, std::less<>> used_obsolete_settings TSA_GUARDED_BY(used_obsolete_settings_mutex);
 
     /// Background executors for *MergeTree tables
     /// Has background executors for MergeTree tables been initialized?
@@ -1302,9 +1299,6 @@ struct ContextSharedPart : boost::noncopyable
         });
 
         stopIntrospectionServers();
-
-        /// Not earlier: storages (the final flush of `Buffer`) and introspection queries may still use dictionaries.
-        SHUTDOWN(log, "dictionaries background threads", external_dictionaries_loader, shutdownDictionaries());
 
         FileCacheFactory::instance().clear();
 
@@ -1739,7 +1733,6 @@ ContextData::ContextData(const ContextData &o) :
     is_analyzing_background_expressions(o.is_analyzing_background_expressions),
     skip_forced_projection_check(o.skip_forced_projection_check),
     is_view_inner_query(o.is_view_inner_query),
-    allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
@@ -2144,22 +2137,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
             common_warnings[Context::WarningType::OBSOLETE_SETTINGS]
                 = PreformattedMessage::create(message_format_string, single_element ? "" : "s", settings_list, single_element ? " is" : " are");
         }
-
-        std::vector<String> used_obsolete_settings;
-        {
-            std::lock_guard lock(shared->used_obsolete_settings_mutex);
-            used_obsolete_settings.assign(shared->used_obsolete_settings.begin(), shared->used_obsolete_settings.end());
-        }
-
-        if (!used_obsolete_settings.empty())
-        {
-            common_warnings[Context::WarningType::OBSOLETE_SETTINGS_USED] = PreformattedMessage::create(
-                "Queries or settings profiles changed obsolete settings since the server start: ['{}']. "
-                "They have no effect or must be defined in the server configuration instead, and they will be removed. "
-                "Please check 'SELECT name, description FROM system.settings WHERE is_obsolete', "
-                "and find their usage in the `Settings` column of `system.query_log`",
-                fmt::join(used_obsolete_settings, "', '"));
-        }
     }
 
     return common_warnings;
@@ -2296,7 +2273,7 @@ void Context::setTemporaryStoragePath(const String & path, size_t max_size)
     shared->temporary_volume_legacy = volume;
 }
 
-VolumePtr Context::getVolumeForTemporaryData(const String & policy_name) const
+void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_size)
 {
     StoragePolicyPtr tmp_policy;
     {
@@ -2325,13 +2302,6 @@ VolumePtr Context::getVolumeForTemporaryData(const String & policy_name) const
         setupTmpPath(shared->log, disk);
     }
 
-    return volume;
-}
-
-void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_size)
-{
-    VolumePtr volume = getVolumeForTemporaryData(policy_name);
-
     std::lock_guard lock(shared->mutex);
 
     if (shared->root_temp_data_on_disk)
@@ -2356,15 +2326,11 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
 #endif
 }
 
-void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name)
+void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size)
 {
     auto disk_ptr = getDisk(cache_disk_name);
     if (!disk_ptr)
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Disk '{}' is not found", cache_disk_name);
-
-    VolumePtr fallback_volume;
-    if (!fallback_policy_name.empty())
-        fallback_volume = getVolumeForTemporaryData(fallback_policy_name);
 
     std::lock_guard lock(shared->mutex);
     if (shared->root_temp_data_on_disk)
@@ -2381,16 +2347,7 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
 
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
-    if (fallback_volume)
-    {
-        LOG_DEBUG(shared->log, "Using the volume of policy '{}' for the temporary files that the file cache has no space for", fallback_policy_name);
-        shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(
-            std::move(temporary_data_on_disk_settings), file_cache.get(), fallback_volume);
-    }
-    else
-    {
-        shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
-    }
+    shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     shared->temporary_volume_legacy = volume;
 }
 
@@ -2591,8 +2548,6 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
     std::lock_guard lock(mutex);
 
     setUserIDWithLock(user_id_, lock);
-    /// The expressions in the data this context reads are checked against the access rights of the user now.
-    allow_expressions_in_input_data = true;
 
     setCurrentProfilesWithLock(*enabled_profiles, /* check_constraints= */ false, lock);
 
@@ -3464,12 +3419,6 @@ std::shared_ptr<const ContextTimeSeriesTagsCollector> Context::getTimeSeriesTags
     return const_cast<Context *>(this)->getTimeSeriesTagsCollector();
 }
 
-bool Context::hasTimeSeriesTagsCollector() const
-{
-    SharedLockGuard lock(mutex);
-    return time_series_tags_collector != nullptr;
-}
-
 
 void Context::addQueryAccessInfo(
     const String & quoted_database_name,
@@ -3739,8 +3688,6 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             create.set(create.sql_security, sql_security);
 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-            /// The view body is stored SQL: read table names in it as written.
-            view_context->setAllowCompoundTableIdentifierQualification(false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4035,8 +3982,6 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     create.set(create.sql_security, sql_security);
 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-    /// The view body is stored SQL: read table names in it as written.
-    view_context->setAllowCompoundTableIdentifierQualification(false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4163,7 +4108,6 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
         contextSanityClampSettingsWithLock(*this, *settings, lock);
-        reportObsoleteSettingChange(change);
     }
     catch (Exception & e)
     {
@@ -4172,51 +4116,6 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
                          change.name, applyVisitor(FieldVisitorToString(), change.value)));
         throw;
     }
-}
-
-void Context::reportObsoleteSettingChange(const SettingChange & change) const
-{
-    /// A `merge_tree_`-prefixed name refers to a `MergeTreeSettings` setting, which has its own tier.
-    if (settingGetTier(change.name) != SettingsTierType::OBSOLETE)
-        return;
-    reportObsoleteSettingUse(change.name, applyVisitor(FieldVisitorToString(), change.value));
-}
-
-void Context::reportObsoleteSettingsReset(const std::vector<String> & names) const
-{
-    for (const auto & name : names)
-        if (settingGetTier(name) == SettingsTierType::OBSOLETE)
-            reportObsoleteSettingUse(name, "DEFAULT");
-}
-
-void Context::reportObsoleteSettingUse(const String & name, const String & new_value) const
-{
-    /// The client refuses obsolete settings on its command line. Besides, it applies the settings of the user's
-    /// profile it receives from the server (`apply_settings_from_server`), and the server reports them itself.
-    if (getApplicationType() == ApplicationType::CLIENT)
-        return;
-
-    /// The initiator of a distributed query sends its changed settings on (and always sends some obsolete ones,
-    /// such as `allow_experimental_analyzer`, for compatibility with older servers). The initiator reports them itself.
-    if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
-        return;
-
-    {
-        std::lock_guard lock(shared->used_obsolete_settings_mutex);
-        /// Log only the first use of each setting, so that a settings profile with an obsolete setting,
-        /// which is applied to every session, does not flood the log.
-        if (!shared->used_obsolete_settings.emplace(name).second)
-            return;
-    }
-
-    /// Only the first use is logged, so sending it to the client would be arbitrary: the setting is shown to
-    /// every user in `system.warnings` instead.
-    CurrentThread::HideLogsFromClientScope hide_logs_from_client;
-    LOG_WARNING(shared->log,
-        "Obsolete setting `{}` is changed (to {}). It has no effect or must be defined in the server configuration instead, "
-        "and it will be removed. Please remove it from queries, settings profiles and client configurations. "
-        "Further uses of this setting will not be logged, but they are visible in the `Settings` column of `system.query_log`",
-        name, new_value);
 }
 
 void Context::applySettingsChangesWithLock(const SettingsChanges & changes, const std::lock_guard<ContextSharedMutex>& lock)
@@ -4252,7 +4151,6 @@ void Context::applySettingChange(const SettingChange & change)
     {
         settings->checkShorthandChange(change);
         setSetting(change.name, change.value);
-        reportObsoleteSettingChange(change);
     }
     catch (Exception & e)
     {
@@ -4430,31 +4328,17 @@ void Context::checkSettingsConstraintsForSettingsReset(
 
 void Context::checkSettingsConstraints(SettingsChanges & changes, SettingSource source)
 {
-    /// The check removes the changes that keep the current value, so they never reach `applySettingChange`.
-    /// Report the obsolete ones among them here, otherwise e.g. `allow_experimental_json_type = 1` passed over HTTP
-    /// or in the native protocol would go unnoticed.
-    SettingsChanges obsolete_changes;
-    for (const auto & change : changes)
-        if (settingGetTier(change.name) == SettingsTierType::OBSOLETE)
-            obsolete_changes.push_back(change);
-
     if (std::ranges::any_of(changes, isProfileChange))
     {
         changes = enforceConstraintsAlongProfileChanges(shared_from_this(), changes, [source](Context & context, SettingsChanges & segment)
         {
             context.checkSettingsConstraints(segment, source);
         });
-    }
-    else
-    {
-        SharedLockGuard lock(mutex);
-        checkSettingsConstraintsWithLock(changes, source);
+        return;
     }
 
-    /// The remaining changes are reported when they are applied.
-    for (const auto & change : obsolete_changes)
-        if (!changes.tryGet(change.name))
-            reportObsoleteSettingChange(change);
+    SharedLockGuard lock(mutex);
+    checkSettingsConstraintsWithLock(changes, source);
 }
 
 void Context::clampToSettingsConstraints(SettingsChanges & changes, SettingSource source)
@@ -4490,9 +4374,6 @@ SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges &
 
     if (!default_settings.empty())
     {
-        /// Report the requested resets before clamping: a reset that the constraints drop or that does
-        /// not change the value still names the obsolete setting in the query.
-        reportObsoleteSettingsReset(default_settings);
         auto allowed_resets = default_settings;
         SettingsChanges clamped_resets;
         clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, SettingSource::QUERY);
@@ -5183,7 +5064,7 @@ void Context::loadUserDefinedExecutableFunctionDrivers(const Poco::Util::Abstrac
         std::set<std::string> files;
         if (pattern[0] != '/')
         {
-            const String absolute_path = pathToGenericString(config_dir / pattern);
+            const String absolute_path = config_dir / pattern;
             Poco::Glob::glob(absolute_path, files, 0);
             if (files.empty())
                 Poco::Glob::glob(pattern, files, 0);
@@ -5302,6 +5183,15 @@ WasmModuleManager & Context::getWasmModuleManager() const
 
 #if USE_NLP
 
+SynonymsExtensions & Context::getSynonymsExtensions() const
+{
+    callOnce(shared->synonyms_extensions_initialized, [&] {
+        shared->synonyms_extensions.emplace(getConfigRef());
+    });
+
+    return *shared->synonyms_extensions;
+}
+
 Lemmatizers & Context::getLemmatizers() const
 {
     callOnce(shared->lemmatizers_initialized, [&] {
@@ -5413,7 +5303,7 @@ std::shared_ptr<StreamingCursor> Context::getStreamingCursor() const
 void Context::setProgressCallback(ProgressCallback callback)
 {
     /// Callback is set to a session or to a query. In the session, only one query is processed at a time. Therefore, the lock is not needed.
-    progress_callback = std::move(callback);
+    progress_callback = callback;
 }
 
 ProgressCallback Context::getProgressCallback() const
@@ -5805,90 +5695,6 @@ void Context::clearDeleteBitmapCache() const
         cache->clear();
 }
 
-void Context::setUniqueKeySSTReaderCache(
-    [[maybe_unused]] const String & cache_policy,
-    [[maybe_unused]] size_t max_cache_size_in_bytes,
-    [[maybe_unused]] double size_ratio)
-{
-    std::lock_guard lock(shared->mutex);
-
-    if (shared->unique_key_sst_reader_cache)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY SST reader cache has been already created.");
-
-#if USE_ROCKSDB
-    if (max_cache_size_in_bytes == 0)
-        return; /// Explicit opt-out — callers get nullptr from getUniqueKeySSTReaderCache.
-
-    /// A reload to size 0 lets the last query that holds the cache destroy it, so it is the server's memory.
-    shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
-        cache_policy,
-        CurrentMetrics::UniqueKeySSTReaderCacheBytes,
-        CurrentMetrics::UniqueKeySSTReaderCacheEntries,
-        max_cache_size_in_bytes,
-        size_ratio);
-#endif
-    /// !USE_ROCKSDB: never registered; accept the call so startup works (as setUniqueKeyIndexCache).
-}
-
-void Context::updateUniqueKeySSTReaderCacheConfiguration(
-    [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
-    [[maybe_unused]] size_t max_cache_size)
-{
-    /// Declared before the lock, so a disabled cache frees its readers after the unlock.
-    UniqueKeySSTReaderCachePtr disabled_cache;
-    std::lock_guard lock(shared->mutex);
-
-#if USE_ROCKSDB
-    size_t size = config.getUInt64("unique_key_sst_reader_cache_size_bytes", 1ULL << 30);
-    if (size > max_cache_size)
-    {
-        size = max_cache_size;
-        LOG_DEBUG(shared->log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
-    }
-
-    if (!shared->unique_key_sst_reader_cache)
-    {
-        if (size == 0)
-            return; /// Stay disabled until reload requests a non-zero size.
-        /// Enable on the first reload with a non-zero size, so a startup `size = 0` is reversible.
-        shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
-            config.getString("unique_key_sst_reader_cache_policy", "SLRU"),
-            CurrentMetrics::UniqueKeySSTReaderCacheBytes,
-            CurrentMetrics::UniqueKeySSTReaderCacheEntries,
-            size,
-            config.getDouble("unique_key_sst_reader_cache_size_ratio", 0.5));
-        LOG_INFO(shared->log, "Enabled UNIQUE KEY SST reader cache at {} via reload-config", formatReadableSizeWithBinarySuffix(size));
-        return;
-    }
-
-    if (size == 0)
-    {
-        /// As startup with size 0: probes open readers directly instead of missing in an empty cache.
-        disabled_cache = std::move(shared->unique_key_sst_reader_cache);
-        LOG_INFO(shared->log, "Disabled UNIQUE KEY SST reader cache via reload-config");
-        return;
-    }
-
-    shared->unique_key_sst_reader_cache->setMaxSizeInBytes(size);
-    LOG_DEBUG(shared->log, "UNIQUE KEY SST reader cache size set to {}", formatReadableSizeWithBinarySuffix(size));
-#endif
-}
-
-UniqueKeySSTReaderCachePtr Context::getUniqueKeySSTReaderCache() const
-{
-    SharedLockGuard lock(shared->mutex);
-    return shared->unique_key_sst_reader_cache;
-}
-
-void Context::clearUniqueKeySSTReaderCache() const
-{
-#if USE_ROCKSDB
-    UniqueKeySSTReaderCachePtr cache = getUniqueKeySSTReaderCache();
-    if (cache)
-        cache->clear();
-#endif
-}
-
 ThreadPool & Context::getLoadMarksThreadpool() const
 {
     callOnce(shared->load_marks_threadpool_initialized, [&] {
@@ -5916,6 +5722,26 @@ ThreadPool & Context::getIcebergCatalogThreadpool() const
     });
 
     return *shared->iceberg_catalog_threadpool;
+}
+
+ThreadPool & Context::getCacheDictionaryUpdateThreadPool() const
+{
+    callOnce(shared->cache_dictionary_update_threadpool_initialized, [&]
+    {
+        size_t pool_size = shared->server_settings[ServerSetting::max_cache_dictionary_update_thread_pool_size];
+
+        /// The queue size equals the pool size: a job gets a thread at once or is refused, it never waits for a thread.
+        shared->cache_dictionary_update_threadpool = std::make_unique<ThreadPool>(
+            CurrentMetrics::CacheDictionaryThreads,
+            CurrentMetrics::CacheDictionaryThreadsActive,
+            CurrentMetrics::CacheDictionaryThreadsScheduled,
+            pool_size,
+            /*max_free_threads_=*/ 0,
+            /*queue_size_=*/ pool_size,
+            /*shutdown_on_exception_=*/ false);
+    });
+
+    return *shared->cache_dictionary_update_threadpool;
 }
 
 void Context::setPrimaryIndexCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio)
@@ -9579,14 +9405,31 @@ const NameToNameMap & Context::getQueryParameters() const
 }
 
 
+NameToNameMap Context::getQueryParametersCopy() const
+{
+    SharedLockGuard lock(mutex);
+    return query_parameters;
+}
+
+
 void Context::setQueryParameter(const String & name, const String & value)
 {
+    std::lock_guard lock(mutex);
     if (!query_parameters.emplace(name, value).second)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate name {} of query parameter", backQuote(name));
 }
 
+void Context::setQueryParameters(const NameToNameMap & parameters)
+{
+    std::lock_guard lock(mutex);
+    query_parameters = parameters;
+}
+
 void Context::addQueryParameters(const NameToNameMap & parameters)
 {
+    /// The session context is shared by the subqueries of a `PARALLEL WITH` query, which run in different threads,
+    /// and each `SET param_name = value` of them gets here.
+    std::lock_guard lock(mutex);
     for (const auto & [name, value] : parameters)
         query_parameters.insert_or_assign(name, value);
 }
@@ -9657,13 +9500,7 @@ void Context::setInputInitializer(InputInitializer && initializer)
 void Context::initializeInput(const ColumnsDescription & columns, const Block & header)
 {
     if (!input_initializer_callback)
-    {
-        /// The server sets both callbacks together and resets only the initializer once `input` is read, so the
-        /// blocks reader without the initializer means a second read of the same input, e.g. from a view in RETURNING.
-        if (input_blocks_reader)
-            throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "The `input` table function can be read only once per query");
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Input initializer is not set");
-    }
 
     input_initializer_callback(shared_from_this(), columns, header);
     /// Reset callback
@@ -9744,11 +9581,6 @@ void Context::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
 {
     client_info.setFromHTTPRequest(request);
     need_recalculate_access = true;
-}
-
-void Context::setTLSServerNameIndication(const String & tls_sni)
-{
-    client_info.tls_sni = tls_sni;
 }
 
 void Context::setForwardedFor(const String & forwarded_for)
@@ -10196,10 +10028,10 @@ void Context::initializeBackgroundExecutorsIfNeeded()
     /// Only apply this cap when the user hasn't explicitly configured `background_pool_size`.
     bool background_pool_auto_lowered = false;
     size_t available_memory = getMemoryAmount();
-    if (available_memory > 0 && available_memory < (4uz << 30)
+    if (available_memory > 0 && available_memory < (4ul << 30)
         && !server_settings[ServerSetting::background_pool_size].changed)
     {
-        size_t max_pool = std::max<size_t>(1, available_memory / (1uz << 30)); /// 1 per GiB
+        size_t max_pool = std::max<size_t>(1, available_memory / (1ul << 30)); /// 1 per GiB
         if (background_pool_size > max_pool)
         {
             LOG_INFO(getLogger("Context"),
@@ -10676,12 +10508,6 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
 }
 
-bool Context::mayUseTaskBasedParallelReplicas() const
-{
-    return canUseTaskBasedParallelReplicasImpl(/*ignore_automatic_parallel_replicas=*/true)
-        && !getSettingsRef()[Setting::cluster_for_parallel_replicas].value.empty();
-}
-
 bool Context::canUseTaskBasedParallelReplicas() const
 {
     /// A follower's own automatic mode can differ from the initiator's, e.g. `allow_feature_tier` drops the shipped change.
@@ -10928,10 +10754,10 @@ const ServerSettings & Context::getServerSettings() const
     return shared->server_settings;
 }
 
-void Context::enablePlanLogCapture(const CollectedStatistics & collected)
+void Context::enablePlanLogCapture()
 {
-    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected);
-    setJoinAnalyzeMode(collected.join_matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
+    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>();
+    setJoinAnalyzeMode(JoinAnalyzeMode::Derived);
 }
 
 QueryPlanLogCapturePtr Context::getPlanLogCapture() const

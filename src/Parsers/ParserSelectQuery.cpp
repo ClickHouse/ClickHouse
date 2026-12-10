@@ -1321,14 +1321,24 @@ Two settings control when spilling starts:
 
 - `max_bytes_before_external_distinct` sets a threshold in bytes of total query memory. It defaults
   to `0` (disabled).
-- `max_bytes_ratio_before_external_distinct` sets a fraction of available memory under the query's
-  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
-  to `0.5` and has no effect when no limit applies.
+- `max_bytes_ratio_before_external_distinct` sets a fraction of available memory under server or
+  user limits, measured at the start of execution. It defaults to `0.5` and has no effect when
+  neither limit applies.
 
 When both thresholds apply, the smaller is used. Set both settings to `0` to disable spilling.
 
-A threshold starts spilling only once `DISTINCT` itself holds the smaller of the threshold and about 16 MiB.
-When other parts of the query hold the memory, spilling less would free little and only delay the results.
+`max_memory_usage` does not affect the ratio. To configure spilling relative to a query memory limit,
+set an absolute threshold below that limit. For example, this query uses a 16 MiB spill threshold
+with a 256 MiB query memory limit:
+
+```sql
+SELECT DISTINCT number % 1000000 AS id
+FROM numbers(2000000)
+SETTINGS
+    max_bytes_before_external_distinct = 16777216,
+    max_bytes_ratio_before_external_distinct = 0,
+    max_memory_usage = 268435456;
+```
 
 These thresholds do not cap memory usage. Leave room for other query processing and the spill
 itself. Spilling may also start earlier under memory pressure.
@@ -1339,12 +1349,6 @@ If the query includes `ORDER BY`, those results are returned in the requested or
 
 When `DISTINCT` uses input sorted by a prefix of its keys, it does not spill. A large group of rows
 with the same prefix can still use substantial memory.
-
-A `DISTINCT` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
-`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
-only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
-when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
-return fewer rows than the limit, so the source can be read forever.
 
 As with `optimize_distinct_in_order`, spilling may deduplicate floating-point values that have
 different binary representations but compare equal, including `0.0` and `-0.0`, or `NaN` values
@@ -1477,8 +1481,6 @@ ORDER BY table_1.id;
 ## Limitations {#limitations}
 
 `PREWHERE` is only supported by tables from the [*MergeTree](/reference/engines/table-engines/mergetree-family/index) family.
-
-It can also be used with a view: the table that the view reads from executes the condition as its own `PREWHERE`. The query fails if the condition cannot be moved to the read of that table as a whole, for example for a view with aggregation, a join, `ORDER BY`, `LIMIT`, `FINAL` or `arrayJoin`, or for a view of a `Distributed` table.
 
 ## Example {#example}
 
@@ -2714,7 +2716,7 @@ SELECT * FROM collate_test ORDER BY s ASC COLLATE 'en';
 
 Less RAM is used if a small enough [LIMIT](/reference/statements/select/limit) is specified in addition to `ORDER BY`. Otherwise, the amount of memory spent is proportional to the volume of data for sorting. A [`LIMIT ... AFTER ... UNTIL`](/reference/statements/select/limit#limit-after-until) range does not reduce it, because the size of the range is unknown until the data is sorted. For distributed query processing, if [GROUP BY](/reference/statements/select/group-by) is omitted, sorting is partially done on remote servers, and the results are merged on the requestor server. This means that for distributed sorting, the volume of data to sort can be greater than the amount of memory on a single server.
 
-If there is not enough RAM, it is possible to perform sorting in external memory (creating temporary files on a disk). Use the setting `max_bytes_before_external_sort` for this purpose. If it is set to 0 (the default), external sorting is disabled. If it is enabled, when the volume of data to sort reaches the specified number of bytes, the collected data is sorted and dumped into a temporary file. After all data is read, all the sorted files are merged and the results are output. Files are written to the `/var/lib/clickhouse/tmp/` directory in the config (by default, but you can use the `tmp_path` parameter to change this setting). You can also use spilling to disk only if query exceeds memory limits, i.e. `max_bytes_ratio_before_external_sort=0.6` will enable spilling to disk only once the query uses `60%` of the memory available under its `max_memory_usage` and the user and server limits.
+If there is not enough RAM, it is possible to perform sorting in external memory (creating temporary files on a disk). Use the setting `max_bytes_before_external_sort` for this purpose. If it is set to 0 (the default), external sorting is disabled. If it is enabled, when the volume of data to sort reaches the specified number of bytes, the collected data is sorted and dumped into a temporary file. After all data is read, all the sorted files are merged and the results are output. Files are written to the `/var/lib/clickhouse/tmp/` directory in the config (by default, but you can use the `tmp_path` parameter to change this setting). You can also use spilling to disk only if query exceeds memory limits, i.e. `max_bytes_ratio_before_external_sort=0.6` will enable spilling to disk only once the query hits `60%` memory limit (user/sever).
 
 Running a query may use more memory than `max_bytes_before_external_sort`. For this reason, this setting must have a value significantly smaller than `max_memory_usage`. As an example, if your server has 128 GB of RAM and you need to run a single query, set `max_memory_usage` to 100 GB, and `max_bytes_before_external_sort` to 80 GB.
 
@@ -3758,63 +3760,6 @@ This is equivalent to:
 ```sql
 SELECT id, val FROM limit_by ORDER BY id, val LIMIT 2 BY id, val;
 ```
-
-## LIMIT BY in External Memory {#limit-by-in-external-memory}
-
-`LIMIT BY` can write temporary data to disk to process more distinct keys than fit in memory. This requires
-additional disk I/O and can make queries slower.
-
-Two settings control when spilling starts:
-
-- `max_bytes_before_external_limit_by` sets a threshold in bytes of total query memory. It defaults
-  to `0` (disabled).
-- `max_bytes_ratio_before_external_limit_by` sets a fraction of available memory under the query's
-  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
-  to `0.5` and has no effect when no limit applies.
-
-When both thresholds apply, the smaller is used. Set both settings to `0` to turn off spilling at a threshold.
-A query in a workload that reserves memory can still spill, because the workload can ask it to free memory.
-
-A threshold starts spilling only once `LIMIT BY` itself holds the smaller of the threshold and about 16 MiB.
-When other parts of the query hold the memory, spilling less would free little and only delay the results.
-
-For example, this query keeps the two largest values of each of one million keys and starts spilling
-once the query uses 16 MiB:
-
-```sql
-SELECT number % 1000000 AS id, number AS val
-FROM numbers(3000000)
-ORDER BY val DESC
-LIMIT 2 BY id
-SETTINGS
-    max_bytes_before_external_limit_by = 16777216,
-    max_bytes_ratio_before_external_limit_by = 0;
-```
-
-These thresholds do not cap memory usage. Leave room for other query processing and the spill
-itself. Spilling may also start earlier under memory pressure.
-
-Rows can be returned before spilling, and a `LIMIT` satisfied at this stage can finish the query early.
-Once spilling starts, the rest of the input must be read before the remaining results can be returned.
-If the query includes `ORDER BY` or `SHUFFLE`, spilling keeps the same rows of each key as processing in
-memory and returns the results in the requested order. Otherwise, as in memory, which rows of a key are kept
-is not defined, and the rows returned after spilling starts are grouped by the `LIMIT BY` keys.
-
-When `LIMIT BY` uses input sorted by its keys, it keeps the count of one group at a time and does not spill.
-But when the query reads several sorted streams in parallel, the rows of one group can be in more than one
-stream, so a final `LIMIT BY` with a hash table combines the streams, and this final step can spill.
-
-A `LIMIT BY` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
-`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
-only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
-when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
-return fewer rows than the limit, so the source can be read forever.
-
-A negative limit or offset does not spill: `LIMIT -n BY` keeps the rows it may still return in memory until
-the input ends. When a negative limit or offset is combined with a positive one, as in `LIMIT -n OFFSET m BY`
-or `LIMIT n OFFSET -m BY`, only the positive part can spill.
-
-Spilling may treat `NaN` keys with different payloads as the same key.
 )DOCS_MD",
         .syntax = R"(
 SELECT ... LIMIT [offset_value, ]n BY expressions ...

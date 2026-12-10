@@ -118,8 +118,9 @@ void CompressionCodecFactory::validateCodec(
 
     if (level)
     {
+        auto literal = make_intrusive<ASTLiteral>(static_cast<UInt64>(*level));
         validateCodecAndGetPreprocessedAST(
-            makeASTFunction("CODEC", makeASTFunction(family_name, makeLevelLiteral(*level))), {}, validation_settings);
+            makeASTFunction("CODEC", makeASTFunction(family_name, literal)), {}, validation_settings);
     }
     else
     {
@@ -177,40 +178,32 @@ bool typeContainsMap(const DataTypePtr & type)
 
 }
 
-void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings)
+void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const Settings * settings)
 {
     if (!settings)
         return;
 
-    /// `codec_name` is what the setting gates: the family, or a variant of it written with its arguments.
-    auto check_gate = [&](const String & gate_setting_name, const String & codec_name)
+    const String gate_setting_name = getGateSettingName(family_name);
+    const std::optional<SettingsTierType> tier = getGateTier(gate_setting_name);
+    if (!tier || settings->get(gate_setting_name).safeGet<bool>())
+        return;
+
+    std::string_view reason;
+    /// `getGateTier` maps OBSOLETE to nullopt (the codec is GA). Included for switch exhaustiveness.
+    switch (*tier)
     {
-        const std::optional<SettingsTierType> tier = getGateTier(gate_setting_name);
-        if (!tier || settings->get(gate_setting_name).safeGet<bool>())
-            return;
-
-        std::string_view reason;
-        /// `getGateTier` maps OBSOLETE to nullopt (the codec is GA). Included for switch exhaustiveness.
-        switch (*tier)
-        {
-            case SettingsTierType::EXPERIMENTAL: reason = "is experimental and not meant to be used in production"; break;
-            case SettingsTierType::BETA: reason = "is in beta and not yet recommended for production use"; break;
-            case SettingsTierType::PRODUCTION:
-            case SettingsTierType::PRIVATE_PREVIEW:
-            case SettingsTierType::OBSOLETE: reason = "is disabled"; break;
-        }
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Codec {} {}. You can enable it with the '{}' setting",
-            codec_name,
-            reason,
-            gate_setting_name);
-    };
-
-    check_gate(getGateSettingName(family_name), family_name);
-
-    if (const std::string_view variant_gate_setting_name = codec.getVariantGateSettingName(); !variant_gate_setting_name.empty())
-        check_gate(String(variant_gate_setting_name), codec.getCodecDescription()->formatForErrorMessage());
+        case SettingsTierType::EXPERIMENTAL: reason = "is experimental and not meant to be used in production"; break;
+        case SettingsTierType::BETA: reason = "is in beta and not yet recommended for production use"; break;
+        case SettingsTierType::PRODUCTION:
+        case SettingsTierType::PRIVATE_PREVIEW:
+        case SettingsTierType::OBSOLETE: reason = "is disabled"; break;
+    }
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Codec {} {}. You can enable it with the '{}' setting",
+        family_name,
+        reason,
+        gate_setting_name);
 }
 
 void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const
@@ -240,7 +233,7 @@ void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & 
     /// Only the codec name, its arguments and its gate setting. The checks that depend on the data type, or on the
     /// other codecs of a chain, apply to the chains resolved for the data types.
     const CompressionCodecPtr codec = getImpl(name, arguments, nullptr);
-    checkCodecIsEnabled(name, *codec, settings);
+    checkCodecIsEnabled(name, settings);
 
     if (reject_lossy && codec->isLossyCompression())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -408,7 +401,7 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                     result_codec = getImpl(codec_family_name, codec_arguments, nullptr);
                 }
 
-                checkCodecIsEnabled(codec_family_name, *result_codec, settings);
+                checkCodecIsEnabled(codec_family_name, settings);
 
                 /// Lossy codecs must not be applied to Map columns: a Map exposes its keys as a substream
                 /// (a float key would be accepted by a float-only codec like SZ3), and lossily compressing

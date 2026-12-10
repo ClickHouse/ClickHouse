@@ -884,6 +884,8 @@ void KeeperServer::shutdownRaftServer()
         raft_instance->create_snapshot(options);
     }
 
+    raft_instance.reset();
+
     for (const auto & asio_listener : asio_listeners)
     {
         if (asio_listener)
@@ -906,9 +908,6 @@ void KeeperServer::shutdownRaftServer()
 
     if (asio_service->get_active_workers() != 0)
         LOG_WARNING(log, "Failed to shutdown RAFT server in {} seconds", timeout);
-
-    /// Raft callbacks run on the asio workers and use the server, so it is released only after the workers are stopped.
-    raft_instance.reset();
 }
 
 
@@ -1584,12 +1583,8 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     {
         auto ptr = raft_instance->get_srv_config(update->id);
 
-        /// Removed after this update was validated
         if (ptr == nullptr)
-        {
-            LOG_INFO(log, "Skipping {}: the server is not in the Raft configuration anymore", action);
-            return Accepted;
-        }
+            throw Exception(ErrorCodes::RAFT_ERROR, "Attempt to apply {} but server is not present in Raft", action);
         if (ptr->get_priority() == update->priority)
             return Accepted;
 
