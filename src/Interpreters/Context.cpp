@@ -3708,24 +3708,11 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
-    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, shared_from_this());
-
-    auto is_parameterized_view = [](const StoragePtr & storage)
-    {
-        const auto * view = storage ? storage->as<StorageView>() : nullptr;
-        return view && view->isParameterizedView();
-    };
+    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
     StoragePtr table;
     if (!table_name.empty())
         table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    /// A view whose own name has a dot: `` `v.x`(...) ``.
-    if (!is_parameterized_view(table) && !function->isCompoundName() && table_name != function->name)
-    {
-        database_name = getCurrentDatabase();
-        table_name = function->name;
-        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    }
     /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
     if (table && !TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
@@ -9651,14 +9638,31 @@ const NameToNameMap & Context::getQueryParameters() const
 }
 
 
+NameToNameMap Context::getQueryParametersCopy() const
+{
+    SharedLockGuard lock(mutex);
+    return query_parameters;
+}
+
+
 void Context::setQueryParameter(const String & name, const String & value)
 {
+    std::lock_guard lock(mutex);
     if (!query_parameters.emplace(name, value).second)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate name {} of query parameter", backQuote(name));
 }
 
+void Context::setQueryParameters(const NameToNameMap & parameters)
+{
+    std::lock_guard lock(mutex);
+    query_parameters = parameters;
+}
+
 void Context::addQueryParameters(const NameToNameMap & parameters)
 {
+    /// The session context is shared by the subqueries of a `PARALLEL WITH` query, which run in different threads,
+    /// and each `SET param_name = value` of them gets here.
+    std::lock_guard lock(mutex);
     for (const auto & [name, value] : parameters)
         query_parameters.insert_or_assign(name, value);
 }
@@ -9765,6 +9769,21 @@ void Context::resetInputCallbacks()
 
     if (input_blocks_reader)
         input_blocks_reader = {};
+}
+
+void Context::resetClientRequestCallbacks()
+{
+    resetInputCallbacks();
+    external_tables_initializer_callback = {};
+    query_plan_deserialization_callback = {};
+    progress_callback = {};
+    file_progress_callback = {};
+    interactive_cancel_callback = {};
+    client_connected_callback = {};
+    next_task_callback.reset();
+    merge_tree_read_task_callback.reset();
+    merge_tree_all_ranges_callback.reset();
+    block_marshalling_callback = {};
 }
 
 void Context::clearTableFunctionResults()

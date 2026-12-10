@@ -103,7 +103,7 @@ TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
         ExecutingGraph::UpdateNodeBuffers buffers;
 
         /// The initialization prepares both childless expanders, and each of them becomes a task.
-        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2);
+        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2, /*query_context_=*/ nullptr, /*step_profiler_=*/ nullptr);
         ASSERT_EQ(queue.size(), 2);
 
         /// What a thread of the executor does with a task before it updates the node.
