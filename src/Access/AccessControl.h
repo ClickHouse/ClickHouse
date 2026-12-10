@@ -51,6 +51,7 @@ class SettingsProfilesCache;
 class SettingsProfileElements;
 class ClientInfo;
 class ExternalAuthenticators;
+class OneTimePasswordUsageTracker;
 struct Settings;
 
 
@@ -112,6 +113,14 @@ public:
                                    const String & config_path,
                                    const zkutil::GetZooKeeper & get_zookeeper_function);
 
+    /// Checks that the roles, quotas, and settings profiles with dots in their names from the `users.xml` storages
+    /// do not have the same names as the entities in other storages
+    /// (see `UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages`).
+    /// A `users.xml` storage is loaded before it is added, so the storages added after it were not checked
+    /// at loading time. This method has to be called once all the storages are added
+    /// (`addStoragesFromMainConfig` does it).
+    void checkNoDottedNameCollisionsOfUsersConfig() const;
+
     /// Reloads and updates all access entities.
     void reload(ReloadMode reload_mode) override;
 
@@ -131,6 +140,9 @@ public:
 
     /// Makes a backup of access entities.
     void restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup) override;
+
+    /// Returns the storage `restoreFromBackup` restores access entities into.
+    StoragePtr getStorageForRestore();
 
     void setExternalAuthenticatorsConfig(const Poco::Util::AbstractConfiguration & config);
 
@@ -224,6 +236,20 @@ public:
     /// Sets whether `SET ROLE` is refused when the session or the query is readonly.
     void setReadonlyRestrictsSetRole(bool enable) { readonly_restricts_set_role = enable; }
     bool doesReadonlyRestrictSetRole() const { return readonly_restricts_set_role; }
+
+    /// Forbid SQL-created quotas/row policies/masking policies/settings profiles from targeting users.xml users.
+    void setForbidSQLAccessEntitiesTargetingUsersConfig(bool enable) { forbid_sql_access_entities_targeting_users_config = enable; }
+    bool doesForbidSQLAccessEntitiesTargetingUsersConfig() const { return forbid_sql_access_entities_targeting_users_config; }
+
+    /// Sets whether a dictionary with the `ClickHouse` source of this server and without credentials runs
+    /// with the privileges set by its SQL SECURITY clause instead of authenticating as the `default` user.
+    void setDictionariesWithoutCredentialsUseSQLSecurity(bool enable) { dictionaries_without_credentials_use_sql_security = enable; }
+    bool doDictionariesWithoutCredentialsUseSQLSecurity() const { return dictionaries_without_credentials_use_sql_security; }
+
+    bool isEntityFromUsersConfig(const UUID & id) const;
+
+    /// True when a SQL-created access entity is about to be applied to a users.xml user and the setting is on.
+    bool shouldSkipSQLAccessEntityForUser(const UUID & policy_id, const UUID & user_id) const;
 
     std::shared_ptr<const ContextAccess> getContextAccess(const ContextAccessParams & params) const;
 
@@ -325,6 +351,7 @@ private:
         const String & destination_storage_name) TSA_REQUIRES(access_entities_mutex);
     bool removeImpl(const UUID & id, bool throw_if_not_exists) override;
     bool updateImpl(const UUID & id, const UpdateFunc & update_func, bool throw_if_not_exists) override;
+    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids) override;
 
     mutable std::mutex access_entities_mutex;
 
@@ -334,6 +361,7 @@ private:
     std::unique_ptr<QuotaCache> quota_cache;
     std::unique_ptr<SettingsProfilesCache> settings_profiles_cache;
     std::unique_ptr<ExternalAuthenticators> external_authenticators;
+    std::unique_ptr<OneTimePasswordUsageTracker> one_time_password_usage_tracker;
     std::unique_ptr<CustomSettingsPrefixes> custom_settings_prefixes;
     std::unique_ptr<AccessChangesNotifier> changes_notifier;
     std::unique_ptr<PasswordComplexityRules> password_rules;
@@ -349,6 +377,8 @@ private:
     std::atomic_bool settings_constraints_replace_previous = false;
     std::atomic_bool table_engines_require_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
+    std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
+    std::atomic_bool dictionaries_without_credentials_use_sql_security = false;
     std::atomic_int bcrypt_workfactor = 12;
     std::atomic<AuthenticationType> default_password_type = AuthenticationType::SHA256_PASSWORD;
     std::atomic_bool allow_experimental_tier_settings = true;

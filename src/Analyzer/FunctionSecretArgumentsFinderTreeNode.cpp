@@ -20,7 +20,7 @@ namespace
 
     /// Whether a nested secret map child is a `key = value` node whose value stays visible when the
     /// map is masked: its key is one of `visible_keys`.
-    bool isNonSecretMapChild(const std::vector<std::string> & visible_keys, const QueryTreeNodePtr & node)
+    bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & visible_keys, const QueryTreeNodePtr & node)
     {
         const auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "equals" || function_node->getArguments().getNodes().size() != 2)
@@ -70,8 +70,14 @@ void forEachSecretArgumentNode(
             continue;
         }
 
+        if (const auto masked = secret_arguments.masked_arguments.find(n); masked != secret_arguments.masked_arguments.end())
+        {
+            on_secret(n, masked->second ? secretValueSlot(arguments[n]) : arguments[n]);
+            continue;
+        }
+
         const bool in_span = secret_arguments.start <= n && n < secret_arguments.start + secret_arguments.count;
-        if (in_span || secret_arguments.masked_arguments.contains(n) || secret_arguments.replaced_arguments.contains(n))
+        if (in_span || secret_arguments.replaced_arguments.contains(n))
             on_secret(n, secretValueSlot(arguments[n]));
     }
 }

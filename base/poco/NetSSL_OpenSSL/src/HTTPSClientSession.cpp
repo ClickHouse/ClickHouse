@@ -21,10 +21,8 @@
 #include "Poco/Net/HTTPRequest.h"
 #include "Poco/Net/HTTPResponse.h"
 #include "Poco/Net/NetException.h"
-#include "Poco/NumberFormatter.h"
 
 
-using Poco::NumberFormatter;
 using Poco::IllegalStateException;
 
 
@@ -134,25 +132,16 @@ X509 * HTTPSClientSession::serverCertificate()
 }
 
 
-std::string HTTPSClientSession::proxyRequestPrefix() const
-{
-	std::string result("https://");
-	result.append(getHost());
-	/// Do not append default by default, since this may break some servers.
-	/// One example of such server is GCS (Google Cloud Storage).
-	if (getPort() != HTTPS_PORT)
-	{
-		result.append(":");
-		NumberFormatter::append(result, getPort());
-	}
-	return result;
-}
-
-
 void HTTPSClientSession::proxyAuthenticate(HTTPRequest& request)
 {
-	/// This is called only for a request sent through a proxy without a `CONNECT` tunnel.
-	/// In that case `connect` establishes TLS with the proxy itself (the peer name is the proxy host),
+	/// `sendRequest` calls this for every request when a proxy is configured, including requests
+	/// sent inside a `CONNECT` tunnel. In the tunnel the credentials were already sent with `CONNECT`
+	/// (see `proxyConnect`), and the request goes over TLS to the target, so adding
+	/// `Proxy-Authorization` here would leak the proxy credentials to the target server.
+	if (isProxyTunnel())
+		return;
+
+	/// Without a tunnel `connect` establishes TLS with the proxy itself (the peer name is the proxy host),
 	/// so the credentials go to the proxy over TLS and never reach the target.
 	proxyAuthenticateImpl(request);
 }
@@ -164,7 +153,7 @@ void HTTPSClientSession::connect(const SocketAddress& address)
 
 	if (useProxy && isProxyTunnel())
 	{
-		StreamSocket proxySocket(proxyConnect());
+		StreamSocket proxySocket(proxyConnect(&address));
 		SecureStreamSocket secureSocket = SecureStreamSocket::attach(proxySocket, getHost(), _pContext, _pSession);
 		attachSocket(secureSocket);
 		if (_pContext->sessionCacheEnabled())

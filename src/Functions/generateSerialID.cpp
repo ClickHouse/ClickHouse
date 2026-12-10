@@ -15,6 +15,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <base/StringViewHash.h>
+#include <base/arithmeticOverflow.h>
 
 #include <filesystem>
 
@@ -64,33 +65,22 @@ public:
         return std::make_shared<FunctionSerial>(std::move(context_));
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    bool isStateful() const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool isSuitableForConstantFolding() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool canBeExecutedOnDefaultArguments() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isStateful() const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors mandatory_args
-        {
-            {"series_identifier", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
-        };
-
-        FunctionArgumentDescriptors optional_args{
-            {"start_value", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), &isColumnConst, "const UInt*"}
-        };
-
-        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-
-        return std::make_shared<DataTypeUInt64>();
+        return "(String, [const UInt]) -> UInt64";
     }
 
     /// Increments the counter and returns the old counter.
@@ -102,7 +92,7 @@ public:
         if (series_name.size() > 100) /// Arbitrary safety threshold
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Series name '{}' is too long", series_name);
 
-        String serial_path = std::filesystem::path(keeper_path) / series_name;
+        String serial_path = zkutil::joinZooKeeperPath(keeper_path, series_name);
 
         if (current_series < max_series)
         {
@@ -127,7 +117,12 @@ public:
         {
             String old_value = keeper->get(serial_path, &stat);
             counter = parse<UInt64>(old_value);
-            String new_value = toString(counter + increment);
+            UInt64 new_counter = 0;
+            if (common::addOverflow(counter, increment, new_counter))
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED,
+                    "Cannot generate {} values for the series '{}': its counter {} would exceed the maximum value of UInt64",
+                    increment, series_name, counter);
+            String new_value = toString(new_counter);
             auto code = keeper->trySet(serial_path, new_value, stat.version);
 
             if (code == Coordination::Error::ZOK)
@@ -142,7 +137,7 @@ public:
         return counter;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto component_guard = Coordination::setCurrentComponent("FunctionSerial::executeImpl");
         auto col_res = ColumnUInt64::create();

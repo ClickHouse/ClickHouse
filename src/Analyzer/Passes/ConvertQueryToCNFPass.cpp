@@ -12,6 +12,8 @@
 
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeNullable.h>
+
 #include <Storages/IStorage.h>
 
 #include <Functions/FunctionFactory.h>
@@ -124,10 +126,9 @@ bool checkIfGroupAlwaysTrueAtoms(const Analyzer::CNF::OrGroup & group)
     {
         auto negated(atom);
         negated.negative = !atom.negative;
-        if (group.contains(negated))
-        {
+        /// `A OR NOT A` is NULL, not true, when `A` is NULL.
+        if (group.contains(negated) && !canContainNull(*atom.node_with_hash.node->getResultType()))
             return true;
-        }
     }
     return false;
 }
