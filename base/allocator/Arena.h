@@ -99,6 +99,10 @@ struct ProfilingInfo
     ProfilingThreadContext * alloc_thread_context;
     /// Allocation request size.
     size_t alloc_size;
+    /// Unbiased size, computed at sampling time. jemalloc: unbiased_size
+    size_t unbiased_size;
+    /// Shifted unbiased count, computed at sampling time. jemalloc: shifted_unbiased_cnt
+    size_t shifted_unbiased_count;
 };
 
 /// jemalloc: PROF_TCTX_SENTINEL
@@ -647,7 +651,8 @@ void largeProfilingThreadContextReset(Extent * extent);
 /// Also clears the fork's `e_profiling_fragmentation_tracked` flag (it may hold garbage from a previous slab use of the extent)
 /// before the tctx is published.
 /// jemalloc: large_prof_info_set
-void largeProfilingInfoSet(Extent * extent, ProfilingThreadContext * thread_context, size_t size);
+void largeProfilingInfoSet(
+    Extent * extent, ProfilingThreadContext * thread_context, size_t size, size_t unbiased_size, size_t shifted_unbiased_count);
 
 /// --- Hooks provided by other modules (BackgroundThread.cpp, ProfilingData.cpp, ProfilingRecent.cpp, Profiling.cpp) ---------------
 

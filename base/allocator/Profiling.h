@@ -390,6 +390,9 @@ ProfilingThreadContext * profilingLookup(ThreadState & thread_state, ProfilingBa
 int profilingThreadNameSetImpl(ThreadState & thread_state, const char * thread_name);
 /// Writes the name under `thread_data->lock`. jemalloc: prof_thread_name_write_tdata
 void profilingThreadNameWriteThreadData(ThreadState & thread_state, ProfilingThreadData * thread_data, const char * thread_name);
+/// Computes the unbiased size and the shifted unbiased count of a sampled allocation of `size` bytes.
+/// jemalloc: prof_unbias
+void profilingUnbias(size_t size, size_t * unbiased_size, size_t * shifted_unbiased_count);
 /// jemalloc: prof_unbias_map_init
 void profilingUnbiasMapInit();
 /// Requires `profiling_dump_mutex`. jemalloc: prof_dump_impl

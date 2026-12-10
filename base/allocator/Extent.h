@@ -84,6 +84,11 @@ struct ExtentProfilingInfo
     /// Atomic (relaxed); null means the recent allocation record no longer exists. Protected by
     /// `profiling_recent_alloc_mutex`. jemalloc: atomic_p_t e_prof_recent_alloc
     ProfilingRecent * recent_allocation;
+    /// Unbiased size, computed at sampling time (the sampling rate may change before the free).
+    /// jemalloc: e_prof_unbiased_size
+    size_t unbiased_size;
+    /// Shifted unbiased count, computed at sampling time. jemalloc: e_prof_shifted_unbiased_cnt
+    size_t shifted_unbiased_count;
     /// Linkage into the owning gctx's list of live sampled allocations (`global_context->fragmentation_objects`). Both fields are protected
     /// by the owning gctx's lock; the gctx is reachable via `e_profiling_thread_context` while `e_profiling_fragmentation_tracked` is true.
     RingLink<Extent> fragmentation_link;
@@ -351,6 +356,12 @@ public:
     /// jemalloc: edata_prof_alloc_size_get
     ALLOCATOR_ALWAYS_INLINE size_t profilingAllocSize() const { return profiling_info.allocation_size; }
 
+    /// jemalloc: edata_prof_unbiased_size_get
+    ALLOCATOR_ALWAYS_INLINE size_t profilingUnbiasedSize() const { return profiling_info.unbiased_size; }
+
+    /// jemalloc: edata_prof_shifted_unbiased_cnt_get
+    ALLOCATOR_ALWAYS_INLINE size_t profilingShiftedUnbiasedCount() const { return profiling_info.shifted_unbiased_count; }
+
     /// jemalloc: edata_prof_recent_alloc_get_dont_call_directly
     ALLOCATOR_ALWAYS_INLINE ProfilingRecent * profilingRecentAllocGetDontCallDirectly() const
     {
@@ -486,6 +497,15 @@ public:
 
     /// jemalloc: edata_prof_alloc_size_set
     ALLOCATOR_ALWAYS_INLINE void setProfilingAllocSize(size_t size) { profiling_info.allocation_size = size; }
+
+    /// jemalloc: edata_prof_unbiased_size_set
+    ALLOCATOR_ALWAYS_INLINE void setProfilingUnbiasedSize(size_t unbiased_size) { profiling_info.unbiased_size = unbiased_size; }
+
+    /// jemalloc: edata_prof_shifted_unbiased_cnt_set
+    ALLOCATOR_ALWAYS_INLINE void setProfilingShiftedUnbiasedCount(size_t shifted_unbiased_count)
+    {
+        profiling_info.shifted_unbiased_count = shifted_unbiased_count;
+    }
 
     /// jemalloc: edata_prof_recent_alloc_set_dont_call_directly
     ALLOCATOR_ALWAYS_INLINE void setProfilingRecentAllocDontCallDirectly(ProfilingRecent * recent_alloc)
@@ -626,7 +646,7 @@ private:
 static_assert(std::is_trivial_v<Extent>);
 static_assert(std::is_standard_layout_v<Extent>);
 static_assert(sizeof(SlabData) >= sizeof(ExtentProfilingInfo));
-static_assert(sizeof(ExtentProfilingInfo) == 56);
+static_assert(sizeof(ExtentProfilingInfo) == 72);
 /// Measured from the C build (`stats.metadata` depends on it).
 static_assert(sizeof(Extent) == (LOG2_PAGE == 12 ? 128 : (LOG2_PAGE == 14 ? 328 : 1112)));
 static_assert(EXTENT_ALIGNMENT >= alignof(Extent));

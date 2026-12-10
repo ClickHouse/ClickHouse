@@ -83,6 +83,29 @@ void profilingAllocRollback(ThreadState & thread_state, ProfilingThreadContext *
     }
 }
 
+/// jemalloc: prof_unbias_sample
+static void
+profilingUnbiasSample(SizeClassIdx size_class_idx, size_t usable_size, size_t * unbiased_bytes, size_t * shifted_unbiased_count)
+{
+    if (ALLOCATOR_UNLIKELY(!size_classes::largeSizeClassesDisabled()) || size_classes::indexToSizeUnsafe(size_class_idx) == usable_size)
+    {
+        /// We do not need synchronization when reading from the unbias map in the face of racing map writes from
+        /// `prof.reset` (the entries are relaxed atomics, so it is not a data race). The current tdata is either created
+        /// before `prof.reset` acquires `all_thread_data_mutex`, or after it releases the mutex. In the first case
+        /// we may read a mix of old and new values, but the tdata will expire and not be included in the dump. In the
+        /// second case, the new tdata creation synchronizes with the mutex release in `prof.reset`, so we are guaranteed
+        /// to read the updated map values.
+        *unbiased_bytes = profiling_unbiased_size[size_class_idx].load(std::memory_order_relaxed);
+        *shifted_unbiased_count = profiling_shifted_unbiased_count[size_class_idx].load(std::memory_order_relaxed);
+    }
+    else
+    {
+        /// The usable size does not match the size class (large size classes are disabled), so the pre-computed values
+        /// cannot be used.
+        profilingUnbias(usable_size, unbiased_bytes, shifted_unbiased_count);
+    }
+}
+
 /// jemalloc: prof_malloc_sample_object
 void profilingMallocSampleObject(
     ThreadState & thread_state, const void * ptr, size_t size, size_t usable_size, ProfilingThreadContext * thread_context)
@@ -90,23 +113,19 @@ void profilingMallocSampleObject(
     if (options.profiling_system_thread_name)
         profilingSystemThreadNameFetch(thread_state);
 
+    SizeClassIdx size_class_idx = size_classes::sizeToIndex(usable_size);
+    size_t unbiased_bytes;
+    size_t shifted_unbiased_count;
+    profilingUnbiasSample(size_class_idx, usable_size, &unbiased_bytes, &shifted_unbiased_count);
+
     Extent * extent = arena_extent_map_global.extentLookup(&thread_state, ptr);
     /// jemalloc: prof_info_set
     ALLOCATOR_ASSERT(extent != nullptr);
     ALLOCATOR_ASSERT(profilingThreadContextIsValid(thread_context));
-    arenaProfilingInfoSet(thread_state, extent, thread_context, size);
+    arenaProfilingInfoSet(thread_state, extent, thread_context, size, unbiased_bytes, shifted_unbiased_count);
     profilingFragmentationTrack(thread_state, extent, thread_context);
 
-    SizeClassIdx size_class_idx = size_classes::sizeToIndex(usable_size);
-
     thread_context->thread_data->lock->lock(&thread_state);
-    /// We need to do these map lookups while holding the lock, to avoid the possibility of races with `prof.reset`
-    /// calls, which update the map and then acquire the lock. This still leaves a race on the contents of the unbias map
-    /// (the entries are relaxed atomics, so it is not a data race); the key thing is to make sure that, if we read a
-    /// mix of old and new values, the `prof.reset` call is about to mark our tctx as expired before any dumping of our
-    /// inconsistent output is attempted.
-    size_t shifted_unbiased_count = profiling_shifted_unbiased_count[size_class_idx].load(std::memory_order_relaxed);
-    size_t unbiased_bytes = profiling_unbiased_size[size_class_idx].load(std::memory_order_relaxed);
     ++thread_context->counts.current_objects;
     thread_context->counts.current_objects_shifted_unbiased += shifted_unbiased_count;
     thread_context->counts.current_bytes += usable_size;
@@ -148,8 +167,6 @@ void profilingFreeSampledObject(ThreadState & thread_state, const void * ptr, si
     ProfilingThreadContext * thread_context = profiling_info->alloc_thread_context;
     ALLOCATOR_ASSERT(profilingThreadContextIsValid(thread_context));
 
-    SizeClassIdx size_class_idx = size_classes::sizeToIndex(usable_size);
-
     /// Unsample hook.
     ProfilingSampleFreeHook sample_free_hook = profilingSampleFreeHookGet();
     if (sample_free_hook != nullptr)
@@ -166,17 +183,17 @@ void profilingFreeSampledObject(ThreadState & thread_state, const void * ptr, si
     /// It's not correct to do equivalent asserts for unbiased bytes, because of the potential for races with
     /// `prof.reset` calls.
     --thread_context->counts.current_objects;
-    thread_context->counts.current_objects_shifted_unbiased
-        -= profiling_shifted_unbiased_count[size_class_idx].load(std::memory_order_relaxed);
+    /// Use the values computed at sampling time: the sampling rate may have changed since then.
+    thread_context->counts.current_objects_shifted_unbiased -= profiling_info->shifted_unbiased_count;
     thread_context->counts.current_bytes -= usable_size;
-    thread_context->counts.current_bytes_unbiased -= profiling_unbiased_size[size_class_idx].load(std::memory_order_relaxed);
+    thread_context->counts.current_bytes_unbiased -= profiling_info->unbiased_size;
 
     /// `prof_try_log` is dropped together with `profiling_log`.
 
     profilingThreadContextTryDestroy(thread_state, thread_context);
 
     if (options.profiling_stats)
-        profilingStatsDecrement(thread_state, size_class_idx, profiling_info->alloc_size);
+        profilingStatsDecrement(thread_state, size_classes::sizeToIndex(usable_size), profiling_info->alloc_size);
 }
 
 /// jemalloc: prof_tctx_create

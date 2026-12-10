@@ -38,10 +38,12 @@ TEST(Extent, Layout)
     CHECK_EQ(offsetof(Extent, list_link_inactive), 64u);
     CHECK_EQ(offsetof(Extent, slab_data), 64u);
     CHECK_EQ(offsetof(Extent, profiling_info), 64u);
-    CHECK_EQ(sizeof(ExtentProfilingInfo), 56u);
+    CHECK_EQ(sizeof(ExtentProfilingInfo), 72u);
     CHECK_EQ(offsetof(ExtentProfilingInfo, thread_context), 16u);
-    CHECK_EQ(offsetof(ExtentProfilingInfo, fragmentation_link), 32u);
-    CHECK_EQ(offsetof(ExtentProfilingInfo, fragmentation_tracked), 48u);
+    CHECK_EQ(offsetof(ExtentProfilingInfo, unbiased_size), 32u);
+    CHECK_EQ(offsetof(ExtentProfilingInfo, shifted_unbiased_count), 40u);
+    CHECK_EQ(offsetof(ExtentProfilingInfo, fragmentation_link), 48u);
+    CHECK_EQ(offsetof(ExtentProfilingInfo, fragmentation_tracked), 64u);
 
     if constexpr (LOG2_PAGE == 12)
     {

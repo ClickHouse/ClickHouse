@@ -275,6 +275,8 @@ void largeProfilingInfoGet(ThreadState & thread_state, Extent * extent, Profilin
     {
         profiling_info->alloc_time.copy(*extent->profilingAllocTime());
         profiling_info->alloc_size = extent->profilingAllocSize();
+        profiling_info->unbiased_size = extent->profilingUnbiasedSize();
+        profiling_info->shifted_unbiased_count = extent->profilingShiftedUnbiasedCount();
         if (reset_recent)
         {
             profilingFragmentationUntrack(thread_state, extent, alloc_thread_context);
@@ -297,7 +299,8 @@ void largeProfilingThreadContextReset(Extent * extent)
 }
 
 /// jemalloc: large_prof_info_set
-void largeProfilingInfoSet(Extent * extent, ProfilingThreadContext * thread_context, size_t size)
+void largeProfilingInfoSet(
+    Extent * extent, ProfilingThreadContext * thread_context, size_t size, size_t unbiased_size, size_t shifted_unbiased_count)
 {
     Nanoseconds t = Nanoseconds::zero();
     t.profilingInitUpdate();
@@ -305,6 +308,8 @@ void largeProfilingInfoSet(Extent * extent, ProfilingThreadContext * thread_cont
     extent->setProfilingAllocSize(size);
     /// jemalloc: edata_prof_recent_alloc_init
     extent->setProfilingRecentAllocDontCallDirectly(nullptr);
+    extent->setProfilingUnbiasedSize(unbiased_size);
+    extent->setProfilingShiftedUnbiasedCount(shifted_unbiased_count);
     /// The flag may hold garbage from a previous (slab) use of this extent; it must be cleared before the tctx is
     /// published below, which is what makes the allocation reachable by `profilingFragmentationUntrack`.
     extent->setProfilingFragmentationTracked(false);

@@ -162,11 +162,11 @@ std::string formatToString(const char * format, ...)
     return buf;
 }
 
-/// The unbiased size of one sample: `profiling_unbiased_size` uses the size of the class (not the usize, which differs with
-/// `disable_large_size_classes`); with a rate of 1 byte the unbiasing is the identity otherwise.
+/// The unbiased size of one sample: it is computed from the usize (also when it differs from the size of the class with
+/// `disable_large_size_classes`), and with a rate of 1 byte the unbiasing is the identity.
 size_t unbiasedSize(void * ptr)
 {
-    return size_classes::indexToSizeUnsafe(size_classes::sizeToIndex(allocationSize(&ThreadState::fetch(), ptr)));
+    return allocationSize(&ThreadState::fetch(), ptr);
 }
 
 uint64_t mainThreadUID()

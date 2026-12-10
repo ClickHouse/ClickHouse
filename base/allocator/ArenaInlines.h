@@ -95,11 +95,17 @@ ALLOCATOR_ALWAYS_INLINE void arenaProfilingThreadContextResetSampled(ThreadState
 
 /// jemalloc: arena_prof_info_set
 ALLOCATOR_ALWAYS_INLINE void
-arenaProfilingInfoSet(ThreadState & /*tsd*/, Extent * extent, ProfilingThreadContext * thread_context, size_t size)
+arenaProfilingInfoSet(
+    ThreadState & /*tsd*/,
+    Extent * extent,
+    ProfilingThreadContext * thread_context,
+    size_t size,
+    size_t unbiased_size,
+    size_t shifted_unbiased_count)
 {
     static_assert(config::profiling);
     ALLOCATOR_ASSERT(!extent->slab());
-    largeProfilingInfoSet(extent, thread_context, size);
+    largeProfilingInfoSet(extent, thread_context, size, unbiased_size, shifted_unbiased_count);
 }
 
 /// jemalloc: arena_malloc

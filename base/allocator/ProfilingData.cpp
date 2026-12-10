@@ -544,22 +544,29 @@ uint64_t profilingDoubleUint64Cast(double d)
 }
 
 /// jemalloc: prof_unbias_map_init
+/// jemalloc: prof_unbias
+void profilingUnbias(size_t size, size_t * unbiased_size, size_t * shifted_unbiased_count)
+{
+    double rate = static_cast<double>(size_t(1) << log2_profiling_sample.load(std::memory_order_relaxed));
+    double size_double = static_cast<double>(size);
+    double division_value = 1.0 - exp(-size_double / rate);
+    *unbiased_size = static_cast<size_t>(round(size_double / division_value));
+    /// The "true" right value for the unbiased count is 1.0/(1 - exp(-sz/rate)). The counts are kept as integers;
+    /// to limit the rounding error, they are multiplied by the size of the smallest allocation.
+    double count_shift = static_cast<double>(size_t(1) << SIZE_CLASS_LOG2_TINY_MIN);
+    *shifted_unbiased_count = static_cast<size_t>(round(count_shift / division_value));
+}
+
+/// jemalloc: prof_unbias_map_init
 void profilingUnbiasMapInit()
 {
     for (SizeClassIdx i = 0; i < SIZE_CLASS_NUM_SIZES; ++i)
     {
-        /// With large size classes disabled, the unbiased calculation here is not as accurate as it was because usize
-        /// now changes in a finer grain while the unbiased_sz is still calculated using the old way.
-        double size = static_cast<double>(size_classes::indexToSizeUnsafe(i));
-        double rate = static_cast<double>(size_t(1) << log2_profiling_sample.load(std::memory_order_relaxed));
-        double division_value = 1.0 - exp(-size / rate);
-        double unbiased_size = size / division_value;
-        /// The "true" right value for the unbiased count is 1.0/(1 - exp(-sz/rate)). The counts are kept as integers;
-        /// to limit the rounding error, they are multiplied by the size of the smallest allocation.
-        double count_shift = static_cast<double>(size_t(1) << SIZE_CLASS_LOG2_TINY_MIN);
-        double shifted_unbiased_count = count_shift / division_value;
-        profiling_unbiased_size[i].store(static_cast<size_t>(round(unbiased_size)), std::memory_order_relaxed);
-        profiling_shifted_unbiased_count[i].store(static_cast<size_t>(round(shifted_unbiased_count)), std::memory_order_relaxed);
+        size_t unbiased_size;
+        size_t shifted_unbiased_count;
+        profilingUnbias(size_classes::indexToSizeUnsafe(i), &unbiased_size, &shifted_unbiased_count);
+        profiling_unbiased_size[i].store(unbiased_size, std::memory_order_relaxed);
+        profiling_shifted_unbiased_count[i].store(shifted_unbiased_count, std::memory_order_relaxed);
     }
 }
 
@@ -580,7 +587,7 @@ void profilingDoUnbias(uint64_t c_out_shifted_i, uint64_t s_out_i, uint64_t * re
         *result_s_in = 0;
         return;
     }
-    /// c_out is taken in a shifted form (see `profilingUnbiasMapInit`).
+    /// c_out is taken in a shifted form (see `profilingUnbias`).
     double c_out = static_cast<double>(c_out_shifted_i) / static_cast<double>(size_t(1) << SIZE_CLASS_LOG2_TINY_MIN);
     double s_out = static_cast<double>(s_out_i);
     double R = static_cast<double>(size_t(1) << log2_profiling_sample.load(std::memory_order_relaxed));
