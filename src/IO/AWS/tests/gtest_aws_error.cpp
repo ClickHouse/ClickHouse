@@ -311,6 +311,19 @@ TEST(AWSError, JSON)
     error = AWS::makeErrorFromJSON(429, {}, R"({"__type":"SomethingNewException","message":"m"})");
     EXPECT_EQ(error.type, AWS::ErrorType::UNKNOWN);
     EXPECT_TRUE(error.retryable);
+
+    /// A `null` member is treated as absent instead of throwing, so the error of the service and its status are kept.
+    error = AWS::makeErrorFromJSON(503, {}, R"({"__type":"InternalServiceException","Message":null})");
+    EXPECT_EQ(error.code, "InternalServiceException");
+    EXPECT_EQ(error.http_status, 503);
+
+    error = AWS::makeErrorFromJSON(503, {}, R"({"__type":"InternalServiceException","Message":null,"message":"lower"})");
+    EXPECT_EQ(error.code, "InternalServiceException");
+    EXPECT_NE(error.message.find("lower"), std::string::npos);
+
+    error = AWS::makeErrorFromJSON(503, {}, R"({"__type":null,"message":null})");
+    EXPECT_EQ(error.type, AWS::ErrorType::SERVICE_UNAVAILABLE);
+    EXPECT_EQ(error.http_status, 503);
 }
 
 TEST(AWSError, JSONWithoutName)

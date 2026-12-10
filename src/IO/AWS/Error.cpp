@@ -11,6 +11,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 
+#include <optional>
 #include <unordered_map>
 
 
@@ -142,6 +143,22 @@ void retryUnknownTooManyRequests(Error & error)
 {
     if (error.http_status == 429 && error.type == ErrorType::UNKNOWN)
         error.retryable = true;
+}
+
+/// Returns a member of an error document as a string. A member that is absent, `null`, or not a scalar is reported as absent:
+/// the conversion must not throw, otherwise the error of the service (and its retryability) is lost.
+std::optional<String> getStringMember(const Poco::JSON::Object & object, const String & name)
+{
+    if (!object.has(name))
+        return std::nullopt;
+    const Poco::Dynamic::Var & value = object.get(name);
+    if (value.isEmpty())
+        return std::nullopt;
+    if (value.isString())
+        return value.extract<String>();
+    if (value.isNumeric() || value.isBoolean())
+        return value.toString();
+    return std::nullopt;
 }
 
 }
@@ -336,22 +353,22 @@ Error makeErrorFromJSON(int status, const HTTPHeaders & headers, const String & 
     if (object)
     {
         String message;
-        if (object->has("Message"))
-            message = object->getValue<String>("Message");
-        else if (object->has("message"))
-            message = object->getValue<String>("message");
+        if (auto value = getStringMember(*object, "Message"))
+            message = std::move(*value);
+        else if (auto lowercase_value = getStringMember(*object, "message"))
+            message = std::move(*lowercase_value);
 
         if (auto it = headers.find("x-amzn-errortype"); it != headers.end())
         {
             error = makeErrorFromName(it->second, message);
         }
-        else if (object->has("__type"))
+        else if (auto type = getStringMember(*object, "__type"))
         {
-            error = makeErrorFromName(object->getValue<String>("__type"), message);
+            error = makeErrorFromName(*type, message);
         }
-        else if (object->has("code"))
+        else if (auto code = getStringMember(*object, "code"))
         {
-            error = makeErrorFromName(object->getValue<String>("code"), message);
+            error = makeErrorFromName(*code, message);
         }
         else
         {
