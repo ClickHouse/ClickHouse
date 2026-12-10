@@ -3386,7 +3386,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 /// A logical plan keeps the `PREWHERE` of a view as a filter step, like for any other storage.
-                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan;
+                /// So does the plan of a view sealed only for `EXPLAIN`: it has no read to move the condition into.
+                const auto * prewhere_view = is_prewhere_on_view ? typeid_cast<const StorageView *>(storage.get()) : nullptr;
+                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan
+                    && !prewhere_view->isSealedOnlyForExplain(*storage_snapshot->metadata, query_context);
                 for (auto && [filter_info, description] : where_filters)
                 {
                     if (query_plan.isInitialized() &&

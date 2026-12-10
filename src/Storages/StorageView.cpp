@@ -879,6 +879,20 @@ bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, cons
     return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, context);
 }
 
+bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+{
+    if (!context->isExplain())
+        return false;
+
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
+        return false;
+
+    if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        return false;
+
+    return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
+}
+
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
     if (is_parameterized_view || isSealed(*snapshot->metadata, context))
@@ -916,16 +930,7 @@ void StorageView::readImpl(
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
     const auto & metadata = *storage_snapshot->metadata;
-    bool sealed = isSealed(metadata, context) && !isReadByDefiner(metadata, context);
-
-    /// `EXPLAIN` shows the plan of the query, so a transparent view whose plan the user may not see is sealed there as well.
-    const bool runs_with_other_privileges
-        = metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE;
-    const bool hide_plan = (sealed || (runs_with_other_privileges && context->isExplain()))
-        && !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
-    if (hide_plan)
-        sealed = true;
-
+    const bool sealed = (isSealed(metadata, context) && !isReadByDefiner(metadata, context)) || isSealedOnlyForExplain(metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
@@ -976,7 +981,7 @@ void StorageView::readImpl(
 
     if (sealed)
     {
-        const bool show_plan = !hide_plan;
+        const bool show_plan = canSeeViewPlan(getStorageID(), metadata, context) || canDisplaySecrets(context);
         const size_t max_threads = query_plan.getMaxThreads();
         const bool concurrency_control = query_plan.getConcurrencyControl();
 

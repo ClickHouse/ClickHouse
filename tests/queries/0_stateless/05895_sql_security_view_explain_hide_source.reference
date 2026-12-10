@@ -13,14 +13,19 @@
 0
 0
 0
+0
+0
 -- definer_view: EXPLAIN WHATIF finds no table to estimate
 NOT_IMPLEMENTED
 0
 -- definer_view: the reader sees the view sealed, and still queries it
 1
 1	a	2
+1	a	2
 a	1
 -- none_view: the reader sees no private name
+0
+0
 0
 0
 0
@@ -41,8 +46,12 @@ NOT_IMPLEMENTED
 -- none_view: the reader sees the view sealed, and still queries it
 1
 1	a	2
+1	a	2
 a	1
 ACCESS_DENIED
+-- a view that can hide rows is sealed for a query too, so it still rejects PREWHERE, with and without EXPLAIN
+ILLEGAL_PREWHERE
+ILLEGAL_PREWHERE
 -- the definer sees the table, and the outer filter reaches its primary key
 1
 0
