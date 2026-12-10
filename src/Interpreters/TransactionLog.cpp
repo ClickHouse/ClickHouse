@@ -11,8 +11,10 @@
 #include <base/defines.h>
 #include <base/sort.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
@@ -47,7 +49,14 @@ TransactionLog::TransactionLog(
 void TransactionLog::notifyUpdated()
 {
     log_updated_event->set();
-    latest_snapshot.notify_all();
+    notifySnapshotWaiters();
+}
+
+void TransactionLog::notifySnapshotWaiters()
+{
+    /// Under the mutex, so a waiter cannot miss the notify.
+    std::lock_guard lock{latest_snapshot_mutex};
+    latest_snapshot_changed.notify_all();
 }
 
 void TransactionLog::initLogRoot(const zkutil::ZooKeeperPtr & zookeeper)
@@ -109,7 +118,7 @@ void TransactionLog::publishSnapshot(CSN csn)
 {
     latest_snapshot = csn;
     /// Wakes `waitForCSNLoaded`, which a synchronous COMMIT blocks on.
-    latest_snapshot.notify_all();
+    notifySnapshotWaiters();
 }
 
 void TransactionLog::assertLoaded() const
@@ -623,13 +632,20 @@ void TransactionLog::advanceAffectedTablesStamps(const std::vector<MergeTreeTran
 
 bool TransactionLog::waitForCSNLoaded(CSN csn) const
 {
-    auto current_latest_snapshot = latest_snapshot.load();
-    while (current_latest_snapshot < csn && !stop_flag)
+    /// KILL QUERY has no notifier, so poll for it.
+    static constexpr auto poll_interval = std::chrono::milliseconds(100);
+    const auto loaded_or_stopped = [&] { return csn <= latest_snapshot.load() || stop_flag.load(); };
+    while (true)
     {
-        latest_snapshot.wait(current_latest_snapshot);
-        current_latest_snapshot = latest_snapshot.load();
+        {
+            std::unique_lock lock{latest_snapshot_mutex};
+            latest_snapshot_changed.wait_for(lock, poll_interval, loaded_or_stopped);
+        }
+        if (csn <= latest_snapshot.load())
+            return true;
+        if (stop_flag.load() || (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()))
+            return false;
     }
-    return csn <= current_latest_snapshot;
 }
 
 CSN TransactionLog::lookupCSNInMap(const TIDHash & tid_hash) const
@@ -742,7 +758,8 @@ void TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
     CSN newest_csn = Tx::UnknownCSN;
     for (const auto & name : entries_list)
         newest_csn = std::max(newest_csn, Tx::deserializeCSN(name));
-    waitForCSNLoaded(newest_csn);
+    if (!waitForCSNLoaded(newest_csn))
+        CurrentThread::checkIfNotCancelled();
 }
 
 

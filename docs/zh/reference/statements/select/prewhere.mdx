@@ -12,9 +12,7 @@ doc_type: 'reference'
 
 使用 `PREWHERE` 时，ClickHouse 首先仅读取评估条件所需的列。随后，仅对包含至少一行匹配数据的块读取查询所需的其他列。当条件使用的列少于查询其余部分所需的列，且能过滤掉大量块时，可减少读取的数据量。
 
-<div id="controlling-prewhere-manually">
-  ## 手动控制 `PREWHERE`
-</div>
+## 手动控制 `PREWHERE` {#controlling-prewhere-manually}
 
 当条件仅涉及少量列且能过滤掉大量行时，可手动指定 `PREWHERE`。这样可以减少读取其余列的数据量。
 
@@ -28,9 +26,7 @@ doc_type: 'reference'
   默认情况下，`PREWHERE` 会在 `FINAL` 之前计算。因此，当 `PREWHERE` 引用了表的 `ORDER BY` 键以外的列时，`FROM ... FINAL` 查询可能会产生意外结果。
 </Note>
 
-<div id="prewhere-with-join">
-  ## `PREWHERE` 与 `JOIN`
-</div>
+## `PREWHERE` 与 `JOIN` {#prewhere-with-join}
 
 在包含 [`JOIN`](/zh/reference/statements/select/join) 的查询中，`PREWHERE` 条件最多只能直接引用一个表的列。ClickHouse 会在该表的行参与联接前对其应用该条件。
 
@@ -100,15 +96,13 @@ ORDER BY table_1.id;
    └────┴───────┴───────────────┘
 ```
 
-<div id="limitations">
-  ## 限制
-</div>
+## 限制 {#limitations}
 
 `PREWHERE` 仅受 [*MergeTree](/zh/reference/engines/table-engines/mergetree-family/index) 家族的表支持。
 
-<div id="example">
-  ## 示例
-</div>
+`PREWHERE` 也可用于视图：视图所读取的表会将该条件作为自身的 `PREWHERE` 执行。如果该条件无法整体下推到对该表的读取中，查询将会失败。例如，视图包含聚合、连接、`ORDER BY`、`LIMIT`、`FINAL` 或 `arrayJoin`，或者视图基于 `Distributed` 表。
+
+## 示例 {#example}
 
 ```sql
 CREATE TABLE mydata

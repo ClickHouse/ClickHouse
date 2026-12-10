@@ -240,7 +240,9 @@ When reading Parquet files, skip whole row groups based on the WHERE expressions
         {"25.5", false, true, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}, \
         {"24.10", false, false, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}) \
     DECLARE(UInt64, input_format_parquet_dictionary_filter_push_down, 1024 * 1024, R"(
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 )", 0, \
         {"26.8", 0, 1024 * 1024, "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}) \
     DECLARE(UInt64, input_format_parquet_footer_read_size, 0, R"(
@@ -1817,6 +1819,17 @@ Only the buffers named above are bounded: a column of a fixed-width type has no 
 Write `String` columns of the `Vortex` format as `Utf8` instead of `Binary`. Vortex compresses `Utf8` better. A `Utf8` value has to be valid UTF-8 and the Vortex writer does not check that, so ClickHouse checks every value and throws an exception if one is not valid UTF-8; disable the setting to write such data as `Binary`. `FixedString` columns are always written as `Binary`. Both types are read back as `String`.
 )", 0, \
         {"26.11", true, true, "New setting to write `String` columns of the `Vortex` format as `Utf8`, which Vortex compresses better than `Binary`."}) \
+    DECLARE(VortexCompression, output_format_vortex_compression, "default", R"(
+The preset of the compressor that writes `Vortex` files. Possible values:
+
+- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
+- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
+)", 0, \
+        {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Map, output_format_vortex_compression_by_column, "", R"(
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
+)", 0, \
+        {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns
