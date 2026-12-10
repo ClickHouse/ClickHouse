@@ -166,16 +166,11 @@ constexpr size_t MIN_USERINFO_CREDENTIAL_SIZE = 8;
 /// token, like in `https://<token>@host/`, and a peer can echo one part on its own, like `<user>: Authentication failed`.
 void addUserinfoCredentials(std::string_view uri, Strings & credentials)
 {
-    const size_t authority_begin = findURIAuthority(uri);
-    if (authority_begin == std::string_view::npos)
+    /// The same userinfo that `maskURIUserinfo` hides.
+    const auto [userinfo_begin, userinfo_end] = findURIUserinfo(uri);
+    if (userinfo_begin == std::string_view::npos)
         return;
-
-    /// The same userinfo that `maskURIUserinfo` hides: up to the last '@' before the path.
-    const std::string_view authority = uri.substr(authority_begin, uri.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin) - authority_begin);
-    const size_t at_sign = authority.rfind('@');
-    if (at_sign == std::string_view::npos || at_sign == 0)
-        return;
-    const std::string_view userinfo = authority.substr(0, at_sign);
+    const std::string_view userinfo = uri.substr(userinfo_begin, userinfo_end - userinfo_begin);
 
     auto add = [&](std::string_view part)
     {

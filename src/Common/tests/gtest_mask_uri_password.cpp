@@ -105,9 +105,12 @@ TEST(MaskURIPassword, LeavesURIsWithoutAPasswordAlone)
 namespace
 {
 
-/// The regular expressions `maskURIUserinfo` and `maskPresignedURLParameters` used to be.
+/// The regular expressions `maskURIUserinfo` and `maskPresignedURLParameters` used to be, the first one apart from the
+/// container of an `abfs[s]` location.
 bool maskURIUserinfoWithRE2(std::string & url)
 {
+    if (RE2::PartialMatch(url, R"(^(?i:abfss?)://[^/?#:@]+@[^/?#@]*(?:[/?#]|$))"))
+        return false;
     return RE2::Replace(&url, R"(^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]+@)", "\\1[HIDDEN]@");
 }
 
@@ -166,6 +169,11 @@ const std::vector<std::string> url_corpus = {
     /// An Azure shared access signature: `sig` is the signature, the other fields say what it grants.
     "https://acct.blob.core.windows.net/c/b?sp=r&sig=abc",
     "abfss://c@a.dfs.core.windows.net/d/?sp=r&sig=abc",
+    "abfss://container@account.dfs.core.windows.net/path",
+    "ABFS://container@account.dfs.core.windows.net",
+    "abfss://user:key@account.dfs.core.windows.net/path",
+    "abfss://a@b@account.dfs.core.windows.net/path",
+    "abfsx://container@account.dfs.core.windows.net/path",
     "https://h/f?X-Amz-Signature=a&sig=b",
     "https://h/f?SIG=abc",
     "https://h/f?Sig=abc",
@@ -205,7 +213,7 @@ TEST(MaskS3URLCredentials, AgreeWithTheRegularExpressionsOnRandomStrings)
     /// Random characters would almost never spell a presigned parameter name, so the strings are
     /// built from the tokens the two regular expressions care about.
     const std::vector<std::string> tokens = {
-        "https://", "s3://", "1://", "-x://", ":/", "user", "pass", ":", "@", "/", "?", "&", "=", "#",
+        "https://", "abfss://", "s3://", "1://", "-x://", ":/", "user", "pass", ":", "@", "/", "?", "&", "=", "#",
         "Signature", "AWSAccessKeyId", "Expires", "GoogleAccessId", "X-Amz-", "X-Goog-", "Credential", "_", "a", "\n", "",
         "sig", "SIG", "design", "x-amz-", "X-AMZ-", "x-Goog-",
     };
@@ -279,4 +287,22 @@ TEST(MaskS3URLCredentials, MasksUserinfoAndPresignedParameters)
     EXPECT_TRUE(maskURIUserinfo(url));
     EXPECT_TRUE(maskPresignedURLParameters(url));
     EXPECT_EQ(url, "https://[HIDDEN]@bucket/path?X-Amz-Signature=[HIDDEN]&sig=[HIDDEN]&format=CSV");
+}
+
+TEST(MaskS3URLCredentials, ShowsTheContainerOfAnABFSLocation)
+{
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"abfss://container@account.dfs.core.windows.net/path", "abfss://container@account.dfs.core.windows.net/path"},
+        {"abfs://container@account.dfs.core.windows.net", "abfs://container@account.dfs.core.windows.net"},
+        {"abfss://user:key@account.dfs.core.windows.net/path", "abfss://[HIDDEN]@account.dfs.core.windows.net/path"},
+        {"abfss://a@b@account.dfs.core.windows.net/path", "abfss://[HIDDEN]@account.dfs.core.windows.net/path"},
+        {"abfss://c@a.dfs.core.windows.net/d?sig=abc", "abfss://c@a.dfs.core.windows.net/d?sig=[HIDDEN]"},
+        {"https://container@account.blob.core.windows.net/path", "https://[HIDDEN]@account.blob.core.windows.net/path"},
+    };
+    for (const auto & [input, expected] : cases)
+    {
+        std::string url = input;
+        EXPECT_EQ(maskURICredentials(url), input != expected) << "return value differs for: " << input;
+        EXPECT_EQ(url, expected) << "result differs for: " << input;
+    }
 }

@@ -1,6 +1,5 @@
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 
-#include <algorithm>
 #include <optional>
 #include <unordered_set>
 
@@ -19,9 +18,9 @@ namespace
 /// How an Azure destination reads a connection value, and whether the masking here can show it.
 enum class AzureConnectionValue
 {
-    /// An http(s) scheme and a host, with no userinfo, query or fragment: each of those carries a
-    /// credential of its own (`http://user:key@host`, a SAS `?sig=`).
-    PlainStorageAccountURL,
+    /// An http(s) account URL or an `abfs(s)` location, with no userinfo, query or fragment: each of
+    /// those carries a credential of its own (`http://user:key@host`, a SAS `?sig=`).
+    PlainURL,
     /// A connection string, whose secret keys `maskAzureConnectionString` masks in place.
     ConnectionString,
     /// A value that can carry a credential no rule here masks.
@@ -30,28 +29,22 @@ enum class AzureConnectionValue
 
 AzureConnectionValue classifyAzureConnectionValue(const String & value)
 {
-    static constexpr std::string_view SEPARATOR = "://";
-    const size_t separator = value.find(SEPARATOR);
-    const std::string_view scheme = std::string_view(value).substr(0, std::min(separator, value.length()));
-    /// The scheme grammar `maskURIUserinfo` reads. A connection string does not match it, even when
-    /// one of its values embeds an endpoint URL.
-    const bool is_url = separator != String::npos && !scheme.empty() && isAlphaASCII(scheme.front())
-        && std::all_of(
-               scheme.begin(), scheme.end(), [](char c) { return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-'; });
+    /// A connection string has no scheme, even when one of its values embeds an endpoint URL.
+    const size_t authority_begin = findURIAuthority(value);
     /// `maskAzureConnectionString` masks nothing in a value starting with `http`, so one that is no
     /// URL either would be left as written.
-    if (!is_url)
+    if (authority_begin == String::npos)
         return value.starts_with("http") ? AzureConnectionValue::Unmaskable : AzureConnectionValue::ConnectionString;
 
-    if ((!equalsCaseInsensitive(scheme, "http") && !equalsCaseInsensitive(scheme, "https"))
-        || value.find_first_of("?#") != String::npos)
+    const std::string_view scheme = std::string_view(value).substr(0, authority_begin - std::string_view("://").size());
+    if (!equalsCaseInsensitive(scheme, "http") && !equalsCaseInsensitive(scheme, "https") && !equalsCaseInsensitive(scheme, "abfs")
+        && !equalsCaseInsensitive(scheme, "abfss"))
         return AzureConnectionValue::Unmaskable;
 
-    const size_t authority_begin = separator + SEPARATOR.length();
-    const size_t authority_end = std::min(value.find('/', authority_begin), value.length());
-    if (authority_end == authority_begin || value.find('@', authority_begin) < authority_end)
+    if (value.find_first_of("?#") != String::npos || authority_begin == value.length() || value[authority_begin] == '/'
+        || findURIUserinfo(value).first != String::npos)
         return AzureConnectionValue::Unmaskable;
-    return AzureConnectionValue::PlainStorageAccountURL;
+    return AzureConnectionValue::PlainURL;
 }
 
 bool maskAzureConnectionString(FunctionSecretArgumentsFinder & finder, ssize_t url_arg_idx, bool argument_is_named = false, size_t start = 0)
@@ -72,7 +65,8 @@ bool maskAzureConnectionString(FunctionSecretArgumentsFinder & finder, ssize_t u
             return false;
     }
 
-    if (!url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg))
+    if (!url_arg.starts_with("http") && classifyAzureConnectionValue(url_arg) != AzureConnectionValue::PlainURL
+        && maskAzureConnectionStringSecrets(url_arg))
     {
         chassert(result.count == 0); /// We shouldn't use replacement with masking other arguments
         result.start = url_arg_idx;
@@ -421,7 +415,7 @@ void findAzureBlobStorageBackupSecretArguments(FunctionSecretArgumentsFinder & f
 
     String storage_account_url;
     if (!finder.tryGetStringFromArgument(0, &storage_account_url)
-        || classifyAzureConnectionValue(storage_account_url) != AzureConnectionValue::PlainStorageAccountURL)
+        || classifyAzureConnectionValue(storage_account_url) != AzureConnectionValue::PlainURL)
     {
         /// This shape requires a plain account URL. A connection string here can only be hidden whole,
         /// which cannot be combined with hiding `account_key`.

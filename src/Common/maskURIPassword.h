@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -36,7 +37,13 @@ bool maskMongoDBConnectionString(String & str);
   */
 size_t findURIAuthority(std::string_view uri);
 
-/** Mask the userinfo part of a URL: `scheme://anything@rest` becomes `scheme://[HIDDEN]@rest`.
+/** The userinfo of a URI (RFC 3986, section 3.2.1) as `[begin, end)`, up to the last '@' before the path; `npos` twice
+  * when it has none. In Hadoop's `abfs[s]://<container>@<account>.dfs.core.windows.net/<path>` the part before '@' is the
+  * container, so it is no userinfo unless it has a ':' or a '@', which a container name cannot have.
+  */
+std::pair<size_t, size_t> findURIUserinfo(std::string_view uri);
+
+/** Mask the userinfo part of a URL (`findURIUserinfo`): `scheme://anything@rest` becomes `scheme://[HIDDEN]@rest`.
   * Returns whether anything was masked.
   *
   * This used to be the regular expression `^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]+@` rewritten to
