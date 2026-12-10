@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
+#include <span>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
@@ -53,13 +54,11 @@ struct AggregateFunctionTimeseriesCountTraits
 
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
-            {
+            for (const auto & [timestamp, value] : samples)
                 summary.add(timestamp, value);
-            });
 
             if (summary.count == 0)
                 return;
@@ -83,9 +82,9 @@ struct AggregateFunctionTimeseriesCountTraits
         }
     };
 
-    using Bucket = Samples;
+    using Bucket = std::span<const typename Samples::Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 };
 
 

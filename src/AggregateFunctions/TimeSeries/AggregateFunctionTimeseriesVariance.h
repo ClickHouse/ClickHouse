@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
 
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
@@ -86,13 +87,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType, ValueType value)
-            {
+            for (const auto & [_, value] : samples)
                 summary.add(value);
-            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -124,11 +123,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`,
-    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer with samples sharing a timestamp collapsed to one, and the
+    /// aggregator preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const typename Samples::Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 4 buckets per window and is 2x faster from 10.

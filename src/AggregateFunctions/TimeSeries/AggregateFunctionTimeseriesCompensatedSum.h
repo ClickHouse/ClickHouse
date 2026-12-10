@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
+#include <span>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
@@ -83,13 +84,11 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
-            {
+            for (const auto & [timestamp, value] : samples)
                 summary.add(timestamp, value);
-            });
 
             if (summary.count == 0)
                 return;
@@ -116,9 +115,9 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         }
     };
 
-    using Bucket = Samples;
+    using Bucket = std::span<const typename Samples::Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 6 buckets per window and is 2x faster from 18.
