@@ -1611,6 +1611,7 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
 {
     auto replicas = zookeeper->getChildren(replicas_dir);
     static constexpr Int64 REPLICA_MAX_INACTIVE_SECONDS = 86400;
+    UnorderedMapWithMemoryTracking<String, InactiveReplica> still_inactive_replicas;
     for (const auto & replica : replicas)
     {
         const String replica_path = zkutil::joinZooKeeperPath(replicas_dir, replica);
@@ -1622,19 +1623,36 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
         /// Replica not active
         if (responses[1].error == Coordination::Error::ZNONODE)
         {
-            auto stat = responses[0].stat;
+            const auto & stat = responses[0].stat;
+            /// The node's mtime is the time of its last claim, not of the loss of `active`. Any claim changes the stat.
+            Int64 first_seen_seconds = current_time_seconds;
+            if (auto it = inactive_replicas.find(replica); it != inactive_replicas.end() && it->second.stat == stat)
+                first_seen_seconds = it->second.first_seen_seconds;
+
             /// Replica was not active for too long, let's cleanup to avoid polluting Keeper with
             /// removed replicas
-            if (stat.mtime / 1000 + REPLICA_MAX_INACTIVE_SECONDS < current_time_seconds)
+            if (first_seen_seconds + REPLICA_MAX_INACTIVE_SECONDS < current_time_seconds)
             {
                 LOG_INFO(log, "Replica {} is stale, removing it", replica);
-                auto code = zookeeper->tryRemove(replica_path, -1);
+                Coordination::Requests ops;
+                /// Only the node that was read: not created again (czxid), not claimed since (version, cversion).
+                if (zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
+                    ops.emplace_back(zkutil::makeCheckRequest(replica_path, stat.version, /*not_exists=*/ false, Coordination::Stat{
+                        .czxid = stat.czxid, .mzxid = -1, .ctime = -1, .mtime = -1, .version = -1, .cversion = stat.cversion,
+                        .aversion = -1, .ephemeralOwner = -1, .dataLength = -1, .numChildren = -1, .pzxid = -1}));
+                ops.emplace_back(zkutil::makeRemoveRequest(replica_path, stat.version));
+                Coordination::Responses remove_responses;
+                auto code = zookeeper->tryMulti(ops, remove_responses);
                 if (code != Coordination::Error::ZOK)
                     LOG_WARNING(log, "Cannot remove stale replica {}, code {}", replica, Coordination::errorMessage(code));
             }
+            else
+            {
+                still_inactive_replicas.emplace(replica, InactiveReplica{stat, first_seen_seconds});
+            }
         }
     }
-
+    inactive_replicas = std::move(still_inactive_replicas);
 }
 
 void DDLWorker::runCleanupThread()

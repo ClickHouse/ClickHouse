@@ -10,6 +10,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -240,6 +241,14 @@ protected:
 
     mutable std::mutex checked_host_id_set_mutex;
     NameSet checked_host_id_set TSA_GUARDED_BY(checked_host_id_set_mutex);
+
+    /// Replicas seen without an `active` node by the cleanup thread: the stat of the replica node and when it was first seen.
+    struct InactiveReplica
+    {
+        Coordination::Stat stat;
+        Int64 first_seen_seconds;
+    };
+    UnorderedMapWithMemoryTracking<String, InactiveReplica> inactive_replicas;
 
 
     const CurrentMetrics::Metric * max_entry_metric;
