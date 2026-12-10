@@ -21,6 +21,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InDepthNodeVisitor.h>
@@ -1358,14 +1359,25 @@ static ExpressionAndSets analyzeExpressionAndSets(
             ->required_source_columns;
     }
 
+    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
+    /// always did for a TTL. A TTL that is already stored must keep loading: e.g. `if(toInt8(1), d, d2)` is
+    /// `d` here, while the analyzer rejects the condition of type `Int8`. The AST of `TreeRewriter::analyze`
+    /// itself cannot be analyzed instead: with `execute_scalar_subqueries = false` it replaces the scalar
+    /// subqueries with placeholder values.
+    auto ast = ast_template->clone();
+    auto ttl_string = ast->formatWithSecretsOneLine();
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+
     /// The `WHERE` of a TTL supports subqueries (`TTL t WHERE a IN (SELECT ...)`). Their sets are not built
     /// here: this runs when the table is created or loaded and for every merge, and whoever executes the
     /// expression builds the sets it returns.
-    auto ttl_string = ast_template->formatWithSecretsOneLine();
     auto dag = analyzeExpressionToActionsDAG(
-        ast_template, columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false, &result.sets);
+        ast, columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false, &result.sets);
 
-    const auto * col = &dag.findInOutputs(ast_template->getColumnName());
+    const auto * col = &dag.findInOutputs(ast->getColumnName());
     if (col->result_name != ttl_string)
         col = &dag.addAlias(*col, ttl_string);
 
