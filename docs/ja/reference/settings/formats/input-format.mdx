@@ -294,6 +294,34 @@ CustomSeparated フォーマットの末尾にある空行をスキップしま�
 * 0 — 無効。
 * 1 — 有効。
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 最初の行がヘッダーかどうかを指定します。"}]}]} />
+
+`XLSX` および `XLS` 入力において、範囲の最初の行がカラム名を含むヘッダーかどうかを指定します。設定可能な値: `1`、`0`、または `auto` (最初の行の空でないセルがすべて文字列であれば、その行をヘッダーとして扱います) 。
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み取るセルの範囲。"}]}]} />
+
+`XLSX` および `XLS` 入力から読み取るセルの範囲を指定します (例: `B2:D10`)。範囲は端を省略して指定することもできます。たとえば `B2:D` (2 行目からデータの末尾まで)、`A:C` (カラム全体)、`3:10` (行全体)、または `B2` のように左上のセルのみを指定できます。空の場合は、シート内で使用されている範囲が読み取られます。終了カラムを指定した範囲には、末尾のカラムが空であっても、指定したすべてのカラムが含まれます。
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み込むシート。"}]}]} />
+
+`XLSX` および `XLS` 入力から読み込むシートを指定します。シート名で指定するか、その名前のシートが存在しない場合は 1 始まりのインデックスで指定します。空の場合は、表示されている最初のワークシートが読み込まれます。
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 空の行をスキップします。"}]}]} />
+
+`XLSX` および `XLS` 入力で、データ内の空の行をスキップします。無効の場合、空の行はすべての値が空 (`NULL` またはデフォルト値) の行として読み込まれます。データの前後にある空の行はスキップされます。ただし、`input_format_excel_range` で範囲が指定されている場合は、その範囲の最初の行から最後の行までにある空の行も読み込まれます。
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1066,6 +1094,23 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 
 テキストフォーマット (CSV、TSV) の読み取り中に発生したエラーを記録するために使用するファイルのパス。
 
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "入力データの1行内で同じフィールドが繰り返し出現した場合に、例外をスローせずに2回目以降の出現をスキップするための新しい設定。"}]}]} />
+
+入力データの1行内で同じフィールドが繰り返し出現した場合に、2回目以降の出現箇所をスキップするかどうかを有効または無効にします。
+
+有効にすると、1行内に複数回出現するフィールドは最初の値が保持され、`Duplicate field found` 例外をスローする代わりに、それ以降の出現箇所はスキップされます。この場合、スキーマ推論ではそのフィールドの型が最初の値から推論されます。
+
+対応フォーマット:
+
+* `JSONEachRow` および同じ方法で JSON オブジェクトを読み取るフォーマット (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` の行) 。`input_format_import_nested_json` で読み取られるネストされたフィールドも対象です
+* `BSONEachRow`
+* `TSKV`
+* `Form`
+
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1226,6 +1271,14 @@ Valuesフォーマットでは、フィールドをストリーミングパー�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "top-level の整数、floating-point、文字列\/バイナリ、`Bool`、`Date`、`Date32`、`DateTime64` カラムに対する WHERE 条件のうち変換可能な部分を Vortex フォーマットのスキャンにプッシュダウンする新しい設定です。これにより、デコードされる行数を削減できる場合があります。一部しか変換できない条件は、一致する行をすべて確実に保持する条件へと緩和され、ClickHouse はスキャン後にフィルタ全体を再適用します。"}]}]} />
 
 Vortex ファイルの読み取り時に、top-level の整数、floating-point、文字列/バイナリ、`Bool`、`Date`、`Date32`、`DateTime64` カラムに対する WHERE 条件のうち変換可能な部分をスキャンにプッシュダウンします。これにより、選択性の高いクエリで読み取りおよびデコードされるデータ量が削減されます。スキャン内で適用されるのは、条件のうち変換された部分のみです。一部しか変換できない条件は、一致する行をすべて確実に保持する条件へと緩和されるため、一致しない行も読み取られてデコードされる場合があります。ClickHouse はスキャン後にフィルタ全体を再適用します。
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Vortex リーダーが返すブロック内の最大行数を指定する新しい設定。"}]}]} />
+
+Vortex リーダーが返すブロック内の最大行数です。リーダーは、ファイルの各分割を、この行数以下のブロックに変換します。クエリが読み取るカラムの型が `IPv6`、`Int128`、`UInt128`、`Int256`、`UInt256` のいずれかである場合 (別の型の内部に含まれる場合も含む) 、各分割は 1 つのブロックになります。これは、文字列がこれらの型の raw bytes であるかテキストであるかを、リーダーがブロック内のすべての値をもとに判断するためです。
 
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 

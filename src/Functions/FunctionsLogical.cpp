@@ -702,7 +702,7 @@ llvm::Value * nativeTernaryCast(llvm::IRBuilderBase & b, const ValueWithType & v
 /// `FunctionAnyArityLogical::getSignatureString` (the base `getReturnTypeImpl` applies it).
 
 template <bool inverted>
-static void applyTernaryLogicImpl(const IColumn::Filter & mask, IColumn::Filter & null_bytemap)
+static void applyTernaryLogicImpl(IColumn::FilterView mask, IColumn::Filter & null_bytemap)
 {
     for (size_t i = 0; i != mask.size(); ++i)
     {
@@ -716,7 +716,7 @@ static void applyTernaryLogicImpl(const IColumn::Filter & mask, IColumn::Filter 
 }
 
 template <typename Name>
-static void applyTernaryLogic(const IColumn::Filter & mask, IColumn::Filter & null_bytemap)
+static void applyTernaryLogic(IColumn::FilterView mask, IColumn::Filter & null_bytemap)
 {
     if (Name::name == NameAnd::name)
         applyTernaryLogicImpl<true>(mask, null_bytemap);
