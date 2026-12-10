@@ -21,8 +21,8 @@ Choose the method by the engines involved:
 
 The examples use an `Atomic` database, the default. Some of the statements are not supported in other database engines:
 
-- `Ordinary`: `EXCHANGE TABLES` and `CREATE OR REPLACE TABLE` are not supported. Swap the names with `RENAME TABLE` instead, or [convert the database to `Atomic`](#convert-an-ordinary-database-to-atomic) first.
-- `Replicated`: `CLONE AS` is not supported, and neither is `CREATE [OR REPLACE] TABLE ... AS SELECT` with a `Replicated*MergeTree` engine. Create the new table first. Then copy the rows with `INSERT INTO ... SELECT`, or attach the parts with [`ALTER TABLE ... ATTACH PARTITION ALL FROM`](/reference/statements/alter/partition#attach-partition-from).
+- `Ordinary`: `EXCHANGE TABLES` and `CREATE OR REPLACE TABLE` are not supported. Swap the names with `RENAME TABLE` instead, or [convert the database to `Atomic`](#convert-an-ordinary-database-to-atomic) first. A [`RENAME TABLE`](/reference/statements/rename) of several tables is not atomic, so stop the queries to these tables while it runs.
+- `Replicated`: `CLONE AS` is not supported, and neither is `CREATE [OR REPLACE] TABLE ... AS SELECT` with a `Replicated*MergeTree` engine. [Create the new table first](/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database). Then copy the rows with `INSERT INTO ... SELECT`, or attach the parts with [`ALTER TABLE ... ATTACH PARTITION ALL FROM`](/reference/statements/alter/partition#attach-partition-from).
 
 ### Copy the rows {#copy-the-rows}
 
@@ -109,6 +109,8 @@ RESTORE TABLE db.events AS db.events_local FROM Disk('backups', 'events_backup')
 SETTINGS allow_different_table_def = 1;
 ```
 
+The setting only skips the check that the table definitions match. It does not convert the data. Keep the columns and keys of the table in the backup, and use the same engine without the `Replicated` prefix, as in the example.
+
 In ClickHouse Cloud, the setting [`restore_replicated_merge_tree_to_shared_merge_tree`](/reference/settings/session-settings/other#restore_replicated_merge_tree_to_shared_merge_tree) is enabled by default. With it, `RESTORE` creates `Replicated*MergeTree` tables as `Shared*MergeTree`.
 
 ## Change the engine of a database {#change-the-engine-of-a-database}
@@ -136,6 +138,8 @@ RENAME TABLE db.t1 TO db_atomic.t1, db.t2 TO db_atomic.t2;
 DROP DATABASE db;
 RENAME DATABASE db_atomic TO db;
 ```
+
+Stop the queries to the database first. Until the last statement has run, its tables are not found under their old names. Before `DROP DATABASE db`, check that `SHOW TABLES FROM db` returns nothing: a failed `RENAME TABLE` can leave some tables behind.
 
 ### Other database engines {#other-database-engines}
 
