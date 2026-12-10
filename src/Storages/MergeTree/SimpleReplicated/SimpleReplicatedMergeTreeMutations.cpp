@@ -1599,14 +1599,19 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
     const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
     Stopwatch watch;
 
+    /// The query waits for the replicas that exist when the wait starts, as the waits for mutations and merges do:
+    /// a replica that is created later applies the metadata from Keeper when it is initialized, it is not what the query asked for.
+    const Strings replicas_to_wait = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+
     while (true)
     {
         checkCanContinueWaiting(query_context);
 
         Strings unfinished_replicas;
         Strings unfinished_inactive_replicas;
-        for (const auto & replica : zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas")))
+        for (const auto & replica : replicas_to_wait)
         {
+            /// A replica that is removed in the meantime is not waited for.
             String version_str;
             if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "metadata_version"), version_str))
                 continue;
