@@ -164,7 +164,7 @@ class DiskSetBlockFormat<Key>::Decoder
 {
 public:
     /// Reads the header of the block that `in` holds, after which `in` holds the body of the block. Throws
-    /// `CORRUPTED_DATA` if no `Encoder` writes such a header.
+    /// `CORRUPTED_DATA` if its layout, its number of keys or the size of its payload is out of range.
     static DiskSetBlockHeader readHeader(ReadBuffer & in);
 
     /// Decodes the body of a block with `header` from `in`. `first_key` is the smallest key of the block.

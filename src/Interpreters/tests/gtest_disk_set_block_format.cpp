@@ -17,8 +17,13 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <vector>
+
+#include <sys/mman.h>
+#include <unistd.h>
 
 using namespace DB;
 
@@ -161,6 +166,46 @@ int decodeError(const String & bytes)
     return errorCode([&] { decoder->decode(header, in, 0); });
 }
 
+/// A `Decoder` that ends right before a page without access, so a read past the end of its `payload` crashes
+/// instead of reading the bytes that follow it.
+class DecoderBeforeGuardPage
+{
+public:
+    using Decoder = DiskSetBlockFormat<UInt64>::Decoder;
+
+    DecoderBeforeGuardPage()
+    {
+        const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+        size = (sizeof(Decoder) + page - 1) / page * page + page; /// The pages of the decoder, then the guard page
+        memory = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED)
+            throw std::runtime_error("mmap failed");
+        char * guard = static_cast<char *>(memory) + size - page;
+        if (::mprotect(guard, page, PROT_NONE) != 0)
+        {
+            ::munmap(memory, size);
+            throw std::runtime_error("mprotect failed");
+        }
+        decoder = new (guard - sizeof(Decoder)) Decoder;
+    }
+
+    DecoderBeforeGuardPage(const DecoderBeforeGuardPage &) = delete;
+    DecoderBeforeGuardPage & operator=(const DecoderBeforeGuardPage &) = delete;
+
+    ~DecoderBeforeGuardPage()
+    {
+        decoder->~Decoder();
+        ::munmap(memory, size);
+    }
+
+    Decoder & get() { return *decoder; }
+
+private:
+    size_t size = 0;
+    void * memory = nullptr;
+    Decoder * decoder = nullptr;
+};
+
 }
 
 TEST(DiskSetBlockFormat, RoundTrip)
@@ -172,6 +217,11 @@ TEST(DiskSetBlockFormat, RoundTrip)
 TEST(DiskSetBlockFormat, PayloadOverBlockBytes)
 {
     EXPECT_EQ(readHeaderError(block(1, 2, 8192, String(8192, '\0'))), ErrorCodes::CORRUPTED_DATA);
+}
+
+TEST(DiskSetBlockFormat, PayloadOneOverBlockBytes)
+{
+    EXPECT_EQ(readHeaderError(block(1, 2, 4097, String(4097, '\0'))), ErrorCodes::CORRUPTED_DATA);
 }
 
 TEST(DiskSetBlockFormat, PackedNoKeys)
@@ -215,13 +265,20 @@ TEST(DiskSetBlockFormat, EmptyPayloadForOffsets)
     EXPECT_EQ(decodeError(block(1, 5, 0, "")), ErrorCodes::CORRUPTED_DATA);
 }
 
-/// Each `PFor` block of 128 64-bit values takes 2 + 1024 bytes, so the fourth one ends 8 bytes after the payload.
+/// The offsets of 1025 keys take 8 `PFor` blocks of 128 64-bit values: 3 of width 64 (2 + 1024 bytes each), one
+/// of width 63 (2 + 1008), 3 of width 0 (2 each), and a last one of width 64 that starts 2 bytes before the end
+/// of the payload, so it needs 1024 bytes after it.
 TEST(DiskSetBlockFormat, OffsetsPastPayloadBuffer)
 {
     String payload(4096, '\0');
-    for (size_t position : {0, 1026, 2052, 3078})
-        payload[position] = '\x40';
-    EXPECT_EQ(decodeError(block(1, 4096, 4096, payload)), ErrorCodes::CORRUPTED_DATA);
+    payload[0] = payload[1026] = payload[2052] = payload[4094] = '\x40';
+    payload[3078] = '\x3f';
+    const String bytes = block(1, 1025, 4096, payload);
+
+    DecoderBeforeGuardPage decoder;
+    ReadBufferFromString in(bytes);
+    const DiskSetBlockHeader header = DiskSetBlockFormat<UInt64>::Decoder::readHeader(in);
+    EXPECT_EQ(errorCode([&] { decoder.get().decode(header, in, 0); }), ErrorCodes::CORRUPTED_DATA);
 }
 
 namespace
@@ -229,16 +286,13 @@ namespace
 
 struct SetOnDisk
 {
-    explicit SetOnDisk(const std::string & name)
+    SetOnDisk(const std::string & name, const std::vector<UInt64> & keys, size_t max_bytes_for_cache)
         : disk(createDisk(name))
     {
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(
             TemporaryDataOnDiskSettings{}, std::make_shared<SingleDiskVolume>("temporary", disk));
-        set.emplace(tmp_data, /*min_free_disk_space=*/ 0, /*expected_keys=*/ 100, /*max_bytes_for_bloom_filter=*/ 0,
-            /*max_bytes_for_cache=*/ 1 << 20);
-        std::vector<UInt64> keys;
-        for (UInt64 i = 0; i < 100; ++i)
-            keys.push_back(3 * i);
+        set.emplace(tmp_data, /*min_free_disk_space=*/ 0, /*expected_keys=*/ keys.size(), /*max_bytes_for_bloom_filter=*/ 0,
+            max_bytes_for_cache);
         set->add(keys);
         set->finishWriting();
     }
@@ -270,10 +324,39 @@ struct SetOnDisk
     std::optional<DiskSetImpl<UInt64>> set;
 };
 
+/// 100 keys that fit in one block of packed gaps.
+std::vector<UInt64> closeKeys()
+{
+    std::vector<UInt64> keys;
+    for (UInt64 i = 0; i < 100; ++i)
+        keys.push_back(3 * i);
+    return keys;
+}
+
+/// Keys with gaps of about 2^40, as in `roundTripKeySets<UInt64>`, so that the first block holds them as they are.
+std::vector<UInt64> farKeys(size_t count)
+{
+    std::vector<UInt64> keys;
+    UInt64 key = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        key += (1ULL << 40) + intHash64(i) % 1024;
+        keys.push_back(key);
+    }
+    return keys;
+}
+
 String readFile(const std::filesystem::path & path)
 {
     std::ifstream in(path, std::ios::binary);
     return String(std::istreambuf_iterator<char>(in), {});
+}
+
+bool writeFile(const std::filesystem::path & path, const String & file)
+{
+    std::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
+    out.write(file.data(), file.size());
+    return out.good();
 }
 
 /// The file of a set holds one frame per block: a checksum of 16 bytes, the header of the codec, then the block.
@@ -281,9 +364,45 @@ constexpr size_t checksum_bytes = 16;
 constexpr size_t frame_header_bytes = checksum_bytes + 9;
 constexpr size_t block_header_bytes = 9;
 
-CityHash_v1_0_2::uint128 frameChecksum(const String & frame)
+/// The checksum of the first frame of `file` as stored, and as computed over the frame up to `frame_end`.
+CityHash_v1_0_2::uint128 storedChecksum(const String & file)
 {
-    return CityHash_v1_0_2::CityHash128(frame.data() + checksum_bytes, frame.size() - checksum_bytes);
+    CityHash_v1_0_2::uint128 stored(0, 0);
+    ReadBufferFromString in(file);
+    readBinaryLittleEndian(stored.low64, in);
+    readBinaryLittleEndian(stored.high64, in);
+    return stored;
+}
+
+CityHash_v1_0_2::uint128 frameChecksum(const String & file, size_t frame_end)
+{
+    return CityHash_v1_0_2::CityHash128(file.data() + checksum_bytes, frame_end - checksum_bytes);
+}
+
+void rewriteChecksum(String & file, size_t frame_end)
+{
+    const auto checksum = frameChecksum(file, frame_end);
+    WriteBufferFromOwnString out;
+    writeBinaryLittleEndian(checksum.low64, out);
+    writeBinaryLittleEndian(checksum.high64, out);
+    out.finalize();
+    file.replace(0, checksum_bytes, out.str());
+}
+
+UInt32 readUInt32(const String & file, size_t offset)
+{
+    UInt32 value = 0;
+    ReadBufferFromString in(std::string_view(file).substr(offset));
+    readBinaryLittleEndian(value, in);
+    return value;
+}
+
+void replaceUInt32(String & file, size_t offset, UInt32 value)
+{
+    WriteBufferFromOwnString out;
+    writeBinaryLittleEndian(value, out);
+    out.finalize();
+    file.replace(offset, sizeof(value), out.str());
 }
 
 }
@@ -291,8 +410,8 @@ CityHash_v1_0_2::uint128 frameChecksum(const String & frame)
 /// A block whose header declares more bytes than its frame holds, in a file whose checksum matches.
 TEST(DiskSetBlockFormat, FrameShorterThanBody)
 {
-    SetOnDisk tampered("disk_set_tampered");
-    SetOnDisk intact("disk_set_intact");
+    SetOnDisk tampered("disk_set_tampered", closeKeys(), 1 << 20);
+    SetOnDisk intact("disk_set_intact", closeKeys(), 1 << 20);
 
     const auto path = tampered.getFile();
     ASSERT_FALSE(path.empty());
@@ -309,34 +428,46 @@ TEST(DiskSetBlockFormat, FrameShorterThanBody)
     ASSERT_EQ(layout, 1);
     ASSERT_EQ(key_count, 100);
     ASSERT_EQ(frame.size(), frame_header_bytes + block_header_bytes + body_bytes);
+    ASSERT_EQ(frameChecksum(frame, frame.size()), storedChecksum(frame));
 
-    CityHash_v1_0_2::uint128 stored(0, 0);
-    ReadBufferFromString checksum_in(frame);
-    readBinaryLittleEndian(stored.low64, checksum_in);
-    readBinaryLittleEndian(stored.high64, checksum_in);
-    ASSERT_EQ(frameChecksum(frame), stored);
-
-    body_bytes += 16;
-    WriteBufferFromOwnString patch;
-    writeBinaryLittleEndian(body_bytes, patch);
-    patch.finalize();
-    frame.replace(frame_header_bytes + 5, sizeof(body_bytes), patch.str());
-
-    const auto checksum = frameChecksum(frame);
-    WriteBufferFromOwnString checksum_out;
-    writeBinaryLittleEndian(checksum.low64, checksum_out);
-    writeBinaryLittleEndian(checksum.high64, checksum_out);
-    checksum_out.finalize();
-    frame.replace(0, checksum_bytes, checksum_out.str());
-
-    {
-        std::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
-        out.write(frame.data(), frame.size());
-        ASSERT_TRUE(out.good());
-    }
+    replaceUInt32(frame, frame_header_bytes + 5, body_bytes + 16);
+    rewriteChecksum(frame, frame.size());
+    ASSERT_TRUE(writeFile(path, frame));
 
     UInt8 found = 0;
     EXPECT_EQ(tampered.containsError(6, found), ErrorCodes::CORRUPTED_DATA);
     EXPECT_EQ(intact.containsError(6, found), 0);
+    EXPECT_EQ(found, 1);
+}
+
+/// An unpacked block whose header declares fewer keys than its frame holds, in a file whose checksum matches,
+/// read without a cache.
+TEST(DiskSetBlockFormat, FrameLongerThanBody)
+{
+    const auto keys = farKeys(1000);
+    SetOnDisk tampered("disk_set_unpacked_tampered", keys, 0);
+    SetOnDisk intact("disk_set_unpacked_intact", keys, 0);
+
+    const auto path = tampered.getFile();
+    ASSERT_FALSE(path.empty());
+    String file = readFile(path);
+    ASSERT_GT(file.size(), frame_header_bytes + 5);
+
+    /// The header of the codec holds its method, then the size of the frame with this header.
+    const UInt32 compressed_bytes = readUInt32(file, checksum_bytes + 1);
+    ASSERT_EQ(compressed_bytes, 9 + 5 + 512 * sizeof(UInt64));
+    const size_t frame_end = checksum_bytes + compressed_bytes;
+    ASSERT_LT(frame_end, file.size());
+    ASSERT_EQ(static_cast<UInt8>(file[frame_header_bytes]), 0);
+    ASSERT_EQ(readUInt32(file, frame_header_bytes + 1), 512);
+    ASSERT_EQ(frameChecksum(file, frame_end), storedChecksum(file));
+
+    replaceUInt32(file, frame_header_bytes + 1, 511);
+    rewriteChecksum(file, frame_end);
+    ASSERT_TRUE(writeFile(path, file));
+
+    UInt8 found = 0;
+    EXPECT_EQ(tampered.containsError(keys.front(), found), ErrorCodes::CORRUPTED_DATA);
+    EXPECT_EQ(intact.containsError(keys.front(), found), 0);
     EXPECT_EQ(found, 1);
 }
