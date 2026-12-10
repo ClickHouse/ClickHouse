@@ -24,6 +24,7 @@
 #include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
 
@@ -101,6 +102,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
 
 bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
         return true;
 
@@ -197,6 +200,8 @@ public:
     /// The name of a node in the body of the lambdas entered.
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         /// The arguments of aggregate and window functions are calculated before the lambda is,
         /// and the function itself is an input of the actions, named by the standalone calculator.
         if (!lambda_scopes.empty())

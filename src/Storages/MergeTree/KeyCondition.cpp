@@ -1609,11 +1609,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                if (it != inverse_relations.end()
+                /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
+                if (need_inversion
+                    && it != inverse_relations.end()
                     && canFoldToInverseRelation(name, children)
-                    && !(need_inversion && isFloatComparison(name, children)))
+                    && !isFloatComparison(name, children))
                 {
-                    const auto & func_name = need_inversion ? it->second : it->first;
+                    const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
@@ -3003,6 +3005,24 @@ static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & colum
 }
 
 
+/// Where `CAST` has no conversion (`Int128` into a `Decimal`, an `Enum` or `IPv4`), `accurateOrNull` writes NULL for
+/// every value instead of throwing; an accurate cast of no rows throws only then.
+static bool castConversionExists(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    try
+    {
+        castColumnAccurate({from_type->createColumn(), from_type, ""}, to_type);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
+    }
+}
+
+
 /// Whether two `Field`s stand for the same value. `Field::operator==` answers only for values carried
 /// the same way, which is what the round trip below needs everywhere except inside a `Dynamic`: a
 /// `Dynamic` keeps the type each value was inserted with, so a value that went to the key column's
@@ -3253,7 +3273,7 @@ static bool executeDeterministicDag(
     /// however, there could be other functions that can throw on some inputs.
     try
     {
-        dag.actions->execute(block, false, true);
+        dag.actions->execute(block, false, true, nullptr, true);
     }
     catch (const Exception & e)
     {
@@ -3998,6 +4018,14 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
 
         const NullMap & cast_failure_null_map = cast_nullable_column->getNullMapData();
         size_t set_size = cast_failure_null_map.size();
+
+        /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
+        /// only if a conversion between the two types exists: without one, every element is NULL.
+        bool cast_failed = false;
+        for (size_t i = 0; i < set_size && !cast_failed; ++i)
+            cast_failed = cast_failure_null_map[i] && !(source_null_map && (*source_null_map)[i]);
+        if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
+            return false;
 
         const bool key_is_nullable = key_column_type->isNullable();
 
@@ -6496,10 +6524,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
             if (float_literal_was_rewritten
                 && (float_rewrite_element.function == RPNElement::ALWAYS_TRUE || float_rewrite_element.function == RPNElement::ALWAYS_FALSE))
             {
-                /// A transformed constant already has the type of its key column, so only an untransformed
-                /// constant, which describes the predicate exactly, can fold here. A relaxed fold to
-                /// `ALWAYS_TRUE` would claim that every row matches.
-                chassert(!is_relaxed);
+                /// Only a constant that describes the predicate exactly can fold here. A transformed constant
+                /// usually has the type of its key column, but not always: with the key
+                /// `if(isNotNull(1), b, toStringCutToZero(1))` for `b UInt64`, the analyzer folds the key to `b`,
+                /// while the same expression applied to `b = 1e20` gives a `Float64`. A relaxed candidate
+                /// only implies the predicate, so a fold of it to a constant is not sound: decline it.
+                if (is_relaxed)
+                    return std::nullopt;
 
                 /// The comparison folded to a constant. Return it directly so `atom_map` does not
                 /// overwrite its `ALWAYS_TRUE` or `ALWAYS_FALSE` function.

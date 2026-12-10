@@ -77,6 +77,10 @@ public:
     /// Returns the ID of the authenticated user, or `std::nullopt` before the authentication.
     std::optional<UUID> getUserID() const { return user_id; }
 
+    /// Returns the name of the session context's user, which `EXECUTE AS` may have switched from the authenticated user,
+    /// or `std::nullopt` if that user no longer exists.
+    std::optional<String> tryGetSessionUserName() const;
+
     /// Modify the session's ClientInfo.
     void setClientInfo(const ClientInfo & client_info);
     void setClientName(const String & client_name);
