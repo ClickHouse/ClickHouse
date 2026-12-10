@@ -254,6 +254,8 @@ using LoadTaskPtrs = std::vector<LoadTaskPtr>;
 
 class IClassifier;
 using ClassifierPtr = std::shared_ptr<IClassifier>;
+class QuerySchedulingGroup;
+using QuerySchedulingGroupPtr = std::shared_ptr<QuerySchedulingGroup>;
 class IResourceManager;
 using ResourceManagerPtr = std::shared_ptr<IResourceManager>;
 
@@ -721,9 +723,10 @@ protected:
     /// Temporary data for query execution accounting.
     TemporaryDataOnDiskScopePtr temp_data_on_disk;
 
-    /// Resource classifier for a query, holds smart pointers required for ResourceLink
-    /// NOTE: all resource links became invalid after `classifier` destruction
-    mutable ClassifierPtr classifier;
+    /// Scheduling group of the query. Its classifier keeps the `ResourceLink`s of the query valid. Not copied.
+    mutable QuerySchedulingGroupPtr scheduling_group;
+    /// Group of the query this query context is a part of, see `setParentSchedulingGroup`.
+    QuerySchedulingGroupPtr parent_scheduling_group;
 
     /// The query changes only metadata (see `isMetadataQuery`), so it is exempt from workload scheduling.
     /// Copied to child contexts, so the sub-queries it runs are exempt too.
@@ -1115,6 +1118,12 @@ public:
     /// Resource management related
     ResourceManagerPtr getResourceManager() const;
     ClassifierPtr getWorkloadClassifier() const;
+    /// Scheduling group of the query, created on first use. A copy of a query context uses the group of that
+    /// context, a part of a query the group of its query. NOTE: Workload cannot be changed after the group is created.
+    QuerySchedulingGroupPtr getSchedulingGroup() const;
+    /// Makes this query context a part of the query that owns `group`, scheduled under the settings of that
+    /// query, not its own. Call after `makeQueryContext` and before the group is created.
+    void setParentSchedulingGroup(QuerySchedulingGroupPtr group);
     /// Marks the query as a metadata query (see `is_metadata_query`).
     /// Must be called before the workload classifier is first acquired.
     void setMetadataQuery();
@@ -2259,12 +2268,17 @@ public:
     void setQueryConsumedObjectSets(const QueryConsumedObjectSetsPtr & query_consumed_object_sets_);
 
     /// Query parameters for prepared statements.
+    /// The writers below take `mutex`, and so does `createCopy`.
+    /// `getQueryParameters` returns a reference without taking it, so it is only for a context
+    /// that no other thread modifies, such as the context of the current query.
+    /// For a context that is shared between threads (the session context), use `getQueryParametersCopy`.
     bool hasQueryParameters() const;
     const NameToNameMap & getQueryParameters() const;
+    NameToNameMap getQueryParametersCopy() const;
 
     /// Throws if parameter with the given name already set.
     void setQueryParameter(const String & name, const String & value);
-    void setQueryParameters(const NameToNameMap & parameters) { query_parameters = parameters; }
+    void setQueryParameters(const NameToNameMap & parameters);
 
     /// Overrides values of existing parameters.
     void addQueryParameters(const NameToNameMap & parameters);

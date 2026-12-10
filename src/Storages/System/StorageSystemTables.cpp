@@ -28,6 +28,9 @@
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -318,6 +321,9 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
             "NULL if the engine cannot tell whether its data has changed. Computing it may be expensive for some "
             "engines (e.g. Merge, Distributed, URL), so it is only calculated when this column is selected."
         },
+#if CLICKHOUSE_CLOUD
+        {"local_group_settings", std::make_shared<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
+#endif
     };
 
     description.setAliases({
@@ -1160,19 +1166,16 @@ protected:
                             /// from this introspection path. Query-cache and refresh consistency still use the
                             /// effective context because they need to describe the rows that the view actually
                             /// returns.
-                            if (typeid_cast<const StorageView *>(table.get())
+                            bool is_non_invoker_view = typeid_cast<const StorageView *>(table.get())
                                 && metadata_snapshot->sql_security_type
-                                && *metadata_snapshot->sql_security_type != SQLSecurityType::INVOKER)
-                            {
-                                res_columns[res_index++]->insertDefault();
-                                continue;
-                            }
+                                && *metadata_snapshot->sql_security_type != SQLSecurityType::INVOKER;
 
                             /// Refresh lazily applied external metadata before hashing, so that the value
                             /// shown here does not change after the table's first ordinary read merely
                             /// because that read performed the update (see
                             /// `getModificationHashWithRefreshedMetadata`).
-                            modification_hash = getModificationHashWithRefreshedMetadata(table, context);
+                            if (!is_non_invoker_view)
+                                modification_hash = getModificationHashWithRefreshedMetadata(table, context);
                         }
                     }
                     catch (const Exception &)
@@ -1186,6 +1189,28 @@ protected:
                     else
                         res_columns[res_index++]->insertDefault();
                 }
+#if CLICKHOUSE_CLOUD
+                if (columns_mask[src_index++])
+                {
+                    /// Settings can name columns, so like `engine_full` the overrides need `SHOW COLUMNS`.
+                    SettingsChanges overrides;
+                    if (can_show_columns && table && table->supportsLocalGroupSettings() && SharedDatabaseCatalog::initialized())
+                        overrides = SharedDatabaseCatalog::instance().getLocalGroupSettings(tables_it.uuid());
+
+                    if (overrides.empty())
+                    {
+                        res_columns[res_index++]->insertDefault();
+                    }
+                    else
+                    {
+                        /// The stored string keeps secrets as is, so re-format it through the secret-hiding path.
+                        auto set_query = make_intrusive<ASTSetQuery>();
+                        set_query->is_standalone = false;
+                        set_query->changes = std::move(overrides);
+                        res_columns[res_index++]->insert(format({context, *set_query}));
+                    }
+                }
+#endif
             }
         }
         UInt64 num_rows = res_columns.at(0)->size();

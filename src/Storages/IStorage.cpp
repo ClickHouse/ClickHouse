@@ -6,6 +6,7 @@
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
+#include <Common/SettingsChanges.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
@@ -350,6 +351,16 @@ void IStorage::alter(const AlterCommands & params, ContextPtr context, AlterLock
     params.apply(new_metadata, context);
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
     setInMemoryMetadata(new_metadata);
+}
+
+SettingsChanges IStorage::prepareLocalGroupSettings(const SettingsChanges &, const AlterCommands &, ContextPtr) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
+}
+
+void IStorage::setLocalGroupSettings(SettingsChanges, AlterLockHolder &, bool)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
 }
 
 void IStorage::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const
