@@ -430,7 +430,14 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
         }
     }
 
-    getTargetTable()->checkAlterIsPossible(commands, local_context);
+    /// The check of a `MergeTree` target may register a new custom disk for the `ALTER` (see `MergeTreeData::checkAlterEligibility`),
+    /// so check the access to the target before it, as `alter` does. `alter` checks the commands against the target again under its
+    /// alter lock, so the registration is not needed after this check: release it under the alter lock of the target, so that it
+    /// cannot release the registrations of a concurrent `ALTER` of the target itself.
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_alter_lock = target_storage->lockForAlter(local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    SCOPE_EXIT({ releaseAlterDiskRegistrationsOfTarget(target_storage); });
+    target_storage->checkAlterIsPossible(commands, local_context);
 }
 
 void StorageAlias::alter(
