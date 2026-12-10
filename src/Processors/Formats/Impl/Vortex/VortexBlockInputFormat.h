@@ -69,6 +69,8 @@ public:
 
     String getName() const override { return "VortexBlockInputFormat"; }
 
+    bool isMinMaxFromStatisticsApplied() const override { return min_max_from_statistics; }
+
     void resetParser() override;
 
     void resetReadBuffer() override;
@@ -115,6 +117,11 @@ private:
 
     /// Converts one block of a split into pieces and appends them to `split`.
     void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
+
+    /// The rows of `vortex_ffi_reader_min_max` for `columns`, the columns of the header in the file, converted like the rows of
+    /// a scan (see `FormatFilterInfo::min_max_from_statistics`). Nullopt if they may not give the `min` and `max` of reading the
+    /// file; then it is read.
+    std::optional<DeliveredPiece> readMinMaxFromStatistics(const VectorWithMemoryTracking<const char *> & columns);
 
     static constexpr size_t NUM_QUEUES = 2;
 
@@ -237,6 +244,8 @@ private:
     bool row_index_column = false;
     /// See `prepareReader`.
     bool one_block_per_split = false;
+    /// The rows come from the statistics of the file, not from its data.
+    bool min_max_from_statistics = false;
 };
 
 class VortexSchemaReader final : public ISchemaReader

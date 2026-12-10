@@ -702,7 +702,7 @@ const ArrowIPC::ArrowField * childField(const ArrowIPC::ArrowField * field, size
 /// Only row-aligned levels propagate it — an Array/Map child lives in a different row space.
 std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     const ColumnPtr & col, const DataTypePtr & from_type, const DataTypePtr & to_type,
-    const NullMap * ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
+    const std::optional<NullMapView> & ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
     const FormatSettings & format_settings, bool repair_variants,
     DroppedStructNulls dropped_struct_nulls = DroppedStructNulls::Impossible, bool type_only = false)
 {
@@ -723,7 +723,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             /// The peeled wrapper's nulls make the rows under them invisible for every row-aligned
             /// descendant; compose them into the inherited set.
             NullMap combined_storage;
-            const NullMap * combined = ArrowIPC::unionNullMaps(col_nullable->getNullMapData(), ancestor_nulls, combined_storage);
+            std::optional<NullMapView> combined = ArrowIPC::unionNullMaps(col_nullable->getNullMapData(), ancestor_nulls, combined_storage);
             auto [new_nested, new_nested_type]
                 = reinterpretRawBytes(
                     col_nullable->getNestedColumnPtr(), from_no_null, to_type, combined, case_insensitive, field, format_settings,
@@ -746,7 +746,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             return {col, from_type};
         const auto & col_arr = assert_cast<const ColumnArray &>(*col);
         auto [new_data, new_data_type] = reinterpretRawBytes(
-            col_arr.getDataPtr(), from_arr->getNestedType(), elem_target, /*ancestor_nulls=*/nullptr, case_insensitive,
+            col_arr.getDataPtr(), from_arr->getNestedType(), elem_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants, belowArray(dropped_struct_nulls), type_only);
         if (new_data.get() == col_arr.getDataPtr().get() && new_data_type.get() == from_arr->getNestedType().get())
             return {col, from_type};
@@ -806,7 +806,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         /// convert, then rewrap. The entries are never NULL, so no struct covers the keys and values.
         auto from_entries = std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
         auto [new_entries, new_entries_type] = reinterpretRawBytes(
-            col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/nullptr, case_insensitive,
+            col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants,
             dropped_struct_nulls == DroppedStructNulls::Impossible ? dropped_struct_nulls : DroppedStructNulls::Element,
             type_only);
@@ -832,7 +832,9 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
 
     const auto * nullable = typeid_cast<const ColumnNullable *>(col.get());
     const IColumn & nested = nullable ? nullable->getNestedColumn() : *col;
-    const NullMap * null_map = nullable ? &nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable)
+        null_map = nullable->getNullMapData();
     /// A rewritten leaf keeps the source column's Nullable wrapper; the request's own wrappers are
     /// restored by the later cast.
     const auto with_source_nullability = [&](DataTypePtr type) -> DataTypePtr
@@ -862,7 +864,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     /// The leaf's undefined rows are those null at its own level or at any enclosing level; both must be
     /// exempt from the width sniff and decode as defaults.
     NullMap combined_storage;
-    const auto undefined_rows = [&]() -> const NullMap *
+    const auto undefined_rows = [&]() -> std::optional<NullMapView>
     {
         return null_map ? ArrowIPC::unionNullMaps(*null_map, ancestor_nulls, combined_storage) : ancestor_nulls;
     };
@@ -928,7 +930,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     }
     else if (const auto * str = typeid_cast<const ColumnString *>(&nested))
     {
-        const NullMap * undefined = undefined_rows();
+        std::optional<NullMapView> undefined = undefined_rows();
         NullMap with_dropped_struct_nulls;
         if (dropped_struct_nulls == DroppedStructNulls::Above)
         {
@@ -939,7 +941,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             with_dropped_struct_nulls.resize(rows);
             for (size_t i = 0; i < rows; ++i)
                 with_dropped_struct_nulls[i] = (undefined && (*undefined)[i]) || str->getDataAt(i).empty();
-            undefined = &with_dropped_struct_nulls;
+            undefined = with_dropped_struct_nulls;
         }
         typed = ArrowIPC::reinterpretStringLeaf(*str, undefined, to_leaf);
     }
@@ -991,7 +993,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
             /// values are those under a NULL struct inside it (see `DroppedStructNulls`).
             /// No field: a union is decoded without consulting its children's `clickhouse.opaque` tags.
             std::tie(element, element_type) = reinterpretRawBytes(
-                element, from_element, target, /*ancestor_nulls=*/nullptr, case_insensitive, /*field=*/nullptr,
+                element, from_element, target, /*ancestor_nulls=*/std::nullopt, case_insensitive, /*field=*/nullptr,
                 format_settings, /*repair_variants=*/true, dropped_struct_nulls);
             /// By name, not `equals`: `Bool` and `UInt8` compare equal yet the element must end up under
             /// exactly the requested one.
@@ -1517,7 +1519,7 @@ String declaredSubcolumnName(const DataTypePtr & type, std::string_view subcolum
 DataTypePtr typeConvertedByHint(const DataTypePtr & type, const DataTypePtr & hint, bool case_insensitive, const FormatSettings & format_settings)
 {
     return reinterpretRawBytes(
-        type->createColumn(), type, hint, /*ancestor_nulls=*/nullptr, case_insensitive, /*field=*/nullptr, format_settings,
+        type->createColumn(), type, hint, /*ancestor_nulls=*/std::nullopt, case_insensitive, /*field=*/nullptr, format_settings,
         /*repair_variants=*/true, DroppedStructNulls::Impossible, /*type_only=*/true).second;
 }
 
@@ -1662,7 +1664,7 @@ void reinterpretRawByteColumnsImpl(
     const auto * constant = typeid_cast<const ColumnConst *>(column.column.get());
     auto [new_column, new_type] = reinterpretRawBytes(
         constant ? constant->getDataColumnPtr() : column.column, column.type, to_type,
-        /*ancestor_nulls=*/nullptr, format_settings.arrow.case_insensitive_column_matching, field, format_settings, repair_variants);
+        /*ancestor_nulls=*/std::nullopt, format_settings.arrow.case_insensitive_column_matching, field, format_settings, repair_variants);
     if (constant)
         new_column = ColumnConst::create(new_column, constant->size());
     column.column = std::move(new_column);

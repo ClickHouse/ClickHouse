@@ -305,13 +305,7 @@ LIMIT 10;
   ##### 调试问题 {#debugging-issues}
 </div>
 
-身份验证等错误不会出现在 Kafka 引擎 DDL 的响应中。要诊断此类问题，建议查看 ClickHouse 的主日志文件 clickhouse-server.err.log。还可以通过配置为底层 Kafka 客户端库 [librdkafka](https://github.com/edenhill/librdkafka) 启用更详细的 trace 日志。
-
-```xml
-<kafka>
-   <debug>all</debug>
-</kafka>
-```
+身份验证等错误不会出现在 Kafka 引擎 DDL 的响应中。要诊断此类问题，建议查看 ClickHouse 的主日志文件 clickhouse-server.err.log。ClickHouse 的 Kafka 客户端会在 `debug` 和 `trace` 级别下，将连接、消费者组和请求的详细信息写入主服务器日志；每个消费者的最新错误则记录在 [`system.kafka_consumers`](/zh/reference/system-tables/kafka_consumers) 表的 `exceptions` 列中。
 
 <div id="handling-malformed-messages">
   ##### 处理格式错误的消息 {#handling-malformed-messages}
@@ -320,7 +314,7 @@ LIMIT 10;
 Kafka 常常被当作数据“堆放场”使用。这会导致 topic 中混杂着不同的消息格式和不一致的字段名。应尽量避免这种情况，并利用 Kafka 的功能 (例如 Kafka Streams 或 ksqlDB) ，确保消息在写入 Kafka 之前就是格式良好且一致的。如果无法采用这些方案，ClickHouse 也提供了一些可用于缓解问题的功能。
 
 * 将消息字段按字符串处理。如有需要，可以在 materialized view 语句中使用函数进行清洗和类型转换。虽然这不应视为生产环境方案，但对于一次性摄取可能会有帮助。
-* 如果你从某个 topic 中消费 JSON，并使用 JSONEachRow format，请使用设置 [`input_format_skip_unknown_fields`](/zh/reference/settings/formats/input-format#input_format_skip_unknown_fields)。写入数据时，默认情况下，如果输入数据包含目标表中不存在的列，ClickHouse 会抛出异常。但如果启用此选项，这些多出的列会被忽略。同样，这也不是生产级方案，而且可能会让其他人感到困惑。
+* 如果你从某个 topic 中消费 JSON，并使用 JSONEachRow 格式，设置 [`input_format_skip_unknown_fields`](/zh/reference/settings/formats/input-format#input_format_skip_unknown_fields) 决定了如何处理目标表中不存在的字段。该设置默认已启用；除非你在 Kafka 表的 `SETTINGS` 中显式指定，否则 Kafka 表引擎也会启用它，因此这些多出的字段会被忽略。如果禁用该设置，ClickHouse 则会抛出异常。同样，依赖这一行为并不是生产级方案，而且可能会让其他人感到困惑。
 * 可以考虑使用设置 `kafka_skip_broken_messages`。该设置要求用户为每个块中格式错误的消息指定容忍度，并结合 `kafka_max_block_size` 来判断。如果超过这个容忍度 (按消息绝对数量计算) ，则会恢复默认的异常行为，并跳过其他消息。
 
 <div id="delivery-semantics-and-challenges-with-duplicates">
@@ -508,23 +502,21 @@ Kafka 表引擎具有至少一次 (at-least-once) 投递语义。在一些已知
 如需提升 Kafka 引擎表的吞吐量，请考虑以下几点：
 
 * 性能因消息大小、格式和目标表类型而异。单个表引擎通常可以达到每秒 100k 行。默认情况下，消息按块读取，块大小由参数 kafka&#95;max&#95;block&#95;size 控制。该参数默认取 [max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size) 的值，即 1,048,576。除非消息极大，否则几乎都应增大该值，设为 500k 到 1M 之间的情况并不少见。请测试并评估其对吞吐量的影响。
-* 可以通过 kafka&#95;num&#95;consumers 增加表引擎的消费者数量。但默认情况下，除非修改 kafka&#95;thread&#95;per&#95;consumer 的默认值 1，否则插入操作会在单个线程中串行执行。将其设置为 1 可确保并行刷写。请注意，创建一个包含 N 个消费者 (且 kafka&#95;thread&#95;per&#95;consumer=1) 的 Kafka 引擎表，与创建 N 个 Kafka 引擎 (每个都带有一个物化视图且 kafka&#95;thread&#95;per&#95;consumer=0) 逻辑等价。
+* 可以通过 kafka&#95;num&#95;consumers 增加表引擎的消费者数量。但默认情况下，除非修改 kafka&#95;thread&#95;per&#95;consumer 的默认值 1，否则插入操作会在单个线程中串行执行。将其设置为 1 可确保并行刷写。请注意，创建一个包含 N 个消费者 (且 kafka&#95;thread&#95;per&#95;consumer=1) 的 Kafka 引擎表，与创建 N 个 Kafka 引擎 (每个都带有一个 materialized view 且 kafka&#95;thread&#95;per&#95;consumer=0) 逻辑等价。
 * 增加消费者并非没有代价。每个消费者都维护各自的缓冲区和线程，会增加服务器开销。请留意消费者带来的开销，并尽可能优先在集群中进行线性扩展。
 * 如果 Kafka 消息吞吐量波动较大且可以接受一定延迟，可考虑增大 stream&#95;flush&#95;interval&#95;ms，以便刷写更大的块。
 * [background&#95;message&#95;broker&#95;schedule&#95;pool&#95;size](/zh/reference/settings/server-settings/settings/background#background_message_broker_schedule_pool_size) 用于设置执行后台任务的线程数，这些线程用于 Kafka 流式处理。该设置在 ClickHouse 服务器启动时生效，无法在用户会话中更改，默认值为 16。如果在日志中发现超时，可以考虑增大该值。
-* 与 Kafka 通信使用的是 librdkafka 库，该库本身也会创建线程。因此，大量 Kafka 表或消费者可能导致大量上下文切换。可以将负载分散到整个集群 (如有可能，仅复制目标端表) ，也可以考虑使用一个表引擎读取多个 topic——该引擎支持配置值列表。多个物化视图可以从同一个表读取数据，每个物化视图分别过滤出特定 topic 的数据。
+* 每个 Kafka 表都使用消息代理后台线程池中的线程执行工作，大量 Kafka 表或消费者会争用这些线程。可以将负载分散到整个集群 (如有可能，仅复制目标端表) ，也可以考虑使用一个表引擎读取多个 topic——该引擎支持配置值列表。多个 materialized view 可以从同一个表读取数据，每个 materialized view 分别过滤出特定 topic 的数据。
 
 所有设置变更都应经过测试。建议监控 Kafka 消费滞后，以确保扩展规模合适。
 
-<div id="additional-settings">
-  #### 其他设置 {#additional-settings}
-</div>
+#### 其他设置 {#additional-settings}
 
 除了上文介绍的设置外，以下内容也值得关注：
 
 * [kafka&#95;max&#95;wait&#95;ms](/zh/reference/settings/session-settings/kafka#kafka_max_wait_ms) - 重试前从 Kafka 读取消息的等待时间，以毫秒为单位。在用户 profile 级别设置，默认值为 5000。
 
-底层 librdkafka 的[所有设置 ](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)也可以放在 ClickHouse 配置文件中的 *kafka* 元素内——设置名称应写成 XML 元素，并将句点替换为下划线，例如：
+[Kafka 客户端的属性](/zh/reference/engines/table-engines/integrations/kafka#configuration)也可以放在 ClickHouse 配置文件中的 *kafka* 元素内——设置名称应写成 XML 元素，并将句点替换为下划线，例如：
 
 ```xml
 <clickhouse>

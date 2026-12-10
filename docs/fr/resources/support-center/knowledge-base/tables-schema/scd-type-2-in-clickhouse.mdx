@@ -1,0 +1,232 @@
+---
+title: 'Comment implémenter des dimensions à évolution lente (SCD de type 2) dans ClickHouse'
+sidebarTitle: 'Dimensions à évolution lente (SCD de type 2)'
+slug: /resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse
+description: 'Conservez chaque version d’une ligne de dimension dans une table en ajout uniquement, détectez les modifications au moment de l’insertion à l’aide d’une vue matérialisée et interrogez les intervalles de validité avec une fonction de fenêtrage ou un ASOF JOIN.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Use Cases']
+keywords: ['SCD', 'SCD2', 'slowly changing dimension', 'history table', 'materialized view', 'ReplacingMergeTree', 'ASOF JOIN']
+---
+
+Une [dimension à évolution lente de type 2](https://en.wikipedia.org/wiki/Slowly_changing_dimension#Type_2:_add_new_row) conserve chaque version d’une ligne de dimension au lieu de l’écraser. Dans ClickHouse, stockez les versions dans une table en ajout uniquement et confiez à une vue matérialisée le soin de déterminer, au moment de l’insertion, si une ligne entrante diffère de la version courante. Inutile de stocker ou de mettre à jour les intervalles de validité : calculez-les avec une fonction de fenêtrage, ou retrouvez la version valide à un instant donné avec `ASOF JOIN`.
+
+Si vous chargez vos données avec dbt ou Fivetran, ces outils peuvent gérer ce type de table pour vous : consultez les [snapshots dbt](/fr/integrations/connectors/data-ingestion/etl-tools/dbt/materializations#snapshot) et le [mode historique de Fivetran](/fr/integrations/connectors/data-ingestion/etl-tools/fivetran/reference#history-mode).
+
+## Tables et vue matérialisée {#tables-and-materialized-view}
+
+```sql
+CREATE TABLE customers_input
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    updated_at DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE TABLE customers_history
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    version UInt32,
+    valid_from DateTime('UTC'),
+    row_hash UInt64 MATERIALIZED cityHash64(name, city)
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (customer_id, version);
+
+CREATE MATERIALIZED VIEW customers_history_mv TO customers_history AS
+SELECT
+    i.customer_id AS customer_id,
+    i.name AS name,
+    i.city AS city,
+    c.last_version + 1 AS version,
+    i.updated_at AS valid_from
+FROM customers_input AS i
+LEFT JOIN
+(
+    SELECT
+        customer_id,
+        max(version) AS last_version,
+        argMax(row_hash, version) AS last_hash
+    FROM customers_history
+    WHERE customer_id IN (SELECT customer_id FROM customers_input)
+    GROUP BY customer_id
+) AS c ON i.customer_id = c.customer_id
+WHERE c.last_version = 0 OR c.last_hash != cityHash64(i.name, i.city)
+SETTINGS join_use_nulls = 0;
+```
+
+Fonctionnement :
+
+* Chaque chargement effectue une insertion dans `customers_input`. Cette table utilise le moteur [`Null`](/fr/reference/engines/table-engines/special/null) : les lignes n&#39;y sont donc pas stockées, elles ne font que transiter par la vue matérialisée.
+* `customers_history` contient une ligne par version d&#39;un client. `row_hash` est un hachage des attributs dont vous souhaitez suivre les modifications.
+* Pour chaque bloc inséré, la vue recherche la dernière version de chaque clé entrante. Le `LEFT JOIN` renvoie des valeurs par défaut pour une clé sans historique : `last_version = 0` signifie donc qu&#39;il s&#39;agit d&#39;une nouvelle clé. La vue conserve les lignes des nouvelles clés ainsi que celles dont le hachage diffère de celui de la dernière version, et leur attribue le numéro `last_version + 1`. Les lignes inchangées sont écartées.
+* Dans une vue matérialisée, la table source représente le bloc inséré, [y compris dans les sous-requêtes](/fr/concepts/features/materialized-views/incremental-materialized-view#using-source-table-in-filters-and-joins-in-materialized-views). La condition `customer_id IN (SELECT customer_id FROM customers_input)` limite donc le lookup aux clés du bloc, et la clé primaire de `customers_history` permet de lire uniquement leur historique plutôt que la table entière.
+* `SETTINGS join_use_nulls = 0` fige le comportement du `LEFT JOIN` sur lequel repose la vue. Sans ce paramètre, une insertion effectuée depuis une session où [`join_use_nulls = 1`](/fr/reference/settings/session-settings/join#join_use_nulls) ignore silencieusement les nouvelles clés, car `last_version` vaut alors `NULL` pour celles-ci.
+* [`ReplacingMergeTree`](/fr/reference/engines/table-engines/mergetree-family/replacingmergetree), avec la clé de tri `(customer_id, version)`, ne conserve au plus qu&#39;une ligne par version d&#39;une clé après les fusions.
+
+`valid_from` provient de l&#39;horodatage de modification fourni par la source. Si la source n&#39;en fournit pas, utilisez `now() AS valid_from` dans la vue pour enregistrer l&#39;instant de chargement.
+
+## Charger les données {#load-data}
+
+Le premier chargement crée la version 1 de chaque client :
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-01-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-01-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+Recharger les mêmes attributs n&#39;apporte rien de plus :
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-02-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-02-01 00:00:00');
+
+SELECT count() FROM customers_history;
+```
+
+```text
+   ┌─count()─┐
+1. │       2 │
+   └─────────┘
+```
+
+Un chargement comprenant un client modifié, un client inchangé et un nouveau client ajoute deux lignes :
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Madrid', '2026-03-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-03-01 00:00:00'),
+    (3, 'Carol', 'Rome', '2026-03-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+4. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+Une valeur qui revient à un état antérieur est considérée comme une nouvelle version, car la vue ne la compare qu&#39;à la version la plus récente :
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-04-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+## Interroger l&#39;historique {#query-the-history}
+
+L&#39;état actuel correspond à la dernière version de chaque clé :
+
+```sql
+SELECT customer_id, name, city, version, valid_from
+FROM customers_history
+ORDER BY customer_id, version DESC
+LIMIT 1 BY customer_id;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+3. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+La fin d’un intervalle de validité correspond au début de la version suivante. La fonction de fenêtrage [`lead`](/fr/reference/functions/window-functions/lead) la calcule au moment de l’exécution de la requête, tandis que la version actuelle n’a pas de fin :
+
+```sql
+SELECT
+    customer_id,
+    name,
+    city,
+    version,
+    valid_from,
+    lead(toNullable(valid_from)) OVER (PARTITION BY customer_id ORDER BY version) AS valid_to
+FROM customers_history
+ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┬────────────valid_to─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │ 2026-03-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │ 2026-04-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │                ᴺᵁᴸᴸ │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │                ᴺᵁᴸᴸ │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │                ᴺᵁᴸᴸ │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┴─────────────────────┘
+```
+
+Pour associer chaque fait à la version de la dimension qui était valide au moment où il s&#39;est produit, utilisez [`ASOF JOIN`](/fr/reference/statements/select/join#asof-join-usage). Seule la colonne `valid_from` est nécessaire, et sa valeur doit être différente pour chaque version d&#39;une clé (voir [Limitations](#limitations)) :
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt32,
+    customer_id UInt32,
+    ordered_at DateTime('UTC')
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO orders VALUES
+    (101, 1, '2026-01-15 10:00:00'),
+    (102, 1, '2026-03-10 12:30:00'),
+    (103, 1, '2026-04-20 09:15:00'),
+    (104, 3, '2026-03-05 18:45:00');
+
+SELECT o.order_id, o.ordered_at, c.name, c.city, c.version
+FROM orders AS o
+ASOF LEFT JOIN customers_history AS c
+    ON o.customer_id = c.customer_id AND o.ordered_at >= c.valid_from
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬──────────ordered_at─┬─name──┬─city───┬─version─┐
+1. │      101 │ 2026-01-15 10:00:00 │ Alice │ Berlin │       1 │
+2. │      102 │ 2026-03-10 12:30:00 │ Alice │ Madrid │       2 │
+3. │      103 │ 2026-04-20 09:15:00 │ Alice │ Berlin │       3 │
+4. │      104 │ 2026-03-05 18:45:00 │ Carol │ Rome   │       1 │
+   └──────────┴─────────────────────┴───────┴────────┴─────────┘
+```
+
+## Limitations {#limitations}
+
+* **Un seul rédacteur à la fois.** La vue lit `customers_history` puis y écrit, et les insertions ne se verrouillent pas mutuellement. Deux chargements concurrents d&#39;une même clé peuvent lire tous deux la même dernière version et stocker tous deux le même numéro suivant. `ReplacingMergeTree` ne conserve alors que la ligne insérée en dernier (après une fusion, ou immédiatement avec `FINAL`) : l&#39;une des deux modifications est donc perdue. Exécutez les chargements d&#39;une dimension les uns après les autres.
+* **Une seule ligne par clé dans une insertion.** Les lignes d&#39;une même clé au sein d&#39;une insertion sont toutes comparées à la même version stockée et reçoivent le même numéro, et seule la dernière d&#39;entre elles est conservée. Si un batch peut contenir plusieurs modifications d&#39;une même clé, envoyez-les dans des insertions distinctes, de la plus ancienne à la plus récente.
+* **Les modifications doivent arriver dans l&#39;ordre.** La vue ajoute chaque nouvelle ligne après la dernière version stockée. Une ligne arrivée en retard avec un `updated_at` plus ancien devient donc la version la plus récente.
+* **Deux versions d&#39;une clé ne doivent pas avoir le même `valid_from`.** Avec `DateTime`, ce cas se produit lorsqu&#39;une clé change deux fois dans la même seconde. La requête d&#39;intervalles attribue alors un intervalle vide à la version la plus ancienne, mais `ASOF JOIN` ne compare que `valid_from` et peut renvoyer indifféremment l&#39;une ou l&#39;autre des deux versions. Si la source peut envoyer de telles modifications, stockez `updated_at` et `valid_from` en `DateTime64` avec la précision de la source, ou effectuez la jointure avec une sous-requête qui ne conserve que la dernière version pour chaque `valid_from` : `(SELECT * FROM customers_history ORDER BY version DESC LIMIT 1 BY customer_id, valid_from) AS c`.
+* **Les attributs suivis sont listés deux fois**, dans `row_hash` et dans la clause `WHERE` de la vue. Veillez à ce que ces deux expressions restent identiques lorsque vous ajoutez un attribut.
+* **Les suppressions ne sont pas enregistrées.** Une clé qui disparaît de la source conserve sa dernière version. Pour suivre les suppressions, faites en sorte que la source envoie une ligne comportant une colonne d&#39;indicateur, et incluez cette colonne dans le hachage.
+* **Chaque insertion effectue un lookup** dans `customers_history` pour les clés du bloc inséré. Privilégiez quelques chargements volumineux plutôt que de nombreuses petites insertions.
