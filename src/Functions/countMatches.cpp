@@ -91,8 +91,8 @@ public:
         {
             auto col_res = ColumnUInt64::create();
 
-            const ColumnString::Chars & src_chars = col_haystack_string->getChars();
-            const ColumnString::Offsets & src_offsets = col_haystack_string->getOffsets();
+            ColumnString::CharsView src_chars = col_haystack_string->getChars();
+            ColumnString::OffsetsView src_offsets = col_haystack_string->getOffsets();
 
             ColumnUInt64::Container & vec_res = col_res->getData();
             vec_res.resize(input_rows_count);
