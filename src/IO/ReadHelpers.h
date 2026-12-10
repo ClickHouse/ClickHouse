@@ -1289,6 +1289,11 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
                 negative_fraction_multiplier = -1;
             }
         }
+        /// A negative timestamp with a zero whole part, e.g. `-0.5`, has its sign only in the text.
+        else if (is_negative_timestamp && components.whole == 0 && components.fractional != 0)
+        {
+            negative_fraction_multiplier = -1;
+        }
     }
     /// 253402300800 is the time_t value for 10000-01-01 UTC (a bit over the last year supported by DateTime64).
     /// A whole-seconds value at or above it cannot be a date (DateTime64 goes up to 9999), so it is interpreted
