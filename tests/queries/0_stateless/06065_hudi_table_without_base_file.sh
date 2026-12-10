@@ -163,6 +163,20 @@ describe null_alone 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 created malformed 'hoodie.table.create.schema=not a schema\n'
 describe malformed 2>&1 | grep -o "INCORRECT_DATA" | head -1
 
+echo "A schema of more than 100000 elements is refused, whether a reference or a field passes this limit"
+# Each record refers twice to the record before it, so these 15 records give 98287 elements of a Parquet schema. A
+# reference to `R10` then copies 3071 elements. 1713 fields reach the limit and one more passes it.
+CHAIN='{"name":"f0","type":{"type":"record","name":"R0","fields":[{"name":"v","type":"long"}]}}'
+for i in $(seq 1 14)
+do
+    CHAIN="${CHAIN},{\"name\":\"f${i}\",\"type\":{\"type\":\"record\",\"name\":\"R${i}\",\"fields\":[{\"name\":\"a\",\"type\":\"R$((i - 1))\"},{\"name\":\"b\",\"type\":\"R$((i - 1))\"}]}}"
+done
+created limit_at_a_reference "hoodie.table.create.schema=$(schema "$CHAIN" '{"name":"last","type":"R10"}')\n"
+describe limit_at_a_reference 2>&1 | grep -o "limit_at_a_reference/ has more than 100000 elements" | head -1
+FIELDS=$(printf '{"name":"c%d","type":"int"},' $(seq 1 1714))
+created limit_at_a_field "hoodie.table.create.schema=$(schema "$CHAIN" "${FIELDS%,}")\n"
+describe limit_at_a_field 2>&1 | grep -o "limit_at_a_field/ has more than 100000 elements" | head -1
+
 echo "Only a table of Parquet base files read as Parquet takes its columns from a commit"
 # Hudi reads the base file format from `hoodie.table.base.file.format`, then from its former name, and Parquet is the default.
 for key in hoodie.table.base.file.format hoodie.table.ro.file.format

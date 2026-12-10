@@ -465,11 +465,18 @@ namespace parq = Parquet::parq;
 /// that the row writer of Hudi writes, in which an element can be NULL.
 struct ParquetSchemaOfAvro
 {
+    /// Where the elements of a named type are in `elements`. A record has none while its fields are read.
+    struct NamedType
+    {
+        size_t first_element = 0;
+        size_t size = 0;
+    };
+
     const String & table_path;
     std::vector<parq::SchemaElement> elements;
-    /// The elements of the records, enums and fixed types defined so far, by full name. A reference copies them, so a name
-    /// is bound once, where its type is defined. A record has no element while its fields are read.
-    std::unordered_map<String, std::vector<parq::SchemaElement>> named_types;
+    /// The records, enums and fixed types defined so far, by full name. A reference copies the elements of its type, so a
+    /// name is bound once, where its type is defined.
+    std::unordered_map<String, NamedType> named_types;
 };
 
 Exception unsupportedAvroType(const ParquetSchemaOfAvro & schema, const String & description)
@@ -477,8 +484,18 @@ Exception unsupportedAvroType(const ParquetSchemaOfAvro & schema, const String &
     return Exception(ErrorCodes::NOT_IMPLEMENTED, "The schema of Hudi table {} has {}, which is not supported", schema.table_path, description);
 }
 
+/// Each reference to a named type copies the elements of this type: a schema of a few kilobytes whose records refer twice to
+/// one another asks for hundreds of millions of elements. Every element that is added goes through this limit.
+void checkSizeOfSchema(const ParquetSchemaOfAvro & schema, size_t added_elements)
+{
+    static constexpr size_t max_elements = 100000;
+    if (schema.elements.size() + added_elements > max_elements)
+        throw unsupportedAvroType(schema, fmt::format("more than {} elements", max_elements));
+}
+
 parq::SchemaElement & addElement(ParquetSchemaOfAvro & schema, const String & name, parq::FieldRepetitionType::type repetition)
 {
+    checkSizeOfSchema(schema, 1);
     auto & element = schema.elements.emplace_back();
     element.__set_name(name);
     element.__set_repetition_type(repetition);
@@ -612,8 +629,8 @@ void addAvroRecord(
     if (!fields)
         throw unsupportedAvroType(schema, "a record without fields");
 
-    const auto first_element = std::ssize(schema.elements);
-    schema.named_types[full_name].clear();
+    const auto first_element = schema.elements.size();
+    schema.named_types[full_name] = {};
     addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(fields->size()));
     for (const auto & field : *fields)
     {
@@ -625,7 +642,7 @@ void addAvroRecord(
             parq::FieldRepetitionType::REQUIRED,
             namespaceOfAvroType(full_name));
     }
-    schema.named_types[full_name].assign(schema.elements.begin() + first_element, schema.elements.end());
+    schema.named_types[full_name] = {first_element, schema.elements.size() - first_element};
 }
 
 void addAvroArray(
@@ -714,7 +731,7 @@ void addAvroEnum(
     const String & enclosing_namespace)
 {
     addAvroPrimitive(schema, "enum", parq::Type::BYTE_ARRAY, definition, name, repetition);
-    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.back()};
+    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.size() - 1, 1};
 }
 
 void addAvroFixed(
@@ -725,7 +742,7 @@ void addAvroFixed(
     const String & enclosing_namespace)
 {
     addAvroPrimitive(schema, "fixed", parq::Type::FIXED_LEN_BYTE_ARRAY, definition, name, repetition);
-    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.back()};
+    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.size() - 1, 1};
 }
 
 std::optional<parq::Type::type> physicalTypeOfAvroPrimitive(const String & type)
@@ -770,13 +787,17 @@ void addAvroTypeByName(
         referenced = schema.named_types.find(type);
     if (referenced == schema.named_types.end())
         throw unsupportedAvroType(schema, fmt::format("the type '{}'", type));
-    if (referenced->second.empty())
+    const auto [first_element, size] = referenced->second;
+    if (size == 0)
         throw unsupportedAvroType(schema, fmt::format("the recursive type '{}'", type));
+    checkSizeOfSchema(schema, size);
 
-    auto elements = referenced->second;
-    elements.front().__set_name(name);
-    elements.front().__set_repetition_type(repetition);
-    schema.elements.insert(schema.elements.end(), elements.begin(), elements.end());
+    schema.elements.reserve(schema.elements.size() + size);
+    for (size_t offset = 0; offset < size; ++offset)
+        schema.elements.push_back(schema.elements[first_element + offset]);
+    auto & root = schema.elements[schema.elements.size() - size];
+    root.__set_name(name);
+    root.__set_repetition_type(repetition);
 }
 
 void addAvroTypeByDefinition(

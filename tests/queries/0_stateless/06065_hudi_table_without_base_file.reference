@@ -51,6 +51,9 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 INCORRECT_DATA
+A schema of more than 100000 elements is refused, whether a reference or a field passes this limit
+limit_at_a_reference/ has more than 100000 elements
+limit_at_a_field/ has more than 100000 elements
 Only a table of Parquet base files read as Parquet takes its columns from a commit
 CANNOT_EXTRACT_TABLE_STRUCTURE
 CANNOT_EXTRACT_TABLE_STRUCTURE
