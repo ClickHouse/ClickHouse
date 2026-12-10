@@ -3043,6 +3043,12 @@ private:
                 if (!tryConvertToColumnType(literal, expr_type))
                     all_constants_convert_losslessly = false;
 
+                /// `equals` does not match NaN, but a set lookup can match a stored NaN.
+                /// Keep the original disjunction when a member is NaN.
+                if (literal->getValue().getType() == Field::Types::Float64
+                    && isNaN(literal->getValue().safeGet<Float64>()))
+                    all_constants_convert_losslessly = false;
+
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
                     all_constants_convert_losslessly = false;
             }
