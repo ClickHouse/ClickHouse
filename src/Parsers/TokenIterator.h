@@ -7,6 +7,7 @@
 #include <functional>
 #include <string_view>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,7 +23,7 @@ namespace DB
 class Tokens
 {
 private:
-    std::vector<Token> data;
+    VectorWithMemoryTracking<Token> data;
     size_t max_pos = 0;
     Lexer lexer;
     bool skip_insignificant;
@@ -124,7 +125,7 @@ inline std::string_view textBetween(TokenIterator begin, TokenIterator end)
 
 /// Returns positions of unmatched parentheses. The walk stops at the first semicolon at or after `statement_end`
 /// where every bracket is closed: what follows can only add brackets of later statements.
-using UnmatchedParentheses = std::vector<Token>;
+using UnmatchedParentheses = VectorWithMemoryTracking<Token>;
 UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin, const char * statement_end);
 
 }

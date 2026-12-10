@@ -14,6 +14,7 @@
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -1290,9 +1291,9 @@ bool ParserAlterQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserAlterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER"] =
     {

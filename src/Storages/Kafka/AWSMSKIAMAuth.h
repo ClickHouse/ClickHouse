@@ -5,7 +5,7 @@
 #if USE_AWS_S3
 
 #include <base/types.h>
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Common/Logger.h>
 #include <IO/AWS/Credentials.h>
 #include <Poco/Util/AbstractConfiguration.h>
