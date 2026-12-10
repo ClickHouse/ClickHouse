@@ -228,12 +228,25 @@ LimitTransform::Status LimitTransform::preparePair(PortsData & data)
             return Status::PortFull;
         }
 
-        if (preview_length < rows)
+        /// `cut` copies the preview columns, which may need more memory than the result of the
+        /// query: such an error must drop the preview, not fail the query.
+        if (preview_length < rows
+            && !tryEvaluateQueryResultPreview(data.current_chunk, *this, [&]
+                {
+                    auto columns = data.current_chunk.detachColumns();
+                    for (auto & column : columns)
+                        column = column->cut(offset, preview_length);
+                    data.current_chunk.setColumns(std::move(columns), preview_length);
+                }))
         {
-            auto columns = data.current_chunk.detachColumns();
-            for (auto & column : columns)
-                column = column->cut(offset, preview_length);
-            data.current_chunk.setColumns(std::move(columns), preview_length);
+            if (input.isFinished())
+            {
+                output.finish();
+                return Status::Finished;
+            }
+
+            input.setNeeded();
+            return Status::NeedData;
         }
 
         output.push(std::move(data.current_chunk));

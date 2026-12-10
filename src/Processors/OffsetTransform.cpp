@@ -143,12 +143,25 @@ OffsetTransform::Status OffsetTransform::preparePair(PortsData & data)
             return Status::PortFull;
         }
 
-        if (offset > 0)
+        /// `cut` copies the preview columns, which may need more memory than the result of the
+        /// query: such an error must drop the preview, not fail the query.
+        if (offset > 0
+            && !tryEvaluateQueryResultPreview(data.current_chunk, *this, [&]
+                {
+                    auto columns = data.current_chunk.detachColumns();
+                    for (auto & column : columns)
+                        column = column->cut(offset, rows - offset);
+                    data.current_chunk.setColumns(std::move(columns), rows - offset);
+                }))
         {
-            auto columns = data.current_chunk.detachColumns();
-            for (auto & column : columns)
-                column = column->cut(offset, rows - offset);
-            data.current_chunk.setColumns(std::move(columns), rows - offset);
+            if (input.isFinished())
+            {
+                output.finish();
+                return Status::Finished;
+            }
+
+            input.setNeeded();
+            return Status::NeedData;
         }
 
         output.push(std::move(data.current_chunk));
