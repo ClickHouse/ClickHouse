@@ -94,7 +94,7 @@ FROM (
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] AS input_bytes,
         ProfileEvents['ReadCompressedBytes'] AS compressed_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE '04340_join_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
