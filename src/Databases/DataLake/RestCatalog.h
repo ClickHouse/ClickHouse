@@ -143,6 +143,8 @@ public:
         /// `snapshot-loading-mode` from `defaults` and from `overrides`, empty if absent.
         std::string default_snapshot_loading_mode;
         std::string override_snapshot_loading_mode;
+        /// `uri` of the `overrides` with `v1` appended, if it is on the scheme, host and port of `base_url`.
+        std::filesystem::path uri;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -194,6 +196,12 @@ protected:
     std::optional<std::string> getNamespaceLocation(const std::string & namespace_name) const;
 
     const std::filesystem::path base_url;
+
+    std::filesystem::path getBaseURL(const CatalogState & catalog_state) const
+    {
+        return catalog_state.config.uri.empty() ? base_url : catalog_state.config.uri;
+    }
+
     const LoggerPtr log;
 
     MultiVersion<CatalogState> state{std::make_unique<const CatalogState>()};
@@ -261,6 +269,7 @@ protected:
         TableMetadata & result) const;
 
     /// Load catalog config (special http handler) utilizing information from catalog_state and auth_headers.
+    /// `catalog_state.config` must not have a `uri`: the config is always requested from `base_url`.
     Config loadConfig(const CatalogState & catalog_state, const std::optional<DB::HTTPHeaderEntries> & auth_headers = std::nullopt);
     virtual DB::HTTPHeaderEntries getAuthHeaders(const CatalogState & catalog_state, bool update_token) const;
 

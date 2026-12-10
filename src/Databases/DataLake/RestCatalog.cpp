@@ -278,6 +278,9 @@ std::string RestCatalog::Config::toString() const
     if (!default_base_location.empty())
         wb << "default_base_location: " << default_base_location << ", ";
 
+    if (!uri.empty())
+        wb << "uri: " << uri.string() << ", ";
+
     return wb.str();
 }
 
@@ -347,6 +350,7 @@ RestCatalog::RestCatalog(
 
 RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, const std::optional<DB::HTTPHeaderEntries> & auth_headers)
 {
+    chassert(catalog_state.config.uri.empty());
     Poco::URI::QueryParameters params = {{"warehouse", warehouse}};
     auto buf = createReadBuffer(catalog_state, CONFIG_ENDPOINT, params, /* headers */ {}, auth_headers);
 
@@ -366,6 +370,27 @@ RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, 
 
     auto overrides_object = object->get("overrides").extract<Poco::JSON::Object::Ptr>();
     parseCatalogConfigurationSettings(overrides_object, result, result.override_snapshot_loading_mode);
+
+    /// A `uri` on another host is ignored: the requests must not go elsewhere than the database URL.
+    if (const auto uri = overrides_object ? overrides_object->optValue<String>("uri", "") : ""; !uri.empty())
+    {
+        const auto override_uri = DB::parseURI(uri);
+        const auto database_uri = DB::parseURI(base_url.string());
+        if (override_uri.getScheme() == database_uri.getScheme() && override_uri.getHost() == database_uri.getHost()
+            && override_uri.getPort() == database_uri.getPort())
+        {
+            result.uri = correctAPIURI(uri);
+        }
+        else
+        {
+            LOG_WARNING(
+                log,
+                "Ignoring `uri` '{}' in the `overrides` of the catalog configuration: it is not on the scheme, host and port "
+                "of the database URL '{}'",
+                uri,
+                base_url.string());
+        }
+    }
 
     auto warn_if_unknown = [&](std::string_view section, const std::string & mode)
     {
@@ -568,6 +593,8 @@ ICatalog::PreparedSettingsChangesPtr RestCatalog::prepareSettingsChanges(const D
 
     /// The config was loaded with the old credentials; the new ones may resolve the
     /// warehouse to a different prefix or base location, so reload it before publishing.
+    /// From the `uri` override, Nessie would answer for its default branch instead of the one of `base_url`.
+    new_state.config = {};
     new_state.config = loadConfig(new_state, new_auth_headers);
     prepared->new_state = std::make_unique<const CatalogState>(std::move(new_state));
     return prepared;
@@ -1450,7 +1477,7 @@ DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -1771,6 +1798,26 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
             if (hasFlatNamespaces() && !base_namespace.empty())
             {
                 continue;
+            }
+            /// A child repeats the levels sent as `parent` and adds one.
+            if (!base_namespace.empty())
+            {
+                const auto parent_levels = splitNamespaceLevels(base_namespace);
+                bool is_child = parent_levels.size() == static_cast<size_t>(idx);
+                for (int level = 0; is_child && level < idx; ++level)
+                    is_child = current_namespace_array->get(level).extract<String>() == parent_levels[level];
+                if (!is_child)
+                {
+                    std::vector<String> listed_levels;
+                    for (int level = 0; level <= idx; ++level)
+                        listed_levels.push_back(current_namespace_array->get(level).extract<String>());
+                    throw DB::Exception(
+                        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                        "Iceberg REST catalog listed the namespace `{}` among the children of `{}`. If the catalog ignores "
+                        "the `parent` query parameter, recreate the database with `SETTINGS flat_namespaces = 1`",
+                        fmt::join(listed_levels, "."),
+                        base_namespace);
+                }
             }
             const auto full_namespace = base_namespace.empty()
                 ? current_namespace
@@ -2133,7 +2180,7 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
     /// Check existence first: creation may be denied to a principal that is still
     /// allowed to use a pre-provisioned namespace.
     const std::string check_endpoint
-        = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name)).generic_string();
+        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name)).generic_string();
     try
     {
         sendRequest(*state_snapshot, check_endpoint, /* request_body */ nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ true, /* allow_retries */ true);
@@ -2145,7 +2192,7 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
             throw;
     }
 
-    const std::string endpoint = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT).generic_string();
 
     /// The request body takes the namespace as a list of levels, unlike the URL form above.
     /// No `location` property is sent. The catalog applies its warehouse default instead.
@@ -2210,7 +2257,7 @@ std::optional<std::string> RestCatalog::getDefaultTableLocation(
 
 std::string RestCatalog::getCreateTableEndpoint(const CatalogState & catalog_state, const String & namespace_name) const
 {
-    return (base_url / catalog_state.config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables").generic_string();
+    return (getBaseURL(catalog_state) / catalog_state.config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables").generic_string();
 }
 
 Poco::JSON::Object::Ptr RestCatalog::buildCreateTableRequestBody(
@@ -2347,7 +2394,7 @@ bool RestCatalog::isSnapshotCommitted(const CatalogState & catalog_state, const 
 bool RestCatalog::updateMetadata(const String & namespace_name, const String & table_name, const String & /*new_metadata_path*/, const String & /*base_catalog_metadata_location*/, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr /*new_metadata*/) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
@@ -2506,7 +2553,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
     const std::vector<String> & ref_names) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
@@ -2624,7 +2671,7 @@ bool RestCatalog::updateSchema(
     Int32 previous_schema_id) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
@@ -2681,7 +2728,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
 {
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (base_url / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string()
+        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string()
         + "?purgeRequested=" + (delete_data ? "true" : "false");
 
     Poco::JSON::Object::Ptr request_body = nullptr;

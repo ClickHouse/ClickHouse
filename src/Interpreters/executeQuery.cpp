@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -31,7 +32,6 @@
 #include <IO/MemoryReadWriteBuffer.h>
 #include <IO/copyData.h>
 
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
@@ -85,7 +85,6 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -98,6 +97,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/reattachRandomTables.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/QueryMetadataCache.h>
@@ -319,7 +319,7 @@ namespace FailPoints
     extern const char segfault_write_access[];
 }
 
-static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
+[[maybe_unused]] static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
 {
 #if defined(ADDRESS_SANITIZER)
     const auto data = std::make_unique_for_overwrite<char[]>(16);
@@ -566,6 +566,15 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return String(stripQueryAndFragment(url));
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -584,7 +593,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -614,7 +623,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -771,12 +780,6 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
-
-    /// The pipeline is reset below, so its dump can only be logged here.
-    if (!processors_profile_infos.empty())
-        logProcessorsPipeline(context, query_pipeline.getProcessors());
-
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
     {
@@ -795,9 +798,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// Update performance counters before logging to query_log
     CurrentThread::finalizePerformanceCounters();
 
-    return QueryPipelineFinalizedInfo{
-        .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos)};
+    return QueryPipelineFinalizedInfo{.result_progress = std::move(result_progress)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -914,6 +915,28 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 /// The document is written into a buffer that grows from here up to the limit, rather than
 /// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
@@ -923,6 +946,7 @@ static void writeQueryPlanError(String & query_plan, String reason)
 {
     /// The reason can be the message of any exception thrown while rendering the plan, which may
     /// quote what it was rendering.
+    maskSecretsInText(reason);
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(reason);
 
@@ -1011,7 +1035,7 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = body->query->formatForLogging(max_query_length);
+        row.query = formatASTForQueryLog(*body->query, max_query_length);
         row.normalized_query_hash = normalizedQueryHash(row.query, false);
         row.query_kind = body->query->getQueryKind();
 
@@ -1160,9 +1184,6 @@ static void logQueryFinishImpl(
         }
         query_span->finish(time);
     }
-
-    if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
 }
 
 void logQueryFinish(
@@ -1359,7 +1380,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -3096,14 +3117,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3117,7 +3144,7 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3375,6 +3402,10 @@ static BlockIO executeQueryImpl(
             process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, out_ast.get(), context, start_watch.getStart(), internal);
             context->setProcessListElement(process_list_entry->getQueryStatus());
         }
+
+        /// For testing. Must be done before the query obtains any storage, otherwise `DETACH ... SYNC` would wait for it.
+        if (!internal && !flags.background && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+            reattachRandomTablesInCurrentDatabase(context);
 
         /// Load external tables if they were provided
         context->initializeExternalTablesIfSet();
@@ -3991,7 +4022,7 @@ static BlockIO executeQueryImpl(
             };
 
             auto exception_callback =
-                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & query_pipeline) mutable
+                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & /*query_pipeline*/) mutable
             {
                 if (implicit_tcl_executor->transactionRunning())
                 {
@@ -4013,22 +4044,6 @@ static BlockIO executeQueryImpl(
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
-
-                if (query_pipeline.initialized())
-                {
-                    /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
-                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    try
-                    {
-                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
-                    }
-                    catch (...)
-                    {
-                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
-                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
-                }
             };
 
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
@@ -4285,6 +4300,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         {
             fuzz_session_context = Context::createCopy(context);
             fuzz_session_context->makeSessionContext();
+            /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
+            fuzz_session_context->setQueryContext({});
             /// Reset the transaction (if any) on the fuzz session context to isolate
             /// fuzzed queries from the caller's transaction state. The transaction pointer
             /// was copied as a shared_ptr in the copy constructor (see `InterpreterTransactionControlQuery::executeBegin`

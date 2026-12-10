@@ -93,7 +93,7 @@ using ElementTypesWithFastPath = TypeList<
     UInt8, UInt16, UInt32, UInt64,
     Int8, Int16, Int32, Int64,
     Float32, Float64,
-    Decimal32, Decimal64, Decimal128, Decimal256,
+    Decimal32, Decimal64, Decimal128, Decimal256, Decimal512,
     DateTime64,
     Int128, UInt128, Int256, UInt256>;
 
@@ -109,7 +109,7 @@ bool tryEachType(TypeList<Ts...>, F && try_one)
 }
 
 /// The loops over arrays of numbers only copy the elements, so they depend on the size of an element and not
-/// on its type. They are compiled for the six sizes of `ElementTypesWithFastPath` and not for each of its 19 types,
+/// on its type. They are compiled for the seven sizes of `ElementTypesWithFastPath` and not for each of its 20 types,
 /// and the loops over arrays of arrays of numbers, which copy ranges of elements, take the size at run time.
 /// The columns of these types, `ColumnVector` and `ColumnDecimal`, are accessed through `ColumnFixedSizeHelper`,
 /// which does not need the type.
@@ -153,6 +153,7 @@ void dispatchByElementSize(size_t element_size, Function && function)
         case 8: function.template operator()<8>(); return;
         case 16: function.template operator()<16>(); return;
         case 32: function.template operator()<32>(); return;
+        case 64: function.template operator()<64>(); return;
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of an element of an array of numbers: {}", element_size);
     }
 }
@@ -2266,12 +2267,14 @@ bool castColumnNumeric(const IColumn * column, F && f)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<UUID>,
         ColumnVector<IPv4>,
         ColumnVector<IPv6>>(column, std::forward<F>(f));
@@ -3848,14 +3851,14 @@ The first argument may also be:
 
 - a [`Map`](/reference/data-types/map): `m['key']` returns the value stored for `key`, or the default value of the value type when the key is absent.
 - a [`QBit`](/reference/data-types/qbit): `q[n]` reconstructs the n-th vector element at the full precision of the QBit element type, reading only the bit planes of the stride group that contains it.
-- a [`JSON`](/reference/data-types/newjson) or a `Nullable(JSON)`: `json['key']` returns the value stored at the path `key`, which must be a constant string, exactly as the dot syntax `json.key` does. For a `Nullable(JSON)` the result follows the same nullability rules as `json.key`: a path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for the outer `NULL` rows, while a non-nullable typed path such as `Array` or `Map` keeps its default value there. The key may also be a constant `Nullable(String)`; a `NULL` key gives `NULL`. Nested access can be chained: `json['a']['b']`.
+- a [`JSON`](/reference/data-types/newjson) or a `Nullable(JSON)`: `json['key']` returns the value of the [combined sub-column](/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`, not of the literal sub-column `json.key`. For example, for `{"a" : {"b" : 1}}`, `json['a']` returns `{"b":1}`, while `json.a` returns `NULL`. The key must be a constant string. For a `Nullable(JSON)` the result follows the same nullability rules as `json.key`. A path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for the outer `NULL` rows. A non-nullable typed path such as `Array` or `Map` keeps its default value there. The key may also be a constant `Nullable(String)`; a `NULL` key gives `NULL`. Nested access can be chained: `json['a']['b']`.
     )";
     FunctionDocumentation::Syntax syntax = "arrayElement(arr, n)";
     FunctionDocumentation::Arguments arguments = {
         {"arr", "The value to read an element from. [`Array(T)`](/reference/data-types/array), [`Map(K, V)`](/reference/data-types/map), [`QBit`](/reference/data-types/qbit), [`JSON`](/reference/data-types/newjson) or `Nullable(JSON)`."},
         {"n", "Position of the element to get, or an array of positions. The positions may be nullable. [`(U)Int*`](/reference/data-types/int-uint) or [`Array((U)Int*)`](/reference/data-types/array). For a `Map` argument, a key of type `K`; for a `JSON` argument, a constant [`String`](/reference/data-types/string) path."}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"When `n` is a scalar, returns the element of type `T`. When `n` is an array, returns `Array(Nullable(T))` if the index elements are nullable and `T` can be wrapped in `Nullable`, otherwise `Array(T)`. For a `Map` returns the value of type `V`, for a `JSON` the value stored at the path.", {"Any", "Array(T)", "Array(Nullable(T))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"When `n` is a scalar, returns the element of type `T`. When `n` is an array, returns `Array(Nullable(T))` if the index elements are nullable and `T` can be wrapped in `Nullable`, otherwise `Array(T)`. For a `Map` returns the value of type `V`, for a `JSON` the value of the combined sub-column of the path.", {"Any", "Array(T)", "Array(Nullable(T))"}};
     FunctionDocumentation::Examples examples = {
         {"Usage example", "SELECT arrayElement(arr, 2) FROM (SELECT [1, 2, 3] AS arr)", "2"},
         {"Negative indexing", "SELECT arrayElement(arr, -1) FROM (SELECT [1, 2, 3] AS arr)", "3"},
