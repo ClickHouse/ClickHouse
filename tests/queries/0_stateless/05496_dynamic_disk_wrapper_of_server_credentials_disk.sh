@@ -18,9 +18,10 @@ CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database
 # A session without `s3_allow_server_credentials_in_user_queries` may not wrap, by name, a disk that a session with it
 # created with the server's own credentials, nor a wrapper of such a disk. A disk of the type `s3` without credentials
 # counts as a disk that may use server credentials; here its `object_storage_type` makes it a local one, so no object
-# storage is needed. The disks are under `custom_local_disks_base_directory`. A disk stays registered when its table is
-# dropped, so every table is dropped right away: a table naming a disk of another table could not be loaded after a
-# restart.
+# storage is needed. The disks are under `custom_local_disks_base_directory`, and so is the metadata of that disk: an
+# `encrypted` disk may wrap a local disk only there, and the default place of the metadata is under the path of the
+# server. A disk stays registered when its table is dropped, so every table is dropped right away: a table naming a disk
+# of another table could not be loaded after a restart.
 
 KEY="1234567812345678"
 SERVER_DISK="server_${CLICKHOUSE_DATABASE}"
@@ -38,9 +39,10 @@ wrap() { echo "disk(type = encrypted, disk = '$1', path = '$2/', key = '${KEY}')
 
 OPT_IN="--s3_allow_server_credentials_in_user_queries=1"
 local_disk() { echo "disk(type = local, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$1/')"; }
+SERVER_DISK_DEFINITION="disk(name = '${SERVER_DISK}', type = s3, object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server/', metadata_path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server_metadata/')"
 
-echo "without the opt-in: create a disk with server credentials: $(run -q "$(create created "disk(name = '${SERVER_DISK}', type = s3, object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server/')")")"
-echo "with the opt-in: create a disk with server credentials: $(run ${OPT_IN} -q "$(create created "disk(name = '${SERVER_DISK}', type = s3, object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server/')")")"
+echo "without the opt-in: create a disk with server credentials: $(run -q "$(create created "${SERVER_DISK_DEFINITION}")")"
+echo "with the opt-in: create a disk with server credentials: $(run ${OPT_IN} -q "$(create created "${SERVER_DISK_DEFINITION}")")"
 echo "with the opt-in: wrap it: $(run ${OPT_IN} -q "$(create created "disk(name = '${WRAPPER_DISK}', type = encrypted, disk = '${SERVER_DISK}', path = 'wrapper/', key = '${KEY}')")")"
 echo "with the opt-in: create a disk without server credentials: $(run ${OPT_IN} -q "$(create created "disk(name = '${PLAIN_DISK}', type = encrypted, disk = $(local_disk plain), path = 'encrypted/', key = '${KEY}')")")"
 
