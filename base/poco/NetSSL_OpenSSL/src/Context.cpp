@@ -533,6 +533,11 @@ void Context::init(const Params& params)
 		SSL_CTX_set_mode(_pSSLContext, SSL_MODE_AUTO_RETRY);
 		SSL_CTX_set_session_cache_mode(_pSSLContext, SSL_SESS_CACHE_OFF);
 
+		/// A server context that verifies the peer needs a session ID context, or OpenSSL fails every resumption.
+		/// One value serves all contexts: each has its own session cache and ticket keys.
+		if (isForServerUse())
+			enableSessionCache(false, "Poco");
+
 		initDH(params.dhParamsFile);
 		initECDH(params.ecdhCurve);
 	}
