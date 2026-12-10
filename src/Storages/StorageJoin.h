@@ -2,6 +2,7 @@
 
 #include <Common/CurrentThread.h>
 #include <Common/RWLock.h>
+#include <Core/QualifiedTableName.h>
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -158,6 +159,11 @@ private:
     static RWLockImpl::LockHolder tryLockForInsertTimedWithContext(const RWLock & lock, ContextPtr context);
 
     void convertRightBlock(Block & block) const;
+
+public:
+    /// Binds an unqualified table name of `joinGet` to the current database of `context` if the table exists there, as
+    /// `ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase` does for dictionaries (`QualifiedTableName::qualifyWithDatabaseIfExists`).
+    static QualifiedTableName qualifyTableNameWithDatabase(const String & table_name, const ContextPtr & context);
 };
 
 }
