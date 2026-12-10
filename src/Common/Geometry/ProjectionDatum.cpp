@@ -643,6 +643,9 @@ bool ProjectionDatumShift::apply(Float64 & lam, Float64 & phi, Float64 x, Float6
     const ProjectionEllipsoid * target_ellipsoid = &target.ellipsoid;
     const ProjectionPairCandidate * candidate = nullptr;
 
+    /// The longitude that goes to the geocentric coordinates. `lam` itself is changed only where a shift
+    /// is applied: where nothing applies, the caller keeps the given angle, whose turns matter for `+over`.
+    Float64 source_lam = lam;
     /// The areas of the transformations are tested against the source coordinates, as PROJ does.
     if (!projected_source)
     {
@@ -651,7 +654,7 @@ bool ProjectionDatumShift::apply(Float64 & lam, Float64 & phi, Float64 x, Float6
         /// for a longitude of 360000000000719 degrees, which is -1 degree, it is 1.4 km away from the one of -1 degree.
         /// Where the angle is the given longitude in radians, it is taken from the exactly reduced longitude instead.
         if (normalized != x && lam == x * DEG_TO_RAD)
-            lam = normalized * DEG_TO_RAD;
+            source_lam = normalized * DEG_TO_RAD;
         x = normalized;
     }
     if (pair)
@@ -683,7 +686,7 @@ bool ProjectionDatumShift::apply(Float64 & lam, Float64 & phi, Float64 x, Float6
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot transform the coordinates: the latitude {} is out of range", phi * RAD_TO_DEG);
 
-    Vector3 point = toGeocentric(*source_ellipsoid, lam, phi);
+    Vector3 point = toGeocentric(*source_ellipsoid, source_lam, phi);
     if (candidate)
     {
         for (size_t i = 0; i < candidate->step_count; ++i)
