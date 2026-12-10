@@ -308,7 +308,7 @@ public:
 
         /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
         /// False only for a deserialized step whose plan lacks
-        /// `enable_nullable_keys_in_fixed_and_packed_string_aggregation`.
+        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
         bool enable_nullable_fixed_and_packed_string_keys = true;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh

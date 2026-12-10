@@ -30,7 +30,8 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
-/// The same with a nullable key: whether `Aggregator::Params::enable_nullable_fixed_and_packed_string_keys` can affect it.
+/// The same with a nullable key: whether `Aggregator::Params::enable_nullable_fixed_and_packed_string_keys`
+/// can affect it.
 bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 

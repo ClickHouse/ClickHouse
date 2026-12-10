@@ -31,10 +31,10 @@ namespace
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
-constexpr UInt64 pre_nullable_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_KEYS_IN_FIXED_AND_PACKED_STRING_SETTING - 1;
+constexpr UInt64 pre_nullable_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
 
 constexpr std::string_view fixed_and_packed_setting = "enable_fixed_and_packed_string_keys_in_aggregation";
-constexpr std::string_view nullable_setting = "enable_nullable_keys_in_fixed_and_packed_string_aggregation";
+constexpr std::string_view nullable_setting = "enable_nullable_fixed_and_packed_string_keys_in_aggregation";
 
 Aggregator::Params makeParams(const Names & keys, bool enable_fixed_and_packed_string_keys, size_t group_by_two_level_threshold = 100000)
 {
@@ -247,7 +247,7 @@ TEST(FixedAndPackedStringKeysPlanSetting, RollupAndCubeCarryTheValueTowardsPeers
     EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, true, pre_setting_version));
 }
 
-/// `enable_nullable_keys_in_fixed_and_packed_string_aggregation` is written as the setting above, for nullable keys in
+/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` is written as the setting above, for nullable keys in
 /// these methods, from its own plan version.
 TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsCurrentPeersWhenTheMethodCanBeChosen)
 {
