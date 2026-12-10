@@ -138,6 +138,8 @@ public:
 
     void addDependency(const String & collection_name, const StorageID & table_id);
     NamedCollectionPtr getAndAddDependency(const String & collection_name, bool throw_unknown_collection, const StorageID & table_id);
+    /// For a `StorageID` without a UUID (a table of an `Ordinary` database, or a database engine) it does
+    /// not allocate, so the cleanup of a failed `CREATE DATABASE` can call it during stack unwinding.
     void removeDependencies(const StorageID & table_id);
     /// Removes one exact entry: the collection and the whole `StorageID` (database, table, UUID) must
     /// match. The stale-entry cleanup of `DROP NAMED COLLECTION` uses it because the proof of staleness
@@ -150,15 +152,32 @@ public:
     /// uses it to drop the entries it registered while the engine arguments were resolved: the query holds
     /// the `DDLGuard` of the table name, so every entry under the exact name and UUID is its own. Entries
     /// recorded under the same UUID with another name (a concurrent `CREATE TABLE ... UUID` reusing it) are
-    /// left alone.
+    /// left alone. Does not allocate, so it can be called during stack unwinding.
     void removeDependenciesOfFailedCreate(const StorageID & table_id);
     /// Like `removeDependenciesOfFailedCreate`, but records the removed entries as dependencies of a
     /// detached table (see `markDependenciesDetached`). `UNDROP TABLE` uses it: it moves the metadata of the
     /// dropped table back into the database before attaching it, and a failed attach leaves that metadata
     /// behind, so the next server start attaches it and needs the collections.
     void markDependenciesOfFailedCreateDetached(const StorageID & table_id);
-    /// Follows a `RENAME TABLE`: moves the entries recorded under the exact old name to the new one.
-    /// An `EXCHANGE` calls this once with `exchange = true`, which swaps the entries of the two names.
+    /// A change of the names (and UUIDs) the active entries of a table are recorded under, allocated in
+    /// advance. The change follows a `RENAME TABLE`, which publishes the new name and can throw after that
+    /// (e.g. while the dependency graph of the catalog is restored): if the entries of a table without a
+    /// UUID stayed under the old name on that path, the stale-entry cleanup of `DROP NAMED COLLECTION`
+    /// would prune them as the leftovers of a failed create and drop a collection the renamed table still
+    /// uses. So every new entry is allocated before the rename, and the commit after it only moves them in.
+    class PreparedDependencyReplacement
+    {
+        friend class NamedCollectionFactory;
+        /// The current value of an entry and the new one.
+        std::vector<std::pair<NamedCollectionDependency, NamedCollectionDependency>> active;
+        /// The positions of the entries found by the commit; reserved in advance, so filling it does not allocate.
+        std::vector<NamedCollectionDependencies::index<TableName>::type::iterator> found;
+        /// The detached entries to erase, as keys of `detached_dependencies` and of `detached_dependencies_by_table`.
+        std::vector<std::tuple<String, String, String>> erased_detached_by_collection;
+        std::vector<std::tuple<String, String, String>> erased_detached_by_table;
+    };
+    /// Prepares the change that follows a `RENAME TABLE`: moves the entries recorded under the exact old
+    /// name to the new one. An `EXCHANGE` passes `exchange = true`, which swaps the entries of the two names.
     /// `from_table_has_uuid` and `to_table_has_uuid` tell whether the table under the old name (and, for an
     /// `EXCHANGE`, under the new one) was identified by a UUID before the rename. Such a table records its
     /// entries with that UUID, so an entry without a UUID under its name is not its own - it is the
@@ -167,7 +186,8 @@ public:
     /// its entries exactly like such a dictionary, so the caller tells which of them belong to the dictionary:
     /// `from_dictionary_collections` and `to_dictionary_collections` list the collections whose entries
     /// without a UUID under the old name (and, for an `EXCHANGE`, under the new one) stay where they are.
-    void renameDependencies(
+    /// The detached entries recorded under the renamed names are erased by the commit.
+    PreparedDependencyReplacement prepareRenameDependencies(
         const StorageID & from_table_id,
         const StorageID & to_table_id,
         bool exchange,
@@ -177,13 +197,12 @@ public:
         const std::vector<String> & to_dictionary_collections);
     /// A `RENAME TABLE` that moves a table between an `Ordinary` and an `Atomic` database changes the
     /// identity the dependency is keyed by: the move into `Atomic` assigns a fresh UUID to the table and
-    /// the move out of it drops the UUID, while the rename interpreter only knows the names. Re-key the
-    /// entries of the moved table to its new `StorageID` so that a later `DETACH`, `DROP` or `RENAME`
-    /// still finds them.
-    /// With `keep_source_as_detached`, the entries are also recorded as dependencies of a detached table under
-    /// the old name: a `RENAME` whose destination published the table and then threw leaves the source
-    /// metadata behind, and that metadata still references the collection.
-    void rekeyDependencies(const StorageID & from_table_id, const StorageID & to_table_id, bool keep_source_as_detached = false);
+    /// the move out of it drops the UUID, while the rename interpreter only knows the names. Prepares the
+    /// re-keying of the entries of the moved table to its new `StorageID`, so that a later `DETACH`,
+    /// `DROP` or `RENAME` still finds them.
+    PreparedDependencyReplacement prepareRekeyDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
+    /// Applies a prepared change. An entry that is gone meanwhile is skipped. Does not allocate and does not throw.
+    void commitDependencyReplacement(PreparedDependencyReplacement & prepared) noexcept;
     std::vector<StorageID> getDependents(const String & collection_name) const;
     /// Whether any collection has a dependency recorded for exactly this `StorageID` - the database,
     /// the table name and the UUID all have to match. It tells apart a table that was renamed after
@@ -258,6 +277,8 @@ public:
         friend class NamedCollectionFactory;
         /// The active entries of the database: the current value and the renamed one.
         std::vector<std::pair<NamedCollectionDependency, NamedCollectionDependency>> active;
+        /// The positions of the entries found by the commit; reserved in advance, so filling it does not allocate.
+        std::vector<NamedCollectionDependencies::index<TableName>::type::iterator> found;
         /// The detached entries under the new database name.
         PreparedDetachedDependencies renamed_detached;
         /// The detached entries under the old database name, as keys of `detached_dependencies` and of
@@ -287,10 +308,10 @@ protected:
         const String & database_name, const String * table_name) const;
     void eraseDetachedDependenciesByTable(const String & database_name, const String * table_name);
 
-    /// Replaces each entry with the new value paired with it, see the implementation for why it does not throw.
-    static void replaceDependencies(
-        NamedCollectionDependencies::index<TableName>::type & name_idx,
-        std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> & replacements);
+    /// Replaces each entry found with the new value paired with it, see the implementation for why it does not throw.
+    void replacePreparedDependencies(
+        std::vector<std::pair<NamedCollectionDependency, NamedCollectionDependency>> & replacements,
+        std::vector<NamedCollectionDependencies::index<TableName>::type::iterator> & found) noexcept;
 
     const LoggerPtr log = getLogger("NamedCollectionFactory");
 

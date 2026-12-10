@@ -962,6 +962,15 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         }
     }
 
+    /// The entries that keep the `CREATE DATABASE` metadata of a detached database protected are allocated
+    /// before the database is detached: once it is gone from `DatabaseCatalog`, a failure to record them
+    /// would leave only the active entry, which `DROP NAMED COLLECTION` prunes as the leftover of a
+    /// database that does not exist.
+    const StorageID database_id = StorageID::createDatabaseOnly(database_name);
+    NamedCollectionFactory::PreparedDetachedDependencies prepared_detached_database_dependencies;
+    if (!drop && !truncate)
+        prepared_detached_database_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(database_id);
+
     /// DETACH or DROP database itself. If TRUNCATE skip dropping/erasing the database.
     if (!truncate)
         DatabaseCatalog::instance().detachDatabase(getContext(), database_name, drop, database->shouldBeEmptyOnDetach());
@@ -973,11 +982,15 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     /// a table appeared in it while it was being dropped, or the engine's `drop` threw - and a
     /// database that is live again must keep its dependency, or `DROP NAMED COLLECTION` would be
     /// allowed while its `CREATE DATABASE` metadata still references the collection.
-    const StorageID database_id = StorageID::createDatabaseOnly(database_name);
+    /// Neither the commit of the prepared entries nor the removal of the active entry of the database
+    /// (which has no UUID) allocates.
     if (drop)
         NamedCollectionFactory::instance().removeDependencies(database_id);
     else if (!truncate)
-        NamedCollectionFactory::instance().markDependenciesDetached(database_id);
+    {
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_database_dependencies);
+        NamedCollectionFactory::instance().removeDependencies(database_id);
+    }
 
     /// `DROP DATABASE` drops the detached tables of the database too: their entries would otherwise
     /// keep blocking `DROP NAMED COLLECTION` until the server restart.

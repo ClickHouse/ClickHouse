@@ -240,6 +240,12 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
 
         StorageID from_table_id{elem.from_database_name, elem.from_table_name};
         StorageID to_table_id{elem.to_database_name, elem.to_table_name};
+        /// Allocated before the rename is published and before the dependency graph is changed below, see
+        /// `NamedCollectionFactory::PreparedDependencyReplacement`. The `DDLGuard`s of both names are held
+        /// from here to the commit.
+        auto prepared_named_collection_dependencies = NamedCollectionFactory::instance().prepareRenameDependencies(
+            from_table_id, to_table_id, exchange_tables, from_table_has_uuid, to_table_has_uuid,
+            from_dictionary_collections, to_dictionary_collections);
         std::vector<StorageID> from_ref_dependencies;
         std::vector<StorageID> from_loading_dependencies;
         std::vector<StorageID> from_mv_dependencies;
@@ -282,9 +288,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             /// already under its new name, and the catch below restores only the dependency graph, so an
             /// exception in between would leave the entries of a table without a UUID under the old name,
             /// where the stale-entry cleanup of `DROP NAMED COLLECTION` prunes them as a failed create.
-            NamedCollectionFactory::instance().renameDependencies(
-                from_table_id, to_table_id, exchange_tables, from_table_has_uuid, to_table_has_uuid,
-                from_dictionary_collections, to_dictionary_collections);
+            /// The commit does not throw: the new entries were allocated before the rename.
+            NamedCollectionFactory::instance().commitDependencyReplacement(prepared_named_collection_dependencies);
 
             DatabaseCatalog::instance().addDependencies(to_table_id, from_ref_dependencies, from_loading_dependencies, from_mv_dependencies);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())

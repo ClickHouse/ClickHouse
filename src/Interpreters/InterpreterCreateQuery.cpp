@@ -441,6 +441,8 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     /// cannot be detached permanently, so every database with metadata is attached at the server start).
     /// The entries are kept once the database is created, and also when a failed create could not be rolled
     /// back completely: an attached database or its published metadata still references the collection.
+    /// `removeDependencies` does not allocate for an identifier without a UUID, so the cleanup cannot throw
+    /// during stack unwinding.
     bool keep_dependencies = false;
     SCOPE_EXIT({
         if (!keep_dependencies)
@@ -3496,11 +3498,25 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     /// leaves the restored metadata in the database without such an entry, so its dependencies become one.
     bool committed = false;
     const StorageID created_table_id{create.getDatabase(), create.getTable(), create.uuid};
+    /// The cleanup runs during stack unwinding, so it must not throw. `removeDependenciesOfFailedCreate` does
+    /// not allocate. `markDependenciesOfFailedCreateDetached` has to allocate the detached entries; if that
+    /// fails, it leaves the active entries in place, and the definition-derived detached entries that
+    /// `UNDROP TABLE` recorded before restoring the metadata (see `DatabaseCatalog::undropTable`) keep
+    /// protecting the collections it references, so the exception is only logged.
     SCOPE_EXIT({
         if (!committed)
         {
             if (keep_dependencies_of_failed_attach)
-                NamedCollectionFactory::instance().markDependenciesOfFailedCreateDetached(created_table_id);
+            {
+                try
+                {
+                    NamedCollectionFactory::instance().markDependenciesOfFailedCreateDetached(created_table_id);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(getLogger("InterpreterCreateQuery"), "Cannot record the named collection dependencies of a failed attach as detached");
+                }
+            }
             else
                 NamedCollectionFactory::instance().removeDependenciesOfFailedCreate(created_table_id);
         }

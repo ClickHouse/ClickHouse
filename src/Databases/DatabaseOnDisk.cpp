@@ -619,6 +619,17 @@ void DatabaseOnDisk::renameTable(
     /// throw then.
     auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
 
+    /// The identity of the table in the destination: the move into `Atomic` assigns a fresh UUID, the move
+    /// out of it drops the UUID. The entries of the table are re-keyed to it after the table is published
+    /// there, when a failure can no longer be undone, so the re-keyed entries are allocated in advance too.
+    const UUID new_uuid = from_ordinary_to_atomic ? UUIDHelpers::generateV4() : UUIDHelpers::Nil;
+    const StorageID source_table_id(getDatabaseName(), table_name, table->getStorageID().uuid);
+    const StorageID destination_table_id(
+        to_database.getDatabaseName(),
+        to_table_name,
+        from_atomic_to_ordinary ? UUIDHelpers::Nil : (from_ordinary_to_atomic ? new_uuid : source_table_id.uuid));
+    auto prepared_rekey = NamedCollectionFactory::instance().prepareRekeyDependencies(source_table_id, destination_table_id);
+
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
@@ -631,7 +642,7 @@ void DatabaseOnDisk::renameTable(
         create.setDatabase(to_database.getDatabaseName());
         create.setTable(to_table_name);
         if (from_ordinary_to_atomic)
-            create.uuid = UUIDHelpers::generateV4();
+            create.uuid = new_uuid;
         if (from_atomic_to_ordinary)
             std::swap(create.uuid, prev_uuid);
 
@@ -650,6 +661,9 @@ void DatabaseOnDisk::renameTable(
 
         /// Notify the table that it is renamed. It will move data to new path (if it stores data on disk) and update StorageID
         table->rename(to_database.getTableDataPath(create), StorageID(create));
+        chassert(table->getStorageID().database_name == destination_table_id.database_name
+            && table->getStorageID().table_name == destination_table_id.table_name
+            && table->getStorageID().uuid == destination_table_id.uuid);
     }
     catch (const Exception &)
     {
@@ -671,8 +685,6 @@ void DatabaseOnDisk::renameTable(
         attachTable(local_context, table_name, table, table_data_relative_path);
         throw;
     }
-
-    const StorageID source_table_id(getDatabaseName(), table_name, prev_uuid);
 
     /// Now table data are moved to new database, so we must add metadata and attach table to new database
     try
@@ -697,7 +709,7 @@ void DatabaseOnDisk::renameTable(
         /// keep the collections it references protected like the ones of a detached table.
         NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
         if (to_database.tryGetTable(to_table_name, local_context) == table)
-            NamedCollectionFactory::instance().rekeyDependencies(source_table_id, table->getStorageID(), /*keep_source_as_detached=*/ true);
+            NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
         else
             NamedCollectionFactory::instance().markDependenciesDetached(source_table_id);
         throw;
@@ -716,7 +728,7 @@ void DatabaseOnDisk::renameTable(
         /// The table is published in the destination, but the source metadata survives as well: move the
         /// entries to the published table and keep the source metadata protected, like above.
         NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
-        NamedCollectionFactory::instance().rekeyDependencies(source_table_id, table->getStorageID(), /*keep_source_as_detached=*/ true);
+        NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
         throw;
     }
 
@@ -725,9 +737,9 @@ void DatabaseOnDisk::renameTable(
     /// of it drops the UUID. The rename interpreter only knows the names, so re-key the entries here,
     /// where both identities are known - otherwise a later `DETACH` of the moved table finds no
     /// dependency and `DROP NAMED COLLECTION` is allowed while the metadata still references it.
+    /// The commit does not throw: the table is published and its source metadata is gone already.
     if (from_ordinary_to_atomic || from_atomic_to_ordinary)
-        NamedCollectionFactory::instance().rekeyDependencies(
-            StorageID(getDatabaseName(), table_name, prev_uuid), table->getStorageID());
+        NamedCollectionFactory::instance().commitDependencyReplacement(prepared_rekey);
 
     if (from_atomic_to_ordinary)
     {
