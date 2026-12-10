@@ -319,9 +319,11 @@ void StorageSimpleReplicatedMergeTree::checkCanContinueWaiting(const ContextPtr 
     if (shutdown_called)
         throw Exception(ErrorCodes::ABORTED, "The table is shut down");
 
+    /// Throws on `max_execution_time` with `timeout_overflow_mode = 'break'` too: a wait has no partial result,
+    /// and with `break` the time limit would only make `checkTimeLimit` return false, so the wait would never end.
     if (query_context)
         if (auto process_list_element = query_context->getProcessListElementSafe())
-            process_list_element->checkTimeLimit();
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
 }
 
 String StorageSimpleReplicatedMergeTree::getPartitionPath(const String & partition_id) const
