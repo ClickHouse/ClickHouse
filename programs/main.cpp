@@ -716,14 +716,18 @@ int main(int argc_, char ** argv_)
     /// and restore the original modes on exit. The line editor saves the mode it finds (already with
     /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
     /// Standard output and standard error usually share one screen buffer: the second one then
-    /// already has the flag and is left alone. Redirected output is not a console and is skipped.
+    /// already has the flag. Redirected output is not a console and is skipped.
+    ///
+    /// The mode is remembered also when it has the flag already: while a line is edited, the line editor
+    /// sets `DISABLE_NEWLINE_AUTO_RETURN` as well, and `safeExit` does not let it put the mode back itself.
+    /// The modes are restored in the reverse order, so a screen buffer that is here twice gets its first mode.
     for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
     {
         HANDLE handle = GetStdHandle(std_handle);
         DWORD mode = 0;
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
-        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 || SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
             original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
     }
 

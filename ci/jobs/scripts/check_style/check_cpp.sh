@@ -333,7 +333,6 @@ std_cerr_cout_excludes=(
     src/Common/ProgressIndication.h
     src/Common/Scheduler/Debug.h
     src/Client/LineReader.h
-    src/Client/ReplxxLineReader.h
     src/Client/Suggest.cpp
     src/Client/ClientBase.h
     src/Daemon/BaseDaemon.cpp

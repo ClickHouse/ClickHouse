@@ -422,8 +422,9 @@ GCSObjectStorageSettings GCSObjectStorageSettings::loadFromConfig(
         "server_side_encryption_kms_encryption_context",
     };
     /// An empty value means "unset", as it does on the SQL surface -- and `forceAnonymousS3DiskConfig`
-    /// writes an empty `http_client` into the resolved configuration of a disk it forces anonymous, which
-    /// an `include` can leave pointing at a `gcs` backend. Only a value the operator actually set counts.
+    /// writes an empty `http_client` into the configuration of a disk it forces anonymous, whose backend
+    /// can be a `gcs` one (`type = s3` next to `object_storage_type = gcs`). Only a value the operator
+    /// actually set counts.
     for (const auto * s3_only_key : s3_only_auth_keys)
         if (!config.getString(config_prefix + "." + s3_only_key, "").empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -503,10 +504,7 @@ GCSObjectStorageSettings GCSObjectStorageSettings::loadFromConfig(
 
     result.for_disk = true;
     result.read_only = config.getBool(config_prefix + ".readonly", false);
-    /// The marker is written on the disk root, so a `locations.<name>` child takes it from there.
-    const auto locations_pos = config_prefix.rfind(".locations.");
-    const String disk_prefix = locations_pos == String::npos ? config_prefix : config_prefix.substr(0, locations_pos);
-    result.server_credentials_allowed = config.getBool(disk_prefix + "._server_credentials_allowed", false);
+    result.server_credentials_allowed = config.getBool(config_prefix + "._server_credentials_allowed", false);
     result.list_object_keys_size = config.getUInt64(config_prefix + ".list_object_keys_size", 1000);
     result.max_single_part_upload_size = config.getUInt64(
         config_prefix + ".max_single_part_upload_size", settings[Setting::s3_max_single_part_upload_size]);
