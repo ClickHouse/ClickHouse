@@ -59,6 +59,10 @@
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
+    M(DistributedQueryTemporaryFilesPendingRemoval, "Number of temporary files of distributed queries that wait for removal in background threads") \
+    M(DistributedQueryTemporaryFilesRemoverThreads, "Number of threads that remove temporary files of distributed queries.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsActive, "Number of threads that remove temporary files of distributed queries and run a task.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsScheduled, "Number of queued or active jobs that remove temporary files of distributed queries.") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
     M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \
@@ -462,6 +466,8 @@
     M(QueryCacheEntries, "Total number of entries in the query cache") \
     M(QueryConditionCacheBytes, "Total size of the query condition cache in bytes") \
     M(QueryConditionCacheEntries, "Total number of entries in the query condition cache") \
+    M(AICallResultCacheBytes, "Total size of the AI call result cache in bytes") \
+    M(AICallResultCacheCells, "Total number of entries in the AI call result cache") \
     M(EncryptionHeaderCacheBytes, "Total size of the encryption header cache in bytes") \
     M(EncryptionHeaderCacheEntries, "Total number of entries in the encryption header cache") \
     M(TimeSeriesMetricFamiliesDeduplicationCacheEntries, "Number of entries in the deduplication caches of the metric families tables of TimeSeries tables") \

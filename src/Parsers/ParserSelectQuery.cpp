@@ -20,6 +20,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -868,6 +869,15 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             parseLimitRange(pos, expected, limit_after, limit_until, select_query->limit_after_all);
         }
     }
+    else if (s_offset.ignore(pos, expected))
+    {
+        /// A query-level OFFSET after LIMIT BY: how `DISTINCT ON (x) ... OFFSET k` is formatted.
+        if (!limit_by_length || limit_length || limit_offset || limit_after || limit_until)
+            return false;
+
+        if (!exp_elem.parse(pos, limit_offset, expected))
+            return false;
+    }
 
     /// WITH TIES was used without ORDER BY
     if (!order_expression_list && select_query->limit_with_ties)
@@ -906,9 +916,9 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SELECT"] =
     {
