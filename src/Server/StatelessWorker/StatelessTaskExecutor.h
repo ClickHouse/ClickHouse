@@ -50,8 +50,6 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
-        /// What the coordinator asked to collect at `start_tasks`.
-        TaskCollectors collectors;
     };
 
     /// The error a task ended with.

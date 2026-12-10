@@ -4,7 +4,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/LimitReadBuffer.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Formats/NativeReader.h>
@@ -87,23 +86,14 @@ String TaskCollectors::toString() const
     return logs ? String(COLLECTOR_LOGS) : String();
 }
 
-void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors & collectors) const
+void DistributedQueryTaskStatus::write(WriteBuffer & out) const
 {
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     writeIntBinary(error_code, out);
-
-    /// A coordinator that asked for nothing may predate payloads and reads the body up to here.
-    if (!collectors.any())
-        return;
-
-    if (collectors.logs)
-    {
-        /// Present on every reply while logs are collected, also when the task has nothing to send.
-        writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
-    }
-
+    if (logs)
+        writeTaskLogsPayloadFrame(out, *logs);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
@@ -113,11 +103,6 @@ void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
     readStringBinary(error_message, in);
     progress.read(in, version);
     readIntBinary(error_code, in);
-
-    /// A worker that appended nothing: older than payloads, or not asked to collect anything.
-    if (in.eof())
-        return;
-
     forEachTaskStatusPayload(in);
 }
 
@@ -232,10 +217,7 @@ void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
     for (const auto & entry : entries)
     {
         writeStringBinary(entry.task_id, out);
-        WriteBufferFromOwnString status;
-        entry.status.write(status, entry.collectors);
-        status.finalize();
-        writeStringBinary(status.str(), out);
+        entry.status.write(out);
     }
 }
 
@@ -250,12 +232,7 @@ void DistributedQueryTaskStatuses::read(ReadBuffer & in)
     for (auto & entry : entries)
     {
         readStringBinary(entry.task_id, in);
-        String status;
-        readStringBinary(status, in);
-        ReadBufferFromString status_in(status);
-        entry.status.read(status_in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
-        if (!status_in.eof())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in the status of stateless worker task {}", entry.task_id);
+        entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     }
 }
 

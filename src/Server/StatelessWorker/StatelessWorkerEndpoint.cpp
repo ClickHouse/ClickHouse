@@ -436,8 +436,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         for (auto & [task_id, status] : statuses.tasks)
         {
             has_ended_task |= status.result == StatelessTaskExecutor::TaskFinished || status.result == StatelessTaskExecutor::TaskFailed;
-            const auto collectors = status.collectors;
-            reply.entries.push_back({.task_id = task_id, .status = makeTaskStatusReply(std::move(status)), .collectors = collectors});
+            reply.entries.push_back({.task_id = task_id, .status = makeTaskStatusReply(std::move(status))});
         }
         if (has_ended_task)
             fiu_do_on(FailPoints::stateless_worker_status_reply_lost,

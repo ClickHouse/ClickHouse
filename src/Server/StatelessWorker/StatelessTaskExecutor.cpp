@@ -572,7 +572,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
         const bool ended = hasEnded(completion_future);
         auto logs = drainLogs(task_state->logs_queue->get(), *task_state->forwarded_logs);
         Progress progress_delta = task_state->progress->fetchAndResetPiecewiseAtomically();
-        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), task_state->collectors};
+        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
         if (ended)
         {
             if (const auto & failure = completion_future.get())

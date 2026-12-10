@@ -31,7 +31,7 @@ struct TaskCollectors
     [[nodiscard]] bool any() const { return logs; }
 };
 
-/// Forwarded worker text logs. Present on every reply while logs are collected, also when empty.
+/// Forwarded worker text logs. Present on every status of a task that collects logs once its logs queue exists, also when empty.
 struct TaskLogsPayload
 {
     /// Lines this task put into earlier replies.
@@ -51,16 +51,11 @@ struct DistributedQueryTaskStatus
     /// Error code of a failed or failing task, 0 otherwise. Sent since task serialization version 3.
     Int32 error_code = 0;
 
-    /// Set when the reply carried the logs payload, i.e. the coordinator asked for logs and the
-    /// worker is new enough to collect them.
     std::optional<TaskLogsPayload> logs;
 
-    /// The fixed part of the reply (status, error, progress, error code) is written exactly as it
-    /// always was. Payloads follow only when `collectors` names at least one, so a coordinator that
-    /// asked for nothing gets a reply it has always understood.
-    void write(WriteBuffer & out, const TaskCollectors & collectors) const;
-    /// Reads the fixed part, then payloads until the end tag if the body continues. A worker that
-    /// appended nothing (older, or not asked) leaves `logs` unset.
+    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
+    void write(WriteBuffer & out) const;
+    /// Reads the fixed part, then the payloads until the end tag.
     void read(ReadBuffer & in, UInt64 version);
 
     void readPayload(UInt64 tag, ReadBuffer & payload);
@@ -91,12 +86,9 @@ struct DistributedQueryTaskStatusEntry
 {
     String task_id;
     DistributedQueryTaskStatus status;
-    /// What the task collects; decides the payloads written. Not sent.
-    TaskCollectors collectors;
 };
 
-/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status, length-prefixed, since a status
-/// reads until the end of its body.
+/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status.
 struct DistributedQueryTaskStatuses
 {
     /// False when the worker does not know the query under the token: it restarted, or the query expired or was cleaned up.
