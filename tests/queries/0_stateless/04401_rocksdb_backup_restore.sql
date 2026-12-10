@@ -205,3 +205,17 @@ SELECT count() FROM 04401_rocksdb_xeng_dst;
 
 DROP TABLE 04401_rocksdb_xeng_src SYNC;
 DROP TABLE 04401_rocksdb_xeng_dst SYNC;
+
+-- The same for a TimeSeries table with an inner EmbeddedRocksDB target.
+DROP TABLE IF EXISTS 04401_rocksdb_ts_xeng_src SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_ts_xeng_dst SYNC;
+
+CREATE TABLE 04401_rocksdb_ts_xeng_src ENGINE = TimeSeries METRIC FAMILIES ENGINE = EmbeddedRocksDB PRIMARY KEY metric_family;
+CREATE TABLE 04401_rocksdb_ts_xeng_dst (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO 04401_rocksdb_ts_xeng_dst VALUES (5);
+BACKUP TABLE 04401_rocksdb_ts_xeng_src EXCEPT DATA FROM TABLE 04401_rocksdb_ts_xeng_src TO Memory('04401_rocksdb_ts_xeng_backup') FORMAT Null;
+RESTORE TABLE 04401_rocksdb_ts_xeng_src AS 04401_rocksdb_ts_xeng_dst FROM Memory('04401_rocksdb_ts_xeng_backup') SETTINGS allow_different_table_def = 1 FORMAT Null;
+SELECT count() FROM 04401_rocksdb_ts_xeng_dst;
+
+DROP TABLE 04401_rocksdb_ts_xeng_src SYNC;
+DROP TABLE 04401_rocksdb_ts_xeng_dst SYNC;

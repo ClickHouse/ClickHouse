@@ -37,6 +37,7 @@
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/BackupEntryReference.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IBackupEntriesLazyBatch.h>
@@ -606,16 +607,6 @@ bool StorageEmbeddedRocksDB::optimize(
 /// are identical to a plain scan/write.
 static constexpr std::string_view rocksdb_backup_data_filename = "data.bin";
 
-/// Written instead of data.bin when the backup leaves the data of the table out (see backupWithoutData()). It is
-/// next to the data folder, not in it: other engines and older servers take any file in that folder for data.
-static String getNoDataMarkerPath(const String & data_path_in_backup)
-{
-    std::string_view path = data_path_in_backup;
-    while (path.ends_with('/'))
-        path.remove_suffix(1);
-    return String{path} + ".no_data";
-}
-
 /// Small companion file recording the source table's ttl argument. The backed-up value bytes are
 /// ttl-format-dependent (a ttl > 0 table is a DBWithTTL whose values carry a trailing 4-byte creation
 /// timestamp; a ttl = 0 table has none), and even between two ttl > 0 tables the ttl sets each row's
@@ -800,7 +791,7 @@ void StorageEmbeddedRocksDB::backupData(BackupEntriesCollector & backup_entries_
 void StorageEmbeddedRocksDB::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
 {
     /// Not registered with addRocksDBTable(): a table without data must not be elected to dump a shared rocksdb_dir.
-    backup_entries_collector.addBackupEntry(getNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
+    backup_entries_collector.addBackupEntry(backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
 }
 
 /// backupData() always writes data.bin (holding zero records for an empty table). Peeking at the
@@ -822,7 +813,7 @@ void StorageEmbeddedRocksDB::restoreDataFromBackup(RestorerFromBackup & restorer
     String data_file = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
     if (!backup->fileExists(data_file))
     {
-        if (backup->fileExists(getNoDataMarkerPath(data_path_in_backup)))
+        if (backup->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
             return;
         throw Exception(
             ErrorCodes::CANNOT_RESTORE_TABLE,

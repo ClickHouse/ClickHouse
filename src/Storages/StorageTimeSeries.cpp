@@ -20,6 +20,7 @@
 #include <Backups/BackupPathUtils.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Backups/BackupEntriesCollector.h>
+#include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Storages/AlterCommands.h>
@@ -856,21 +857,10 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
 
 void StorageTimeSeries::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
 {
-    if (!hasInnerTables())
-        return;
-
-    for (auto target_kind : getTargetKinds())
-    {
-        if (isInnerTable(target_kind))
-        {
-            if (auto table = tryGetTargetTable(target_kind, backup_entries_collector.getContext()))
-            {
-                String kind_str{magic_enum::enum_name(target_kind)};
-                boost::algorithm::to_lower(kind_str);
-                table->backupWithoutData(backup_entries_collector, joinBackupPath(data_path_in_backup, kind_str));
-            }
-        }
-    }
+    /// One marker for the whole table: those of the inner tables would be inside the data folder of this table.
+    if (hasInnerTables())
+        backup_entries_collector.addBackupEntry(
+            backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
 }
 
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
@@ -880,7 +870,10 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
     if (!hasInnerTables())
         return;
 
-    auto backup = restorer.getBackup();
+    /// See backupWithoutData().
+    if (restorer.getBackup()->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
+        return;
+
     for (auto target_kind : getTargetKinds())
     {
         /// We restore the target table's data only if it's inner.
@@ -891,12 +884,10 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
             boost::algorithm::to_lower(kind_str);
             String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
             /// Support legacy backups where the samples folder was named "data" instead of "samples".
-            if (target_kind == ViewTarget::Samples && !backup->hasFiles(target_data_path)
-                && backup->hasFiles(joinBackupPath(data_path_in_backup, "data")))
+            if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
                 target_data_path = joinBackupPath(data_path_in_backup, "data");
             /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
-            if (target_kind == ViewTarget::MetricFamilies && !backup->hasFiles(target_data_path)
-                && backup->hasFiles(joinBackupPath(data_path_in_backup, "metrics")))
+            if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
                 target_data_path = joinBackupPath(data_path_in_backup, "metrics");
             table->restoreDataFromBackup(restorer, target_data_path, {});
         }
