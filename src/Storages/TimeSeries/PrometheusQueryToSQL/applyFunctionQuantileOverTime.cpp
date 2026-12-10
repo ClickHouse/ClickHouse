@@ -3,7 +3,6 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
@@ -30,7 +29,7 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     checkArgumentType(function_node, arguments, 0, ResultType::SCALAR, context);
     checkArgumentType(function_node, arguments, 1, ResultType::RANGE_VECTOR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -82,12 +81,6 @@ SQLQueryPiece applyFunctionQuantileOverTime(
         timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
         timeSeriesDurationToAST(window, context.result_timestamp_type));
 
-    /// With a constant level, a fixed @ on the range vector makes the whole call step-invariant in PromQL, so it is evaluated once.
-    const auto * const fixed_at_node = getFixedAtModifier(range_argument);
-    if (fixed_at_node)
-        result_values = repeatFixedAtResultOverGrid(
-            std::move(result_values), aggregation_range, stepsInTimeSeriesRange(start_time, end_time, step));
-
     builder.select_list.push_back(std::move(result_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
@@ -114,9 +107,14 @@ SQLQueryPiece applyFunctionQuantileOverTime(
 
     /// `quantile_over_time` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
     if (from_scalar)
+    {
         res.metric_name_dropped = true;
+        res.single_metric_name = false;
+    }
     else
+    {
         res = dropMetricName(std::move(res), context);
+    }
 
     return res;
 }

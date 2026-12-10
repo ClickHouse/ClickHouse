@@ -2,6 +2,7 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
+#include <AggregateFunctions/SingleValueDataTuple.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
@@ -10,6 +11,8 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+
+#include <variant>
 
 
 namespace DB
@@ -39,10 +42,16 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    AggregateFunctionArgMinMaxData() = default;
-    explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
+    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
+    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
+    /// constant for them.
+    using ResultLayout = std::monostate;
+    static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
 
-    static bool allocatesMemoryInArena(TypeIndex)
+    AggregateFunctionArgMinMaxData() = default;
+    AggregateFunctionArgMinMaxData(const DataTypePtr &, const ResultLayout &) {}
+
+    static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
     }
@@ -64,20 +73,31 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
+    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
+    /// one (see `SingleValueTupleLayout::create`).
+    using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
+    static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
+
     [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionArgMinMaxData initialized empty");
     }
 
-    explicit AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// The caller guarantees that `result_layout` outlives the state.
+    AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type, const ResultLayout & result_layout) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         : value_data()
     {
-        generateSingleValueFromType(result_type, result_data);
+        if (result_layout)
+            new (&result_data.memory) SingleValueDataTuple(*result_layout);
+        else
+            generateSingleValueFromType(result_type, result_data);
     }
 
-    static bool allocatesMemoryInArena(TypeIndex result_type_index)
+    static bool allocatesMemoryInArena(TypeIndex result_type_index, const ResultLayout & result_layout)
     {
-        return singleValueTypeAllocatesMemoryInArena(result_type_index) || ValueType::allocatesMemoryInArena();
+        const bool result_allocates
+            = result_layout ? SingleValueDataTuple::allocatesMemoryInArena() : singleValueTypeAllocatesMemoryInArena(result_type_index);
+        return result_allocates || ValueType::allocatesMemoryInArena();
     }
 
     ~AggregateFunctionArgMinMaxDataGeneric() { result().~SingleValueDataBase(); }
@@ -137,6 +157,10 @@ private:
     const TypeIndex result_type_index;
     const bool return_both;
 
+    /// The layout of the result, which all states share (see `Data::ResultLayout`). It is empty for the
+    /// numeric data.
+    [[no_unique_address]] const typename Data::ResultLayout result_layout;
+
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data, isMin>>;
 
 public:
@@ -149,6 +173,7 @@ public:
         , serialization_val(this->argument_types[1]->getDefaultSerialization())
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
+        , result_layout(Data::createResultLayout(this->argument_types[0]))
     {
         validateArgMinMaxValueType(type_val, getName());
     }
@@ -176,7 +201,7 @@ public:
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
-        new (place) Data(data_type_res);
+        new (place) Data(data_type_res, result_layout);
     }
 
     [[nodiscard]] String getName() const override
@@ -315,7 +340,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
     {
-        return Data::allocatesMemoryInArena(result_type_index);
+        return Data::allocatesMemoryInArena(result_type_index, result_layout);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -452,6 +477,7 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
         if (which.idx == TypeIndex::TYPE) \
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, parameters, return_both)); /// NOLINT
         FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
+        FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
         if (which.idx == TypeIndex::Date)
