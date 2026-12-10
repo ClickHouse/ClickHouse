@@ -237,6 +237,7 @@ SQLQueryPiece applyLabelManipulationFunction(
             res.store_method = StoreMethod::VECTOR_GRID;
             res.scalar_value = {};
             res.metric_name_dropped = (dest_label != kMetricName);
+            res.single_metric_name = false;
 
             return res;
         }
@@ -307,7 +308,10 @@ SQLQueryPiece applyLabelManipulationFunction(
             res.select_query = std::move(column_renaming_query);
 
             if (dest_label == kMetricName)
+            {
                 res.metric_name_dropped = false;
+                res.single_metric_name = false;
+            }
 
             return res;
         }
