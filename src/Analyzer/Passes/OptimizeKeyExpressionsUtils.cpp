@@ -10,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/ValidationUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -220,7 +221,12 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
 
     /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
-    const auto is_key = [&](const auto & argument) { return isGroupByKeyAfterAggregation(argument, function_keys); };
+    const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
+    const auto is_key = [&](const QueryTreeNodePtr & argument)
+    {
+        const auto * function = argument->as<FunctionNode>();
+        return function && (function->isConvertedToNullable() || function_key_set.contains(argument));
+    };
 
     std::unordered_set<QueryTreeNodePtr> readers;
     std::vector<const IQueryTreeNode *> nodes{&query_node};
