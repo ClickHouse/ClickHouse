@@ -110,7 +110,6 @@
 #include <Storages/StorageFile.h>
 
 #include <Access/AccessControl.h>
-#include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <TableFunctions/ITableFunction.h>
@@ -994,38 +993,6 @@ void ClientBase::adjustQueryEnd(
 }
 
 
-/// The client has no temporary data storage, so the expressions it evaluates in the data it parses (inserted data,
-/// external tables) must not spill, also with the `SETTINGS` of a subquery. The query and its settings have already
-/// been sent to the server.
-static ContextMutablePtr createContextWithoutSpilling(const ContextPtr & context)
-{
-    const SettingsChanges no_spilling{
-        {"max_bytes_before_external_sort", 0},
-        {"max_bytes_ratio_before_external_sort", 0},
-        {"max_bytes_before_external_group_by", 0},
-        {"max_bytes_ratio_before_external_group_by", 0},
-        {"max_bytes_before_external_distinct", 0},
-        {"max_bytes_ratio_before_external_distinct", 0},
-        {"max_bytes_before_external_limit_by", 0},
-        {"max_bytes_ratio_before_external_limit_by", 0},
-        {"max_bytes_before_external_set", 0},
-        {"max_bytes_ratio_before_external_set", 0},
-        {"max_bytes_before_external_join", 0},
-        {"max_bytes_ratio_before_external_join", 0},
-        /// A partial merge join goes to disk at this size when `max_rows_in_join` and `max_bytes_in_join` are not set.
-        {"default_max_bytes_in_join", std::numeric_limits<UInt64>::max()},
-    };
-
-    auto constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*context->getSettingsConstraintsAndCurrentProfiles());
-    for (const auto & change : no_spilling)
-        constraints->constraints.set(change.name, {}, {}, {}, SettingConstraintWritability::CONST);
-
-    auto result = Context::createCopy(context);
-    result->applySettingsChanges(no_spilling);
-    result->setSettingsConstraintsAndCurrentProfiles(std::move(constraints));
-    return result;
-}
-
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
@@ -1039,11 +1006,10 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
 
     Scalars scalars;
     std::vector<ExternalTableDataPtr> tables;
-    const auto data_context = has_external_data ? createContextWithoutSpilling(client_context) : client_context;
     for (auto & table : external_tables)
-        tables.emplace_back(table.getData(data_context));
+        tables.emplace_back(table.getData(client_context));
     for (auto & table : external_scalars)
-        scalars[table.name] = table.getScalar(data_context);
+        scalars[table.name] = table.getScalar(client_context);
 
     if (!scalars.empty())
         connection->sendScalarsData(scalars);
@@ -3258,9 +3224,8 @@ void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_des
             columns_for_storage_file = std::move(reordered_description);
         }
 
-        const auto data_context = createContextWithoutSpilling(client_context);
         StorageFile::CommonArguments args{
-            WithContext(data_context),
+            WithContext(client_context),
             parsed_insert_query->table_id,
             current_format,
             getFormatSettings(client_context),
@@ -3270,25 +3235,25 @@ void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_des
             String{},
             {},
         };
-        StoragePtr storage = std::make_shared<StorageFile>(StorageFile::FileSource::parse(in_file, data_context), args);
+        StoragePtr storage = std::make_shared<StorageFile>(StorageFile::FileSource::parse(in_file, client_context), args);
         storage->startup();
         SelectQueryInfo query_info;
 
         try
         {
-            auto metadata = storage->getInMemoryMetadataPtr(data_context, false);
+            auto metadata = storage->getInMemoryMetadataPtr(client_context, false);
             QueryPlan plan;
             storage->read(
                 plan,
                 sample.getNames(),
-                storage->getStorageSnapshot(metadata, data_context),
+                storage->getStorageSnapshot(metadata, client_context),
                 query_info,
-                data_context,
+                client_context,
                 {},
                 client_context->getSettingsRef()[Setting::max_block_size],
                 getNumberOfCPUCoresToUse());
 
-            auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(data_context), BuildQueryPipelineSettings(data_context));
+            auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(client_context), BuildQueryPipelineSettings(client_context));
 
             QueryPlanResourceHolder resources;
             auto pipe = QueryPipelineBuilder::getPipe(std::move(*builder), resources);
@@ -3373,8 +3338,7 @@ void ClientBase::sendDataFrom(ReadBuffer & buf, Block & sample, const ColumnsDes
         ? settings[Setting::min_insert_block_size_bytes]
         : insert_format_min_block_size_bytes_from_config.value_or(settings[Setting::min_insert_block_size_bytes]);
 
-    const auto data_context = createContextWithoutSpilling(client_context);
-    auto source = data_context->getInputFormat(
+    auto source = client_context->getInputFormat(
         current_format,
         buf,
         sample,
@@ -3389,7 +3353,7 @@ void ClientBase::sendDataFrom(ReadBuffer & buf, Block & sample, const ColumnsDes
     {
         pipe.addSimpleTransform([&](const SharedHeader & header)
         {
-            return std::make_shared<AddingDefaultsTransform>(header, columns_description, *source, data_context);
+            return std::make_shared<AddingDefaultsTransform>(header, columns_description, *source, client_context);
         });
     }
 
