@@ -11,10 +11,10 @@ CREATE DATABASE shard_0;
 CREATE DATABASE shard_1;
 
 CREATE TABLE shard_0.src (p UInt64, a UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/06072_lagging_replica/src', 'a') PARTITION BY p ORDER BY a
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/' || currentDatabase() || '/06072_lagging_replica/src', 'a') PARTITION BY p ORDER BY a
     SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 CREATE TABLE shard_1.src (p UInt64, a UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/06072_lagging_replica/src', 'b') PARTITION BY p ORDER BY a
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/' || currentDatabase() || '/06072_lagging_replica/src', 'b') PARTITION BY p ORDER BY a
     SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- The second replica does not fetch the partition.
