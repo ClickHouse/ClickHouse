@@ -106,6 +106,7 @@ function fetchUrl(urlString, credentials = null) {
     const req = protocol.get(urlString, options, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         // Follow redirect
+        res.resume();
         return fetchUrl(res.headers.location, credentials).then(resolve).catch(reject);
       }
 
@@ -117,6 +118,8 @@ function fetchUrl(urlString, credentials = null) {
       }
 
       if (res.statusCode !== 200) {
+        // Drain the body so the keep-alive socket is released instead of holding the process open.
+        res.resume();
         const err = new Error(res.statusCode === 403
           ? '403 Forbidden - Report does not exist or expired'
           : `HTTP ${res.statusCode}: ${res.statusMessage}`);
@@ -311,12 +314,13 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
 
 /**
  * Return the workflow row when it describes a newer attempt than the job report, else null. A rerun sets
- * the row when it starts and the job report only when it publishes one; a rerun of the whole workflow
- * resets every row to PENDING without a start time. Within one attempt both share the start time.
+ * the row when it starts and the job report only when it publishes one. A row without a start time is
+ * an attempt that never started (reset to PENDING by a workflow rerun, or finalized as ERROR/DROPPED),
+ * so a differing job report is older. Within one attempt both share the start time.
  */
 function newerRow(row, jobJson) {
   if (!row || row.status === jobJson.status) return null;
-  const newer = row.start_time ? !jobJson.start_time || row.start_time > jobJson.start_time : isUnfinishedStatus(row.status);
+  const newer = !row.start_time || !jobJson.start_time || row.start_time > jobJson.start_time;
   if (!newer) return null;
   console.log(`Note: the workflow report says '${row.name}' is ${row.status}, but its job report, from an earlier attempt, says ${jobJson.status}; showing the workflow row.\n`);
   return row;
