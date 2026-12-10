@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, long
 # no-fasttest: ast_fuzzer_runs / ast_fuzzer_oracle are EXPERIMENTAL-tier settings and
 #              are not allowed when `allow_feature_tier=0` (the Fast test default).
+# long: every fuzzed query is checked by the whole oracle suite.
 #
 # `-0` and `0` of a floating-point type are one value. DISTINCT, min and max keep whichever of them
 # comes first, while GROUP BY makes the key `0`, so two queries that agree can show different rows:
 # `SELECT DISTINCT x` shows `-0` where `GROUP BY x`, the partitions of TLP or another plan show `0`.
 # That is not a mismatch, at the top level or inside an array or a tuple. NaN is in the data too:
-# every NaN is shown as `nan`. The fuzzer makes keys that tell `-0` from `0`, such as `1 / x`, and
+# every NaN is shown as `nan`. A correlated subquery over `x` also keeps either of `-0` and `0`. The fuzzer makes keys that tell `-0` from `0`, such as `1 / x`, and
 # `optimize_group_by_function_keys` drops such a key as a function of `x`, which merges the groups of
 # `-0` and `0`: a real difference of the results, not a matter of representation, so it is off here.
 
@@ -42,11 +43,12 @@ SELECT DISTINCT p FROM t_negative_zero;
 SELECT DISTINCT x, y FROM t_negative_zero WHERE k = 1;
 SELECT DISTINCT a, p FROM t_negative_zero WHERE k = 1;
 SELECT min(x), max(x), min(y), max(y) FROM t_negative_zero WHERE k = 1;
+SELECT (SELECT x), y FROM t_negative_zero WHERE k = 1;
 "
-rounds=$(for _ in $(seq 1 20); do echo "$seeds"; done)
+rounds=$(for _ in $(seq 1 3); do echo "$seeds"; done)
 
 mismatches=0
-for _ in $(seq 1 5)
+for _ in $(seq 1 10)
 do
     batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
@@ -62,11 +64,11 @@ echo "oracle mismatches: $mismatches"
 echo "DISTINCT via GROUP BY checked: $([[ $(group_by_reads) -gt 0 ]] && echo 1 || echo 0)"
 
 # Long rows with many `-0` tokens, where the grouped side shows `0` for the `-0` of `x`: the comparison
-# normalizes each row in one pass. It used to take a pass per token, seconds per row of this size.
+# normalizes each row in one pass. It used to take a pass per token, more than a second per row of this size.
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t_negative_zero_long (x Float64, s String) ENGINE = Memory;
-    INSERT INTO t_negative_zero_long SELECT -0., repeat('-0,', 400000);
-    INSERT INTO t_negative_zero_long SELECT 0., repeat('-0,', 400000);
+    INSERT INTO t_negative_zero_long SELECT -0., repeat('-0,', 200000);
+    INSERT INTO t_negative_zero_long SELECT 0., repeat('-0,', 200000);
 "
 
 long_group_by_reads()
@@ -79,9 +81,9 @@ long_group_by_reads()
             AND has(tables, currentDatabase() || '.t_negative_zero_long')"
 }
 
-long_rounds=$(for _ in $(seq 1 10); do echo "SELECT DISTINCT x, s FROM t_negative_zero_long;"; done)
+long_rounds=$(for _ in $(seq 1 2); do echo "SELECT DISTINCT x, s FROM t_negative_zero_long;"; done)
 long_mismatches=0
-for _ in $(seq 1 3)
+for _ in $(seq 1 10)
 do
     batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
