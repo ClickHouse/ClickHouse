@@ -8753,7 +8753,7 @@ Enable multithreading after evaluating window functions to allow parallel stream
     DECLARE(Bool, query_plan_optimize_lazy_materialization, true, R"(
 Enables the lazy materialization optimization for `ORDER BY ... LIMIT n` queries: the columns that are not needed for sorting and filtering are read only for the `n` rows that remain after `LIMIT`, instead of for all the rows read. This reduces the amount of data read for top-N queries over wide tables.
 
-The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. With `LIMIT ... WITH TIES`, it is used only for a query on one table whose sorting is a full sort, not a read in order, because the number of rows after the `LIMIT` has no bound.
+The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. With `LIMIT ... WITH TIES`, it is used only when the query sorts all the rows it reads, and not when the rows come already sorted, for example from a read in the order of the table's sorting key, because the number of rows after the `LIMIT` has no bound.
 )", 0, \
         {"25.4", false, true, "Added new setting to use query plan for lazy materialization optimisation"}) \
     DECLARE(Bool, query_plan_optimize_lazy_materialization_for_object_storage, true, R"(
