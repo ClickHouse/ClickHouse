@@ -411,6 +411,7 @@ def test_s3_hive_partitioning_defaults_use_visible_path():
             == "b"
         )
 
+
 def test_local_embedded_nul_rejected():
     """The containment checks see the whole path, while a local disk opens it through libc,
     which stops at the first NUL. Both the `file` table function and the scalar `file` must
@@ -2096,6 +2097,7 @@ def test_local_filesystem_database_materialized_view_needs_write_grant():
         node_local.query("DROP DATABASE IF EXISTS fsdb_mv")
         node_local.query(f"DROP USER IF EXISTS {definer}")
         node_local.exec_in_container(["bash", "-c", "rm -rf /test_user_files_disk1/fsdb_mv"])
+
 
 def test_local_file_dictionary_reload_rechecks_path():
     """A DDL-created `FILE` dictionary is checked against the policy at every load, not only on
