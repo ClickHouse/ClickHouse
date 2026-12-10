@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <numeric>
 
 #include <Common/Geometry/Float32Polygon.h>
@@ -170,7 +171,7 @@ public:
 class FinalCell : public ICell<FinalCell>
 {
 public:
-    explicit FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_);
+    explicit FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_, const std::function<void()> & check_cancellation);
     VectorWithMemoryTracking<size_t> polygon_ids;
     size_t first_covered = kNone;
 
@@ -192,7 +193,7 @@ private:
 class FinalCellWithSlabs : public ICell<FinalCellWithSlabs>
 {
 public:
-    explicit FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_);
+    explicit FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_, const std::function<void()> & check_cancellation);
 
     SlabsPolygonIndex index;
     VectorWithMemoryTracking<size_t> corresponding_ids;
@@ -260,7 +261,7 @@ template <class ReturnCell>
 class GridRoot : public ICell<ReturnCell>
 {
 public:
-    GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_):
+    GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_, const std::function<void()> & check_cancellation = {}):
             k_min_intersections(min_intersections_), k_max_depth(max_depth_), polygons(polygons_)
     {
         setBoundingBox();
@@ -276,7 +277,7 @@ public:
             CurrentMetrics::PolygonDictionaryThreadsScheduled,
             128);
 
-        root = makeCell(min_x, min_y, max_x, max_y, order, 0, pool);
+        root = makeCell(min_x, min_y, max_x, max_y, order, 0, pool, check_cancellation);
     }
 
     /** Retrieves the cell containing a given point.
@@ -354,8 +355,10 @@ private:
         return bounds;
     }
 
-    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool)
+    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool, const std::function<void()> & check_cancellation)
     {
+        if (check_cancellation)
+            check_cancellation();
         auto current_box = Box(Point(current_min_x, current_min_y), Point(current_max_x, current_max_y));
         const BoxF64 current_box_f64 = toBoxF64(current_box);
         const PolygonF64 box_polygon = toPolygonF64(current_box_f64);
@@ -364,11 +367,15 @@ private:
         PolygonF64 polygon_f64;
         std::erase_if(possible_ids, [&](const auto id)
         {
+            if (check_cancellation)
+                check_cancellation();
             return !Geo::float32Intersects(current_box_f64, polygons[id]);
         });
         int covered = 0;
         auto it = std::find_if(possible_ids.begin(), possible_ids.end(), [&](const auto id)
         {
+            if (check_cancellation)
+                check_cancellation();
             toPolygonF64(polygons[id], polygon_f64);
             return Geo::coveredBy<Geo::Cartesian>(box_parts, Geo::GeometryParts(polygon_f64));
         });
@@ -379,7 +386,7 @@ private:
         }
         size_t intersections = possible_ids.size() - covered;
         if (intersections <= k_min_intersections || depth++ == k_max_depth || hasZeroSide())
-            return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
+            return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered, check_cancellation);
         if (!std::isfinite(max_x - min_x) || !std::isfinite(max_y - min_y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "PolygonDictionary polygons are too far apart for a grid index: a side of their bounding box exceeds the Float32 range");
@@ -393,12 +400,12 @@ private:
         for (size_t i = 0; i < DividedCell<ReturnCell>::kSplit; ++i)
         {
             /// Capturing by reference is fine, all variables outlive runner
-            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, depth, i]()
+            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, &check_cancellation, depth, i]()
             {
                 for (size_t j = 0; j < DividedCell<ReturnCell>::kSplit; ++j)
                 {
                     children[i * DividedCell<ReturnCell>::kSplit + j] = makeCell(
-                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth, pool);
+                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth, pool, check_cancellation);
                 }
             };
             if (depth <= kMultiProcessingDepth)

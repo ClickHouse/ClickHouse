@@ -1577,10 +1577,11 @@ def setup_ci_logs_export_env(check_start_time: float) -> None:
     """
     Enable the export of system log tables to the CI Logs cluster for the
     ClickHouse servers started by the integration tests, see
-    tests/integration/helpers/ci_logs_export.py. The credentials are passed to
-    pytest (and further into the server containers) through the process
-    environment only: they must never be materialized in files, since the
-    instance directories are collected as CI artifacts. Best effort: if the
+    tests/integration/helpers/ci_logs_export.py. The credentials are read from
+    the file the `fetch_ci_logs_credentials` pre-hook writes into `ci/tmp`, and
+    passed to pytest (and further into the server containers) through the
+    process environment only: they must never be written into the instance
+    directories, since those are collected as CI artifacts. Best effort: if the
     credentials cannot be fetched, the tests run without the export.
     """
     try:

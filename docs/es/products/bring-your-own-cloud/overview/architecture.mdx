@@ -94,12 +94,12 @@ Para obtener información detallada sobre los permisos específicos necesarios, 
   ### Conexión de red privada de Tailscale {#tailscale-private-network}
 </div>
 
-Tailscale proporciona una red privada segura y de confianza cero entre ClickHouse Cloud y su implementación de BYOC. Por ella circulan el acceso para la resolución de problemas de los ingenieros de ClickHouse y las métricas y los dashboards que ClickHouse utiliza para monitorizar su despliegue, así como el tráfico de la API de Kubernetes cuando se habilita un endpoint privado de la API. Esta conexión permite:
+Tailscale proporciona una red privada segura y de confianza cero entre ClickHouse Cloud y su implementación de BYOC. Por ella circulan el acceso para la resolución de problemas de los ingenieros de ClickHouse y las métricas y los dashboards que ClickHouse utiliza para monitorizar su implementación, así como el tráfico de la API de Kubernetes cuando se habilita un endpoint privado de la API. Esta conexión permite:
 
 * **Monitorización continua**: los ingenieros de ClickHouse pueden acceder a la pila de monitorización de Prometheus desplegada en su VPC BYOC para supervisar el estado y el rendimiento del servicio
 * **Mantenimiento proactivo**: los ingenieros pueden realizar tareas rutinarias de mantenimiento, actualizaciones y operaciones de diagnóstico y resolución de problemas
 * **Soporte de emergencia**: en caso de problemas del servicio, los ingenieros pueden acceder rápidamente a su entorno para diagnosticar y resolver incidencias
-* **Gestión de infraestructura**: cuando se habilita un endpoint privado de la API de Kubernetes, el servicio de administración accede a la API de Kubernetes a través de esta conexión, en lugar de hacerlo a través de su endpoint público. En GCP, solo las herramientas de despliegue y la monitorización utilizan esta conexión; el servicio de administración utiliza, en su lugar, el endpoint basado en DNS con autorización de IAM. Consulte [Exposición del servidor de API de Kubernetes](/es/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)
+* **Gestión de infraestructura**: cuando se habilita un endpoint privado de la API de Kubernetes, el servicio de administración accede a la API de Kubernetes a través de esta conexión, en lugar de hacerlo a través de su endpoint público. En GCP, solo la monitorización utiliza esta conexión; el servicio de administración y las herramientas de implementación utilizan, en su lugar, el endpoint basado en DNS con autorización de IAM. Consulte [Exposición del servidor de API de Kubernetes](/es/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)
 
 Los agentes de Tailscale de su cluster establecen únicamente conexiones **salientes**: el propio Tailscale no requiere ninguna regla de entrada en grupos de seguridad, firewalls ni grupos de seguridad de red, lo que reduce su superficie de exposición. Todo acceso es:
 
@@ -108,7 +108,7 @@ Los agentes de Tailscale de su cluster establecen únicamente conexiones **salie
 * **Restringido**: los ingenieros solo pueden acceder a las tablas del sistema y a los componentes de infraestructura, nunca a los datos del cliente
 * **Cifrado**: toda la comunicación está cifrada de extremo a extremo
 
-Esta restricción a conexiones salientes se aplica únicamente al propio Tailscale, no a todas las rutas de gestión. El servidor de la API de Kubernetes de su cluster sigue aceptando conexiones del servicio de administración de ClickHouse en el puerto TCP 443, ya sea a través del endpoint público o de una conexión privada; consulte el inventario de [conexiones entrantes](/es/products/bring-your-own-cloud/reference/network-security#inbound-connections) para ver la lista completa de listeners.
+Esta restricción a conexiones salientes se aplica únicamente al propio Tailscale, no a todas las rutas de gestión. El servidor de la API de Kubernetes de su cluster sigue aceptando conexiones de los servicios de gestión de ClickHouse en el puerto TCP 443, ya sea a través del endpoint público o de una conexión privada; consulte el inventario de [conexiones entrantes](/es/products/bring-your-own-cloud/reference/network-security#inbound-connections) para ver la lista completa de listeners.
 
 Para obtener información detallada sobre cómo funciona Tailscale en BYOC y sobre los controles de seguridad, consulte la [documentación de seguridad de red](/es/products/bring-your-own-cloud/reference/network-security#tailscale-private-network).
 
