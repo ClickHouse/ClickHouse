@@ -199,6 +199,10 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
                 /// there (fail-closed) rather than recovered - a distinct `UInt256` mapping would collide with
                 /// this contract for real PostgreSQL sources.
                 res = std::make_shared<DataTypeInt256>();
+            else if (precision <= DecimalUtils::max_precision<Decimal512>)
+                /// A numeric with a fractional part and more digits than Decimal256 holds. The mapping of a
+                /// numeric without a fractional part above stays as it was before Decimal512 existed.
+                res = createDecimal<DataTypeDecimal>(precision, scale);
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Precision {} and scale {} are too big and not supported", precision, scale);
         }
@@ -487,10 +491,19 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
 
     if (check_generated)
     {
+        /// Only the fetched columns, other columns of the table may have their own defaults.
+        std::string attnums;
+        for (const auto & column_attrs : table.physical_columns->attributes)
+        {
+            if (!attnums.empty())
+                attnums += ", ";
+            attnums += std::to_string(column_attrs.second.attnum);
+        }
+
         std::string attrdef_query = fmt::format(
             "SELECT adnum, pg_get_expr(adbin, adrelid) as generated_expression "
             "FROM pg_attrdef "
-            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {});", where);
+            "WHERE adrelid = (SELECT oid FROM pg_class WHERE {}) AND adnum IN ({});", where, attnums);
 
         pqxx::result result{tx.exec(attrdef_query)};
         if (static_cast<uint64_t>(result.size()) > table.physical_columns->names.size())

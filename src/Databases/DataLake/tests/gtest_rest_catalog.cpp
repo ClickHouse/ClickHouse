@@ -118,6 +118,9 @@ enum class CatalogShape
     SnapshotLoadingModeRefsDefault,
     SnapshotLoadingModeAllOverride,
     SnapshotLoadingModeUnknownOverride,
+    /// `/branch/v1/config` answers like Nessie for a branch URL: the root URL of the server in `overrides.uri` and the
+    /// branch in `prefix`. Only the routes under that root are served.
+    UriOverride,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -145,6 +148,9 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
+    std::mutex uri_override_mutex;
+    std::vector<std::string> uri_override_requests;
 };
 
 void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
@@ -203,6 +209,32 @@ public:
         Poco::URI uri(request.getURI());
         const auto path = getRawPath(request.getURI());
         const auto params = uri.getQueryParameters();
+
+        if (shape == CatalogShape::UriOverride)
+        {
+            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            if (path == "/branch/v1/config")
+            {
+                writeJSON(
+                    response,
+                    fmt::format(
+                        R"({{"defaults":{{"prefix":"branch_prefix"}},"overrides":{{"uri":"http://{}/"}}}})",
+                        request.serverAddress().toString()));
+                return;
+            }
+            if (counters)
+            {
+                std::lock_guard lock(counters->uri_override_mutex);
+                counters->uri_override_requests.push_back(request.getMethod() + " " + path);
+            }
+            if (path == "/v1/branch_prefix/namespaces/existing" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                writeJSON(response, R"({"namespace":["existing"],"properties":{}})");
+            else if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
+                writeJSON(response, R"({"metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/commit_table"}})");
+            else
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, R"({"error":{"message":"Not found","type":"NotFoundException","code":404}})");
+            return;
+        }
 
         /// Entra ID style token endpoint for the OneLake refresh-token flow.
         if (path == "/token")
@@ -316,7 +348,7 @@ public:
             }
 
             if (shape == CatalogShape::NestedTableThenEmptySibling && parent == "parent")
-                writeJSON(response, R"({"namespaces":[["leaf_with_table"]]})");
+                writeJSON(response, R"({"namespaces":[["parent","leaf_with_table"]]})");
             else if (shape == CatalogShape::ParentIgnoringEcho)
                 /// Ignores `parent` and echoes the top-level namespace back for any parent.
                 writeJSON(response, R"({"namespaces":[["gold"]]})");
@@ -998,6 +1030,44 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+/// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
+/// snapshot removal, and the existence check of a new namespace gets a 404 from both URLs.
+TEST(RestCatalog, WritesFollowTheUriOverride)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::UriOverride, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    RestCatalog catalog(
+        "warehouse",
+        server.getUrl() + "/branch",
+        /* catalog_credential */"",
+        /* auth_scope */"",
+        /* auth_header */"",
+        /* oauth_server_uri */"",
+        /* oauth_server_use_request_body */false,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    /// `existing` is served only under the root URL: a check sent under `/branch` gets a 404 and the creation that follows fails.
+    static_cast<const ICatalog &>(catalog).createNamespaceIfNotExists("existing");
+
+    auto base_metadata = Poco::JSON::Parser()
+                             .parse(R"({"table-uuid":"33333333-4444-5555-6666-777777777777","current-snapshot-id":2})")
+                             .extract<Poco::JSON::Object::Ptr>();
+    const auto committed = catalog.removeSnapshots("namespace", "commit_table", base_metadata, /* snapshot_ids */ {1}, /* ref_names */ {});
+    ASSERT_FALSE(committed.isNull());
+    EXPECT_EQ(committed->getValue<std::string>("location"), "s3://bucket/commit_table");
+
+    std::lock_guard lock(counters.uri_override_mutex);
+    EXPECT_EQ(
+        counters.uri_override_requests,
+        (std::vector<std::string>{
+            "GET /v1/branch_prefix/namespaces/existing", "POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"}));
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
