@@ -7,6 +7,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ParserWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -101,9 +102,9 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserWithElement::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserWithElement::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["WITH"] =
     {

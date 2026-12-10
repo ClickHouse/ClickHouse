@@ -49,6 +49,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/Settings.h>
 #include <Core/Streaming/StreamColumns.h>
@@ -3370,6 +3371,8 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
   */
 static bool resolvedExpressionNameMayContainMatchedColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & matched_node)
 {
+    checkStackSize();
+
     if (!node || node->hasAlias())
         return false;
 
@@ -6685,7 +6688,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, scope_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
+            table_function_name, table_function_node_typed.isCompoundName(), scope_context);
 
         /// Collect parameterized view arguments
         NameToNameMap view_params;

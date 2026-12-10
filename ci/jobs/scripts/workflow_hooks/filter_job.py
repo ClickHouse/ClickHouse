@@ -152,17 +152,27 @@ assert all(
 # Must match ci.workflows.pull_request.KEEPER_STRESS_PR_NAME
 KEEPER_STRESS_PR_NAME = "Keeper Stress Tests (PR)"
 
+# What the Keeper stress test exercises: Keeper, its TCP handler, the wire protocol,
+# the Raft library, the `keeper-bench` client and the test itself.
+KEEPER_STRESS_PATHS = (
+    "src/Coordination",
+    "src/Server/KeeperTCPHandler",
+    "src/Common/ZooKeeper/ZooKeeperCommon",
+    "src/Common/ZooKeeper/ZooKeeperConstants",
+    "src/Common/ZooKeeper/ZooKeeperIO",
+    "src/Common/ZooKeeper/ZooKeeperImpl",
+    "contrib/NuRaft",
+    "contrib/nuraft-cmake",
+    "programs/keeper-bench",
+    "tests/stress/keeper",
+)
+
 
 def _has_keeper_stress_changes(changed_files):
-    """True if any changed file is under src/Coordination, tests/stress/keeper, programs/keeper-bench, or ci/jobs/keeper_stress_job.py."""
+    """True if any changed file is under `KEEPER_STRESS_PATHS` or is ci/jobs/keeper_stress_job.py."""
     for f in changed_files:
         p = f.removeprefix(".").removeprefix("/")
-        if (
-            p.startswith("src/Coordination")
-            or p.startswith("tests/stress/keeper")
-            or p.startswith("programs/keeper-bench")
-            or p == "ci/jobs/keeper_stress_job.py"
-        ):
+        if p.startswith(KEEPER_STRESS_PATHS) or p == "ci/jobs/keeper_stress_job.py":
             return True
     return False
 
@@ -994,13 +1004,13 @@ def should_skip_job(job_name):
     ):
         return True, "Skipped, no submodule (gitlink) changes"
 
-    # Run Keeper Stress jobs only when there are changes in src/Coordination,
-    # tests/stress/keeper, or ci/jobs/keeper_stress_job.py
+    # Run Keeper Stress jobs only when there are changes in `KEEPER_STRESS_PATHS`
+    # or ci/jobs/keeper_stress_job.py
     if job_name == KEEPER_STRESS_PR_NAME:
         if not _has_keeper_stress_changes(changed_files):
             return (
                 True,
-                "Skipped, no changes in src/Coordination, tests/stress/keeper, or keeper_stress_job.py",
+                "Skipped, no changes in KEEPER_STRESS_PATHS (filter_job.py) or keeper_stress_job.py",
             )
         return False, ""
 
