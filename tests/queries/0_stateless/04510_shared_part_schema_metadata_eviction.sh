@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree
+# Tags: no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: a reattachment drops the Outdated part objects that `old_parts_lifetime` keeps alive,
+#   and their cache entries with them, so the counts below get smaller.
 
 # Eviction of the shared part metadata cache across ALTER ADD/DROP COLUMN cycles,
 # with and without Nested columns and with `share_nested_offsets` enabled and disabled

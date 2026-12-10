@@ -1,4 +1,6 @@
--- Tags: no-ordinary-database, no-replicated-database
+-- Tags: no-ordinary-database, no-replicated-database, no-random-detach
+-- Tag no-random-detach: the refresh runs in the background, and the reattachment of `rmv_comment_src`
+--       before the next query makes the refresh fail with `UNKNOWN_TABLE`.
 --       A refreshable view needs an Atomic database, and a Replicated one refuses a non-APPEND
 --       refreshable view over a plain MergeTree inner table.
 
