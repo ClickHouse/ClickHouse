@@ -5,7 +5,9 @@
 # With parallel replicas, a replica of `cluster_for_parallel_replicas` that is read over TCP runs as the user
 # configured for the cluster, even when its address is this server, and that user's profile can change the
 # rows read. The `MergeTree` modification hash is computed under the caller's context, so it stays known only
-# when every replica reads as the caller, or the whole read is the in-process local plan.
+# when the whole read is the in-process local plan. A TCP reader loads the current profile of its user in a new
+# session, even when it is the caller's own user, so a profile change that the caller's session does not see yet
+# could change the rows.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

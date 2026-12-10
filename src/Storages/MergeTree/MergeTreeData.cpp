@@ -16855,14 +16855,12 @@ MergeTreeData::getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata
 /// With parallel replicas, `PlannerJoinTree` can replace a direct read of the table with a read through the servers of
 /// `cluster_for_parallel_replicas`, which read their own parts (or only a remote replica reads, e.g. with
 /// `parallel_replicas_prefer_local_replica = 0`). The modification hash covers only the local parts and is computed
-/// under the caller's context, so it cannot tell whether such a read has changed unless every replica of the cluster
-/// is this server and reads as the caller. A replica read over TCP runs under the user configured for the cluster even
-/// when its address is this server, and a profile edit of that user (e.g. `additional_table_filters` or `final`)
-/// changes the rows without changing the parts. So a local replica is accepted only when it is read in-process (the
-/// local plan of a single-replica cluster), or when it reads as the caller: the cluster passes the initial user with
-/// an inter-server secret, or the configured user is the caller itself, and in both cases the replica enables the
-/// roles the caller has enabled. Then the replica's context is the caller's profile with the caller's settings
-/// shipped on top of it.
+/// under the caller's context, so it cannot tell whether such a read has changed unless the whole read is the
+/// in-process local plan. A replica read over TCP runs in a new session even when its address is this server: it
+/// authenticates again (as the configured user, or as the initial user with an inter-server secret) and loads the
+/// current profile of that user, while the caller keeps the settings its session started with. A profile edit
+/// (e.g. `additional_table_filters` or `final`) then changes the rows the reader returns without changing the parts
+/// or the caller's context, so any TCP read fails closed.
 static bool mayReadThroughRemoteParallelReplicas(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -16896,19 +16894,8 @@ static bool mayReadThroughRemoteParallelReplicas(const ContextPtr & context)
         && ClusterProxy::canUseLocalPlanForParallelReplicas(context) && !ClusterProxy::leafTimeoutRequiresRemoteOnlyLeafReading(settings))
         return false;
 
-    /// Some local replica is read over TCP. It must read as the caller, with the roles the caller has enabled:
-    /// the same user with other roles has other grants and row policies (see `clusterReaderHasCallerRoles`).
-    const bool cluster_has_secret = !cluster->getSecret().empty();
-    if (!cluster_has_secret)
-    {
-        const String caller = context->getUserName();
-        for (const auto & shard_addresses : shards_addresses)
-            for (const auto & address : shard_addresses)
-                if (address.user != caller)
-                    return true;
-    }
-
-    return !clusterReaderHasCallerRoles(context);
+    /// Some local replica is read over TCP, under a context that the caller's hash does not cover.
+    return true;
 }
 
 std::optional<UInt128> MergeTreeData::getModificationHash(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const

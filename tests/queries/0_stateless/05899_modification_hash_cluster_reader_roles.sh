@@ -56,6 +56,7 @@ check 'Distributed, default roles' 'SET ROLE DEFAULT' d_05899 'prefer_localhost_
 check 'Distributed, no roles' 'SET ROLE NONE' d_05899 'prefer_localhost_replica = 1'
 
 # A `MergeTree` table read with parallel replicas over TCP: the replica is this server, connected as the same user.
+# Any TCP read fails closed, because the reader loads the current profile of the user in a new session.
 PARALLEL_REPLICAS="allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'read_tasks', automatic_parallel_replicas_mode = 0,
     parallel_replicas_local_plan = 1, max_execution_time_leaf = 0, cluster_for_parallel_replicas = 'test_cluster_one_shard_local_as_user'"
 check 'parallel replicas over TCP, default roles' 'SET ROLE DEFAULT' t_full_05899 "${PARALLEL_REPLICAS}, parallel_replicas_prefer_local_replica = 0"
