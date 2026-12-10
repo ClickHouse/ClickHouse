@@ -100,8 +100,7 @@ public:
             return false;
 
         const size_t top_level = level_offsets.size() - 2;
-        auto contains = [x, y](const Box & box) { return strictlyInside(box, x, y); };
-        return visit(top_level, 0, contains, callback);
+        return visit(top_level, 0, x, y, callback);
     }
 
     /// Calls `callback(id)` for every box that has a common point with `query` (borders included),
@@ -113,12 +112,7 @@ public:
             return false;
 
         const size_t top_level = level_offsets.size() - 2;
-        auto intersects = [&query](const Box & box)
-        {
-            return box.min_corner.x <= query.max_corner.x && box.max_corner.x >= query.min_corner.x
-                && box.min_corner.y <= query.max_corner.y && box.max_corner.y >= query.min_corner.y;
-        };
-        return visit(top_level, 0, intersects, callback);
+        return visitIntersecting(top_level, 0, query, callback);
     }
 
     [[nodiscard]] size_t allocatedBytes() const
@@ -137,10 +131,24 @@ private:
         return x > box.min_corner.x && x < box.max_corner.x && y > box.min_corner.y && y < box.max_corner.y;
     }
 
-    /// Visits the children of the node `index` of `level` (or the node itself on the top level) whose boxes satisfy
-    /// `filter`, which must hold for the bounding box of a node whenever it holds for a box below it.
-    template <typename Filter, typename Callback>
-    [[nodiscard]] bool visit(size_t level, size_t index, const Filter & filter, Callback & callback) const
+    static bool intersect(const Box & box, const Box & query)
+    {
+        return box.min_corner.x <= query.max_corner.x && box.max_corner.x >= query.min_corner.x
+            && box.min_corner.y <= query.max_corner.y && box.max_corner.y >= query.min_corner.y;
+    }
+
+    /// The range of the children of the node `index` of `level` (or the node itself on the top level).
+    [[nodiscard]] std::pair<size_t, size_t> children(size_t level, size_t index) const
+    {
+        const size_t level_count = level_offsets[level + 1] - level_offsets[level];
+        if (level + 2 == level_offsets.size())
+            return {0, level_count};
+        return {index * node_size, std::min(level_count, index * node_size + node_size)};
+    }
+
+    /// Visits the children of the node `index` of `level` (or the node itself on the top level).
+    template <typename Callback>
+    [[nodiscard]] bool visit(size_t level, size_t index, Float64 x, Float64 y, Callback & callback) const
     {
         const size_t level_begin = level_offsets[level];
         const size_t level_count = level_offsets[level + 1] - level_begin;
@@ -161,7 +169,8 @@ private:
 
         for (size_t i = begin; i < end; ++i)
         {
-            if (!filter(nodes[level_begin + i]))
+            /// A point strictly inside a box is strictly inside the bounding boxes of the nodes above it too.
+            if (!strictlyInside(nodes[level_begin + i], x, y))
                 continue;
 
             if (level == 0)
@@ -169,7 +178,30 @@ private:
                 if (callback(static_cast<size_t>(ids[i])))
                     return true;
             }
-            else if (visit(level - 1, i, filter, callback))
+            else if (visit(level - 1, i, x, y, callback))
+                return true;
+        }
+        return false;
+    }
+
+    /// Visits the children of the node `index` of `level` that intersect `query`. Separate from `visit`: one generic
+    /// traversal with a filter made `pointInPolygon` slower.
+    template <typename Callback>
+    [[nodiscard]] bool visitIntersecting(size_t level, size_t index, const Box & query, Callback & callback) const
+    {
+        const size_t level_begin = level_offsets[level];
+        const auto [begin, end] = children(level, index);
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (!intersect(nodes[level_begin + i], query))
+                continue;
+
+            if (level == 0)
+            {
+                if (callback(static_cast<size_t>(ids[i])))
+                    return true;
+            }
+            else if (visitIntersecting(level - 1, i, query, callback))
                 return true;
         }
         return false;
