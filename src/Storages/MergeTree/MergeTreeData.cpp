@@ -15777,32 +15777,6 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
     const auto & columns = metadata_snapshot->getColumns();
-    const auto storage_id = getStorageID();
-    const String table_prefix = storage_id.table_name.empty() ? String{} : storage_id.table_name + ".";
-    const String full_table_prefix = (!storage_id.database_name.empty() && !storage_id.table_name.empty())
-        ? storage_id.database_name + "." + storage_id.table_name + "."
-        : String{};
-
-    auto get_name_in_storage = [&](const String & name) -> String
-    {
-        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-            return column->getNameInStorage();
-
-        /// Unresolved identifiers from `buildQueryTree` can retain a `table.` or `database.table.` qualifier.
-        if (!full_table_prefix.empty() && name.starts_with(full_table_prefix))
-        {
-            if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name.substr(full_table_prefix.size())))
-                return column->getNameInStorage();
-        }
-
-        if (!table_prefix.empty() && name.starts_with(table_prefix))
-        {
-            if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name.substr(table_prefix.size())))
-                return column->getNameInStorage();
-        }
-
-        return name;
-    };
 
     /// Expand a `Nested` group name to the physical columns it covers, so that a command naming the
     /// group and a command naming one member are recognised as touching the same storage columns.
@@ -15816,7 +15790,60 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     if (command.type == AlterCommand::DROP_COLUMN || command.type == AlterCommand::RENAME_COLUMN)
         affected_column_names = expand(command.column_name);
 
-    auto references_affected_column = [&](const String & name) { return affected_column_names.contains(get_name_in_storage(name)); };
+    /// Resolve a candidate identifier against stored columns, subcolumns, and flattened `Nested` groups.
+    /// Returns `std::nullopt` when the candidate does not match any column/group in `columns`, allowing
+    /// the caller to retry after stripping a leading qualifier (`table.`, `alias.`, or `database.table.`).
+    auto matches_candidate = [&](const String & candidate) -> std::optional<bool>
+    {
+        bool resolved = false;
+        if (columns.has(candidate))
+        {
+            resolved = true;
+            if (affected_column_names.contains(candidate))
+                return true;
+        }
+        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+        {
+            resolved = true;
+            if (affected_column_names.contains(column->getNameInStorage()))
+                return true;
+        }
+        if (columns.hasNested(candidate))
+        {
+            resolved = true;
+            for (const auto & nested_column : columns.getNested(candidate))
+            {
+                if (affected_column_names.contains(nested_column.name))
+                    return true;
+            }
+        }
+        if (resolved)
+            return false;
+        return std::nullopt;
+    };
+
+    auto references_affected_column = [&](const String & name) -> bool
+    {
+        if (affected_column_names.empty())
+            return false;
+
+        /// Try the full identifier first, then strip up to two leading qualifiers
+        /// (`alias.` / `table.` or `database.table.`) when it does not resolve directly.
+        size_t pos = 0;
+        for (size_t stripped = 0; stripped <= 2; ++stripped)
+        {
+            const String candidate = (pos == 0) ? name : name.substr(pos);
+            if (const auto matched = matches_candidate(candidate))
+                return *matched;
+
+            const size_t dot = name.find('.', pos);
+            if (dot == String::npos || dot + 1 >= name.size())
+                break;
+            pos = dot + 1;
+        }
+
+        return affected_column_names.contains(name);
+    };
 
     auto throw_exception = [] (
         const std::string & mutation_name,

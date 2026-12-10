@@ -444,3 +444,60 @@ FORMAT Null;
 
 SYSTEM START MERGES nested_drop_qualified_mutation;
 DROP TABLE nested_drop_qualified_mutation;
+
+-- Unfinished mutation reading the whole flattened Nested group (e.g. length(n)) must block dropping the group or a member
+DROP TABLE IF EXISTS nested_drop_whole_group_mutation;
+
+CREATE TABLE nested_drop_whole_group_mutation
+(
+    n Nested(a UInt64, b UInt64),
+    x UInt64,
+    c UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+INSERT INTO nested_drop_whole_group_mutation VALUES ([10], [20], 1, 0);
+SYSTEM STOP MERGES nested_drop_whole_group_mutation;
+ALTER TABLE nested_drop_whole_group_mutation
+    UPDATE c = length(n) + 1 WHERE 1
+    SETTINGS mutations_sync = 0;
+
+ALTER TABLE nested_drop_whole_group_mutation DROP COLUMN n SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE nested_drop_whole_group_mutation DROP COLUMN `n.a` SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'nested_drop_whole_group_mutation'
+SYNC
+FORMAT Null;
+
+SYSTEM START MERGES nested_drop_whole_group_mutation;
+DROP TABLE nested_drop_whole_group_mutation;
+
+-- Unfinished mutation referencing a Nested member via a subquery table alias must block dropping the group
+DROP TABLE IF EXISTS nested_drop_aliased_subquery_mutation;
+
+CREATE TABLE nested_drop_aliased_subquery_mutation
+(
+    `n.a` UInt64,
+    x UInt64,
+    c UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+INSERT INTO nested_drop_aliased_subquery_mutation VALUES (10, 1, 0);
+SYSTEM STOP MERGES nested_drop_aliased_subquery_mutation;
+ALTER TABLE nested_drop_aliased_subquery_mutation
+    UPDATE c = (SELECT max(q.`n.a`) FROM nested_drop_aliased_subquery_mutation AS q) + 1 WHERE 1
+    SETTINGS mutations_sync = 0;
+
+ALTER TABLE nested_drop_aliased_subquery_mutation DROP COLUMN n SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'nested_drop_aliased_subquery_mutation'
+SYNC
+FORMAT Null;
+
+SYSTEM START MERGES nested_drop_aliased_subquery_mutation;
+DROP TABLE nested_drop_aliased_subquery_mutation;
