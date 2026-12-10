@@ -38,27 +38,12 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsUInt64 distributed_plan_task_dispatch_threads;
-    extern const SettingsBool distributed_plan_task_dispatch_batching;
-    extern const SettingsUInt64 distributed_plan_task_dispatch_stages_per_flush;
     extern const SettingsUInt64 distributed_plan_worker_query_lease_ms;
 }
 
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-}
-
-namespace
-{
-
-std::optional<UInt64> stagesPerFlush(const ContextPtr & query_context)
-{
-    if (const UInt64 stages = query_context->getSettingsRef()[Setting::distributed_plan_task_dispatch_stages_per_flush])
-        return stages;
-    return std::nullopt;
-}
-
 }
 
 RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & workers,
@@ -72,89 +57,56 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
     , running_tasks(toString(unique_query_id), workers.size(), context, cancellation, std::move(stage_wakeup_), logger)
-    , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
-    , stages_per_flush(stagesPerFlush(context))
     , query_lease_ms(context->getSettingsRef()[Setting::distributed_plan_worker_query_lease_ms])
 {
-    if (query_lease_ms == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be positive");
+    if (query_lease_ms < MIN_QUERY_LEASE_MS || query_lease_ms > MAX_QUERY_LEASE_MS)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be between {} and {}, got {}",
+            MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, query_lease_ms);
 
     for (const auto & worker : workers)
         worker_endpoint_uris.push_back(makeStatelessWorkerEndpointUri(worker.host, worker.stateless_worker_port, context));
 
-    /// One sender per worker at a time, so more threads than workers would stay idle.
-    const size_t worker_count = std::max<size_t>(workers.size(), 1);
-    const UInt64 dispatch_threads = context->getSettingsRef()[Setting::distributed_plan_task_dispatch_threads];
-    const size_t sender_threads = dispatch_threads == 0 ? worker_count : std::min<size_t>(dispatch_threads, worker_count);
-    /// No free threads: the batches usually go out at the start, and an idle sender would hold a global pool thread until the query ends.
+    /// One sender per worker, so all workers get their batches at the same time. No free threads: the batches usually go out at
+    /// the start, and an idle sender would hold a global pool thread until the query ends.
     task_senders.emplace(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
-        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, sender_threads, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, std::max<size_t>(workers.size(), 1), /*max_free_threads=*/ 0,
+        /*queue_size=*/ 0);
 }
 
 void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
 {
-    appendStagesToBatches(std::move(stage));
-
-    if (stages_per_flush && ++stages_since_flush >= *stages_per_flush)
-    {
-        stages_since_flush = 0;
-        flush();
-    }
-}
-
-void RemoteTaskDispatcher::appendStagesToBatches(StagePerWorker stage)
-{
     for (auto & [worker, worker_stage] : stage)
     {
-        if (batch_dispatch)
+        auto [it, inserted] = queued_batches.try_emplace(worker);
+        if (inserted)
         {
-            auto & batches = queued_batches[worker];
-            auto & batch = batches.empty() ? addBatch(worker) : batches.back();
-            batch.stages.push_back(std::move(worker_stage));
-            continue;
+            it->second.initial_query_id = initial_query_id;
+            it->second.exchanges = exchanges;
+            it->second.settings_changes = settings_changes;
         }
-
-        for (auto & task : worker_stage.tasks)
-        {
-            auto & batch_stage = addBatch(worker).stages.emplace_back();
-            batch_stage.name = worker_stage.name;
-            batch_stage.serialized_query_plan = worker_stage.serialized_query_plan;
-            batch_stage.tasks.push_back(std::move(task));
-        }
+        it->second.stages.push_back(std::move(worker_stage));
     }
 }
 
-DistributedQueryTaskBatch & RemoteTaskDispatcher::addBatch(WorkerIndex worker)
+void RemoteTaskDispatcher::registerQueuedTasks(WorkerIndex worker, const DistributedQueryTaskBatch & batch)
 {
-    auto & batch = queued_batches[worker].emplace_back();
-    batch.initial_query_id = initial_query_id;
-    batch.exchanges = exchanges;
-    batch.settings_changes = settings_changes;
-    return batch;
-}
-
-void RemoteTaskDispatcher::registerQueuedTasks(WorkerIndex worker, const VectorWithMemoryTracking<DistributedQueryTaskBatch> & batches)
-{
-    for (const auto & batch : batches)
+    for (const auto & batch_stage : batch.stages)
     {
-        for (const auto & batch_stage : batch.stages)
+        for (const auto & batch_task : batch_stage.tasks)
         {
-            for (const auto & batch_task : batch_stage.tasks)
-            {
-                RemoteTaskTracker::RunningTaskInfo task_info{worker_endpoint_uris[worker], makeUniqueTaskId(unique_query_id, batch_task.task.task_id)};
-                LOG_DEBUG(logger, "Queueing task {} for {}", task_info.task_id, task_info.endpoint_uri);
-                running_tasks.registerTask(batch_stage.name, std::move(task_info));
-                ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
-            }
+            RemoteTaskTracker::RunningTaskInfo task_info{worker_endpoint_uris[worker], makeUniqueTaskId(unique_query_id, batch_task.task.task_id)};
+            LOG_DEBUG(logger, "Queueing task {} for {}", task_info.task_id, task_info.endpoint_uri);
+            running_tasks.registerTask(batch_stage.name, std::move(task_info));
+            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
         }
     }
 }
 
 void RemoteTaskDispatcher::flush()
 {
-    for (auto & [worker, batches] : queued_batches)
+    for (auto & [worker, batch] : queued_batches)
     {
-        registerQueuedTasks(worker, batches);
+        registerQueuedTasks(worker, batch);
 
         auto & queue = send_queues[worker];
         if (!queue)
@@ -162,8 +114,7 @@ void RemoteTaskDispatcher::flush()
         bool start_sender = false;
         {
             std::lock_guard lock(queue->mutex);
-            for (auto & batch : batches)
-                queue->batches.push_back(std::move(batch));
+            queue->batches.push_back(std::move(batch));
             start_sender = !std::exchange(queue->send_in_flight, true);
         }
 

@@ -19,6 +19,11 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
+/// The range of the lease of a query on a worker (`open_query`): the coordinator renews it with status polls that return at
+/// least three times per lease.
+constexpr UInt64 MIN_QUERY_LEASE_MS = 1000;
+constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
+
 /// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
@@ -33,7 +38,7 @@ struct TaskCollectors
     [[nodiscard]] bool any() const { return logs; }
 };
 
-/// Forwarded worker text logs. Present on every reply while logs are collected, also when empty.
+/// Forwarded worker text logs. Present on every status of a task that collects logs once its logs queue exists, also when empty.
 struct TaskLogsPayload
 {
     /// Lines this task put into earlier replies.
@@ -53,16 +58,11 @@ struct DistributedQueryTaskStatus
     /// Error code of a failed or failing task, 0 otherwise. Sent since task serialization version 3.
     Int32 error_code = 0;
 
-    /// Set when the reply carried the logs payload, i.e. the coordinator asked for logs and the
-    /// worker is new enough to collect them.
     std::optional<TaskLogsPayload> logs;
 
-    /// The fixed part of the reply (status, error, progress, error code) is written exactly as it
-    /// always was. Payloads follow only when `collectors` names at least one, so a coordinator that
-    /// asked for nothing gets a reply it has always understood.
-    void write(WriteBuffer & out, const TaskCollectors & collectors) const;
-    /// Reads the fixed part, then payloads until the end tag if the body continues. A worker that
-    /// appended nothing (older, or not asked) leaves `logs` unset.
+    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
+    void write(WriteBuffer & out) const;
+    /// Reads the fixed part, then the payloads until the end tag.
     void read(ReadBuffer & in, UInt64 version);
 
     void readPayload(UInt64 tag, ReadBuffer & payload);
@@ -93,12 +93,9 @@ struct DistributedQueryTaskStatusEntry
 {
     String task_id;
     DistributedQueryTaskStatus status;
-    /// What the task collects; decides the payloads written. Not sent.
-    TaskCollectors collectors;
 };
 
-/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status, length-prefixed, since a status
-/// reads until the end of its body.
+/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status.
 struct DistributedQueryTaskStatuses
 {
     /// False when the worker does not know the query under the token: it restarted, or the query expired or was cleaned up.

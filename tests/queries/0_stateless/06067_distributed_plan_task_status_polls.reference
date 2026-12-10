@@ -13,3 +13,13 @@
 ┌─retried─┬─gave_up─┬─failed─┬─failed_before_readers_end─┐
 │       1 │       1 │      1 │                         1 │
 └─────────┴─────────┴────────┴───────────────────────────┘
+-- failing_reply_lost: the reply with the reader's failure is lost (reply_lost = 1) and the poll is sent again (retried = 1);
+-- the failure comes again while the reader still frees its resources, so the client gets the reader's error.
+┌─error───────────────────────────────┬─reply_lost─┬─retried─┐
+│ FUNCTION_THROW_IF_VALUE_IS_NON_ZERO │          1 │       1 │
+└─────────────────────────────────────┴────────────┴─────────┘
+-- schedule_fault: a task that cannot start fails the query with its own error, which its status carries, not with the
+-- error of a refused request, and its worker accepted the whole batch (all_batches_accepted = 1).
+┌─error──────────┬─all_batches_accepted─┐
+│ FAULT_INJECTED │                    1 │
+└────────────────┴──────────────────────┘

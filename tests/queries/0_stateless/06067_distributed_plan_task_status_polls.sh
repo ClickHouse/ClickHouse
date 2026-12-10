@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
 # no-fasttest: the test enables failpoints.
-# no-parallel: the failpoints lose the next status reply with an ended task on the server and fail every status poll.
+# no-parallel: the failpoints lose the next status reply with an ended or a failing task on the server, fail every status poll,
+# delay the release of failed tasks, and fail the next start of a task.
 #
 # The coordinator polls each worker with one `get_statuses` at a time, from `open_query` to `cleanup_query`. A poll acknowledges
 # the ended tasks of the previous reply, and the worker erases them; the cleanup drops the ended tasks not acknowledged yet, so
@@ -17,7 +18,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function cleanup()
 {
-    for failpoint in stateless_worker_status_reply_lost stateless_worker_status_poll_fails
+    for failpoint in stateless_worker_status_reply_lost stateless_worker_status_poll_fails stateless_worker_failing_status_reply_lost \
+        distributed_plan_delay_failed_task_release stateless_worker_task_schedule_fault
     do
         $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null || true
     done
@@ -112,5 +114,50 @@ $CLICKHOUSE_CLIENT --query "
         (SELECT max(query_duration_ms) < 20000 FROM system.query_log
             WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
                 AND query_id = '$FAILING_ID') AS failed_before_readers_end
+    SETTINGS output_format_pretty_row_numbers = 0
+    FORMAT PrettyCompactMonoBlock"
+
+# A reader fails and frees its resources for 5 s, longer than the teardown waits for it, and the first reply with its failure is
+# lost: the next replies carry the failure again, so the client gets the root cause, not the error of a task that only saw its
+# exchange connection close. No logs are forwarded, so new log lines of the reader do not bring its failure back on their own.
+FAILING_REPLY_ID="${CASE_RUN}_failing_reply_lost"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT distributed_plan_delay_failed_task_release"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_failing_status_reply_lost"
+ERROR=$($CLICKHOUSE_CLIENT --query_id "$FAILING_REPLY_ID" --query "SELECT v, count() FROM t_status_polls
+    WHERE NOT throwIf(v = 777, 'reading task fails') GROUP BY v FORMAT Null
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, distributed_plan_force_exchange_kind = 'Streaming', distributed_plan_default_reader_bucket_count = 3,
+        distributed_plan_default_shuffle_join_bucket_count = 3, distributed_plan_max_rows_to_broadcast = 0, send_logs_level = 'none'" 2>&1 \
+    | grep -E '^Code: [0-9]+' | tail -1 | grep -o -E '\([A-Z_]+\)$' | tr -d '()')
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_failing_status_reply_lost"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT distributed_plan_delay_failed_task_release"
+FAILING_REPLY_UNIQUE_ID=$(unique_id_of "$FAILING_REPLY_ID")
+
+echo "-- failing_reply_lost: the reply with the reader's failure is lost (reply_lost = 1) and the poll is sent again (retried = 1);"
+echo "-- the failure comes again while the reader still frees its resources, so the client gets the reader's error."
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
+$CLICKHOUSE_CLIENT --query "
+    SELECT '$ERROR' AS error,
+        countIf(message LIKE '%Injected loss of a status reply with a failing task of query $FAILING_REPLY_UNIQUE_ID%') > 0 AS reply_lost,
+        countIf(message LIKE 'Polling query $FAILING_REPLY_UNIQUE_ID on %, retrying%') > 0 AS retried
+    FROM $TEXT_LOG
+    SETTINGS output_format_pretty_row_numbers = 0
+    FORMAT PrettyCompactMonoBlock"
+
+# The first task a worker schedules cannot start: it stays registered and ends as failed, so its batch is accepted and the
+# status poll reports the task with the cause.
+SCHEDULE_FAULT_ID="${CASE_RUN}_schedule_fault"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_task_schedule_fault"
+ERROR=$($CLICKHOUSE_CLIENT --query_id "$SCHEDULE_FAULT_ID" --query "$AGGREGATION SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $COMMON,
+    distributed_plan_force_exchange_kind = 'Streaming'" 2>&1 | grep -E '^Code: [0-9]+' | tail -1 | grep -o -E '\([A-Z_]+\)$' | tr -d '()')
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_task_schedule_fault"
+
+echo "-- schedule_fault: a task that cannot start fails the query with its own error, which its status carries, not with the"
+echo "-- error of a refused request, and its worker accepted the whole batch (all_batches_accepted = 1)."
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
+$CLICKHOUSE_CLIENT --query "
+    SELECT '$ERROR' AS error,
+        (SELECT ProfileEvents['DistributedPlanRemoteTasksSent'] = ProfileEvents['DistributedPlanRemoteTasks'] FROM system.query_log
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+                AND query_id = '$SCHEDULE_FAULT_ID') AS all_batches_accepted
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
