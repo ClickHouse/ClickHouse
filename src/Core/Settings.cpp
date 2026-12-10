@@ -1818,14 +1818,14 @@ See also:
     DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
 Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
 
-This changes the subtotals of `WITH ROLLUP` and `WITH CUBE`, and the key types with `group_by_use_nulls`. The element of a one-element `tuple(...)` always stays one key.
+It does not apply to `WITH ROLLUP`, `WITH CUBE` and `GROUPING SETS`, where `(a, b)` stays one key. The element of a one-element `tuple(...)` always stays one key.
 
 Possible values:
 
 - 0 - Only the outer tuple is unwrapped, so `(a, b)` stays one key, as in versions before 26.12.
 - 1 - Tuples are unwrapped at every level.
 )", 0, \
-        {"26.12", false, true, "Nested tuples of a GROUP BY key are unwrapped at every level. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}) \
+        {"26.12", false, true, "Nested tuples of a GROUP BY key are unwrapped at every level, except with ROLLUP, CUBE and GROUPING SETS. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}) \
     \
     DECLARE(Bool, skip_unavailable_shards, false, R"(
 Enables or disables silently skipping of unavailable shards.

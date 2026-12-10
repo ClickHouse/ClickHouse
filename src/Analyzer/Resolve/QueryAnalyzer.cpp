@@ -5228,6 +5228,13 @@ void expandTuplesInList(QueryTreeNodes & key_list, bool unwrap_nested)
     key_list = std::move(expanded_keys);
 }
 
+/// With `ROLLUP`, `CUBE` and `GROUPING SETS` a nested tuple stays one key, because there the keys define the subtotals.
+bool unwrapNestedTupleKeys(const QueryNode & query_node, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples] && !query_node.isGroupByWithRollup()
+        && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets();
+}
+
 bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
 {
     auto node_type = node->getNodeType();
@@ -5763,6 +5770,7 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
+    const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
@@ -5775,7 +5783,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
             // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
             // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
             auto & group_by_list = grouping_sets_keys_list_node->as<ListNode &>().getNodes();
-            expandTuplesInList(group_by_list, scope.context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples]);
+            expandTuplesInList(group_by_list, unwrap_nested);
         }
 
         for (const auto & grouping_set : query_node_typed.getGroupBy().getNodes())
@@ -5800,7 +5808,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
         // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
         auto & group_by_list = query_node_typed.getGroupBy().getNodes();
-        expandTuplesInList(group_by_list, scope.context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples]);
+        expandTuplesInList(group_by_list, unwrap_nested);
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
@@ -8943,7 +8951,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// `GROUP BY` rejects, would be silently accepted. See https://github.com/ClickHouse/ClickHouse/issues/83433.
     if (was_group_by_all)
     {
-        expandTuplesInList(query_node_typed.getGroupBy().getNodes(), scope.context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples]);
+        expandTuplesInList(query_node_typed.getGroupBy().getNodes(), unwrapNestedTupleKeys(query_node_typed, scope.context));
 
         /// Only the acceptance check is optional; the tuple expansion above is not.
         if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])
