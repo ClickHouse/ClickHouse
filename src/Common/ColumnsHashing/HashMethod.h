@@ -594,38 +594,44 @@ protected:
     friend class columns_hashing_impl::HashMethodBase<Self, Value, Mapped, false, false, false>;
 
 private:
-    /// Collects the fixed-width key columns in the order of the key's bytes (see `fixed_columns`). Returns
-    /// whether one of them is `LowCardinality`.
+    /// Collects the fixed-width key columns in the order of the key's bytes (see `fixed_columns`): each
+    /// column moves before the columns of smaller values, so columns of one size keep the order of the keys.
+    /// Keys in this order already take one pass, because aggregation in order builds a state for every run of
+    /// rows. Returns whether one of the columns is `LowCardinality`.
     bool initFixedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes)
     {
         fixed_columns.reserve(key_columns.size());
         fixed_sizes.reserve(key_columns.size());
-        bool has_low_cardinality = false;
-        for (const size_t size : {16, 8, 4, 2, 1})
+        for (size_t i = 0; i < key_columns.size(); ++i)
         {
-            for (size_t i = 0; i < key_columns.size(); ++i)
+            if (key_sizes[i] == 0)
+                continue;
+            fixed_columns.push_back(key_columns[i]);
+            fixed_sizes.push_back(key_sizes[i]);
+            for (size_t j = fixed_columns.size() - 1; j > 0 && fixed_sizes[j - 1] < fixed_sizes[j]; --j)
             {
-                if (key_sizes[i] != size)
-                    continue;
+                std::swap(fixed_columns[j - 1], fixed_columns[j]);
+                std::swap(fixed_sizes[j - 1], fixed_sizes[j]);
+            }
+        }
 
-                const size_t j = fixed_columns.size();
-                if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[i]))
+        bool has_low_cardinality = false;
+        for (size_t j = 0; j < fixed_columns.size(); ++j)
+        {
+            if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(fixed_columns[j]))
+            {
+                has_low_cardinality = true;
+                chassert(j < fixed_low_cardinality.size());
+                fixed_low_cardinality[j] = low_cardinality;
+                if (low_cardinality->getDictionary().nestedColumnIsNullable())
                 {
-                    has_low_cardinality = true;
-                    chassert(j < fixed_low_cardinality.size());
-                    fixed_low_cardinality[j] = low_cardinality;
-                    if (low_cardinality->getDictionary().nestedColumnIsNullable())
-                    {
-                        has_null_flags = true;
-                        nullable_dictionaries |= static_cast<UInt16>(1u << j);
-                    }
+                    has_null_flags = true;
+                    nullable_dictionaries |= static_cast<UInt16>(1u << j);
                 }
-                else
-                {
-                    has_null_flags |= key_columns[i]->isNullable();
-                }
-                fixed_columns.push_back(key_columns[i]);
-                fixed_sizes.push_back(size);
+            }
+            else
+            {
+                has_null_flags |= fixed_columns[j]->isNullable();
             }
         }
         return has_low_cardinality;
