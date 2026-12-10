@@ -312,14 +312,14 @@ void StorageObjectStorageCluster::truncate(
 bool StorageObjectStorageCluster::optimize(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
     bool deduplicate,
     const Names & /*deduplicate_by_columns*/,
     bool cleanup,
     ContextPtr context)
 {
-    StorageObjectStorage::checkOptimizeModifiers(deduplicate, cleanup, getName());
+    StorageObjectStorage::checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
 
