@@ -131,7 +131,7 @@ result -q "INSERT INTO alias SETTINGS async_insert = 1, wait_for_async_insert = 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE alias, target"
 # The flush does not wait for a batch that a background flush has already taken from the queue.
 while clickhouse_test_time_left; do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM target")" -ge 5 ] && break
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM target SETTINGS use_query_cache = 0")" -ge 5 ] && break
     sleep 0.1
 done
 $CLICKHOUSE_CLIENT -q "SELECT * FROM target ORDER BY ALL"
