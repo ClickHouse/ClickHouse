@@ -87,3 +87,19 @@ INSERT INTO t_pk SELECT number FROM numbers(1000);
 SELECT 'pk Bool uses key', count() FROM t_pk
 WHERE toString(tuple(x, true)) = '(1,true)' SETTINGS enable_named_columns_in_function_tuple = 0, force_primary_key = 1;
 DROP TABLE t_pk;
+
+-- A `DateTime` without an explicit time zone is written in `session_timezone`, which can differ between the key and the query.
+-- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4873280692
+SET enable_named_columns_in_function_tuple = 0;
+SET session_timezone = 'UTC';
+CREATE TABLE t_tz (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime(0)))) SETTINGS index_granularity = 1;
+INSERT INTO t_tz SELECT number FROM numbers(1000);
+CREATE TABLE t_tz64 (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime64(0, 3)))) SETTINGS index_granularity = 1;
+INSERT INTO t_tz64 SELECT number FROM numbers(1000);
+SET session_timezone = 'Asia/Kolkata';
+SELECT 'pk DateTime, other session_timezone', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')';
+SELECT 'pk DateTime64, other session_timezone', count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')';
+SET session_timezone = 'UTC';
+SELECT 'pk DateTime, same session_timezone uses key', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 00:00:00\')' SETTINGS force_primary_key = 1;
+DROP TABLE t_tz;
+DROP TABLE t_tz64;

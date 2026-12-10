@@ -5,10 +5,13 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Common/quoteString.h>
 
@@ -129,6 +132,29 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
     return nullptr;
 }
 
+/// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, as `, '<time zone>'` each.
+/// The name of such a type does not tell its time zone, which comes from `session_timezone` or the server, but functions such as
+/// `toString` write the value in it.
+static String getImplicitTimeZones(const IDataType & type)
+{
+    String result;
+    forEachInTypeTree(type, [&](const IDataType & element)
+    {
+        const TimezoneMixin * time_zone = nullptr;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
+            time_zone = date_time;
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&element))
+            time_zone = date_time64;
+
+        if (time_zone && !time_zone->hasExplicitTimeZone())
+        {
+            result += ", ";
+            result += quoteString(time_zone->getTimeZone().getTimeZone());
+        }
+    });
+    return result;
+}
+
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
 {
     NameSet names;
@@ -204,7 +230,7 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
         SipHash hash;
         constant.updateHashWithValue(0, hash);
         auto [high, low] = getSipHash128AsPair(hash);
-        return fmt::format("_CAST(__hash_{}_{}, {})", high, low, quoteString(type->getName()));
+        return fmt::format("_CAST(__hash_{}_{}, {}{})", high, low, quoteString(type->getName()), getImplicitTimeZones(*type));
     }
 
     /// The equal types can have other names, and the custom name changes the value, e.g. `SimpleAggregateFunction(any, Bool)` is equal
@@ -216,7 +242,8 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
     if (is_literal)
         return spelling;
 
-    return fmt::format("_CAST({}, {})", spelling, quoteString(type->getName()));
+    /// A literal type has no time zone.
+    return fmt::format("_CAST({}, {}{})", spelling, quoteString(type->getName()), getImplicitTimeZones(*type));
 }
 
 namespace

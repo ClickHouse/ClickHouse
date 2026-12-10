@@ -21,6 +21,8 @@ class RPNBuilderFunctionTreeNode;
   * named `_CAST(<spelling>, '<type>')`. An array or tuple literal has the type derived from its elements, e.g. `[0, 1, 2]` for `Array(UInt8)`.
   * A map, and an array or tuple with more than 100 elements, is named `_CAST(__hash_<high>_<low>, '<type>')` by the hash of its column.
   * A type with a custom name, e.g. `SimpleAggregateFunction(any, Bool)`, is not a literal type even if it is equal to one.
+  * A `DateTime` or `DateTime64` type without an explicit time zone adds its time zone, e.g. `_CAST(0, 'DateTime', 'UTC')`,
+  * because `toString` writes the value in it, and `session_timezone` can differ between the key and the query.
   * The literal spelling is what the key and index column names have, as they are formatted from the AST.
   * With `remove_nullable_and_low_cardinality`, `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name,
   * e.g. `toNullable(19)` is named `19`. Otherwise it is named `_CAST(19, 'Nullable(UInt8)')`. The removal is correct only where the
