@@ -4,7 +4,9 @@
 # Tag no-fasttest: a test that has to run alone is kept out of the fast test.
 
 # Under plan-based parallel replicas (`parallel_replicas_plan_based`), a replica can deserialize the shipped plan after
-# the table changed its structure. The changed header is a regular error, not a logical one.
+# the table changed its structure. The changed header is a regular error, not a logical one. Such a replica is excluded
+# from the query, but here every replica has the changed table and there is no local plan, so the error of the last one
+# is reported, not a lost connection.
 # https://github.com/ClickHouse/ClickHouse/issues/132667
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -30,7 +32,7 @@ $CLICKHOUSE_CLIENT -q "
 # `SYSTEM WAIT FAILPOINT ... PAUSE` below would wait forever.
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT tcp_handler_pause_before_query_plan_deserialization"
 
-$CLICKHOUSE_CLIENT -q "
+$CLICKHOUSE_CLIENT --send_logs_level=none -q "
     SELECT k, b, toTypeName(b) FROM t_pr_structure_changed
     SETTINGS enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, max_parallel_replicas = 2,
         cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',

@@ -3,6 +3,8 @@
 # SYSTEM SYNC MERGES returns only once a transaction started afterwards sees the merged part.
 # A merge run inside a transaction makes its part active at once but visible to other transactions
 # only from COMMIT.
+# no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
+#     because an interserver connection has no session.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

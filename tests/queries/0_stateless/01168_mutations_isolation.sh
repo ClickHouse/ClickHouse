@@ -2,6 +2,8 @@
 # Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-parallel-replicas
 # Looks like server does not listen https port in fasttest
 # FIXME Replicated database executes ALTERs in separate context, so transaction info is lost
+# no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
+#     because an interserver connection has no session.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -91,6 +93,7 @@ tx 14 "begin transaction"
 tx 14 "select 10, n from mt order by n"
 
 $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously=0 -q "drop table mt"
+tx 14 "rollback"
 
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
 $CLICKHOUSE_CLIENT --implicit_transaction=1 -q "insert into mt values (1)"

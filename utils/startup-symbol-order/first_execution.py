@@ -95,7 +95,8 @@ def read_functions(path):
 
 def trace(executable, args, env=None, cwd=None, on_started=None):
     """Runs `executable` with `args` and returns the names of its functions in the order of first execution.
-    `on_started(pid)` is called once the program runs, from another thread, e.g. to stop it at some point."""
+    `on_started(pid)` is called once the program runs, from another thread, e.g. to stop it at some point; it may
+    start other processes."""
     machine, loads, functions, elf = read_functions(executable)
     if machine == EM_AARCH64:
         breakpoint_instruction = struct.pack("<I", 0xD4200000)  # BRK #0
@@ -122,6 +123,8 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
         try:
             if cwd:
                 os.chdir(cwd)
+            # In its own process group, so that the loop below does not wait for other children of this process.
+            os.setpgid(0, 0)
             libc.ptrace(PTRACE_TRACEME, 0, None, None)
             os.execve(executable, [executable] + list(args), env if env is not None else os.environ)
         finally:
@@ -162,7 +165,7 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
     libc.ptrace(PTRACE_CONT, pid, None, 0)
     while True:
         try:
-            tid, status = os.waitpid(-1, WALL)
+            tid, status = os.waitpid(-pid, WALL)
         except ChildProcessError:
             break
         if not os.WIFSTOPPED(status):

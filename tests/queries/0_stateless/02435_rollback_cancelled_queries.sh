@@ -8,6 +8,8 @@
 #     As a result, they may interfere, and some queries won't be able to finish in 30 seconds timeout leading to a test failure.
 # kills-processes-by-cmdline: `thread_cancel` signals every process matching $TEST_MARK in
 #     /proc/*/cmdline, which also hits sanitizer-internal forks that inherited the client's argv.
+# no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
+#     because an interserver connection has no session.
 # shellcheck disable=SC2009
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
