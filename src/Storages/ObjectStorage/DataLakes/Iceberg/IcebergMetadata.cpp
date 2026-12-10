@@ -510,12 +510,11 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
 IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSON(
     Poco::JSON::Object::Ptr metadata_object, Poco::JSON::Object::Ptr snapshot_object, Int64 snapshot_id, ContextPtr local_context) const
 {
-    if (!snapshot_object->has(f_manifest_list))
+    if (!snapshot_object->has(f_manifest_list) && !snapshot_object->has(f_manifests))
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Snapshot object doesn't contain a manifest list path for snapshot with id `{}`",
-            snapshot_id);
-    IcebergPathFromMetadata manifest_list_file_path = IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list));
+            "Snapshot with id `{}` has neither '{}' nor '{}'",
+            snapshot_id, f_manifest_list, f_manifests);
     std::optional<size_t> total_rows;
     std::optional<size_t> total_bytes;
     std::optional<size_t> total_position_deletes;
@@ -548,31 +547,36 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         ? snapshot_object->getValue<Int32>(f_schema_id)
         : parseCurrentTableSchema(metadata_object).second;
 
-    const Poco::JSON::Array::Ptr partition_specs
-        = metadata_object->has(f_partition_specs) ? metadata_object->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>() : nullptr;
-    auto manifest_list_entries = getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log);
+    const Poco::JSON::Array::Ptr partition_specs = tryGetPartitionSpecs(metadata_object);
 
-    /// A manifest list entry names one of the table's partition specs;
-    /// format version 1 metadata without `partition-specs` has only the spec 0, its `partition-spec`.
-    UnorderedSetWithMemoryTracking<Int32> spec_ids;
-    if (partition_specs)
+    ManifestFileCacheKeys manifest_list_entries;
+    if (snapshot_object->has(f_manifest_list))
     {
-        for (UInt32 i = 0; i < partition_specs->size(); ++i)
-            if (const auto spec = partition_specs->getObject(i); spec && spec->has(f_spec_id))
-                spec_ids.insert(spec->getValue<Int32>(f_spec_id));
-    }
-    else if (metadata_object->getValue<Int32>(f_format_version) == 1 && metadata_object->getArray(f_partition_spec))
-        spec_ids.insert(0);
+        const auto manifest_list_file_path = IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list));
+        manifest_list_entries = getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log);
 
-    for (const auto & entry : manifest_list_entries)
-        if (!spec_ids.contains(entry.partition_spec_id))
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Manifest '{}' in the manifest list '{}' refers to the partition spec {}, which is not in '{}' of the table metadata",
-                entry.manifest_file_path,
-                manifest_list_file_path,
-                entry.partition_spec_id,
-                f_partition_specs);
+        /// A manifest list entry names one of the table's partition specs.
+        UnorderedSetWithMemoryTracking<Int32> spec_ids;
+        if (partition_specs)
+            for (UInt32 i = 0; i < partition_specs->size(); ++i)
+                if (const auto spec = partition_specs->getObject(i); spec && spec->has(f_spec_id))
+                    spec_ids.insert(spec->getValue<Int32>(f_spec_id));
+
+        for (const auto & entry : manifest_list_entries)
+            if (!spec_ids.contains(entry.partition_spec_id))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Manifest '{}' in the manifest list '{}' refers to the partition spec {}, which is not in '{}' of the table metadata",
+                    entry.manifest_file_path,
+                    manifest_list_file_path,
+                    entry.partition_spec_id,
+                    f_partition_specs);
+    }
+    else
+    {
+        /// The manifests embedded in a snapshot have no manifest list entries, and so no partition spec ids to check.
+        manifest_list_entries = getEmbeddedManifests(snapshot_object);
+    }
 
     return std::make_shared<IcebergDataSnapshot>(
         std::move(manifest_list_entries),
@@ -1521,7 +1525,8 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
 
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         history_record.snapshot_id = snapshot->getValue<Int64>(f_metadata_snapshot_id);
-        history_record.manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_manifest_list))
+            history_record.manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
 
         if (const auto summary = snapshot->getObject(f_summary))
         {

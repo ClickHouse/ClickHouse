@@ -4,6 +4,7 @@
 #include <Parsers/Access/ASTCheckGrantQuery.h>
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -28,9 +29,9 @@ bool ParserCheckGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserCheckGrantQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCheckGrantQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CHECK GRANT"] =
     {
