@@ -1,14 +1,14 @@
 -- Tags: no-parallel-replicas
 
--- Hash-key equality differs from the merge comparison for floating-point join keys: `+0.0` and
--- `-0.0` (and NaNs with different payloads) hash as distinct keys but compare equal, so the
+-- Hash-key equality differs from the merge comparison for floating-point join keys: NaNs with
+-- different payloads hash as distinct keys but compare equal, so the
 -- order-preserving MergeJoin spill fallback must be rejected for such keys (nested ones
 -- included) - otherwise crossing the spill threshold would change the result.
 
 SET explain_query_plan_default = 'legacy';
 SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
-SET optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_read_in_order_through_join = 1;
+SET optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1;
 SET read_in_order_use_virtual_row = 1;
 SET query_plan_join_swap_table = 0;
 SET max_bytes_before_external_join = 250000, max_bytes_ratio_before_external_join = 0;
@@ -39,8 +39,8 @@ SELECT groupArray(trim(explain)) FROM (
 
 SELECT '-- The spilled result keeps the hash-key equality (signed zeros, NaN payloads)';
 
--- Bitwise matching: 4 rows (each zero pairs only with its own sign, `nan` only with the
--- same-bits 'nan' row, `-nan` with nothing). The merge comparison would produce 9.
+-- Hash matching: 6 rows (the two zeros match each other, `nan` only with the same-bits 'nan' row,
+-- `-nan` with nothing). The merge comparison would produce 9.
 SELECT count() FROM (
     SELECT fl_events.t AS t FROM fl_events
     INNER JOIN fl_payloads ON fl_events.id = fl_payloads.id
