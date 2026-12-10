@@ -278,6 +278,6 @@ TTL d DELETE WHERE id IN (SELECT h.number + 1 FROM system.numbers AS h LIMIT 2);
 INSERT INTO t_ttl_subquery SELECT number, '2000-01-01', tuple(number + 100) FROM numbers(5);
 OPTIMIZE TABLE t_ttl_subquery FINAL;
 
-SELECT groupArray(id) FROM (SELECT id FROM t_ttl_subquery ORDER BY id);
+SELECT arraySort(groupArray(id)) FROM t_ttl_subquery;
 
 DROP TABLE t_ttl_subquery;
