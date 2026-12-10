@@ -1224,7 +1224,7 @@ struct HashMethodHashed
         size_t rows_end = 0;
         /// The number of rows of a run that match `last_row` one by one before its next rows are searched for.
         size_t scan_after = min_rows;
-        /// The rows a state that skips rows is never asked about, if it has any; it scans only the rows before the next of them.
+        /// The rows a state that skips rows is never asked about, if known.
         const UInt8 * skipped_rows = nullptr;
         bool enabled = false;
     };
@@ -1323,8 +1323,7 @@ private:
     NO_INLINE void prepareRun(size_t row) requires (prepare_keys)
     {
         size_t end = std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows);
-        /// A state that skips rows reads no skipped row: it scans up to the next one, and not at all if fewer than
-        /// `scan_after` rows precede it.
+        /// A state that skips rows scans no skipped row.
         if (prepared.skipped_rows)
         {
             end = nextSkippedRow(row + 1, end);
@@ -1342,8 +1341,7 @@ private:
         else
         {
             prepared.scan_after = std::min(2 * prepared.scan_after, PreparedKeys::max_rows);
-            /// Only a lookup moves `last_row`, and a state that skips rows may look up no other row of this run: count the next
-            /// `scan_after` rows from this one.
+            /// A state that skips rows may look up no other row of this run, so count the next `scan_after` rows from this one.
             last_row = row;
         }
     }
@@ -1358,8 +1356,7 @@ private:
         return begin;
     }
 
-    /// A state that skips rows scans only if it knows which rows those are and compares keys byte by byte. If it skips no row
-    /// of the block, it scans like a state that skips none.
+    /// No scan without the skipped rows or byte-comparable keys; a block that skips no row scans like a state that skips none.
     NO_INLINE void setSkippedRows(const RowRange & rows) requires (prepare_keys)
     {
         if (!rows.skipped_rows || !key_slices.isUsable())
