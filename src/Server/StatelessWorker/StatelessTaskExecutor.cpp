@@ -40,6 +40,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
@@ -47,6 +48,7 @@ namespace FailPoints
     extern const char distributed_plan_delay_root_cause_report[];
     extern const char distributed_plan_delay_failed_task_release[];
     extern const char stateless_worker_expire_queries[];
+    extern const char stateless_worker_task_schedule_fault[];
 }
 
 namespace Setting
@@ -275,13 +277,15 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
     DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors)
 {
     const OpenTelemetry::TracingContext & trace_context = OpenTelemetry::CurrentContext();
-    size_t task_count = 0;
-    for (const auto & stage : batch.stages)
-        task_count += stage.tasks.size();
-    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Starting a batch of {} tasks of {}", task_count, unique_query_id);
 
-    size_t registered = 0;
-
+    struct PreparedTask
+    {
+        String unique_task_id;
+        TaskStatePtr state;
+        TaskPromisePtr promise;
+        DistributedQueryTaskDescription description;
+    };
+    VectorWithMemoryTracking<PreparedTask> prepared;
     for (auto & stage : batch.stages)
     {
         for (auto & [task, stream_sources] : stage.tasks)
@@ -294,150 +298,172 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             task_description.serialization_version = batch.serialization_version;
             task_description.exchange_stream_sources = std::move(stream_sources);
             task_description.task = std::move(task);
-            const String unique_task_id = makeUniqueTaskId(unique_query_id, task_description.task.task_id);
+            String unique_task_id = makeUniqueTaskId(unique_query_id, task_description.task.task_id);
 
             auto task_promise = std::make_shared<std::promise<std::optional<TaskFailure>>>();
             auto task_state = std::make_shared<TaskState>();
             task_state->completion_future = task_promise->get_future();
             task_state->collectors = collectors;
-
-            {
-                std::lock_guard lock(tasks_mutex);
-                /// Checked with the registration under one lock, so a task is either registered before `cancelQuery` closes the
-                /// token, and cancelled by it, or refused.
-                auto * query = findQueryLocked(unique_query_id, token);
-                /// An expired query counts as closed already, before `expireQueries` closes it.
-                if (!query || !query->open || std::chrono::steady_clock::now() >= query->expires_at)
-                {
-                    LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing {} of the {} tasks of {}: the query is not open under token {}",
-                        task_count - registered, task_count, unique_query_id, token);
-                    return registered == 0 ? StartResult::QueryNotOpen : StartResult::Started;
-                }
-                if (!query->task_ids.insert(unique_task_id).second)
-                {
-                    LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring a repeated start of task {}", unique_task_id);
-                    continue;
-                }
-                task_state->query_wakeup = query->wakeup;
-                try
-                {
-                    if (!tryRegisterTaskLocked(unique_task_id, task_state))
-                    {
-                        query->task_ids.erase(unique_task_id);
-                        continue;
-                    }
-                }
-                catch (...)
-                {
-                    query->task_ids.erase(unique_task_id);
-                    throw;
-                }
-                ++registered;
-                renewLocked(*query);
-            }
-
-            scheduleTask(unique_task_id, std::move(task_state), std::move(task_promise), std::move(task_description), unique_temp_file_path, trace_context);
+            prepared.push_back({std::move(unique_task_id), std::move(task_state), std::move(task_promise), std::move(task_description)});
         }
     }
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Starting a batch of {} tasks of {}", prepared.size(), unique_query_id);
+
+    VectorWithMemoryTracking<PreparedTask *> to_start;
+    to_start.reserve(prepared.size());
+    {
+        std::lock_guard lock(tasks_mutex);
+        /// The token is checked and the whole batch registered under one lock, so the batch is registered before `cancelQuery`
+        /// closes the token, and cancelled by it, or refused as a whole.
+        auto * query = findQueryLocked(unique_query_id, token);
+        /// An expired query counts as closed already, before `expireQueries` closes it.
+        if (!query || !query->open || std::chrono::steady_clock::now() >= query->expires_at)
+        {
+            LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing {} of the {} tasks of {}: the query is not open under token {}",
+                prepared.size(), prepared.size(), unique_query_id, token);
+            return StartResult::QueryNotOpen;
+        }
+        PreparedTask * registering = nullptr;
+        try
+        {
+            for (auto & task : prepared)
+            {
+                if (!query->task_ids.insert(task.unique_task_id).second)
+                {
+                    LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring a repeated start of task {}", task.unique_task_id);
+                    continue;
+                }
+                registering = &task;
+                task.state->query_wakeup = query->wakeup;
+                if (!tryRegisterTaskLocked(task.unique_task_id, task.state))
+                {
+                    query->task_ids.erase(task.unique_task_id);
+                    registering = nullptr;
+                    continue;
+                }
+                to_start.push_back(&task);
+                registering = nullptr;
+            }
+        }
+        catch (...)
+        {
+            /// Nothing of the batch stays registered, so a failed request means that none of its tasks runs.
+            auto unregister = [&](const PreparedTask & task) TSA_NO_THREAD_SAFETY_ANALYSIS
+            {
+                eraseTaskLocked(task.unique_task_id);
+                query->task_ids.erase(task.unique_task_id);
+            };
+            if (registering)
+                unregister(*registering);
+            for (const auto * task : to_start)
+                unregister(*task);
+            throw;
+        }
+        renewLocked(*query);
+    }
+
+    for (auto * task : to_start)
+        scheduleTask(task->unique_task_id, std::move(task->state), std::move(task->promise), std::move(task->description),
+            unique_temp_file_path, trace_context);
     return StartResult::Started;
 }
 
 void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
     DistributedQueryTaskDescription task_description_, const String & unique_temp_file_path, OpenTelemetry::TracingContext trace_context_)
 {
-    /// Callback for periodic cancellation check
-    auto is_task_cancelled = [cancelled = task_state->cancelled]() -> bool
+    try
     {
-        return *cancelled;
-    };
-
-    auto update_progress = [task_progress = task_state->progress](const Progress & progress)
-    {
-        task_progress->incrementPiecewiseAtomically(progress);
-    };
-
-    /// The coordinator learns the cause without waiting until the task frees its resources.
-    auto report_failure = [failure_slot = task_state->failure, query_wakeup = task_state->query_wakeup]
-    {
-        auto failure = currentTaskFailure();
-        fiu_do_on(FailPoints::distributed_plan_delay_root_cause_report,
+        /// Callback for periodic cancellation check
+        auto is_task_cancelled = [cancelled = task_state->cancelled]() -> bool
         {
-            if (!DistributedQueryCancellation::isConsequence(failure.code))
-                sleepForMilliseconds(1000);
-        });
-        failure_slot->set(std::move(failure));
-        query_wakeup->notify();
-    };
+            return *cancelled;
+        };
 
-    auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
-        collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
-        query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
-    {
-        /// The promise must be fulfilled strictly after the last log line of this task:
-        /// `getStatuses` treats a ready future as a terminal state
-        std::optional<TaskFailure> task_failure;
-        try
+        auto update_progress = [task_progress = task_state->progress](const Progress & progress)
         {
-            /// Set up on the task's thread, so the dispatch reply does not wait for it.
-            auto [query_context, object_storage, object_storage_path, logs_queue, client_logs_level]
-                = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context);
-            logs_queue_slot->set(logs_queue);
+            task_progress->incrementPiecewiseAtomically(progress);
+        };
 
-            auto query_scope = QueryScope::create(query_context);
+        /// The coordinator learns the cause without waiting until the task frees its resources.
+        auto report_failure = [failure_slot = task_state->failure, query_wakeup = task_state->query_wakeup]
+        {
+            auto failure = currentTaskFailure();
+            fiu_do_on(FailPoints::distributed_plan_delay_root_cause_report,
+            {
+                if (!DistributedQueryCancellation::isConsequence(failure.code))
+                    sleepForMilliseconds(1000);
+            });
+            failure_slot->set(std::move(failure));
+            query_wakeup->notify();
+        };
 
-            if (logs_queue)
-                CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
+        auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
+            collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
+            query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
+        {
+            /// The promise must be fulfilled strictly after the last log line of this task:
+            /// `getStatuses` treats a ready future as a terminal state
+            std::optional<TaskFailure> task_failure;
             try
             {
-                Stopwatch start_watch(CLOCK_MONOTONIC);
-                ASTSelectQuery ast_stub; /// FIXME: this is only used to populate query_kind
-                auto query_plan_hash = sipHash64(*task_description.serialized_query_plan);
-                /// Process-list insertion can throw (query limit); keep it inside the try.
-                auto process_list_entry = query_context->getProcessList().insert(task_description.task.task_id, query_plan_hash, &ast_stub, query_context, start_watch.getStart(), false);
-                query_context->setProcessListElement(process_list_entry->getQueryStatus());
+                /// Set up on the task's thread, so the dispatch reply does not wait for it.
+                auto [query_context, object_storage, object_storage_path, logs_queue, client_logs_level]
+                    = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context);
+                logs_queue_slot->set(logs_queue);
 
-                /// A dispatched task is by definition not the initiator's in-process execution, so its
-                /// exchanges use the streaming/persisted transports rather than in-memory queues.
-                doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
-                    /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                auto query_scope = QueryScope::create(query_context);
+
+                if (logs_queue)
+                    CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
+                try
+                {
+                    Stopwatch start_watch(CLOCK_MONOTONIC);
+                    ASTSelectQuery ast_stub; /// FIXME: this is only used to populate query_kind
+                    auto query_plan_hash = sipHash64(*task_description.serialized_query_plan);
+                    /// Process-list insertion can throw (query limit); keep it inside the try.
+                    auto process_list_entry = query_context->getProcessList().insert(task_description.task.task_id, query_plan_hash, &ast_stub, query_context, start_watch.getStart(), false);
+                    query_context->setProcessListElement(process_list_entry->getQueryStatus());
+
+                    /// A dispatched task is by definition not the initiator's in-process execution, so its
+                    /// exchanges use the streaming/persisted transports rather than in-memory queues.
+                    doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
+                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                }
+                catch (...)
+                {
+                    /// Log while still attached to the thread group, so the failure summary reaches
+                    /// the client's log stream along with the exception context the query machinery
+                    /// already logged from inside doExecuteTask.
+                    tryLogCurrentException(getLogger("StatelessTaskExecutor"),
+                        fmt::format("Task {} failed", task_description.task.task_id));
+
+                    task_failure = currentTaskFailure();
+                    /// Models a task that frees its resources long after its exchange connections close.
+                    if (!DistributedQueryCancellation::isConsequence(task_failure->code))
+                        fiu_do_on(FailPoints::distributed_plan_delay_failed_task_release, { sleepForMilliseconds(5000); });
+                }
             }
             catch (...)
             {
-                /// Log while still attached to the thread group, so the failure summary reaches
-                /// the client's log stream along with the exception context the query machinery
-                /// already logged from inside doExecuteTask.
-                tryLogCurrentException(getLogger("StatelessTaskExecutor"),
-                    fmt::format("Task {} failed", task_description.task.task_id));
-
+                tryLogCurrentException(__PRETTY_FUNCTION__);
                 task_failure = currentTaskFailure();
-                /// Models a task that frees its resources long after its exchange connections close.
-                if (!DistributedQueryCancellation::isConsequence(task_failure->code))
-                    fiu_do_on(FailPoints::distributed_plan_delay_failed_task_release, { sleepForMilliseconds(5000); });
             }
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-            task_failure = currentTaskFailure();
-        }
-        task_promise->set_value(task_failure);
-        query_wakeup->notify();
-    };
+            task_promise->set_value(task_failure);
+            query_wakeup->notify();
+        };
 
-    try
-    {
+        fiu_do_on(FailPoints::stateless_worker_task_schedule_fault,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure to schedule task {}", unique_task_id);
+        });
         thread_pool.scheduleOrThrow(std::move(task_function));
     }
     catch (...)
     {
-        /// The pool refused the task (e.g. saturated or shutting down). Drop the
-        /// half-published entry so `get_statuses` doesn't report "running" forever
-        /// for a task no thread is executing, and complete the promise with the
-        /// scheduling exception so future waiters fail fast.
+        /// The task stays registered and ends as failed, so its status poll reports the cause as for any other failure.
+        tryLogCurrentException(getLogger("StatelessTaskExecutor"), fmt::format("Cannot start task {}", unique_task_id));
         task_promise->set_value(currentTaskFailure());
-        std::lock_guard lock(tasks_mutex);
-        eraseTaskLocked(unique_task_id);
-        throw;
+        task_state->query_wakeup->notify();
     }
 }
 

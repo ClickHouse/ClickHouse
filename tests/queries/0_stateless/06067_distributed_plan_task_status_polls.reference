@@ -18,3 +18,8 @@
 ┌─error───────────────────────────────┬─reply_lost─┬─retried─┐
 │ FUNCTION_THROW_IF_VALUE_IS_NON_ZERO │          1 │       1 │
 └─────────────────────────────────────┴────────────┴─────────┘
+-- schedule_fault: a task that cannot start fails the query with its own error, which its status carries, not with the
+-- error of a refused request, and its worker accepted the whole batch (all_batches_accepted = 1).
+┌─error──────────┬─all_batches_accepted─┐
+│ FAULT_INJECTED │                    1 │
+└────────────────┴──────────────────────┘

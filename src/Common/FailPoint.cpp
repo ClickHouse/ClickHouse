@@ -542,6 +542,7 @@ namespace DB
     ONCE(stateless_worker_open_query_reply_lost) \
     ONCE(stateless_worker_status_reply_lost) \
     ONCE(stateless_worker_failing_status_reply_lost) \
+    ONCE(stateless_worker_task_schedule_fault) \
     REGULAR(stateless_worker_status_poll_fails) \
     REGULAR(stateless_worker_expire_queries) \
     ONCE(distributed_plan_cancel_query_lost) \

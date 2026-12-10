@@ -78,8 +78,8 @@ public:
         QueryNotOpen,
     };
 
-    /// Starts the tasks of a `start_tasks` batch of the query open under `token`, skipping those already started under it. A
-    /// task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
+    /// Registers the tasks of a `start_tasks` batch of the query open under `token` all together, skipping those already started
+    /// under it, then starts them; a task that cannot start ends as failed. `QueryNotOpen`: none of the batch is registered.
     StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
         const String & unique_temp_file_path, const TaskCollectors & collectors);
     struct TaskStatusEntry
@@ -184,7 +184,8 @@ private:
     /// Removes a task from `tasks`; false for an unknown one.
     bool eraseTaskLocked(const String & unique_task_id) TSA_REQUIRES(tasks_mutex);
 
-    /// Schedules a registered task in `thread_pool`; `trace_context_` is the dispatch request's.
+    /// Schedules a registered task in `thread_pool`; a task that cannot be scheduled ends as failed. `trace_context_` is the
+    /// dispatch request's.
     void scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
         DistributedQueryTaskDescription task_description_, const String & unique_temp_file_path, OpenTelemetry::TracingContext trace_context_);
 
