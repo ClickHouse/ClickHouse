@@ -110,6 +110,8 @@ append_case retired_result_spill k "${AGGREGATES}" 2 1
 
 # Aggregation without aggregate functions has a separate conversion path. An inline count stays
 # on the value-keyed method, which counts per dictionary position: it never switches dictionaries.
+# So do the keys alone when the index-keyed table could become two-level by the number of keys,
+# because the value-keyed method is faster than a two-level index-keyed table.
 append_case inline_count k ', count()' 1 1073741824
 append_case keys_only k '' 1 1073741824
 

@@ -1037,7 +1037,8 @@ private:
     void destroyAllAggregateStates(AggregatedDataVariants & result) const;
 
     bool canUseSingleLowCardinalityDictionary(AggregatedDataVariants::Type type) const;
-    bool isDictionaryTooSmallForIndexAggregation(const ColumnLowCardinality & column) const;
+    /// Whether the value-keyed method is faster than aggregation by dictionary index for this dictionary.
+    bool shouldAggregateDictionaryByValue(const ColumnLowCardinality & column) const;
     static const IColumn * getSingleLowCardinalityDictionary(const AggregatedDataVariants & result);
     bool bindSingleLowCardinalityDictionary(
         AggregatedDataVariants & result, const ColumnRawPtrs & key_columns) const;

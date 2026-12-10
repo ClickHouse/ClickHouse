@@ -1283,16 +1283,35 @@ static bool canAggregateByDictionaryIndex(const ColumnLowCardinality & column)
     return column.hasSingleDictionaryForPart() && !hasNegativeZeros(column);
 }
 
-bool Aggregator::isDictionaryTooSmallForIndexAggregation(const ColumnLowCardinality & column) const
+bool Aggregator::shouldAggregateDictionaryByValue(const ColumnLowCardinality & column) const
 {
     /// Without aggregate functions, the work per row is only the lookup of the key. The value-keyed method
     /// finds the cell of a row by its dictionary position in an array and looks up the hash table once per
     /// dictionary position that a block references, while the index-keyed method looks up the hash table
-    /// for every row. When the dictionary is much smaller than a block, the value-keyed method is faster.
-    /// The choice of the method sticks for the whole dictionary, so compare with the usual size of a block
-    /// rather than with the current block, which can be a small remainder of a range of marks.
+    /// for every row.
+    if (params.aggregates_size != 0)
+        return false;
+
+    const size_t dictionary_size = column.getDictionary().size();
+
+    /// When the dictionary is much smaller than a block, the value-keyed method is faster. The choice of the
+    /// method sticks for the whole dictionary, so compare with the usual size of a block rather than with the
+    /// current block, which can be a small remainder of a range of marks.
     static constexpr size_t min_rows_per_dictionary_value = 32;
-    return params.aggregates_size == 0 && column.getDictionary().size() * min_rows_per_dictionary_value <= params.max_block_size;
+    if (dictionary_size * min_rows_per_dictionary_value <= params.max_block_size)
+        return true;
+
+    /// The per-row lookup into a two-level table of `UInt64` keys, which spreads the keys over 256 small
+    /// tables, is several times slower than into a single-level one (as for a plain `UInt64` key with a few
+    /// thousand values). Only the single-level index-keyed table is faster than the value-keyed method, so keep
+    /// the value-keyed method for a dictionary whose index-keyed table could become two-level. The estimate of
+    /// the bytes is the buffer of a table with a cell for every value of the dictionary at the maximum fill.
+    const size_t estimated_table_bytes = dictionary_size * 2 * sizeof(AggregatedDataWithUInt64Key::cell_type);
+    return worthConvertToTwoLevel(
+        params.group_by_two_level_threshold,
+        dictionary_size,
+        params.group_by_two_level_threshold_bytes,
+        static_cast<Int64>(estimated_table_bytes));
 }
 
 ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
@@ -1315,7 +1334,7 @@ ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
 
     const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_column.get());
     if (!low_cardinality_column || !canAggregateByDictionaryIndex(*low_cardinality_column)
-        || isDictionaryTooSmallForIndexAggregation(*low_cardinality_column))
+        || shouldAggregateDictionaryByValue(*low_cardinality_column))
         return {};
 
     /// `ColumnAggregateFunction::index` retains source states and arenas that `byteSize` does not count.
@@ -3475,7 +3494,7 @@ bool Aggregator::executeOnBlock(const Columns & columns,
             const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
             /// A dictionary shard was selected for this dictionary by `getSingleLowCardinalityDictionaryForBlock`.
             if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column)
-                && (is_dictionary_shard || !isDictionaryTooSmallForIndexAggregation(*low_cardinality_column)))
+                && (is_dictionary_shard || !shouldAggregateDictionaryByValue(*low_cardinality_column)))
             {
                 /// Dictionary indexes are local to one verified `MergeTree` part: keep this producer
                 /// on the baseline path, without staged adaptive records keyed by index.
