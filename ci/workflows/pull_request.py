@@ -112,13 +112,10 @@ CFI_TEMP_INTEGRATION_RELEASE_JOBS = common_integration_test_job_config.parametri
     *[
         Job.ParamSet(
             parameter=f"{build}, {batch}/{total_batches}",
-            runs_on=RunnerLabels.ARM_MEDIUM if build.startswith("arm") else RunnerLabels.AMD_MEDIUM,
-            requires=[artifact],
+            runs_on=RunnerLabels.AMD_MEDIUM,
+            requires=[ArtifactNames.CH_AMD_RELEASE],
         )
-        for build, artifact in (
-            ("arm_release", ArtifactNames.CH_ARM_RELEASE),
-            ("amd_release", ArtifactNames.CH_AMD_RELEASE),
-        )
+        for build in ("amd_release",)
         for total_batches in (5,)
         for batch in range(1, total_batches + 1)
     ],
@@ -304,7 +301,7 @@ workflow = Workflow.Config(
         # TEMPORARY (revert before merge), see `CFI_TEMP_INTEGRATION_RELEASE_JOBS`.
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.functional_tests_master_release_jobs
+            for job in JobConfigs.functional_tests_full_mq_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
