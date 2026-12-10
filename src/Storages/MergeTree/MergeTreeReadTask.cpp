@@ -552,6 +552,14 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
     return res;
 }
 
+void MergeTreeReadTask::finishColumnsCacheWrites()
+{
+    if (readers.main)
+        readers.main->finishColumnsCacheWrites();
+    for (auto & reader : readers.prewhere)
+        reader->finishColumnsCacheWrites();
+}
+
 void MergeTreeReadTask::addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_)
 {
     prewhere_unmatched_marks.insert(prewhere_unmatched_marks.end(), mark_ranges_.begin(), mark_ranges_.end());

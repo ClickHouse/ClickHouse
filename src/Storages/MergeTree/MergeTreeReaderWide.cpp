@@ -1003,6 +1003,12 @@ void MergeTreeReaderWide::resetAccumulation()
     accumulated_columns.clear();
 }
 
+void MergeTreeReaderWide::finishColumnsCacheWrites()
+{
+    finishAccumulatedGranules();
+    flushColumnsCacheWrites();
+}
+
 void MergeTreeReaderWide::flushColumnsCacheWrites()
 {
     if (!pending_entries.empty())

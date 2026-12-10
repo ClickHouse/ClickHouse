@@ -58,6 +58,8 @@ public:
 
     bool canReadWholeColumnsCacheStripe(size_t mark) override;
 
+    void finishColumnsCacheWrites() override;
+
     void prefetchBeginOfRange(Priority priority) override;
 
     void updateReadRequestMap(MarkRangesPtr request_map) override;

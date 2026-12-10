@@ -77,6 +77,10 @@ public:
     /// holds anyway: the stripe is served from the cache, or is going to be written to it.
     virtual bool canReadWholeColumnsCacheStripe(size_t /*mark*/) { return false; }
 
+    /// The read task of the reader is over: write to the columns cache the granules that the reader
+    /// has copied for it and read to their end, instead of dropping the copy when the reader goes away.
+    virtual void finishColumnsCacheWrites() {}
+
     [[nodiscard]] virtual bool producesFilterOnly() const { return false; }
 
     virtual ~IMergeTreeReader() = default;

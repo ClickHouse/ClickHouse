@@ -678,6 +678,12 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                         data_part_info->getIndexGranularity().hasFinalMark());
                 }
 
+                /// The granules that the readers copied for the columns cache are written now: the
+                /// readers go away with the task unless the next task reads the same part, and a range
+                /// that later `PREWHERE` steps read only in part is not read to its end.
+                if (task)
+                    task->finishColumnsCacheWrites();
+
                 task = algorithm->getNewTask(*pool, task.get());
             }
 

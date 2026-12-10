@@ -713,6 +713,12 @@ bool MergeTreeReaderCompact::isGranuleColumnCached(size_t pos, size_t mark) cons
 
 /// The cache can still reject a stripe read whole for it (too large for a shard, budget used up, invalidated), leaving
 /// a block larger than `preferred_block_size_bytes`, see `MergeTreeReaderWide::canReadWholeColumnsCacheStripe`.
+void MergeTreeReaderCompact::finishColumnsCacheWrites()
+{
+    finishAllAccumulations();
+    flushPendingColumnsCacheWrites();
+}
+
 bool MergeTreeReaderCompact::canReadWholeColumnsCacheStripe(size_t mark)
 {
     if (has_columns_read_only_from_part)
