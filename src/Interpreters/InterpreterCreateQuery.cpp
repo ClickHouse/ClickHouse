@@ -1244,7 +1244,8 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     if (has_engine_arguments && !create.storage->isExtendedStorageDefinition() && !has_indices_or_projections)
         return;
 
-    const bool replicated = startsWith(engine.name, "Replicated");
+    /// `SimpleReplicated*MergeTree` takes its defaults from `replicated_merge_tree` as well.
+    const bool replicated = startsWith(engine.name, "Replicated") || startsWith(engine.name, "SimpleReplicated");
     const auto & server_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
 
     auto add_if_enabled_and_absent = [&](std::string_view name, bool enabled)
