@@ -20,11 +20,13 @@ constexpr Float64 MIN_STEP = 1e-300;
 
 constexpr Int64 SECONDS_PER_DAY = 86400;
 
-/// The supported range of the time zone tables, with a margin.
-constexpr Float64 MIN_TIME = -2208988800.0; /// 1900-01-01
-constexpr Float64 MAX_TIME = 10413792000.0; /// 2300-01-01
-constexpr Int64 MIN_YEAR = 1900;
-constexpr Int64 MAX_YEAR = 2299;
+/// The range of the times that have a date in `DateLUTImpl`: the years from 0000 to 9999.
+/// Every value of `Date32` is inside of it. A value of `DateTime64` outside of it is shown as the nearest end of the range,
+/// the same as it is written as text.
+constexpr Float64 MIN_TIME = -62167219200.0; /// 0000-01-01 00:00:00 UTC
+constexpr Float64 MAX_TIME = 253402300799.0; /// 9999-12-31 23:59:59 UTC
+constexpr Int64 MIN_YEAR = 0;
+constexpr Int64 MAX_YEAR = 9999;
 
 DateLUTImpl::Time toTime(Float64 seconds)
 {
@@ -199,6 +201,10 @@ constexpr TimeStep TIME_STEPS[] =
     {TimeUnit::Year, 50, 50 * YEAR},
     {TimeUnit::Year, 100, 100 * YEAR},
     {TimeUnit::Year, 200, 200 * YEAR},
+    {TimeUnit::Year, 500, 500 * YEAR},
+    {TimeUnit::Year, 1000, 1000 * YEAR},
+    {TimeUnit::Year, 2000, 2000 * YEAR},
+    {TimeUnit::Year, 5000, 5000 * YEAR},
 };
 
 Int64 floorToMultiple(Int64 value, Int64 divisor)
@@ -319,11 +325,17 @@ VectorWithMemoryTracking<ChartTick> makeTicksOfTimeStep(const TimeStep & step, F
         }
         case TimeUnit::Day:
         {
-            Int64 day = time_zone.toDayNum(min_time).toUnderType();
+            Int64 first_day = time_zone.toDayNum(min_time).toUnderType();
+            Int64 day = first_day;
             if (step.count == 7)
                 day -= time_zone.toDayOfWeek(ExtendedDayNum(static_cast<Int32>(day))) - 1; /// Weeks start on Monday.
             else
                 day = floorToMultiple(day, step.count);
+
+            /// A day before the range has no tick. And it can be before the first day that has a date:
+            /// then its time would be the time of that first day, as if it were inside the range.
+            if (day < first_day)
+                day += step.count;
 
             Int64 last_day = time_zone.toDayNum(max_time).toUnderType();
             for (; day <= last_day; day += step.count)
