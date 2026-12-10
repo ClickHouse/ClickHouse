@@ -42,6 +42,14 @@ namespace
         AccessRightsElements elements;
         if (with_implicit)
             elements = ContextAccess::addImplicitAccessRights(access, *access_control).getElements();
+        else if (attach_mode)
+        {
+            /// Preserve a global `ALL` even with partial revokes or different grant options.
+            /// While explicit `FUNCTION` grants are disabled, any global `FUNCTION` originated in `ALL`.
+            const auto implicit_from_all
+                = AccessControl::hasFunctionsRequiringGrant() ? AccessFlags::allFlags() : AccessFlags::allFunctionFlags();
+            elements = access.getElements(implicit_from_all);
+        }
         else
             elements = access.getElements();
 

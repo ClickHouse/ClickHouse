@@ -716,19 +716,20 @@ public:
         optimizeTree();
     }
 
-    [[nodiscard]] ProtoElements getElements() const
+    [[nodiscard]] ProtoElements getElements(const AccessFlags & parent_flags) const
     {
         ProtoElements res;
-        getElementsRec(res, {}, *this, {}, "");
+        getElementsRec(res, {}, *this, parent_flags, "");
         return res;
     }
 
-    static ProtoElements getElements(const Node & node, const Node & node_with_grant_option)
+    static ProtoElements getElements(
+        const Node & node, const Node & node_with_grant_option, const AccessFlags & parent_flags, const AccessFlags & parent_flags_go)
     {
         ProtoElements res;
         Node tmp_node = node;
         Node tmp_node_go = node_with_grant_option;
-        getElementsRec(res, {}, &tmp_node, {}, &tmp_node_go, {}, "");
+        getElementsRec(res, {}, &tmp_node, parent_flags, &tmp_node_go, parent_flags_go, "");
         return res;
     }
 
@@ -1651,13 +1652,26 @@ void AccessRights::revokeWildcardGrantOption(const AccessFlags & flags, std::str
 void AccessRights::revokeWildcardGrantOption(const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) { revokeImpl<true, true>(flags, database, table, columns); }
 void AccessRights::revokeWildcardGrantOption(const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) { revokeImpl<true, true>(flags, database, table, columns); }
 
-AccessRightsElements AccessRights::getElements() const
+AccessRightsElements AccessRights::getElements(const AccessFlags & implicit_from_all) const
 {
     if (!root)
         return {};
-    if (!root_with_grant_option)
-        return root->getElements().getResult();
-    return Node::getElements(*root, *root_with_grant_option).getResult();
+
+    AccessFlags parent_flags;
+    AccessFlags parent_flags_go;
+    if (implicit_from_all && root->flags.contains(implicit_from_all))
+    {
+        parent_flags = AccessFlags::allFlags();
+        if (root_with_grant_option && root_with_grant_option->flags.contains(implicit_from_all))
+            parent_flags_go = parent_flags;
+    }
+
+    auto elements = root_with_grant_option
+        ? Node::getElements(*root, *root_with_grant_option, parent_flags, parent_flags_go).getResult()
+        : root->getElements(parent_flags).getResult();
+    if (parent_flags)
+        elements.emplace(elements.begin(), parent_flags)->grant_option = bool(parent_flags_go);
+    return elements;
 }
 
 

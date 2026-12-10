@@ -98,6 +98,34 @@ def test_grant_all_includes_function():
     assert instance.query("SELECT hex('a')", user="A") == "61\n"
 
 
+def test_stored_all_and_explicit_function_grants():
+    instance.query("CREATE USER A, B")
+    instance.query("GRANT ALL ON *.* TO A")
+    instance.query("REVOKE SELECT ON db.t FROM A")
+    instance.query("GRANT INSERT ON *.* TO A WITH GRANT OPTION")
+    instance.query("GRANT FUNCTION ON * TO B WITH GRANT OPTION")
+
+    before = {}
+    for user in ("A", "B"):
+        before[user] = instance.query(f"SHOW GRANTS FOR {user}")
+        user_id = instance.query(
+            f"SELECT id FROM system.users WHERE name = '{user}'"
+        ).strip()
+        stored = instance.exec_in_container(
+            ["cat", f"/var/lib/clickhouse/access/{user_id}.sql"]
+        )
+        if user == "A":
+            assert "GRANT ALL ON *.*" in stored
+            assert "FUNCTION ON *" not in stored
+        else:
+            assert "GRANT FUNCTION ON *" in stored
+            assert "GRANT ALL ON *.*" not in stored
+
+    instance.restart_clickhouse()
+    for user, grants in before.items():
+        assert instance.query(f"SHOW GRANTS FOR {user}") == grants
+
+
 def test_grant_for_another_function_is_not_enough():
     instance.query("CREATE USER A")
     instance.query("GRANT FUNCTION ON plus TO A")
