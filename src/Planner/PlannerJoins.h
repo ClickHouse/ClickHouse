@@ -6,6 +6,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
@@ -273,7 +274,10 @@ struct JoinAlgorithmParams
 
     std::optional<UInt64> rhs_size_estimation;
     std::optional<UInt64> probe_rows_estimation;
-    bool keep_probe_width = false;
+    /// The previous complete probe of this join, read once from the statistics of the join output.
+    std::optional<HashJoinMatchEntry> previous_run;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
     std::optional<UInt64> result_rows_estimation;
 
     /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when

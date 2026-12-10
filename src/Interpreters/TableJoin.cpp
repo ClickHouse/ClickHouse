@@ -72,7 +72,6 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_in_join;
     extern const SettingsUInt64 max_joined_block_size_rows;
     extern const SettingsUInt64 max_joined_block_size_bytes;
-    extern const SettingsUInt64 max_memory_usage;
     extern const SettingsUInt64 max_rows_in_join;
     extern const SettingsBool parallel_non_joined_rows_processing;
     extern const SettingsUInt64 partial_merge_join_left_table_buffer_bytes;
@@ -249,7 +248,6 @@ TableJoin::TableJoin(
     , enable_robin_hood_hash_under_memory_pressure(settings[Setting::enable_robin_hood_hash_under_memory_pressure])
     , join_runtime_filter_from_fixed_hash_table(settings[Setting::join_runtime_filter_from_fixed_hash_table])
     , enable_packed_string_keys_in_hash_join(settings[Setting::enable_packed_string_keys_in_hash_join])
-    , max_memory_usage(settings[Setting::max_memory_usage])
     , tmp_volume(tmp_volume_)
     , tmp_data(tmp_data_)
     , analyze_mode(analyze_mode_)
@@ -291,7 +289,6 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , enable_robin_hood_hash_under_memory_pressure(settings.enable_robin_hood_hash_under_memory_pressure)
     , join_runtime_filter_from_fixed_hash_table(settings.join_runtime_filter_from_fixed_hash_table)
     , enable_packed_string_keys_in_hash_join(settings.enable_packed_string_keys_in_hash_join)
-    , max_memory_usage(settings.max_bytes_in_join)
     , tmp_volume(tmp_volume_)
     , tmp_data(tmp_data_)
     , analyze_mode(settings.join_analyze_mode)
@@ -1287,11 +1284,6 @@ bool TableJoin::isEnabledAlgorithm(const std::vector<JoinAlgorithm> & join_algor
     if (join_algorithm_is_default && std::ranges::find(default_algorithms, val) != default_algorithms.end())
         return true;
     return std::ranges::find(join_algorithms, val) != join_algorithms.end();
-}
-
-size_t TableJoin::getMaxMemoryUsage() const
-{
-    return max_memory_usage;
 }
 
 void TableJoin::swapSides()

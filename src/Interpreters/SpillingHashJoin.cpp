@@ -174,9 +174,9 @@ size_t SpillingHashJoin::getMaxBuildThreads() const
     return hash_join->getMaxBuildThreads();
 }
 
-bool SpillingHashJoin::resizeProbeSideToMaxStreams() const
+size_t SpillingHashJoin::getProbeStreamsCutoff() const
 {
-    return hash_join->resizeProbeSideToMaxStreams();
+    return hash_join->getProbeStreamsCutoff();
 }
 
 std::string SpillingHashJoin::getAlgorithm() const
@@ -591,6 +591,9 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
     chosen_join->onProbePhaseFinish(matched_right_rows);
+    /// The join that took over counts no matches of the original `hash_join`.
+    if (chosen_join != hash_join)
+        hash_join->onProbePhaseFinish(std::nullopt);
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const
@@ -631,6 +634,8 @@ JoinResultPtr SpillingHashJoin::joinBlockWithProbeHistory(Block block, Fingerpri
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
         return hash_join->joinBlockWithProbeHistory(std::move(block), history);
 
+    if (chosen_join != hash_join)
+        hash_join->countProbeBlock(block.rows());
     return chosen_join->joinBlockWithProbeHistory(std::move(block), history);
 }
 

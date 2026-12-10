@@ -183,9 +183,6 @@ private:
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
 
-    /// Value if setting max_memory_usage for query, can be used when max_bytes_in_join is not specified.
-    size_t max_memory_usage = 0;
-
     /// Decision by the planner whether to enable row store tranformation or not.
     NameSet row_store_candidate_columns;
     std::unordered_map<String, Float64> right_columns_avg_bytes;
@@ -301,7 +298,6 @@ public:
     JoinStrictness strictness() const;
     bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
     const SizeLimits & sizeLimits() const { return size_limits; }
-    size_t getMaxMemoryUsage() const;
 
     VolumePtr getGlobalTemporaryVolume() { return tmp_volume; }
 

@@ -102,6 +102,7 @@ namespace ErrorCodes
     extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static std::optional<ASOFJoinInequality> operatorToAsofInequality(JoinConditionOperator op)
@@ -2812,8 +2813,11 @@ void JoinStepLogical::buildPhysicalJoin(
         join_settings.join_algorithms.insert(join_settings.join_algorithms.begin(), *planned);
     }
 
-    UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
-    UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
+    /// A subquery can disable the statistics of its joins: the setting of the query is not enough.
+    const bool collect_hash_table_stats
+        = optimization_settings.collect_hash_table_stats_during_joins && join_settings.collect_hash_table_stats_during_joins;
+    UInt64 hash_table_key_hash = collect_hash_table_stats ? join_step->getRightHashTableCacheKey() : 0;
+    UInt64 join_output_key_hash = collect_hash_table_stats ? join_step->getJoinOutputCacheKey() : 0;
 
     if (!join_step->join_algorithm_params)
     {
@@ -2836,16 +2840,33 @@ void JoinStepLogical::buildPhysicalJoin(
             join_step->join_algorithm_params->probe_rows_estimation
                 = QueryPlanOptimizations::getFingerprintProbeRows(*node.children[0], optimization_settings.find_single_node_read);
 #endif
-        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
-        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+
+        if (join_output_key_hash)
+            join_step->join_algorithm_params->previous_run = getHashJoinMatchHint(StatsCollectingParams{
+                /*key_=*/join_output_key_hash,
+                /*enable=*/optimization_settings.collect_hash_table_stats_during_joins,
+                optimization_settings.max_entries_for_hash_table_stats,
+                optimization_settings.max_size_to_preallocate_for_joins});
+
         const auto & probe = join_step->left_relation;
         const auto & build = join_step->right_relation;
         const auto & op = join_step->getJoinOperator();
-        join_step->join_algorithm_params->keep_probe_width = (probe.estimated_rows
-            && (*probe.estimated_rows <= 1
-                || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
-                    && *probe.estimated_rows <= join_settings.max_block_size)))
-            || (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness));
+        const auto & previous_run = join_step->join_algorithm_params->previous_run;
+        size_t & probe_streams_cutoff = join_step->join_algorithm_params->probe_streams_cutoff;
+        if (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness))
+            probe_streams_cutoff = 0;
+        else if (previous_run)
+            probe_streams_cutoff
+                = previous_run->probe_rows > join_settings.max_block_size ? optimization_settings.max_threads : previous_run->probe_blocks;
+        /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
+        /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
+        else if (probe.estimated_rows
+                 && (*probe.estimated_rows <= 1
+                     || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
+                         && *probe.estimated_rows <= join_settings.max_block_size)))
+            probe_streams_cutoff = 0;
+        else
+            probe_streams_cutoff = 2;
 
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;
@@ -3202,6 +3223,11 @@ static void serializeNodeList(
     }
 }
 
+static bool inputsShareColumnName(const Block & left_header, const Block & right_header)
+{
+    return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
+}
+
 /// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
 /// ignores it, so adding one keeps both directions of the wire compatible.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
@@ -3216,6 +3242,26 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
     actions_dag->serialize(ctx.out, ctx.registry);
+
+    /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
+    if (ctx.step_version >= 2)
+    {
+        for (const auto * input : actions_dag->getInputs())
+        {
+            JoinActionRef input_ref(input, expression_actions);
+            if (input_ref.fromLeft())
+                writeIntBinary(UInt8(0), ctx.out);
+            else if (input_ref.fromRight())
+                writeIntBinary(UInt8(1), ctx.out);
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
+        }
+    }
+    else if (inputsShareColumnName(*input_headers.front(), *input_headers.back()))
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing a join whose two inputs share a column name requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
 
     join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
     serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
@@ -3295,7 +3341,33 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto left_header = ctx.input_headers.front();
     auto right_header = ctx.input_headers.back();
-    JoinExpressionActions expression_actions(*left_header, *right_header, std::move(actions_dag));
+    JoinExpressionActions expression_actions;
+    if (ctx.step_version >= 2)
+    {
+        const auto & inputs = actions_dag.getInputs();
+        VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
+        for (size_t i = 0; i < inputs.size(); ++i)
+        {
+            UInt8 value = 0;
+            readIntBinary(value, ctx.in);
+            if (value > 1)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
+            input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
+            if (!(value == 0 ? *left_header : *right_header).has(inputs[i]->result_name))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
+                                inputs[i]->result_name, toString(input_sides[i]));
+        }
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
+    }
+    else
+    {
+        if (inputsShareColumnName(*left_header, *right_header))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
+    }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
@@ -3415,8 +3487,11 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the set operation of the join.
-    const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
+    /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
+    const QueryPlanStepRegistry::StepVersions versions{
+        {0, 0},
+        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

@@ -1,0 +1,141 @@
+---
+title: 'كيفية الاستعلام عن جداول ذات مخططات مختلفة باستخدام دالة الجدول merge'
+sidebarTitle: 'دالة merge على جداول ذات مخططات مختلفة'
+slug: /resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes
+description: 'كيفية قراءة حقل نُقل من مفتاح في Map إلى عمود مستقل عند الاستعلام عن الجداول القديمة والجديدة معًا باستخدام دالة الجدول merge أو جدول Merge.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Functions']
+keywords: ['merge table function', 'Merge engine', 'schema change', 'table rollover', 'Map', 'ALIAS column', 'UNKNOWN_IDENTIFIER']
+---
+
+تُنشئ دالة الجدول [`merge`](/ar/reference/functions/table-functions/merge) بنيتها باعتبارها اتحادًا لأعمدة جميع الجداول المطابقة، وتُملأ الأعمدة غير الموجودة في جدول ما بالقيم الافتراضية في صفوف ذلك الجدول. لذلك، عندما ينتقل حقل بين الجداول، كأن يُنقل من مفتاح في `Map` إلى عمود مستقل، يمكنك إما كتابة تعبير واحد يجلب القيمة من موضعها أينما كان، أو إضافة عمود `ALIAS` إلى الجدول القديم لتحتوي جميع الجداول على العمود نفسه.
+
+## مثال {#example}
+
+يخزّن الجدول القديم رمز الحالة داخل `Map`، بينما يخصّص له الجدول الجديد عمودًا مستقلًا:
+
+```sql
+CREATE TABLE logs_v1
+(
+    ts DateTime,
+    attributes Map(LowCardinality(String), String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+CREATE TABLE logs_v2
+(
+    ts DateTime,
+    status_code String,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+INSERT INTO logs_v1 VALUES
+    ('2024-09-01 10:00:00', {'status_code': '200', 'host': 'a'}, 'old 1'),
+    ('2024-09-01 11:00:00', {'status_code': '500'}, 'old 2');
+
+INSERT INTO logs_v2 VALUES
+    ('2024-09-05 10:00:00', '404', 'new 1'),
+    ('2024-09-05 11:00:00', '200', 'new 2');
+```
+
+تُعيد قراءة كلا الجدولين عبر `merge` اتحاد الأعمدة الموجودة فيهما. ويُبيّن العمود الافتراضي `_table` الجدول الذي ينتمي إليه كل صف:
+
+```sql
+SELECT _table, *
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┬─attributes───────────────────────┬─message─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │             │ {'status_code':'200','host':'a'} │ old 1   │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │             │ {'status_code':'500'}            │ old 2   │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404         │ {}                               │ new 1   │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │ {}                               │ new 2   │
+   └─────────┴─────────────────────┴─────────────┴──────────────────────────────────┴─────────┘
+```
+
+## الخيار 1: تعبير واحد يغطي الموضعين {#option-1-one-expression-over-both-locations}
+
+نظرًا لوجود كلٍّ من `attributes` و`status_code` في البنية المدمجة، يمكن لتعبير واحد أن يختار بينهما:
+
+```sql
+SELECT
+    _table,
+    ts,
+    if(mapContains(attributes, 'status_code'), attributes['status_code'], status_code) AS code
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```
+
+لا يتغير شيء في الجداول، لكن على كل استعلام أن يكرر التعبير.
+
+## الخيار 2: إضافة عمود ALIAS إلى الجدول القديم {#option-2-add-an-alias-column-to-the-old-table}
+
+أضِف إلى الجدول القديم عمودًا بالاسم الجديد تُحسب قيمته من `Map`. وبذلك يمكن للاستعلامات استخدام اسم العمود الجديد في جميع الجداول:
+
+```sql
+ALTER TABLE logs_v1
+    ADD COLUMN status_code String ALIAS attributes['status_code'];
+
+SELECT _table, ts, status_code
+FROM merge(currentDatabase(), '^logs_v')
+WHERE status_code = '200'
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200         │
+2. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │
+   └─────────┴─────────────────────┴─────────────┘
+```
+
+لا يُخزَّن عمود [`ALIAS`](/ar/reference/statements/create/table#alias)، بل يُقيَّم تعبيره عند قراءة العمود، ولذلك فإن إضافته لا تغيّر سوى البيانات الوصفية للجدول.
+
+إذا أردت تخزين القيم، فعرِّف العمود بوصفه [`MATERIALIZED`](/ar/reference/statements/create/table#materialized) بدلاً من ذلك. وإضافة عمود `MATERIALIZED` هي أيضاً تغيير في البيانات الوصفية فقط: إذ يظل التعبير يُحسب عند القراءة بالنسبة إلى أجزاء البيانات الموجودة، ولا تُكتب القيم إلا عند دمج أجزاء البيانات أو عند تشغيل [`ALTER TABLE ... MATERIALIZE COLUMN`](/ar/reference/statements/alter/column#materialize-column)، وهو تعديل يعيد كتابة العمود في جميع أجزاء البيانات.
+
+## أمور ينبغي مراعاتها {#things-to-keep-in-mind}
+
+* الوسيطة الثانية للدالة `merge` تعبير نمطي وليست نمط glob. فالتعبير `'^logs_v'` يطابق كل جدول يبدأ اسمه بـ `logs_v`. وعند تمرير وسيطة واحدة، `merge('^logs_v')`، تُستخدم قاعدة البيانات الحالية.
+* يُستنتج اتحاد الأعمدة في ClickHouse 25.1 والإصدارات الأحدث. ويحدّد الإعداد [`merge_table_max_tables_to_look_for_schema_inference`](/ar/reference/settings/session-settings/other#merge_table_max_tables_to_look_for_schema_inference) الحدَّ الأقصى لعدد الجداول التي تُفحص (القيمة الافتراضية 1000). أما في الإصدارات الأقدم، فكانت البنية تُؤخذ من أحد الجداول، ويفشل أي استعلام يشير إلى عمود من جدول آخر بالخطأ `UNKNOWN_IDENTIFIER`.
+* إذا اختلف نوع العمود من جدول إلى آخر، يُستنتج نوع مشترك. فمثلًا، ينتج عن `UInt16` و`UInt64` النوع `UInt64`. لذا احرص على أن تكون أنواع الأعمدة التي تحمل الاسم نفسه متوافقة.
+* الجدول الذي يستخدم المحرك [`Merge`](/ar/reference/engines/table-engines/special/merge) ويُنشأ دون قائمة أعمدة يستنتج بنيته بالطريقة نفسها، ولكن مرة واحدة فقط عند إنشائه. ولن تظهر من خلاله الأعمدة التي تُضاف لاحقًا إلى الجداول الأساسية إلا بعد إعادة إنشائه. أما دالة الجدول `merge` فتستنتج البنية مع كل استعلام.
+
+في الإصدارات التي لا يتوفر فيها اتحاد الأعمدة، اكتب عبارة `SELECT` منفصلة لكل تخطيط جدول، ثم ادمجها باستخدام `UNION ALL`:
+
+```sql
+SELECT *
+FROM
+(
+    SELECT 'logs_v1' AS source, ts, attributes['status_code'] AS code
+    FROM logs_v1
+    UNION ALL
+    SELECT 'logs_v2' AS source, ts, status_code AS code
+    FROM logs_v2
+)
+ORDER BY ts;
+```
+
+```text
+   ┌─source──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```
