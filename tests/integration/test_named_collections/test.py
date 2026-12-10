@@ -2045,10 +2045,15 @@ def test_drop_waits_for_pending_table_load(cluster):
     finally:
         # The config is reset even if the server is down and the SQL cleanup fails, so that a later
         # restart does not pause the loads again.
+        # The drop worker is joined even if disabling the failpoint fails, so that its client does not
+        # outlive the test on the shared node. Its query has a timeout of 120 s, so a longer join is bounded.
         try:
-            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-            if drop_thread is not None:
-                drop_thread.join(timeout=120)
+            try:
+                node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+            finally:
+                if drop_thread is not None:
+                    drop_thread.join(timeout=180)
+                    assert not drop_thread.is_alive(), "The drop worker did not stop"
         finally:
             replace_in_server_config(
                 node, f"<{failpoint}>true</{failpoint}>", f"<{failpoint}>false</{failpoint}>"

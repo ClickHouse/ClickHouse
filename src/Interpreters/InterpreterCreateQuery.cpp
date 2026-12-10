@@ -442,12 +442,13 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     /// cannot be detached permanently, so every database with metadata is attached at the server start).
     /// The entries are kept once the database is created, and also when a failed create could not be rolled
     /// back completely: an attached database or its published metadata still references the collection.
-    /// `removeDependencies` does not allocate for an identifier without a UUID, so the cleanup cannot throw
-    /// during stack unwinding.
+    /// `removeDependencies` does not allocate for an identifier without a UUID, and the identifier is built
+    /// in advance, so the cleanup cannot throw during stack unwinding.
     bool keep_dependencies = false;
+    const StorageID created_database_id = StorageID::createDatabaseOnly(database_name);
     SCOPE_EXIT({
         if (!keep_dependencies)
-            NamedCollectionFactory::instance().removeDependencies(StorageID::createDatabaseOnly(database_name));
+            NamedCollectionFactory::instance().removeDependencies(created_database_id);
     });
 
     DatabasePtr database = DatabaseFactory::instance().get(
