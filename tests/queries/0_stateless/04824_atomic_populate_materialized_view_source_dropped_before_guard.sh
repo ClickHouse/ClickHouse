@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-fasttest
+# Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
+# Tag no-random-detach: the background `CREATE MATERIALIZED VIEW mv_04824 ... POPULATE` must pause at a fail point,
+#   but fails with `UNKNOWN_TABLE` while the reattach by the next client has `src_04824` detached, so
+#   `SYSTEM WAIT FAILPOINT ... PAUSE` waits forever
 # - no-parallel - due to usage of fail points, and `materialized_views_populate_atomically` is on by
 #   default, so a concurrent `CREATE MATERIALIZED VIEW ... POPULATE` of another test would hit them too.
 # - no-replicated-database - the CREATE would go through the replicated DDL log, where the population is

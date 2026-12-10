@@ -2,8 +2,8 @@
 # Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
-# Tag no-random-detach: a reattachment of `queue` interrupts the processing cycle started by `SYSTEM REFRESH`, and
-#   the next one starts only after the polling timeout of one hour
+# Tag no-random-detach: while `mv` is detached during the cycle started by `SYSTEM REFRESH`, the batch of a file finds
+#   no view, discards its row and still commits the file as processed, so the row never gets to `dst` (issue #139744)
 
 # With the file-count commit limit disabled and a row limit of one row, every batch has one file.
 # A batch which processed files must continue the consumption cycle instead of ending it

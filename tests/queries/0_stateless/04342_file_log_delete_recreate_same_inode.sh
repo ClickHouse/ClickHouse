@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # Tag no-fasttest: the FileLog engine is Linux-only (USE_FILELOG is gated on
+# Tag no-random-detach: the directory watcher of `file_log` must keep the `REMOVED` + `ADDED` events of `a.csv` until
+#   `ATTACH TABLE file_log_mv`; a reattached `file_log` has lost them and resumes the inode from the stored offset: 4
+#   rows in `sink`, never 5
 # OS_LINUX and depends on inotify), so it is absent from the Darwin/fast-test
 # build and `ENGINE = FileLog` would fail with UNKNOWN_STORAGE there.
 # Tag no-parallel: FileLog -> MV streaming latency depends on `BackgroundSchedulePool`
