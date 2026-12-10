@@ -2570,7 +2570,8 @@ void HashJoin::createLazyRuntimeBloomFilter()
         std::move(targets),
         *data->tables.front(),
         deferred_filters.front().descriptor.probe_rows_estimate,
-        query_context->getSettingsRef()[Setting::max_threads]);
+        query_context->getSettingsRef()[Setting::max_threads],
+        deferred_filters.front().descriptor.build_without_cost_check);
 }
 
 namespace JoinProbe

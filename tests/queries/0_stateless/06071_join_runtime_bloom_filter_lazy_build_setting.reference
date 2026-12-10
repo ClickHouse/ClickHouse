@@ -1,0 +1,15 @@
+-- small stream filter
+auto	200000	1999900000
+forced	200000	1999900000
+off	200000	1999900000
+-- default stream filter
+auto	200000	1999900000
+forced	200000	1999900000
+off	200000	1999900000
+-- filters deferred to the join, built, declined
+lazy_build_default_auto	0	0	0
+lazy_build_default_forced	1	1	0
+lazy_build_default_off	0	0	0
+lazy_build_small_auto	1	0	1
+lazy_build_small_forced	1	1	0
+lazy_build_small_off	0	0	0

@@ -89,7 +89,8 @@ public:
         VectorWithMemoryTracking<Target> targets_,
         const HashJoinTable & table_,
         std::optional<UInt64> probe_rows_estimate_,
-        size_t max_probe_threads);
+        size_t max_probe_threads,
+        bool build_without_cost_check_);
 
     /// Called by the probe after each batch while deciding. `found_keys` counts the rows whose key is in the table.
     void onProbedRows(size_t rows, size_t found_keys);
@@ -164,6 +165,7 @@ private:
     const size_t round_hash_budget;
     /// Target half of L2 per insert group, with at most one group per partition.
     const size_t min_groups_per_round;
+    const bool build_without_cost_check;
 
     std::atomic<State> state = State::Deciding;
     /// One lock adds the rows and the found keys of a batch, so that a decision counts both from the same batches.

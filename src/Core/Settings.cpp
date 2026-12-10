@@ -12198,13 +12198,13 @@ Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_run
 
 A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
 
-Local `hash`, `parallel_hash` and `grace_hash` joins can build a Bloom filter for the whole build side. This requires a single `ON` disjunct and a join strictness other than `ASOF`. The build streams keep their filter when cached statistics (`join_runtime_filter_size_from_hash_table_stats`) or, in their absence, the estimated build rows indicate that the keys fit. A join step received from another server also keeps the stream filter. Exact sets (`join_runtime_filter_exact_values_limit`), dense bitsets and shared fixed hash tables (`join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
+Local `hash`, `parallel_hash` and `grace_hash` joins can build a Bloom filter for the whole build side, see `join_runtime_bloom_filter_lazy_build`. This requires a single `ON` disjunct and a join strictness other than `ASOF`. With `join_runtime_bloom_filter_lazy_build = 'auto'`, the build streams keep their filter when cached statistics (`join_runtime_filter_size_from_hash_table_stats`) or, in their absence, the estimated build rows indicate that the keys fit. A join step received from another server also keeps the stream filter. Exact sets (`join_runtime_filter_exact_values_limit`), dense bitsets and shared fixed hash tables (`join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
 
 A join on several keys can build a deferred Bloom filter for one key column. A `hash` or `parallel_hash` join chooses among the columns whose exact sets overflowed (see `join_runtime_filter_exact_values_limit`). A `grace_hash` join chooses before it reads the build side. It publishes the Bloom filter only if that column's exact set overflows. When every candidate has a pass-ratio estimate, the join picks the lowest one. The estimate uses the distinct-value counts on both sides (see `use_statistics`). If any estimate is missing, the join picks the first candidate in the `ON` clause.
 
 For a filter the join builds itself, the target size has no 4 MiB cap and rounds up to a multiple of 8 KiB. The target fill is at most half the bits. With the default `join_runtime_bloom_filter_hash_functions`, setting `join_runtime_bloom_filter_max_ratio_of_set_bits` below about 0.157 lowers the target fill and increases the target size. Below about 0.083 the target needs more than 16 bits per key before rounding, so the build streams retain responsibility for the filter.
 
-A `hash` or `parallel_hash` join can defer a Bloom filter when the hash table retains the key values and the filter checks the rows that reach the join. A filter pushed below another join or an aggregation stays in the build streams. After the first nonempty batch of probe rows, the join uses the observed match rate to decide whether the expected savings on the remaining rows cover the build cost. It checks again when the number of probed rows doubles. The deferred filter passes every row until publication.
+A `hash` or `parallel_hash` join can defer a Bloom filter when the hash table retains the key values and the filter checks the rows that reach the join. A filter pushed below another join or an aggregation stays in the build streams. After the first nonempty batch of probe rows, a join with `join_runtime_bloom_filter_lazy_build = 'auto'` uses the observed match rate to decide whether the expected savings on the remaining rows cover the build cost. It checks again when the number of probed rows doubles. The deferred filter passes every row until publication.
 
 A `grace_hash` join, including one created by spilling, inserts keys before splitting each build block into buckets. The first build block allocates the filter. The join computes a size for the estimated build rows at half fill and caps that size at half the resolved spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`). In legacy mode without a resolved threshold, it caps that size at `max_bytes_in_join`, where 0 is a cap of zero, not unlimited. Both caps round down to a multiple of 8 KiB. The join then takes at least the stream filter size and rounds up to a multiple of 8 KiB. After the build, it discards the filter if the fill exceeds the limit or every bit is set. Otherwise, it can halve the filter while it still meets the target size and fill limit. These allocations can bring the query to its memory limit earlier.
 )", 0, \
@@ -12243,6 +12243,18 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
         {"26.6", false, true, "New setting."}) \
+    DECLARE(JoinRuntimeBloomFilterLazyBuild, join_runtime_bloom_filter_lazy_build, JoinRuntimeBloomFilterLazyBuild::AUTO, R"(
+Whether a `hash`, `parallel_hash` or `grace_hash` join builds the runtime Bloom filter of a key column itself, at the size its build side needs, instead of the build side filling a filter of `join_runtime_bloom_filter_bytes`.
+
+Possible values:
+
+- `auto` — the join builds the filter unless the estimated build keys fit the fixed-size filter (see `join_runtime_bloom_filter_max_ratio_of_set_bits`). A `hash` or `parallel_hash` join then builds it only when its first probe rows show that the filter saves more than it costs.
+- `forced` — the join builds the filter also when the estimated build keys fit the fixed-size filter. A `hash` or `parallel_hash` join builds it without checking its first probe rows.
+- `off` — the build side fills the fixed-size filter.
+
+Exact sets and dense bitsets keep their usual behavior with any value (see `join_runtime_filter_exact_values_limit`). `join_runtime_bloom_filter_bytes` lists the joins that can build the filter.
+)", 0, \
+        {"26.12", "off", "auto", "New setting. A join can build the runtime Bloom filter at the size its build side needs."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.

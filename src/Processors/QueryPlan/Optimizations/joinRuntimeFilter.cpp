@@ -152,7 +152,10 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
 
 /// Match the split-block sizing in `AdaptiveSetRuntimeFilter::switchToApproximateFilter`.
 static UInt64 streamBloomFilterBytesIfDeferred(
-    const RuntimeFilterGeometry & geometry, std::optional<UInt64> distinct_keys_hint, std::optional<UInt64> build_rows_estimate)
+    const RuntimeFilterGeometry & geometry,
+    std::optional<UInt64> distinct_keys_hint,
+    std::optional<UInt64> build_rows_estimate,
+    JoinRuntimeBloomFilterLazyBuild lazy_build)
 {
     const UInt64 bits_set_per_key = SplitBlockBloomFilter::BITS_PER_KEY;
     const Float64 max_ratio_of_set_bits = maxRatioOfSetBitsAtBitsPerKey(
@@ -163,7 +166,7 @@ static UInt64 streamBloomFilterBytesIfDeferred(
     /// Use the estimated distinct tuple count as an upper estimate for each key column.
     const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
     /// Keep the stream filter when the estimated keys fit, so it can filter the first probe block.
-    if (expected_keys
+    if (lazy_build != JoinRuntimeBloomFilterLazyBuild::FORCED && expected_keys
         && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits)
         return 0;
     /// One key is enough to check the join's bits-per-key limit.
@@ -252,21 +255,23 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
 
     /// Use the stream filter's lookup key so the join can replace it.
     const auto & join_settings = join_step.getJoinSettings();
-    if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.defer_runtime_bloom_filters_to_join)
-        && !check_left_does_not_contain)
+    const auto lazy_build = join_settings.join_runtime_bloom_filter_lazy_build;
+    const bool defers = lazy_build != JoinRuntimeBloomFilterLazyBuild::OFF;
+    if ((join_settings.join_runtime_filter_from_fixed_hash_table || defers) && !check_left_does_not_contain)
     {
         SharedRuntimeFilterDescriptor descriptor;
         descriptor.filter_key = id.key;
         descriptor.build_key_name = join_key_build_side.name;
         descriptor.common_type = common_type;
         descriptor.filter_type = common_type;
-        if (join_settings.defer_runtime_bloom_filters_to_join)
+        if (defers)
         {
             descriptor.probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left);
             descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
             descriptor.stream_bloom_filter_bytes_if_deferred
-                = streamBloomFilterBytesIfDeferred(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate);
+                = streamBloomFilterBytesIfDeferred(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate, lazy_build);
             descriptor.estimated_pass_ratio = estimated_pass_ratio;
+            descriptor.build_without_cost_check = lazy_build == JoinRuntimeBloomFilterLazyBuild::FORCED;
         }
         join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
     }
@@ -708,7 +713,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
-        const auto pass_ratios = join_settings.defer_runtime_bloom_filters_to_join && join_keys_build_side.size() > 1
+        const auto pass_ratios = join_settings.join_runtime_bloom_filter_lazy_build != JoinRuntimeBloomFilterLazyBuild::OFF
+                && join_keys_build_side.size() > 1
             ? estimatePassRatios(*apply_filter_node, *build_filter_node, join_keys_probe_side, join_keys_build_side, optimization_settings)
             : VectorWithMemoryTracking<std::optional<Float64>>(join_keys_build_side.size());
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)

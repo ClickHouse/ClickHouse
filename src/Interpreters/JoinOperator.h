@@ -29,6 +29,8 @@ struct SharedRuntimeFilterDescriptor
     std::optional<Float64> estimated_pass_ratio;
     /// The filter checks the join's probe input, so the join can use its probe counts to decide whether to build it.
     bool checks_probed_rows = false;
+    /// The join builds the filter without checking its first probe rows.
+    bool build_without_cost_check = false;
 };
 
 struct JoinOperator
@@ -151,7 +153,7 @@ struct JoinSettings
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
     /// Deserialized join steps keep Bloom filter construction in the build streams.
-    bool defer_runtime_bloom_filters_to_join = false;
+    JoinRuntimeBloomFilterLazyBuild join_runtime_bloom_filter_lazy_build = JoinRuntimeBloomFilterLazyBuild::OFF;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;
     UInt64 min_rows_for_packed_string_keys_in_hash_join;

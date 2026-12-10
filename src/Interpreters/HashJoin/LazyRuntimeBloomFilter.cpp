@@ -246,7 +246,8 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     VectorWithMemoryTracking<Target> targets_,
     const HashJoinTable & table_,
     std::optional<UInt64> probe_rows_estimate_,
-    size_t max_probe_threads)
+    size_t max_probe_threads,
+    bool build_without_cost_check_)
     : targets(std::move(targets_))
     , table(table_)
     , probe_rows_estimate(probe_rows_estimate_)
@@ -265,6 +266,7 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , max_chunk_tasks(std::min(max_probe_threads, PARTITIONS))
     , round_hash_budget(roundHashBudget(keys, chunk_hashes, max_chunk_tasks))
     , min_groups_per_round((filter_bytes + getL2CacheSize() / 2 - 1) / (getL2CacheSize() / 2))
+    , build_without_cost_check(build_without_cost_check_)
 {
 }
 
@@ -417,7 +419,7 @@ void LazyRuntimeBloomFilter::decide()
     /// With several key columns this overcounts: the filter checks one column, where an unmatched row's value can be present.
     const double saved_cost = static_cast<double>(rows_left) * ((1 - hit_rate) * unmatched_probe_cost - check_cost);
     /// Price reading a key and inserting it into the filter as one unmatched probe.
-    const bool build = filter_bytes && saved_cost >= static_cast<double>(keys) * unmatched_probe_cost;
+    const bool build = filter_bytes && (build_without_cost_check || saved_cost >= static_cast<double>(keys) * unmatched_probe_cost);
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
         "{} a Bloom filter of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
