@@ -18,6 +18,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Common/Exception.h>
@@ -83,39 +84,48 @@ bool isReplayedTableDefinition(
 namespace
 {
 
-/// Finds the first non-deterministic regular, window or order-dependent aggregate function, in subqueries too. Other names,
-/// such as `headers`, are skipped, but their arguments are searched.
-struct NonDeterministicFunctionMatcher
+/// Finds the first subquery or non-deterministic regular, window or order-dependent aggregate function. Other names, such
+/// as `headers`, are skipped, but their arguments are searched.
+struct NonDeterministicArgumentMatcher
 {
     struct Data
     {
         ContextPtr context;
-        std::optional<String> function_name;
+        std::optional<String> reason;
     };
 
     static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
 
     static void visit(const ASTPtr & node, Data & data)
     {
+        if (data.reason)
+            return;
+
+        if (node->as<ASTSubquery>())
+        {
+            data.reason = "contains a subquery";
+            return;
+        }
+
         const auto * function = node->as<ASTFunction>();
-        if (data.function_name || !function || function->getKind() == ASTFunction::Kind::TABLE_FUNCTION)
+        if (!function)
             return;
 
         if (const auto properties = tryGetFunctionProperties(function->name, data.context))
         {
             if (!properties->is_deterministic && properties->name != "currentDatabase")
-                data.function_name = properties->name;
+                data.reason = "calls the non-deterministic function " + properties->name;
             return;
         }
 
         if (WindowFunctionFactory::instance().isWindowFunctionName(function->name))
         {
-            data.function_name = function->name;
+            data.reason = "calls the non-deterministic function " + function->name;
             return;
         }
         const auto aggregate_properties = AggregateFunctionFactory::instance().tryGetProperties(function->name, function->getNullsAction());
         if (aggregate_properties && aggregate_properties->is_order_dependent)
-            data.function_name = function->name;
+            data.reason = "calls the non-deterministic function " + function->name;
     }
 };
 
@@ -141,16 +151,16 @@ void checkEngineArgumentsAreDeterministic(
             UserDefinedSQLFunctionVisitor::visit(argument, context);
         }
 
-        NonDeterministicFunctionMatcher::Data data{.context = context, .function_name = {}};
-        ConstInDepthNodeVisitor<NonDeterministicFunctionMatcher, true>(data).visit(argument);
+        NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
+        ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
         /// The argument itself is not in the message: it can hold a secret.
-        if (data.function_name)
+        if (data.reason)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Argument {} of the {} engine {} calls the non-deterministic function {}. Its value can differ each time the {} is "
-                "loaded, or be stored in the {} definition, which writes a secret to the metadata file and to backups. Use a literal "
-                "value or a named collection for secrets, or set allow_nondeterministic_engine_arguments = 1",
-                i + 1, object, engine.name, *data.function_name, object, object);
+                "Argument {} of the {} engine {} {}. Its value can differ each time the {} is loaded, or be stored in the {} "
+                "definition, which writes a secret to the metadata file and to backups. Use a literal value or a named collection "
+                "for secrets, or set allow_nondeterministic_engine_arguments = 1",
+                i + 1, object, engine.name, *data.reason, object, object);
     }
 }
 

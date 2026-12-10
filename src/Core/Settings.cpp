@@ -1579,8 +1579,8 @@ Allow a column of a `MergeTree`-family table to have the name of one of the tabl
 )", 0, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_nondeterministic_engine_arguments, false, R"(
-Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, in the
-arguments of the engine of a new table or database. `currentDatabase` is always allowed.
+Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, and
+subqueries in the arguments of the engine of a new table or database. `currentDatabase` is always allowed.
 
 Such a value can differ each time the definition is loaded, for example after a restart. Or the engine stores the
 value it had at creation in the definition, so a secret read with `getMacro` is written to the metadata file and to
@@ -1588,13 +1588,12 @@ backups. Use a named collection for secrets.
 
 The check applies to `CREATE`, `RESTORE` and an `ATTACH` with a full definition. Tables and databases that already
 exist keep loading. Arguments that are expressions or queries by design are not checked, such as the sharding key of
-the `Distributed` engine and the input queries of the `Executable` engine. A subquery is allowed, but not a
-non-deterministic function in it.
+the `Distributed` engine and the input queries of the `Executable` engine.
 
 Since version 26.12, the setting is disabled by default. Set `compatibility` to an earlier version to allow such
 arguments.
 )", 0, \
-        {"26.12", true, false, "New setting to reject a non-deterministic function in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
+        {"26.12", true, false, "New setting to reject a non-deterministic function or a subquery in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
 )", 0, \

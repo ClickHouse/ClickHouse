@@ -29,9 +29,13 @@ import re
 import subprocess
 
 ENGINES = {
-    "iceberg_local": "IcebergLocal(concat((SELECT value FROM system.server_settings WHERE name = 'user_files_path'), '/perf_iceberg/{path}/'))",
+    "iceberg_local": "IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg/{path}/'))",
     "iceberg_s3": "IcebergS3(perf_s3, filename = 'perf_iceberg/{path}/')",
 }
+
+# A new table may compute its engine arguments, as `ENGINES["iceberg_local"]` does, only with an earlier
+# `compatibility`. It is set on the `CREATE` alone, not in `SETTINGS`, which apply to the measured queries too.
+CREATE_SETTINGS = {"iceberg_local": "compatibility = '26.11'"}
 
 # Settings for every statement of a test in this configuration: the writes are
 # experimental or off by default, and a dropped table must not leave its files
@@ -223,6 +227,7 @@ def rewrite_create(query, table_engine, test_name, rewritten_tables=()):
     rest = query[m.end():]
     path = f"{test_name}/{re.sub(r'[^A-Za-z0-9_.-]', '_', _unquoted(name))}"
     engine = ENGINES[table_engine].format(path=path)
+    settings = CREATE_SETTINGS.get(table_engine)
 
     columns = None
     if rest.startswith("("):
@@ -242,7 +247,7 @@ def rewrite_create(query, table_engine, test_name, rewritten_tables=()):
         # `CREATE TABLE b AS a` copies the engine of `a`, its Iceberg path included,
         # so when `a` is a rewritten table, `b` needs a path of its own. A copy of
         # any other table is created as written.
-        return f"{query[:m.end()]}AS {source} ENGINE = {engine}"
+        return f"{query[:m.end()]}AS {source} ENGINE = {engine}" + (f" SETTINGS {settings}" if settings else "")
     head = rest[:engine_position]
     engine_clause = re.match(r"ENGINE = `?(\w+)`?", rest[engine_position:])
     if not engine_clause:
@@ -281,6 +286,10 @@ def rewrite_create(query, table_engine, test_name, rewritten_tables=()):
             result += f" ORDER BY {order_by}"
     if select:
         result += f" {select[0]} {select[1]}"
+    if settings:
+        # The `SETTINGS` of the `SELECT` apply to the whole query.
+        result += ", " if select and _find_keyword(select[1], "SETTINGS") != -1 else " SETTINGS "
+        result += settings
     return result
 
 

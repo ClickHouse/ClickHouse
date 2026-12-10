@@ -2858,13 +2858,14 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
+    /// Before `checkDictionaryEngineAccess`, which replaces the argument of `Dictionary` with its value.
+    if (!isReplayedTableDefinition(mode, create, getContext()))
+        StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
     if (isFreshDefinition(mode))
     {
         checkEngineSettingsAccess(create);
         checkDictionaryEngineAccess(create);
     }
-    if (!isReplayedTableDefinition(mode, create, getContext()))
-        StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
 
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:

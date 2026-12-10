@@ -3,6 +3,7 @@
 -- Requires `IcebergLocal` (USE_AVRO).
 -- Regression: https://github.com/ClickHouse/ClickHouse/issues/120165
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET allow_experimental_iceberg_compaction = 0;
 SET use_iceberg_metadata_files_cache = 0;

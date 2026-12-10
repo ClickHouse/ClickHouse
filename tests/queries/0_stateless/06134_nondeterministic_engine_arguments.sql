@@ -7,23 +7,24 @@ CREATE TABLE t_kv (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_part
 CREATE TABLE t_pos (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'key_id', getMacro('replica'), 'CSV'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_extra (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'NOSIGN', 'CSV', extra_credentials(external_id = toString(getServerSetting('max_thread_pool_size')))); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_headers (x UInt8) ENGINE = URL('http://127.0.0.1:1/a.csv', CSV, headers('X-Time' = toString(now()))); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_subquery_now (x UInt8) ENGINE = URL((SELECT concat('http://127.0.0.1:1/', toString(today()))), CSV); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_subquery_any (x UInt8) ENGINE = URL((SELECT any(c) FROM (SELECT 'http://127.0.0.1:1/a.csv' AS c)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_nc (x UInt8) ENGINE = Remote(remote2, database = 'default', user = 'default', concat('pass', 'word') = getMacro('replica')); -- { serverError BAD_ARGUMENTS }
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(today()))); -- { serverError BAD_ARGUMENTS }
+
+-- The argument of `Dictionary` is checked before it is replaced with its value.
+CREATE DICTIONARY d_06134 (id UInt64, v String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
+CREATE TABLE t_dictionary (id UInt64, v String) ENGINE = Dictionary(if(getSetting('max_threads') > 0, 'd_06134', '')); -- { serverError BAD_ARGUMENTS }
 
 -- An inner engine is checked before the first inner table is created.
 SET allow_experimental_time_series_table = 1;
 CREATE TABLE t_time_series ENGINE = TimeSeries METRIC FAMILIES ENGINE = ReplicatedMergeTree(concat('/clickhouse/tables/', currentDatabase(), '/', toString(today())), 'r') ORDER BY metric_family; -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner%';
 
--- Allowed: `currentDatabase`, a subquery without such a function, a table function in it, and the arguments that are expressions or queries by design.
+-- Allowed: `currentDatabase` and the arguments that are expressions or queries by design.
 CREATE TABLE t_local (x UInt8) ENGINE = Memory;
 CREATE TABLE t_merge (x UInt8) ENGINE = Merge(currentDatabase(), '^t_local$');
-CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV);
-INSERT INTO FUNCTION file(currentDatabase() || '_url.txt', 'LineAsString') SELECT 'http://127.0.0.1:1/a.csv' SETTINGS engine_file_truncate_on_insert = 1;
-CREATE TABLE t_table_function (x UInt8) ENGINE = URL((SELECT line FROM file(currentDatabase() || '_url.txt', 'LineAsString')), CSV);
 CREATE TABLE t_distributed (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_local, rand());
 CREATE TABLE t_remote (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), t_local, rand());
 CREATE TABLE t_remote_nc_key (x UInt8) ENGINE = Remote(remote2, sharding_key = rand());
