@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -532,6 +533,9 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
     }
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
+
+    /// The new definition is stored, so the running table must take it as well, also at a memory limit.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
     if (new_data)
         setData(std::move(new_data));
