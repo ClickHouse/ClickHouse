@@ -12,18 +12,18 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 이 설정은 ClickHouse 서버 구성을 위한 것이며, ClickHouse 소스에서 자동 생성됩니다.
 
-<div id="listen_backlog">
-  ## listen_backlog
-</div>
+## listen_backlog {#listen_backlog}
 
 <SettingsInfoBlock type="UInt32" default_value="4096" changeable_without_restart="No" />
 
 listen socket의 백로그(대기 중인 연결의 큐 크기)입니다. 기본값 `<4096>`은 Linux 5.4+의 기본값과 동일합니다).
 
+또한 이 값은 각 리스너에서 수락된 후 `max_connections`개의 연결 스레드 중 하나를 기다리는 연결의 수도 제한합니다. 대기 중인 연결이 이 수에 도달하면 리스너는 새 연결을 거부합니다.
+
 일반적으로는 다음과 같은 이유로 이 값을 변경할 필요가 없습니다.
 
 * 기본값이 충분히 크고,
-* 서버에는 클라이언트 연결을 수락하기 위한 별도의 thread가 있습니다.
+* 서버에는 클라이언트 연결을 수락하기 위한 별도의 스레드가 있습니다.
 
 따라서 `<TcpExtListenOverflows>`(`<nstat>`에서 확인 가능) 값이 0이 아니고 ClickHouse 서버에서 이 카운터가 증가하더라도, 그렇다고 해서 이 값을 늘려야 한다는 뜻은 아닙니다. 이유는 다음과 같습니다.
 
@@ -36,9 +36,7 @@ listen socket의 백로그(대기 중인 연결의 큐 크기)입니다. 기본�
 <listen_backlog>4096</listen_backlog>
 ```
 
-<div id="listen_host">
-  ## listen_host
-</div>
+## listen_host {#listen_host}
 
 요청을 받을 수 있는 호스트를 제한합니다. 서버가 모든 호스트의 요청에 응답하게 하려면 `::`를 지정하십시오.
 
@@ -49,9 +47,7 @@ listen socket의 백로그(대기 중인 연결의 큐 크기)입니다. 기본�
 <listen_host>127.0.0.1</listen_host>
 ```
 
-<div id="listen_reuse_port">
-  ## listen_reuse_port
-</div>
+## listen_reuse_port {#listen_reuse_port}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
@@ -63,9 +59,7 @@ listen socket의 백로그(대기 중인 연결의 큐 크기)입니다. 기본�
 <listen_reuse_port>0</listen_reuse_port>
 ```
 
-<div id="listen_try">
-  ## listen_try
-</div>
+## listen_try {#listen_try}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 

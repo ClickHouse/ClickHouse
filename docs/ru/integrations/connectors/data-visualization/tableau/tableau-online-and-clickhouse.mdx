@@ -61,6 +61,16 @@ Tableau Online может подключаться к ClickHouse Cloud или к
 
 Tableau Online проанализирует структуру базы данных и покажет список доступных таблиц. Перетащите нужную таблицу на холст справа. Кроме того, можно нажать «Update Now», чтобы просмотреть данные, а также при необходимости скорректировать определённые системой типы или имена полей.
 
+<Note>
+  При поиске доступных таблиц Tableau использует `INFORMATION_SCHEMA`. В ClickHouse `information_schema` и `INFORMATION_SCHEMA` — это отдельные базы данных. Если пользователю MySQL выдаются только минимально необходимые привилегии, предоставьте ему `SELECT` на обе базы данных и на `system.parts`, помимо таблиц, к которым он должен выполнять запросы:
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![Страница источника данных в Tableau Online с таблицами базы данных слева и холстом справа с поддержкой drag-and-drop](/images/integrations/data-visualization/tableau_online_04.webp)

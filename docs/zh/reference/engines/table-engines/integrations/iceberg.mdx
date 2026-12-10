@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg 表引擎 已可用，但可能存在一些限制。ClickHouse 最初并不是为支持 schema 会被外部更改的表而设计的，这可能会影响 Iceberg 表引擎 的功能。因此，一些适用于常规表的功能可能无法使用，或者无法正常工作，尤其是在使用旧版 analyzer 时。
 </Warning>
 
-该引擎为 Amazon S3、Azure、HDFS 以及本地存储中的 Apache [Iceberg](https://iceberg.apache.org/) 表提供*数据*集成。
+该引擎为 Amazon S3、Azure、Google Cloud Storage、HDFS 以及本地存储中的 Apache [Iceberg](https://iceberg.apache.org/) 表提供*数据*集成。
 
 ## 创建表 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 别名 {#aliases}
 
-`Iceberg` 表引擎会根据 `disk` 设置自动检测存储后端，并相应路由到 `IcebergS3`、`IcebergAzure` 或 `IcebergLocal`。如果未指定 `disk`，则默认使用 `IcebergS3` 实现。
+`Iceberg` 表引擎会根据 `disk` 设置自动检测存储后端，并相应路由到 `IcebergS3`、`IcebergAzure` 或 `IcebergLocal`。此外还支持原生 [Google Cloud Storage](/zh/operations/storing-data#native-gcs-storage) 磁盘，且只能通过这种方式访问：并不存在以后端命名的 `IcebergGCS`，而 `IcebergS3` 使用的是兼容 S3 的 XML API。如果未指定 `disk`，则默认使用 `IcebergS3` 实现。
 
 ## 数据类型 {#data-types}
 
@@ -189,8 +189,7 @@ ClickHouse 支持读取使用以下删除方法的 Iceberg 表：
 * [等值删除](https://iceberg.apache.org/spec/#equality-delete-files) (自 25.8+ 版本起支持)
 * [删除向量](https://iceberg.apache.org/spec/#deletion-vectors) (在 v3 中引入)
 
-删除向量仅支持读取。ClickHouse 不会写入、更新或压缩删除向量。
-对于 Iceberg 格式版本 3 的表，不支持 `ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE`。
+`ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE` 要求写入格式为 `Parquet`，且当前快照中的数据文件均为 `Parquet` 格式。对于 format-version 2 的表，这两条语句会写入位置删除文件；对于 format-version 3 的表，则会写入删除向量，因为 format-version 3 不允许新增位置删除文件。一个快照中每个数据文件最多只能有一个删除向量，因此，对已有已删除行的数据文件执行变更时，会写入一个涵盖全部已删除行的新删除向量 (包括从 format-version 2 升级而来的表中由位置删除文件删除的行) ，并移除原有的删除向量。由 `ALTER TABLE ... UPDATE` 修改的行会保留其 `_row_id`。ClickHouse 不会紧凑化删除向量。
 
 ### 基本用法 {#basic-usage}
 
@@ -373,6 +372,7 @@ ts = now();
 * 否则：
   * 选择版本号最大的文件
   * (在格式为 `V.metadata.json` 或 `V-uuid.metadata.json` 的文件名中，版本号显示为 `V`)
+  * 读取时，文件名中不含版本号的文件 (即名称不符合 `v<N>.metadata.json`、`v<N>-<uuid>.metadata.json` 或 `<N>-<uuid>.metadata.json` 格式的文件) 会被跳过
 
 **注意**：上述提到的所有设置 (除非另有明确说明) 均为引擎级设置，必须在创建表时按如下所示指定：
 
@@ -391,6 +391,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## 元数据缓存 {#metadata-cache}
 
 `Iceberg` 表引擎和表函数支持元数据缓存，可缓存 manifest 文件、manifest 列表和 metadata json 的相关信息。缓存存储在内存中。此功能由设置 `use_iceberg_metadata_files_cache` 控制，默认启用。
+
+## 截断 {#truncate}
+
+ClickHouse 支持对 Iceberg 表执行 `TRUNCATE TABLE`。该操作会保留表结构，并清除所有可见行。对象存储中的文件不会被删除，而是会创建一个保留表结构的空元数据文件。对于由目录支持的表，新的元数据文件会通过目录以原子方式提交；对于直接从对象存储读取的表，新的元数据文件会与版本提示一并写入。
+
+此操作需要设置 `allow_insert_into_iceberg = 1`。该设置在 26.2 版本进入 Beta 之前名为 `allow_experimental_insert_into_iceberg`，旧名称目前仍可作为别名使用。
+
+以下两种情况会拒绝执行 `TRUNCATE`。在这两种情况下，新的元数据文件都不是读取器实际解析的文件，因此截断操作不会生效：
+
+* 表不由目录支持，且通过 `iceberg_metadata_file_path` 固定了某个元数据文件。此类表会被冻结在该元数据文件上，以支持时间旅行和可重现的读取。
+* 表的根路径被推导为所查询路径的真子路径，即实际的表目录位于创建表时所用路径之下。此时请直接基于表目录本身创建该表。
 
 ## 异步元数据预取 {#async-metadata-prefetch}
 
@@ -425,9 +436,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 仅存储在表定义中、而不存储在 Iceberg 元数据中的设置，可以通过 `ALTER TABLE ... MODIFY SETTING` 和 `ALTER TABLE ... RESET SETTING` 对现有表进行修改：
 
 * 元数据文件查找相关：`iceberg_use_version_hint`、`iceberg_recent_metadata_file_by_last_updated_ms_field` 和 `iceberg_metadata_async_prefetch_period_ms`；
-* 后台合并整理及其后续清理相关：`allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (或其别名 `allow_experimental_cleanup_old_data_files_compaction`) 、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_compaction_max_rows_in_data_file`、`iceberg_compaction_max_bytes_in_data_file`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction` 和 `iceberg_data_file_size_upper_threshold_compaction`。
+* 后台合并整理及其后续清理相关：`allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (或其别名 `allow_experimental_cleanup_old_data_files_compaction`) 、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_compaction_max_bytes_to_merge` 和 `iceberg_compaction_max_rows_to_merge`。
 
-新值对后续查询生效，并会存储在表定义中。修改设置时，该表的后台作业会先停止，再以新设置重新启动；因此，关闭 `allow_experimental_iceberg_compaction` 会停止该表的后台合并整理，开启则会启动它。其他设置均不可修改，且设置变更不能与其他 `ALTER` 命令在同一查询中组合使用。`DataLakeCatalog` 数据库中的表不支持修改设置。
+新值对后续查询生效，并会存储在表定义中。修改设置时，该表的后台作业会先停止，再以新设置重新启动；因此，关闭 `allow_experimental_iceberg_compaction` 会停止该表的后台合并整理，开启则会启动它。其他设置均不可修改，且设置变更不能与其他 `ALTER` 命令在同一查询中组合使用。`DataLakeCatalog` 数据库中的表没有各自独立的表定义，因此无法修改这些仅限表级的设置。只有数据库统一应用于所有表的设置，才能通过 `ALTER DATABASE ... MODIFY SETTING` 修改；参见[表设置](/zh/engines/database-engines/datalakecatalog#table-settings)。
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
