@@ -704,7 +704,7 @@ struct PathSelection
     bool remove_subtree = false;
 
     /// 0: the stored path is removed. N > 0: the stored path is the path of the first N steps, the rest of the steps change its value.
-    std::optional<size_t> classify(std::string_view stored_path) const
+    [[nodiscard]] std::optional<size_t> classify(std::string_view stored_path) const
     {
         const std::string_view full = full_path;
         if (remove_subtree && (stored_path == full || isDescendantPath(stored_path, full)))
