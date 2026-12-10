@@ -449,11 +449,11 @@ TEST(KafkaClientCluster, TheConfiguredBrokersAreNotAskedAgainWhenTheConfiguratio
 namespace
 {
 
-/// A configuration whose validator refuses the addresses in `refused` and records every address that it is asked about.
-ClientConfig configWithValidator(std::shared_ptr<std::vector<String>> asked, std::vector<String> refused)
+/// A configuration whose validator refuses the addresses in `refused_hosts` and records every address that it is asked about.
+ClientConfig configWithValidator(std::shared_ptr<std::vector<String>> asked, std::vector<String> refused_hosts)
 {
     auto config = Rig::makeConfig();
-    config.connection_validator = [asked, refused = std::move(refused)](const String & host, UInt16 port)
+    config.connection_validator = [asked, refused = std::move(refused_hosts)](const String & host, UInt16 port)
     {
         asked->push_back(host + ":" + std::to_string(port));
         if (std::ranges::find(refused, host) != refused.end())
