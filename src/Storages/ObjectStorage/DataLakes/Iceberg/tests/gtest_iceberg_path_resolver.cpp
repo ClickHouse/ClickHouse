@@ -219,8 +219,6 @@ TEST(IcebergPathResolver, Unchanged)
 {
     check({"s3", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
         "s3://bucket/warehouse/tbl/data/a.parquet", "warehouse/tbl/data/a.parquet"});
-    check({"s3, outside the location, containing the table root", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
-        "s3://bucket/data/warehouse/tbl/x.parquet", "warehouse/tbl/x.parquet"});
     check({"hdfs", "hdfs://nn:9000/warehouse/tbl", "/warehouse/tbl", hdfsStorage(),
         "hdfs://nn:9000/warehouse/tbl/data/a", "/warehouse/tbl/data/a"});
     check({"hdfs, outside the location", "hdfs://nn:9000/warehouse/tbl", "/warehouse/tbl", hdfsStorage(),
@@ -267,6 +265,10 @@ TEST(IcebergPathResolver, OutsideLocation)
     check({"sibling table", "/w/db/t1", "tea/db/t1", localStorage(), "/w/db/t2/metadata/snap.avro", "tea/db/t2/metadata/snap.avro"});
     check({"s3a location, s3 path", "s3a://bucket/doris/multi_partition2", "doris/multi_partition2", s3Storage(),
         "s3://bucket/data/doris_x/a.parquet", "data/doris_x/a.parquet"});
+    check({"s3, outside the location, containing the table root", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
+        "s3://bucket/data/warehouse/tbl/x.parquet", "data/warehouse/tbl/x.parquet"});
+    check({"object storage layout of a table at the bucket root", "s3://bucket/my_table", "my_table", s3Storage(),
+        "s3://bucket/data/0123abcd//my_table/part=A/f.parquet", "data/0123abcd//my_table/part=A/f.parquet"});
     check({"table root longer than the location", "/t", "very/long/root/t", localStorage(), "/other/x", "very/long/root/other/x"});
 
     check({"./ location", "./lineitem_iceberg", "lineitem_iceberg", localStorage(), "./lineitem_iceberg/metadata/snap.avro",
