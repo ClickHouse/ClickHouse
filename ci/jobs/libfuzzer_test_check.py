@@ -235,20 +235,20 @@ def zip_corpus(path):
 
 
 def deploy_seeds(path):
-    """Add the imported seed sets `fuzzer/seeds/<target>/*.zip` to the corpora before a minimization.
+    """Unpack the imported seed sets `fuzzer/seeds/<target>/*.zip` into `seeds/<target>` for a minimization.
 
-    The seed sets are built by `tests/fuzz/seeds/make_seeds.py` and are never modified: the
-    corpus merge keeps a seed exactly when it adds coverage, and the result is uploaded as
-    the live corpus. The inputs are named by their SHA-1, as libFuzzer names corpus units,
-    so a seed that is already in the corpus is the same file.
+    The seed sets are built by `tests/fuzz/seeds/make_seeds.py` and are never modified. The
+    runner passes `seeds/<target>` to the corpus merge as one more input, so a seed enters the
+    corpus exactly when it adds coverage, and a seed that the merge did not get to within its
+    time limit is not uploaded with the corpus.
     """
     logging.info("Download seeds...")
-    seeds_path = path / "seeds"
-    seeds_path.mkdir(parents=True, exist_ok=True)
+    seed_sets_path = path / "seed_sets"
+    seed_sets_path.mkdir(parents=True, exist_ok=True)
     try:
         S3.copy_file_from_s3(
             s3_path=f"{Settings.S3_ARTIFACT_BUCKET}/fuzzer/seeds",
-            local_path=str(seeds_path),
+            local_path=str(seed_sets_path),
             include_pattern="*.zip",
             recursive=True,
         )
@@ -260,20 +260,20 @@ def deploy_seeds(path):
         raise
 
     orphans = []
-    for target_dir in sorted(p for p in seeds_path.iterdir() if p.is_dir()):
+    for target_dir in sorted(p for p in seed_sets_path.iterdir() if p.is_dir()):
         target = target_dir.name
         if not (path / target).exists():
             orphans.append(target)
             continue
-        corpus_dir = path / "corpus" / target
-        corpus_dir.mkdir(parents=True, exist_ok=True)
+        seeds_dir = path / "seeds" / target
+        seeds_dir.mkdir(parents=True, exist_ok=True)
         units = 0
         for zip_file in sorted(target_dir.glob("*.zip")):
             with zipfile.ZipFile(zip_file, "r") as zf:
                 for member in zf.infolist():
                     if member.is_dir() or member.filename == "SOURCE.txt":
                         continue
-                    (corpus_dir / Path(member.filename).name).write_bytes(zf.read(member))
+                    (seeds_dir / Path(member.filename).name).write_bytes(zf.read(member))
                     units += 1
         logging.info("%s: %d seeds from %d sets", target, units, len(list(target_dir.glob("*.zip"))))
 
