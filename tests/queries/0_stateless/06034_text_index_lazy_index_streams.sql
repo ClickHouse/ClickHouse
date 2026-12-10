@@ -78,7 +78,7 @@ SYSTEM FLUSH LOGS query_log;
 -- A cache miss (e.g. another test dropped the caches) opens files, so then nothing is checked.
 SELECT
     log_comment,
-    if(ProfileEvents['TextIndexHeaderCacheMisses'] + ProfileEvents['TextIndexTokensCacheMisses'] + ProfileEvents['TextIndexPostingsCacheMisses'] = 0, ProfileEvents['FileOpen'], 0)
+    if(ProfileEvents['TextIndexHeaderCacheMisses'] + ProfileEvents['TextIndexTokensCacheMisses'] + ProfileEvents['TextIndexPostingsCacheMisses'] + ProfileEvents['MarkCacheMisses'] = 0, ProfileEvents['FileOpen'], 0)
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600
     AND current_database = currentDatabase()
