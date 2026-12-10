@@ -1,8 +1,6 @@
 #include <gtest/gtest.h>
 #include <Access/AccessRights.h>
 #include <Access/AccessRights.cpp>  // NOLINT(bugprone-suspicious-include)
-#include <Access/Common/AccessRightsElement.h>
-#include <Access/Common/AccessType.h>
 #include <IO/WriteBufferFromString.h>
 
 using namespace DB;
@@ -98,13 +96,13 @@ TEST(AccessRights, GrantWildcard)
     root.grantWildcard(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t");
 
     root.revoke(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), false);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "test"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*, REVOKE INSERT ON default.t");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t, REVOKE INSERT ON default.t");
 
     root = {};
     root.grant(AccessType::SELECT, "default", "t");
@@ -235,6 +233,51 @@ TEST(AccessRights, GrantWildcard)
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "table"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "other_table"), false);
     ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.* WITH GRANT OPTION, GRANT INSERT ON db.`table`");
+}
+
+TEST(AccessRights, WildcardBeforeExactNameInElements)
+{
+    /// The elements are applied in the order of `getElements`, so `REVOKE ... ON dbx*.*` must precede `GRANT ... ON dbx.*`.
+    AccessRights root;
+    root.grantWildcard(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "dbx");
+    root.grant(AccessType::SELECT, "dbx");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.*, REVOKE SELECT ON dbx*.*, GRANT SELECT ON dbx.*");
+    AccessRights restored{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "dbx"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grant(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "db", "t");
+    root.grant(AccessType::SELECT, "db", "t");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db.*, REVOKE SELECT ON db.t*, GRANT SELECT ON db.t");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "db", "t"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "db", "t1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeWildcardGrantOption(AccessType::SELECT, "db");
+    root.grantWithGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(),
+        "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db*.*, GRANT SELECT ON db.* WITH GRANT OPTION");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.hasGrantOption(AccessType::SELECT, "db"));
+    ASSERT_FALSE(restored.hasGrantOption(AccessType::SELECT, "db1"));
+    ASSERT_EQ(restored, root);
+
+    /// The same after a union, like the rights of two roles.
+    AccessRights lhs;
+    AccessRights rhs;
+    lhs.grant(AccessType::SELECT);
+    lhs.revokeWildcard(AccessType::SELECT, "db");
+    rhs.grant(AccessType::SELECT, "db");
+    lhs.makeUnion(rhs);
+    ASSERT_EQ(lhs.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON db*.*, GRANT SELECT ON db.*");
+    ASSERT_TRUE(AccessRights{lhs.getElements()}.isGranted(AccessType::SELECT, "db"));
 }
 
 TEST(AccessRights, Union)
@@ -802,6 +845,46 @@ TEST(AccessRights, PartialRevokeWithWildcard)
     ASSERT_EQ(root.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON internal*.*, GRANT SELECT ON internal_public.*");
 }
 
+TEST(AccessRights, GrantableRightsWithoutRevokedGrantOption)
+{
+    /// `getGrantableRights` is what GRANT CURRENT GRANTS and RESTORE may hand out.
+    AccessRights root;
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeGrantOption(AccessType::SELECT, "db", "secret");
+    ASSERT_TRUE(root.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(root.hasGrantOption(AccessType::SELECT, "db", "secret"));
+
+    AccessRights grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(grantable.hasGrantOption(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db", "other"));
+    ASSERT_EQ(grantable.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON db.secret");
+
+    /// GRANT CURRENT GRANTS(SELECT ON *.*)
+    AccessRights rights;
+    rights.grant(AccessType::SELECT);
+    rights.makeIntersection(grantable);
+    ASSERT_FALSE(rights.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(rights.isGranted(AccessType::SELECT, "db", "other"));
+
+    root = {};
+    root.grantWildcardWithGrantOption(AccessType::SELECT, "db");
+    root.revokeWildcardGrantOption(AccessType::SELECT, "dbx");
+    grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db1"));
+
+    /// A right granted again without the grant option is not grantable either.
+    root = {};
+    root.grantWithGrantOption(AccessType::INSERT);
+    root.revoke(AccessType::INSERT, "db", "t");
+    root.grant(AccessType::INSERT, "db");
+    grantable = root.getGrantableRights();
+    ASSERT_TRUE(root.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_FALSE(grantable.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::INSERT, "db", "other"));
+}
+
 TEST(AccessRights, WildcardGrantOptionInteractions)
 {
     AccessRights root;
@@ -1286,38 +1369,4 @@ TEST(AccessRights, MultipleAccessTypesPartialRevoke)
     // Wildcard checks
     ASSERT_FALSE(root.isGrantedWildcard(AccessType::SELECT, "readonl"));
     ASSERT_TRUE(root.isGrantedWildcard(AccessType::INSERT, "readonl"));
-}
-
-/// A per-authentication-method GRANTS clause (see CREATE/ALTER USER) is a token-style credential limit, and
-/// its serialized form is used as part of a session's privilege identity in the query-result cache and the
-/// asynchronous-insert queue keys. That serialization must be *precise*: the backward-compatibility widening
-/// that `formatElementsWithoutOptions(precise=false)` / `toString` apply for the benefit of old replicas
-/// collapses distinct source-level limits (e.g. `READ ON FILE` and `WRITE ON FILE`, which both fold to the
-/// whole `FILE` source when `enable_read_write_grants` is off) into one string. If the identity used that
-/// widened form, a read-only source token and a write-only source token would share a cache entry / flush
-/// bucket, so `AccessRightsElements::toStringPrecise` must keep them distinct.
-TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
-{
-    AccessRightsElements read_file;
-    read_file.emplace_back(AccessFlags(AccessType::READ), "FILE");
-    AccessRightsElements write_file;
-    write_file.emplace_back(AccessFlags(AccessType::WRITE), "FILE");
-
-    /// The backward-compatibility widening (used by the rest of the PR for old-replica compatibility) folds
-    /// both source limits to the same string. `makeBackwardCompatible` treats `enable_read_write_grants` as
-    /// off by default, so this holds regardless of whether a global context is present.
-    WriteBufferFromOwnString widened_read;
-    WriteBufferFromOwnString widened_write;
-    read_file.formatElementsWithoutOptions(widened_read, /*precise=*/false);
-    write_file.formatElementsWithoutOptions(widened_write, /*precise=*/false);
-    ASSERT_EQ(widened_read.str(), widened_write.str());
-
-    /// The precise serialization (used to derive credential identity) keeps them distinct.
-    ASSERT_NE(read_file.toStringPrecise(), write_file.toStringPrecise());
-
-    /// A deny-all clause (semantically empty) still has a stable precise form, and it must not collide with a
-    /// real source grant.
-    AccessRightsElements deny_all;
-    ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
-    ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
 }

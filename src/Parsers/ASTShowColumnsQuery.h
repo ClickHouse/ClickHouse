@@ -25,18 +25,16 @@ public:
 
     String like;
 
-    /// `LIKE ''` is distinct from omitting the filter altogether.
-    bool has_like = false;
-
     String getID(char) const override { return "ShowColumns"; }
     ASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-protected:
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
 
+protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
 
