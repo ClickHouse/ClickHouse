@@ -52,6 +52,10 @@ SELECT 'sorting and limit';
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC LIMIT 2)) WHERE explain LIKE '% Output: %';
 SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC LIMIT 2);
 
+SELECT 'offset';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC OFFSET 3)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC OFFSET 3);
+
 SELECT 'two levels';
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM (SELECT * FROM tab WHERE id > 1) ORDER BY id LIMIT 2)) WHERE explain LIKE '% Output: %';
 SELECT t.a FROM (SELECT * FROM (SELECT * FROM tab WHERE id > 1) ORDER BY id LIMIT 2);
