@@ -20,8 +20,7 @@
 
 #include <Core/Settings.h>
 #include <Common/typeid_cast.h>
-
-#include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -40,7 +39,7 @@ namespace ErrorCodes
 namespace
 {
 
-using ConditionPositions = std::unordered_map<const IQueryTreeNode *, size_t>;
+using ConditionPositions = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t>;
 
 bool conditionCanBeMovedToTheFrontOfAndChain(const QueryTreeNodePtr & condition)
 {
