@@ -4,6 +4,7 @@
 
 # cmakedefine LIBURING_CONFIG_HAS_KERNEL_RWF_T
 # cmakedefine LIBURING_CONFIG_HAS_KERNEL_TIMESPEC
+# cmakedefine LIBURING_CONFIG_HAS_OPEN_HOW
 # cmakedefine LIBURING_CONFIG_HAS_GLIBC_STATX
 # cmakedefine LIBURING_CONFIG_HAS_STATX
 
@@ -30,12 +31,7 @@ struct __kernel_timespec {
 
 #endif
 
-/* glibc >= 2.43 includes <linux/openat2.h> from <fcntl.h>, so when the kernel headers in use
- * provide `struct open_how` (Linux >= 5.6), a definition here would be a redefinition.
- * The preprocessor answers for the headers that are actually on the include path. */
-#if __has_include(<linux/openat2.h>)
-#include <linux/openat2.h>
-#else
+#if !defined(LIBURING_CONFIG_HAS_OPEN_HOW)
 #include <inttypes.h>
 
 struct open_how {
@@ -43,6 +39,8 @@ struct open_how {
 	uint64_t	mode;
 	uint64_t	resolve;
 };
+#else
+#include <linux/openat2.h>
 #endif
 
 #if !defined(LIBURING_CONFIG_HAS_GLIBC_STATX) && defined(LIBURING_CONFIG_HAS_STATX)

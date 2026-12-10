@@ -11,10 +11,8 @@
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/ContextAccess.h>
-#include <Common/HiddenSecret.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
-#include <Storages/System/extractTablesFilter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
@@ -62,7 +60,7 @@ static String hideSecretsInCommand(const ContextPtr & context, const String & co
             && e.code() != ErrorCodes::TOO_DEEP_RECURSION
             && e.code() != ErrorCodes::TOO_SLOW_PARSING)
             throw;
-        return String(HIDDEN_SECRET);
+        return "[HIDDEN]";
     }
 
     return ast->formatWithPossiblyHidingSensitiveData(
@@ -116,11 +114,6 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
         { "latest_fail_time",             std::make_shared<DataTypeDateTime>(), "The date and time of the most recent part mutation failure."},
         { "latest_fail_reason",           std::make_shared<DataTypeString>(), "The exception message that caused the most recent part mutation failure."},
         { "latest_fail_error_code_name",  std::make_shared<DataTypeString>(), "The error code of the exception that caused the most recent part mutation failure."},
-        { "affected_rows",                std::make_shared<DataTypeUInt64>(),
-            "The number of rows of `MergeTree` and `ReplicatedMergeTree` tables affected by the command in the parts mutated so far: deleted by a `DELETE` command or updated by an `UPDATE` command. "
-            "A row is counted for the first command that deletes it, and for each command that updates it, even if its values do not change. "
-            "The value is best effort and tracked in memory: `0` can also mean that the rows were not counted."
-        },
     };
 }
 
@@ -140,24 +133,15 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
 
     /// Collect a set of *MergeTree tables.
     std::map<String, std::map<String, StoragePtr>> merge_tree_tables;
-    /// Conditions on `database` and `table` act like an index: they keep the enumeration below
-    /// from resolving every table of every database just to throw the rows away afterwards.
-    const auto database_name_filter = extractNameFilter(predicate, "database", context);
-    const auto table_name_filter = extractNameFilter(predicate, "table", context);
-
     for (const auto & db : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
     {
-        if (database_name_filter && !database_name_filter(db.first))
-            continue;
-
         /// Check if database can contain MergeTree tables
         if (db.second->isExternal())
             continue;
 
         const bool check_access_for_tables = check_access_for_databases && !access->isGranted(AccessType::SHOW_TABLES, db.first);
 
-        auto iterator = db.second->getTablesIterator(context, table_name_filter, /* skip_not_loaded */ false);
-        for (; iterator->isValid(); iterator->next())
+        for (auto iterator = db.second->getTablesIterator(context); iterator->isValid(); iterator->next())
         {
             auto table = castStorage<MergeTreeData>(iterator->table(), DeferredTable::Skip);
             if (!table)
@@ -285,8 +269,6 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
                 res_columns[res_index++]->insert(status.latest_fail_reason);
             if (columns_mask[src_index++])
                 res_columns[res_index++]->insert(status.latest_fail_error_code_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.affected_rows);
         }
     }
 }

@@ -10,7 +10,9 @@ doc_type: 'reference'
 
 import { CloudNotSupportedBadge } from "/snippets/ja/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
-## 概要 {#overview}
+<div id="overview">
+  ## 概要
+</div>
 
 `regexp_tree` Dictionary では、階層的な正規表現パターンに基づいてキーを値にマッピングできます。
 完全一致によるキー照合ではなく、パターン一致のルックアップ (たとえば、正規表現パターンとの照合によって user agent 文字列のような文字列を分類するケース) 向けに最適化されています。
@@ -19,7 +21,9 @@ import { CloudNotSupportedBadge } from "/snippets/ja/components/CloudNotSupporte
   <iframe src="https://www.youtube.com/embed/ESlAhUJMoz8?si=sY2OVm-zcuxlDRaX" title="ClickHouse の regex tree Dictionary 入門" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 </Frame>
 
-## YAMLRegExpTree ソースを使用した正規表現ツリー辞書 {#use-regular-expression-tree-dictionary-in-clickhouse-open-source}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-open-source">
+  ## YAMLRegExpTree ソースを使用した正規表現ツリー辞書
+</div>
 
 <CloudNotSupportedBadge />
 
@@ -84,7 +88,9 @@ SELECT dictGet('regexp_dict', ('name', 'version'), '31/tclwebkit1024');
 高度な YAML 設定ファイルを使うことで、regexp tree dictionaries をユーザーエージェント文字列のパーサーとして使用できます。
 ClickHouse は [uap-core](https://github.com/ua-parser/uap-core) をサポートしており、その使用方法は functional test [02504&#95;regexp&#95;dictionary&#95;ua&#95;parser](https://github.com/ClickHouse/ClickHouse/blob/master/tests/queries/0_stateless/02504_regexp_dictionary_ua_parser.sh) で確認できます。
 
-### 属性値の収集 {#collecting-attribute-values}
+<div id="collecting-attribute-values">
+  ### 属性値の収集
+</div>
 
 一致した複数の正規表現から、末端ノードの値だけでなく複数の値を返したい場合があります。そのような場合は、専用の [`dictGetAll`](/ja/reference/functions/regular-functions/ext-dict-functions#dictGetAll) 関数を使用できます。ノードが型 `T` の attribute 値を持つ場合、`dictGetAll` は 0 個以上の値を含む `Array(T)` を返します。
 
@@ -143,17 +149,21 @@ SELECT url, dictGetAll('regexp_dict', ('tag', 'topological_index', 'captured', '
 └────────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### マッチングモード {#matching-modes}
+<div id="matching-modes">
+  ### マッチングモード
+</div>
 
 パターンマッチングの動作は、特定の Dictionary 設定によって変更できます。
 
 * `regexp_dict_flag_case_insensitive`: 大文字と小文字を区別しないマッチングを使用します (デフォルトは `false`) 。個々の式では `(?i)` と `(?-i)` を使って上書きできます。
 * `regexp_dict_flag_dotall`: `.` が改行文字にも一致するようにします (デフォルトは `false`) 。
 
-## ClickHouse Cloudで正規表現ツリー辞書を使用する {#use-regular-expression-tree-dictionary-in-clickhouse-cloud}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-cloud">
+  ## ClickHouse Cloudで正規表現ツリーDictionaryを使用する
+</div>
 
 [`YAMLRegExpTree`](/ja/reference/statements/create/dictionary/sources/yamlregexptree) ソースはClickHouse Open Sourceでは使用できますが、ClickHouse Cloudでは使用できません。
-ClickHouse Cloudで正規表現ツリー辞書を使用するには、まずClickHouse Open SourceでYAMLファイルから正規表現ツリー辞書をローカルに作成し、次に `dictionary` テーブル関数と [INTO OUTFILE](/ja/reference/statements/select/into-outfile) 句を使って、このDictionaryをCSVファイルにダンプします。
+ClickHouse Cloudで正規表現ツリーDictionaryを使用するには、まずClickHouse Open SourceでYAMLファイルから正規表現ツリーDictionaryをローカルに作成し、次に `dictionary` テーブル関数と [INTO OUTFILE](/ja/reference/statements/select/into-outfile) 句を使って、このDictionaryをCSVファイルにダンプします。
 
 ```sql
 SELECT * FROM dictionary(regexp_dict) INTO OUTFILE('regexp_dict.csv')
@@ -176,7 +186,7 @@ CSVファイルの内容は次のとおりです:
 * `parent_id UInt64`: ノードの親の ID。
 * `regexp String`: 正規表現の文字列。
 * `keys Array(String)`: ユーザー定義属性の名前。
-* `values Array(String)`: ユーザー定義属性の値。`keys` と同じ順序で並べます。両方の配列は同じサイズである必要があります。
+* `values Array(String)`: ユーザー定義属性の値。
 
 ClickHouse Cloud で Dictionary を作成するには、まず次のテーブル構造で `regexp_dictionary_source_table` テーブルを作成します。
 
