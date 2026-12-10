@@ -2386,6 +2386,9 @@ void Reader::preparePrewhere()
             && pc.idx_in_output_block >= sample_block->columns())
             pc.first_step_to_calculate = SIZE_MAX;
 
+    initFilteredColumnsCache();
+    chargeColumnsCacheWriteEstimate();
+
     /// Push down substring search conditions from PREWHERE into string decoding: values that do not
     /// match are decoded as empty strings without copying their data (see `StringValueFilter`).
     /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows
@@ -3484,7 +3487,8 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// whatever is cached or written now: such an entry is keyed by its subgroup, so repeated reads of these rows must cut
     /// them into the same subgroups.
     bool filtered_lookups = false;
-    for (size_t i = 0; i < primitive_columns.size() && filtered_columns_cache_possible && !filtered_lookups; ++i)
+    const bool filtered_cache_used = filtered_columns_cache_possible && (options.columns_cache->enable_reads || canWriteToColumnsCache());
+    for (size_t i = 0; i < primitive_columns.size() && filtered_cache_used && !filtered_lookups; ++i)
         filtered_lookups = !row_group.columns.at(i).served_from_cache && canCacheFilteredColumn(i);
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty()
         || filtered_lookups;
@@ -5460,7 +5464,6 @@ void Reader::initColumnsCache()
 
     size_t hits = 0;
     size_t misses = 0;
-    size_t estimated_bytes_to_write = 0;
     for (RowGroup & row_group : row_groups)
     {
         if (!row_group.need_to_process)
@@ -5516,7 +5519,7 @@ void Reader::initColumnsCache()
                     const double requested_share = double(row_group.requested_rows_slice.second - row_group.requested_rows_slice.first)
                         / double(std::max<Int64>(1, row_group.meta->num_rows));
                     for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
-                        estimated_bytes_to_write += size_t(std::ceil(
+                        columns_cache_requested_rows_estimate += size_t(std::ceil(
                             requested_share * double(std::max<Int64>(0, row_group.columns[i].meta->meta_data.total_uncompressed_size))));
                 }
                 else
@@ -5525,11 +5528,7 @@ void Reader::initColumnsCache()
                         row_group.columns_cache_writes.resize(extended_sample_block.columns());
                     row_group.columns_cache_writes[idx].active = true;
                     for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
-                    {
-                        ColumnChunk & column = row_group.columns[i];
-                        estimated_bytes_to_write += size_t(std::max<Int64>(0, column.meta->meta_data.total_uncompressed_size));
-                        column.decode_dictionary_early = decodedSizeIsUnknown(column, primitive_columns[i]);
-                    }
+                        row_group.columns[i].decode_dictionary_early = decodedSizeIsUnknown(row_group.columns[i], primitive_columns[i]);
                 }
             }
         }
@@ -5537,12 +5536,43 @@ void Reader::initColumnsCache()
 
     ProfileEvents::increment(ProfileEvents::ColumnsCacheHits, hits);
     ProfileEvents::increment(ProfileEvents::ColumnsCacheMisses, misses);
+}
 
-    /// The estimate budget of the query, charged with the uncompressed size of the column chunks
-    /// that are to be written, before anything is read. Once the query exceeds it, the writes are
+void Reader::chargeColumnsCacheWriteEstimate()
+{
+    if (!columns_cache_writes_possible)
+        return;
+
+    /// A column cached by the rows that passed a filtering step is charged by what it writes instead, see
+    /// `addFilteredColumnToCache`.
+    size_t steps_before_filter = 0;
+    while (steps_before_filter < steps.size() && !steps[steps_before_filter].filter_column_name.has_value())
+        ++steps_before_filter;
+
+    size_t estimated_bytes_to_write = columns_cache_requested_rows_estimate;
+    for (const RowGroup & row_group : row_groups)
+    {
+        for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
+        {
+            if (!row_group.columns_cache_writes[idx].active)
+                continue;
+            const OutputColumnInfo & info = output_columns.at(*sample_block_to_output_columns_idx[idx]);
+            for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+            {
+                const size_t step = primitive_columns[i].first_step_to_calculate;
+                if (filtered_columns_cache_possible && canCacheFilteredColumn(i) && (step == 0 ? steps.size() : step - 1) > steps_before_filter)
+                    continue;
+                estimated_bytes_to_write += size_t(std::max<Int64>(0, row_group.columns[i].meta->meta_data.total_uncompressed_size));
+            }
+        }
+    }
+
+    /// The estimate budget of the query, charged before anything is read. Once the query exceeds it, the writes are
     /// disabled for the rest of the query, here and in all other readers.
     if (estimated_bytes_to_write)
     {
+        const ColumnsCacheOptions & cache_options = *options.columns_cache;
+        ColumnsCache & cache = *cache_options.cache;
         ColumnsCacheWriteBudget & budget = *cache_options.write_budget;
         const size_t max_estimated_bytes = cache_options.max_estimated_bytes_to_write != 0
             ? cache_options.max_estimated_bytes_to_write
@@ -5557,6 +5587,7 @@ void Reader::initColumnsCache()
         columns_cache_writes_possible = false;
         for (RowGroup & row_group : row_groups)
             row_group.columns_cache_writes.clear();
+        filtered_columns_cache_possible = filtered_columns_cache_possible && options.columns_cache->enable_reads;
     }
 }
 
@@ -5734,6 +5765,13 @@ void Reader::initFilteredColumnsCache()
     if (!filtered_columns_cache_possible)
         return;
 
+    /// The rows that pass a nondeterministic step differ between runs.
+    filtered_columns_cache_steps = 0;
+    while (filtered_columns_cache_steps < steps.size()
+           && !(steps[filtered_columns_cache_steps].filter_column_name.has_value()
+                && QueryPlanOptimizations::isSensitiveToEvaluationCount(steps[filtered_columns_cache_steps].actions.getActionsDAG())))
+        ++filtered_columns_cache_steps;
+
     bool any_column = false;
     for (size_t i = 0; i < primitive_columns.size() && !any_column; ++i)
         any_column = canCacheFilteredColumn(i);
@@ -5745,6 +5783,8 @@ bool Reader::canCacheFilteredColumn(size_t primitive_idx) const
     const PrimitiveColumnInfo & pc = primitive_columns.at(primitive_idx);
     /// The first step is decoded for all rows, unless lazy materialization requests them.
     if (pc.first_step_to_calculate == SIZE_MAX || (pc.first_step_to_calculate == 1 && !format_filter_info->rows_to_read))
+        return false;
+    if ((pc.first_step_to_calculate == 0 ? steps.size() : pc.first_step_to_calculate - 1) > filtered_columns_cache_steps)
         return false;
     if (pc.idx_in_output_block >= columns_cache_identities.size() || columns_cache_identities[pc.idx_in_output_block] == 0)
         return false;

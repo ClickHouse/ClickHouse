@@ -705,8 +705,12 @@ struct Reader
     bool columns_cache_writes_possible = false;
     /// Captured once, before anything is read, see `ColumnsCache::getInvalidationGeneration`.
     UInt64 columns_cache_generation = 0;
+    /// The share of the chunks that lazy materialization requests, see `chargeColumnsCacheWriteEstimate`.
+    size_t columns_cache_requested_rows_estimate = 0;
     /// Whether the columns decoded for a set of rows of a subgroup use the columns cache, see `lookUpFilteredColumns`.
     bool filtered_columns_cache_possible = false;
+    /// The columns decoded after more steps than this are not cached by their rows, see `initFilteredColumnsCache`.
+    size_t filtered_columns_cache_steps = 0;
 
     /// These methods are listed in the order in which they're used, matching ReadStage order.
 
@@ -887,7 +891,7 @@ struct Reader
     /// e.g. because of `LIMIT`. Called when the reading is finished or abandoned.
     void withdrawColumnsCacheWrites();
 
-    /// Called once the steps are known.
+    /// Called once the steps are known, see `preparePrewhere`.
     void initFilteredColumnsCache();
     /// Takes each column of step `step_idx` from the columns cache if a read of the same rows of the subgroup has left
     /// it there, or else plans to write those rows once they are decoded.
@@ -939,6 +943,8 @@ private:
     void prepareBloomFilterCondition();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
+    /// Called once the steps are known, before anything is read.
+    void chargeColumnsCacheWriteEstimate();
     bool canWriteToColumnsCache() const;
     void addToColumnsCacheWrite(
         RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block, ColumnPtr & column, bool has_substituted_defaults);

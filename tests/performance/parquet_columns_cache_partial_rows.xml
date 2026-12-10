@@ -5,9 +5,6 @@
     <settings>
         <use_columns_cache>1</use_columns_cache>
         <max_threads>4</max_threads>
-        <!-- The estimate a read is charged before it writes to the cache counts the columns read after `PREWHERE` in
-             full, so with the cache size of the comparison the first query would write nothing. -->
-        <columns_cache_max_estimated_bytes_to_write_to_cache>8589934592</columns_cache_max_estimated_bytes_to_write_to_cache>
     </settings>
 
     <fill_query>

@@ -96,6 +96,27 @@ check_read_only "V1" "SELECT count(), sum(cityHash64(t)) FROM ${SOURCE} PREWHERE
 # The last step reads an array, which is never cached.
 check_read_only "V2" "SELECT count(), sum(cityHash64(t)) FROM ${SOURCE} PREWHERE f = 3 AND t LIKE '%x77%' AND a[1] < 2"
 
+# The estimate a read is charged before reading counts the columns decoded for all rows, here `f`, but not `s`, which is
+# cached by the rows that pass: under a limit that `f` and `s` together exceed, the second read takes `s` from the cache.
+ESTIMATE_LIMIT=$($CLICKHOUSE_CLIENT -q "
+    SELECT sumIf(c.total_uncompressed_size, c.name = 'f') + intDiv(sumIf(c.total_uncompressed_size, c.name = 's'), 2)
+    FROM file('${FILE}', ParquetMetadata) ARRAY JOIN columns AS c")
+for RUN in 1 2; do
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_estimate_${RUN}" -q "SELECT count(), sum(cityHash64(s)) FROM file('${FILE}', Parquet, 'f UInt64, s String') WHERE f = 6 SETTINGS ${SETTINGS/columns_cache_max_estimated_bytes_to_write_to_cache = 0/columns_cache_max_estimated_bytes_to_write_to_cache = ${ESTIMATE_LIMIT}}, use_columns_cache = 1"
+done | sort | uniq -c | sed -e "s/^ *\([0-9]*\) /estimate\t\1\t/"
+# The columns read after a nondeterministic step are neither looked up nor written by their rows.
+for RUN in 1 2; do
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_rand_step" -q "SELECT count() > 0, countIf(w != toInt16(k % 300)) FROM file('${FILE}', Parquet, 'k UInt64, f UInt64, w Int16') PREWHERE f = 3 AND rand() % 2 = 0 SETTINGS ${SETTINGS}, use_columns_cache = 1"
+done | sort | uniq -c | sed -e "s/^ *\([0-9]*\) /rand step\t\1\t/"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT replaceOne(log_comment, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''), sum(ProfileEvents['ParquetFilteredColumnsCacheHits']) > 0,
+        sum(ProfileEvents['ParquetFilteredColumnsCacheMisses']) > 0
+    FROM system.query_log
+    WHERE log_comment IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_estimate_2', '${CLICKHOUSE_TEST_UNIQUE_NAME}_rand_step') AND type = 'QueryFinish'
+        AND current_database = currentDatabase()
+    GROUP BY log_comment ORDER BY log_comment"
+
 # With `s` and `w` cached whole, no column of this read is taken by its rows: a read that writes nothing is read in the
 # blocks the settings ask for.
 $CLICKHOUSE_CLIENT -q "SELECT sum(cityHash64(s)), sum(w) FROM ${SOURCE} SETTINGS ${SETTINGS}, use_columns_cache = 1" > /dev/null
