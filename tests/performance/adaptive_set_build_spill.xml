@@ -1,10 +1,14 @@
 <test>
     <!-- The build of an `IN` set that does not fit within `max_bytes_before_external_set` and is written to disk.
          Each thread that reads the subquery sorts its own keys into runs before they are written, instead of one
-         thread sorting all of them. One probe row, so each query measures the build. -->
+         thread sorting all of them, and the threads write their files at the same time. One probe row, so each query
+         measures the build. -->
 
     <!-- 20M distinct `UInt64` keys. -->
     <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number) FROM numbers_mt(20000000)) SETTINGS max_bytes_before_external_set = 67108864 FORMAT Null</query>
-    <!-- 5M strings of up to 20 digits: the threads also compute the keyed hashes of the strings. -->
-    <query>SELECT count() FROM numbers(1) WHERE toString(number) IN (SELECT toString(intHash64(number)) FROM numbers_mt(5000000)) SETTINGS max_bytes_before_external_set = 33554432 FORMAT Null</query>
+    <!-- 10M strings of up to 20 digits: the threads also compute the keyed hashes of the strings. -->
+    <query>SELECT count() FROM numbers(1) WHERE toString(number) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) SETTINGS max_bytes_before_external_set = 33554432 FORMAT Null</query>
+    <!-- 20M keys in order from one stream: their files do not overlap, so the final merge reads them one after another
+         as one chain and needs no intermediate merges, even with a fan-in of 8. -->
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT number FROM numbers(20000000)) SETTINGS max_bytes_before_external_set = 4194304, max_external_merge_fan_in = 8 FORMAT Null</query>
 </test>

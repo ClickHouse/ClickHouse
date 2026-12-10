@@ -31,24 +31,30 @@ class DiskSetBuilder
 public:
     virtual ~DiskSetBuilder() = default;
 
-    /// Adds a column of keys of the builder's key type.
+    /// Adds a column of keys of the builder's key type. One thread at a time adds keys this way, and never
+    /// while threads add runs with `addSortedRun`.
     virtual void add(ColumnPtr keys) = 0;
 
     /// Adds a nonempty column of sorted distinct keys of the builder's key type as one run, and takes its
-    /// memory. Threads that sort their own keys pass them so, in runs of `getBytesInSortedRun` bytes.
+    /// memory. Threads that sort their own keys pass them so, in runs of `getBytesInSortedRun` bytes, at the
+    /// same time.
     virtual void addSortedRun(ColumnPtr keys) = 0;
 
-    /// Writes the accumulated sorted runs now. Use after submitting all runs drained for a spill request.
+    /// Writes the accumulated sorted runs now. Use after submitting all runs drained for a spill request. A
+    /// thread may call it while others add runs: the runs that a concurrent `addSortedRun` took out to write
+    /// are written by that call, possibly after this one returns.
     virtual void flushSortedRuns() = 0;
 
     /// Returns the bytes of the runs that each of `num_threads` threads sorts on its own for `addSortedRun`.
     /// The buffers of the threads take half of the spill threshold together, so the runs in memory take the
-    /// other half and a temporary file merges about `num_threads` runs. A run takes at most
+    /// other half and a temporary file merges about `num_threads` runs. While a thread writes a file, the
+    /// runs that it writes keep their memory and the others fill the next half. A run takes at most
     /// `getMinBytesInRun` bytes. With the threshold 0, the buffers take `getMinBytesInRun` bytes together, as
     /// the one buffer of `add` does. The caller supplies a positive number of threads.
     [[nodiscard]] virtual size_t getBytesInSortedRun(size_t num_threads) const = 0;
 
-    /// Writes each distinct key once, up to the size limits. Call once, after the last `add`.
+    /// Writes each distinct key once, up to the size limits. Call once, after every `add`, `addSortedRun` and
+    /// `flushSortedRuns` has returned.
     virtual std::unique_ptr<DiskSet> finish() = 0;
 
     /// After `finish`, returns whether the set stopped at its size limits in the `break` overflow mode.
@@ -75,7 +81,8 @@ public:
 /// arrive, or for the keys that the size limits let the set write when these are fewer. It keeps a cache of
 /// its blocks in at most `max_bytes_for_cache` bytes. The filters and the cache have budgets of their own
 /// and do not count towards the size limits, so that they do not change which keys the set keeps in the
-/// `break` mode.
+/// `break` mode. The final merge reads at most `max_merge_fan_in` temporary files at once, any number with 0,
+/// as `max_external_merge_fan_in` describes.
 std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
     size_t key_bytes,
     TemporaryDataOnDiskScopePtr tmp_data,
@@ -83,6 +90,7 @@ std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
     size_t max_bytes_before_external_set,
     size_t max_block_size,
     size_t min_free_disk_space,
+    size_t max_merge_fan_in,
     size_t max_bytes_for_bloom_filter,
     size_t max_bytes_for_cache,
     QueryStatusPtr process_list_element);

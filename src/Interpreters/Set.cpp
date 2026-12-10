@@ -365,6 +365,7 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithLimits(
         getBuilderSpillThreshold(requested),
         spill_settings.max_block_size,
         spill_settings.min_free_disk_space,
+        spill_settings.max_merge_fan_in,
         spill_settings.max_bytes_for_bloom_filter,
         spill_settings.max_bytes_for_cache,
         spill_settings.process_list_element);

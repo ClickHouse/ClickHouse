@@ -4899,7 +4899,7 @@ Possible values:
 - Any positive integer. Recommended range of values: \[1000, 100000\].
 )", 0) \
     DECLARE(UInt64ZeroOrAtLeastTwo, max_external_merge_fan_in, 64, R"(
-Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
+Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT`, external `LIMIT BY` and the sets of `IN` that spill to disk. A set of `IN` reads files whose keys do not overlap one after another, so they count as one file: a set whose keys arrive in order needs no intermediate merges. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
 
 Smaller nonzero values reduce the number of active readers but can require more disk I/O. This setting does not change the spill threshold or bound total query memory.
 

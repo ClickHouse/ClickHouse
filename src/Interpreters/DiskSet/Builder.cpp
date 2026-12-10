@@ -8,6 +8,11 @@
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <base/getThreadId.h>
+
+#include <array>
+#include <mutex>
+#include <span>
 
 namespace DB
 {
@@ -28,6 +33,72 @@ namespace
 
 /// With runs of about 16 MiB, the final merge stays narrow even for large sets, as with external `DISTINCT`.
 constexpr size_t DEFAULT_BYTES_IN_RUN = DEFAULT_BLOCK_SIZE * 256;
+
+/// Counts the distinct keys of a set that threads add at the same time. A thread adds its keys to the first
+/// of `num_shards` counters that no other thread holds, starting at the one that its id picks, so that
+/// threads rarely wait for each other, and `getCount` merges the counters. A counter takes its memory at its
+/// first use, so the keys of one thread take one counter.
+template <typename Key>
+class ConcurrentDistinctKeyCounter
+{
+public:
+    void add(std::span<const Key> keys)
+    {
+        const size_t first = getThreadId() % num_shards;
+        for (size_t i = 0; i < num_shards; ++i)
+        {
+            Shard & shard = shards[(first + i) % num_shards];
+            std::unique_lock lock(shard.mutex, std::try_to_lock);
+            if (lock.owns_lock())
+            {
+                shard.add(keys);
+                return;
+            }
+        }
+        /// Every counter is busy, so the thread waits for its first one.
+        Shard & shard = shards[first];
+        std::lock_guard lock(shard.mutex);
+        shard.add(keys);
+    }
+
+    /// Merges the counters into one and returns its estimate. The caller guarantees that no thread adds keys.
+    [[nodiscard]] size_t getCount()
+    {
+        Counter * merged = nullptr;
+        for (auto & shard : shards)
+        {
+            if (!shard.counter)
+                continue;
+            if (merged)
+                merged->merge(*shard.counter);
+            else
+                merged = shard.counter.get();
+        }
+        return merged ? merged->getCount() : 0;
+    }
+
+private:
+    using Counter = typename DiskSetBlockFilters<Key>::DistinctKeyCounter;
+
+    /// Enough counters for the count to keep up with the threads that sort runs, and few enough to take
+    /// little memory.
+    static constexpr size_t num_shards = 8;
+
+    struct Shard
+    {
+        std::mutex mutex;
+        std::unique_ptr<Counter> counter;
+
+        void add(std::span<const Key> keys)
+        {
+            if (!counter)
+                counter = std::make_unique<Counter>();
+            counter->add(keys);
+        }
+    };
+
+    std::array<Shard, num_shards> shards{};
+};
 
 }
 
@@ -64,6 +135,7 @@ public:
         size_t max_bytes_before_external_set_,
         size_t max_block_size_,
         size_t min_free_disk_space_,
+        size_t max_merge_fan_in_,
         size_t max_bytes_for_bloom_filter_,
         size_t max_bytes_for_cache_,
         QueryStatusPtr process_list_element_);
@@ -84,7 +156,7 @@ private:
     /// Returns the number of keys that the set is expected to write: the distinct keys that the builder
     /// counted, but at most the keys that the set writes before the size limits stop the merge in the `break`
     /// mode or make it throw in the `throw` mode.
-    [[nodiscard]] size_t estimateKeysToWrite() const;
+    [[nodiscard]] size_t estimateKeysToWrite();
 
     /// Checks the time limit of the query, which throws in the `throw` overflow mode and when the query is
     /// cancelled. In the `break` mode, the limit stops the query without an exception, as the failpoint does,
@@ -104,7 +176,7 @@ private:
     bool truncated = false;
 
     /// Counts the distinct keys for the filters of the set. It is null when the budget of the filters is 0.
-    std::unique_ptr<typename DiskSetBlockFilters<Key>::DistinctKeyCounter> distinct_key_counter;
+    std::unique_ptr<ConcurrentDistinctKeyCounter<Key>> distinct_key_counter;
 
     DiskSetKeySorter<Key> sorter;
 };
@@ -116,6 +188,7 @@ DiskSetBuilderImpl<Key>::DiskSetBuilderImpl(
     size_t max_bytes_before_external_set_,
     size_t max_block_size_,
     size_t min_free_disk_space_,
+    size_t max_merge_fan_in_,
     size_t max_bytes_for_bloom_filter_,
     size_t max_bytes_for_cache_,
     QueryStatusPtr process_list_element_)
@@ -132,10 +205,11 @@ DiskSetBuilderImpl<Key>::DiskSetBuilderImpl(
           getMinBytesInRun(max_bytes_before_external_set_),
           max_bytes_before_external_set_,
           min_free_disk_space,
+          max_merge_fan_in_,
           [this] { checkTimeLimit(); })
 {
     if (max_bytes_for_bloom_filter)
-        distinct_key_counter = std::make_unique<typename DiskSetBlockFilters<Key>::DistinctKeyCounter>();
+        distinct_key_counter = std::make_unique<ConcurrentDistinctKeyCounter<Key>>();
 }
 
 template <typename Key>
@@ -181,7 +255,7 @@ void DiskSetBuilderImpl<Key>::checkLimits(const DiskSetImpl<Key> & result)
 }
 
 template <typename Key>
-size_t DiskSetBuilderImpl<Key>::estimateKeysToWrite() const
+size_t DiskSetBuilderImpl<Key>::estimateKeysToWrite()
 {
     const size_t distinct_keys = distinct_key_counter->getCount();
     size_t max_keys = distinct_keys;
@@ -238,6 +312,7 @@ std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
     size_t max_bytes_before_external_set,
     size_t max_block_size,
     size_t min_free_disk_space,
+    size_t max_merge_fan_in,
     size_t max_bytes_for_bloom_filter,
     size_t max_bytes_for_cache,
     QueryStatusPtr process_list_element)
@@ -252,6 +327,7 @@ std::unique_ptr<DiskSetBuilder> createDiskSetBuilder(
                 max_bytes_before_external_set,
                 max_block_size,
                 min_free_disk_space,
+                max_merge_fan_in,
                 max_bytes_for_bloom_filter,
                 max_bytes_for_cache,
                 std::move(process_list_element));

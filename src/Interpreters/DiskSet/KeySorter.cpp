@@ -2,6 +2,7 @@
 
 #include <Interpreters/DiskSet/RunMerge.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Processors/Sources/ExternalMergeSource.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -11,6 +12,8 @@
 
 namespace ProfileEvents
 {
+extern const Event ExternalProcessingIntermediateMerge;
+extern const Event ExternalProcessingIntermediateMergeInputs;
 extern const Event ExternalSetMerge;
 extern const Event ExternalSetTailSpilledKeys;
 extern const Event ExternalSetTailKeptKeys;
@@ -47,14 +50,17 @@ DiskSetKeySorter<Key>::DiskSetKeySorter(
     size_t bytes_in_run,
     size_t max_bytes_before_external_set_,
     size_t min_free_disk_space_,
+    size_t max_merge_fan_in_,
     std::function<void()> check_time_limit_)
     : tmp_data(std::move(tmp_data_))
     , keys_in_run(std::max<size_t>(1, bytes_in_run / sizeof(Key))) /// A threshold below one key would give 0
     , max_bytes_before_external_set(max_bytes_before_external_set_)
     , min_free_disk_space(min_free_disk_space_)
+    , max_merge_fan_in(max_merge_fan_in_)
     , check_time_limit(std::move(check_time_limit_))
     , run_builder(bytes_in_run)
 {
+    chassert(max_merge_fan_in == 0 || max_merge_fan_in >= 2);
 }
 
 template <typename Key>
@@ -72,36 +78,73 @@ void DiskSetKeySorter<Key>::addSortedRun(Run run)
 {
     chassert(!run.empty());
     chassert(std::ranges::adjacent_find(run, std::greater_equal{}) == run.end());
-    memory_runs.push_back(std::move(run));
-    bytes_in_memory_runs += memory_runs.back().allocated_bytes();
-    if (bytes_in_memory_runs >= keys_in_run * sizeof(Key)
-        && getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_before_external_set))
-        writeMemoryRuns(memory_runs.size()); /// Moves the runs to disk to free their memory
+    std::vector<Run> runs_to_write;
+    {
+        std::lock_guard lock(mutex);
+        bytes_in_memory_runs += run.allocated_bytes();
+        memory_runs.push_back(std::move(run));
+        if (bytes_in_memory_runs < keys_in_run * sizeof(Key)
+            || getCurrentQueryMemoryUsage() <= static_cast<Int64>(max_bytes_before_external_set))
+            return;
+        /// Moves the runs to disk to free their memory. This thread writes them, and the others add runs
+        /// meanwhile.
+        runs_to_write = takeMemoryRuns(memory_runs.size());
+    }
+    writeTakenRuns(std::move(runs_to_write));
 }
 
 template <typename Key>
 void DiskSetKeySorter<Key>::flushSortedRuns()
 {
-    if (!memory_runs.empty())
-        writeMemoryRuns(memory_runs.size());
+    std::vector<Run> runs_to_write;
+    {
+        std::lock_guard lock(mutex);
+        runs_to_write = takeMemoryRuns(memory_runs.size());
+    }
+    if (!runs_to_write.empty())
+        writeTakenRuns(std::move(runs_to_write));
 }
 
 template <typename Key>
-void DiskSetKeySorter<Key>::writeMemoryRuns(size_t count)
+std::vector<typename DiskSetKeySorter<Key>::Run> DiskSetKeySorter<Key>::takeMemoryRuns(size_t count)
 {
-    const std::span<const Run> written(memory_runs.data(), count);
-    const size_t keys = countKeys(written); /// An upper bound for the file: the merge drops repeats across runs
+    std::vector<Run> runs(std::make_move_iterator(memory_runs.begin()), std::make_move_iterator(memory_runs.begin() + count));
+    memory_runs.erase(memory_runs.begin(), memory_runs.begin() + count);
+    for (const auto & run : runs)
+        bytes_in_memory_runs -= run.allocated_bytes();
+    return runs;
+}
 
-    using MergeRun = DiskSetRunMerge::Run<Key>;
-    std::vector<MergeRun> runs;
-    runs.reserve(count);
-    for (const auto & run : written)
-        runs.push_back(MergeRun::inMemory({run.data(), run.size()}));
+template <typename Key>
+void DiskSetKeySorter<Key>::writeTakenRuns(std::vector<Run> runs)
+{
+    FileRun file_run = mergeIntoFile(toMergeRuns(runs));
+    std::lock_guard lock(mutex);
+    file_runs.push_back(std::move(file_run));
+}
+
+template <typename Key>
+std::vector<typename DiskSetKeySorter<Key>::MergeRun> DiskSetKeySorter<Key>::toMergeRuns(std::span<const Run> runs)
+{
+    std::vector<MergeRun> merge_runs;
+    merge_runs.reserve(runs.size());
+    for (const auto & run : runs)
+        merge_runs.push_back(MergeRun::inMemory({run.data(), run.size()}));
+    return merge_runs;
+}
+
+template <typename Key>
+typename DiskSetKeySorter<Key>::FileRun DiskSetKeySorter<Key>::mergeIntoFile(std::vector<MergeRun> runs) const
+{
+    size_t keys = 0; /// An upper bound for the file: the merge drops repeats across runs
+    for (const auto & run : runs)
+        keys += run.size();
     const Key first = std::ranges::min(runs, {}, &MergeRun::first).first;
     const Key last = std::ranges::max(runs, {}, &MergeRun::last).last;
+    const size_t num_runs = runs.size();
 
     auto file = std::make_unique<TemporaryDataBuffer>(tmp_data, getTemporaryFileReserveSize(keys * sizeof(Key), min_free_disk_space));
-    auto chains = DiskSetRunMerge::makeChains(std::move(runs));
+    auto chains = DiskSetRunMerge::makeChains<Key>(runs);
     DiskSetRunMerge::merge(std::move(chains), DiskSetRunMerge::keys_per_batch<Key>, [&](std::span<const Key> batch)
     {
         file->write(reinterpret_cast<const char *>(batch.data()), batch.size_bytes()); /// The file holds raw keys
@@ -112,28 +155,79 @@ void DiskSetKeySorter<Key>::writeMemoryRuns(size_t count)
     LOG_TRACE(
         getLogger("DiskSetKeySorter"),
         "Wrote {} runs with {} keys of a set of IN to temporary file {}",
-        count,
+        num_runs,
         keys,
         file->describeFilePath());
+    return {std::move(file), first, last};
+}
 
-    file_runs.push_back({std::move(file), first, last});
-    for (const auto & run : written)
-        bytes_in_memory_runs -= run.allocated_bytes();
-    memory_runs.erase(memory_runs.begin(), memory_runs.begin() + count); /// Frees the runs that the file holds
+template <typename Key>
+void DiskSetKeySorter<Key>::mergeSmallestChains()
+{
+    const auto chain_keys = [&](const std::vector<size_t> & chain)
+    {
+        size_t keys = 0;
+        for (const size_t file : chain)
+            keys += file_runs[file].toMergeRun().size();
+        return keys;
+    };
+    while (true)
+    {
+        auto chains = DiskSetRunMerge::splitIntoChains<FileRun>(file_runs);
+        if (!ExternalMergeSource::needsIntermediateMerges(chains.size(), max_merge_fan_in))
+            return;
+
+        /// The merge takes the smallest chains, so that the intermediate merges rewrite the fewest keys.
+        const size_t count = ExternalMergeSource::countIntermediateMergeInputs(chains.size(), max_merge_fan_in);
+        std::ranges::sort(chains, {}, chain_keys);
+        std::vector<MergeRun> runs;
+        std::vector<size_t> merged_files;
+        for (size_t i = 0; i < count; ++i)
+        {
+            for (const size_t file : chains[i])
+            {
+                runs.push_back(file_runs[file].toMergeRun());
+                merged_files.push_back(file);
+            }
+        }
+        FileRun merged = mergeIntoFile(std::move(runs));
+        ProfileEvents::increment(ProfileEvents::ExternalProcessingIntermediateMerge);
+        ProfileEvents::increment(ProfileEvents::ExternalProcessingIntermediateMergeInputs, merged_files.size());
+
+        /// Deletes the files that the new one holds. The order of the files does not matter, so each takes
+        /// the place of the last one, from the highest index down.
+        std::ranges::sort(merged_files, std::greater{});
+        for (const size_t file : merged_files)
+        {
+            file_runs[file] = std::move(file_runs.back());
+            file_runs.pop_back();
+        }
+        file_runs.push_back(std::move(merged));
+    }
+}
+
+template <typename Key>
+size_t DiskSetKeySorter<Key>::estimateMemoryToMerge(size_t num_chains, size_t batch_size) const
+{
+    const size_t buffer_size = tmp_data->getSettings().buffer_size;
+    /// Every chain reads one file at a time, with the same reader.
+    const size_t reader_bytes = DiskSetRunMerge::estimateMemoryToReadFile<Key>(buffer_size);
+    const size_t files_bytes = ExternalMergeSource::estimateFileMemory(
+        num_chains, max_merge_fan_in, num_chains * reader_bytes, reader_bytes, reader_bytes,
+        getTemporaryFileWriteBuffersSize(buffer_size));
+    return files_bytes + batch_size * sizeof(Key); /// The batch that the final merge fills
 }
 
 template <typename Key>
 size_t DiskSetKeySorter<Key>::countRunsToWriteBeforeMerge(size_t batch_size) const
 {
-    const size_t buffer_size = tmp_data->getSettings().buffer_size;
     const size_t query_memory = std::max<Int64>(0, getCurrentQueryMemoryUsage()); /// Can briefly be negative
-    if (query_memory + DiskSetRunMerge::estimateMemoryToMerge<Key>(file_runs.size(), batch_size, buffer_size)
-        <= max_bytes_before_external_set)
+    const size_t num_chains = DiskSetRunMerge::splitIntoChains<FileRun>(file_runs).size();
+    if (query_memory + estimateMemoryToMerge(num_chains, batch_size) <= max_bytes_before_external_set)
         return 0;
 
-    /// The runs written to a file free their memory, and the merge reads the file with one more reader.
-    const size_t memory_after_write
-        = query_memory + DiskSetRunMerge::estimateMemoryToMerge<Key>(file_runs.size() + 1, batch_size, buffer_size);
+    /// The runs written to a file free their memory, and the merges have at most one more chain.
+    const size_t memory_after_write = query_memory + estimateMemoryToMerge(num_chains + 1, batch_size);
     size_t freed_bytes = 0;
     for (size_t count = 1; count < memory_runs.size(); ++count)
     {
@@ -169,18 +263,18 @@ void DiskSetKeySorter<Key>::merge(size_t batch_size, const std::function<bool(st
             memory_runs.size(),
             formatReadableSizeWithBinarySuffix(getCurrentQueryMemoryUsage()),
             formatReadableSizeWithBinarySuffix(max_bytes_before_external_set));
-        writeMemoryRuns(count);
+        writeTakenRuns(takeMemoryRuns(count));
     }
     ProfileEvents::increment(ProfileEvents::ExternalSetTailKeptKeys, countKeys<Key>(memory_runs));
+    mergeSmallestChains();
 
-    using MergeRun = DiskSetRunMerge::Run<Key>;
     std::vector<MergeRun> runs;
     runs.reserve(file_runs.size() + memory_runs.size());
     for (const auto & file_run : file_runs)
-        runs.push_back(MergeRun::inFile(*file_run.file, file_run.first, file_run.last));
-    for (const auto & run : memory_runs)
-        runs.push_back(MergeRun::inMemory({run.data(), run.size()}));
-    auto chains = DiskSetRunMerge::makeChains(std::move(runs));
+        runs.push_back(file_run.toMergeRun());
+    for (auto & run : toMergeRuns(memory_runs))
+        runs.push_back(std::move(run));
+    auto chains = DiskSetRunMerge::makeChains<Key>(runs);
 
     if (!file_runs.empty())
     {

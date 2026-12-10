@@ -194,9 +194,9 @@ public:
                 spilled->run_builder.reset();
         }
 
-        /// The reservation expects to reclaim memory when this job returns, even for runs below the normal
-        /// write size.
-        std::lock_guard lock(spill_mutex);
+        /// The reservation expects to reclaim memory when this job returns, so the runs below the normal
+        /// write size go to disk too. The runs that another stream took to write at this moment are freed
+        /// when its write ends.
         disk_set_builder->flushSortedRuns();
         return bytes;
     }
@@ -218,8 +218,9 @@ private:
 
     struct Spilled
     {
-        /// The run that the stream sorts, so that the streams sort in parallel and only hand their runs over
-        /// under `spill_mutex`. Created by the first fingerprints after the stream handed its last run over.
+        /// The run that the stream sorts, so that the streams sort and hand their runs over in parallel (see
+        /// `DiskSetBuilder::addSortedRun`). Created by the first fingerprints after the stream handed its
+        /// last run over.
         std::optional<DiskSetRunBuilder<Key>> run_builder;
     };
 
@@ -409,7 +410,7 @@ private:
     /// memory scheduler asked for the spill (see `Set::estimateMemoryToSpillKeys`).
     void startSpilling(std::string_view reason, bool requested)
     {
-        std::lock_guard lock(spill_mutex);
+        std::lock_guard lock(start_spill_mutex);
         if (spilling.load(std::memory_order_relaxed))
             return;
 
@@ -488,11 +489,12 @@ private:
         return std::make_unique<DiskSetBuild>(std::move(disk_set_builder));
     }
 
+    /// Gives a sorted run to the disk builder, which takes the runs of the streams at the same time and
+    /// writes them to temporary files on the thread of the stream whose run crosses its bound.
     void addRunToDisk(PaddedPODArray<Key> run)
     {
         auto column = ColumnVector<Key>::create();
         column->getData().swap(run);
-        std::lock_guard lock(spill_mutex);
         disk_set_builder->addSortedRun(std::move(column));
     }
 
@@ -502,13 +504,14 @@ private:
     std::atomic<size_t> buffered_bytes{0};
 
     /// Set once the fingerprints go to disk. `disk_set_builder` and `spill_run_bytes`, the bytes of the runs
-    /// that each stream sorts, are set with it, and `spill_mutex` serializes `addSortedRun`. The lock order
-    /// is: the mutex of a stream, then `spill_mutex`.
+    /// that each stream sorts, are set with it under `start_spill_mutex`, which is taken after the mutex of a
+    /// stream.
     std::atomic<bool> spilling{false};
 
-    /// Serializes scheduler drains. Automatic spills only take their stream mutex and `spill_mutex`.
+    /// Serializes scheduler drains. Automatic spills take only their stream mutex, and `start_spill_mutex` to
+    /// start.
     std::mutex spill_request_mutex;
-    std::mutex spill_mutex;
+    std::mutex start_spill_mutex;
     std::unique_ptr<DiskSetBuilder> disk_set_builder;
     size_t spill_run_bytes = 0;
 };

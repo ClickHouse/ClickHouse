@@ -56,6 +56,10 @@ struct SetSpillSettings
     /// This is the number of rows in the blocks that the external sort merges and in the moved key columns.
     size_t max_block_size = 0;
 
+    /// The final merge of the set on disk reads at most this many temporary files at once, any number with 0
+    /// (see `createDiskSetBuilder`).
+    size_t max_merge_fan_in = 0;
+
     /// The Bloom filters of the blocks of the set on disk take at most this many bytes, as
     /// `createDiskSetBuilder` describes.
     size_t max_bytes_for_bloom_filter = 0;

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <queue>
 #include <span>
 #include <type_traits>
@@ -189,17 +190,23 @@ private:
 /// R3, R4 and R5 join chain 1: R3 and R5 start after the chain ends, and R4 starts with the last key of the
 /// chain, which the chain passes once.
 ///
-/// This saves comparisons: a merge concatenates the runs of a chain without comparing their keys, so it
-/// compares keys only between the two chains instead of between the five runs.
-template <typename Key>
-std::vector<Chain<Key>> makeChains(std::vector<Run<Key>> runs)
+/// This saves comparisons and readers: a merge concatenates the runs of a chain without comparing their keys,
+/// and reads the files of a chain one at a time with one reader. Here it compares keys only between the two
+/// chains instead of between the five runs, and keeps at most two files open.
+///
+/// `runs` is any sequence of runs with keys `first` and `last`. Returns each chain as the indices of its runs
+/// in `runs`, in the order of their first keys.
+template <typename RunType>
+std::vector<std::vector<size_t>> splitIntoChains(std::span<const RunType> runs)
 {
-    ::sort(runs.begin(), runs.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+    std::vector<size_t> order(runs.size());
+    std::iota(order.begin(), order.end(), 0);
+    ::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return runs[lhs].first < runs[rhs].first; });
 
     /// The last key of a chain, with the index of the chain.
     struct ChainEnd
     {
-        Key last;
+        decltype(RunType::last) last;
         size_t chain;
 
         bool operator>(const ChainEnd & other) const { return last > other.last; }
@@ -208,21 +215,36 @@ std::vector<Chain<Key>> makeChains(std::vector<Run<Key>> runs)
     /// The ends of the chains in a heap, with the chain that ends first on top.
     std::priority_queue<ChainEnd, std::vector<ChainEnd>, std::greater<>> ends;
 
-    std::vector<Chain<Key>> chains;
-    for (const auto & run : runs)
+    std::vector<std::vector<size_t>> chains;
+    for (const size_t run : order)
     {
-        if (!ends.empty() && ends.top().last <= run.first) /// The chain that ends first has ended
+        if (!ends.empty() && ends.top().last <= runs[run].first) /// The chain that ends first has ended
         {
             const size_t chain = ends.top().chain;
             ends.pop();
             chains[chain].push_back(run);
-            ends.push({run.last, chain}); /// The chain now ends with the run
+            ends.push({runs[run].last, chain}); /// The chain now ends with the run
         }
         else
         {
             chains.push_back({run}); /// A run that overlaps every chain starts a new one
-            ends.push({run.last, chains.size() - 1});
+            ends.push({runs[run].last, chains.size() - 1});
         }
+    }
+    return chains;
+}
+
+/// Returns the chains of `runs` (see `splitIntoChains`).
+template <typename Key>
+std::vector<Chain<Key>> makeChains(std::span<const Run<Key>> runs)
+{
+    std::vector<Chain<Key>> chains;
+    for (const auto & run_indices : splitIntoChains(runs))
+    {
+        auto & chain = chains.emplace_back();
+        chain.reserve(run_indices.size());
+        for (const size_t run : run_indices)
+            chain.push_back(runs[run]);
     }
     return chains;
 }
@@ -560,16 +582,13 @@ void merge(std::vector<Chain<Key>> chains, size_t batch_size, Consume && consume
         out.finish(); /// The last batch, unless `consume` stopped the merge
 }
 
-/// Returns the most memory that `merge` takes besides the runs in memory, when `file_runs` runs are in files
-/// that buffers of `buffer_size` bytes wrote, and batches take `batch_size` keys. A chain reads one file at a
-/// time, so the files take at most a reader each: a batch of keys, the compressed and the decompressed blocks
-/// of the buffer size, and a file buffer of at most `DBMS_DEFAULT_BUFFER_SIZE`. The batch being filled takes
-/// at most `batch_size` keys.
+/// Returns the memory of a reader of a run in a file that buffers of `buffer_size` bytes wrote: a batch of
+/// keys, the compressed and the decompressed blocks of the buffer size, and a file buffer of at most
+/// `DBMS_DEFAULT_BUFFER_SIZE`. A chain reads one file at a time, so `merge` takes at most a reader per chain.
 template <typename Key>
-size_t estimateMemoryToMerge(size_t file_runs, size_t batch_size, size_t buffer_size)
+size_t estimateMemoryToReadFile(size_t buffer_size)
 {
-    const size_t reader_bytes = keys_per_batch<Key> * sizeof(Key) + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
-    return file_runs * reader_bytes + batch_size * sizeof(Key);
+    return keys_per_batch<Key> * sizeof(Key) + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
 }
 
 }
