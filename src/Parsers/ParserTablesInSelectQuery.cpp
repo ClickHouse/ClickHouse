@@ -608,7 +608,7 @@ When the `WHERE` clause of a query that uses a `CROSS JOIN` or a comma-separated
 - `1`: A comma-separated list of tables or a `CROSS JOIN` is rewritten when the `WHERE` clause contains an equality condition between the tables. Otherwise, the JOIN is executed as a `CROSS JOIN`.
 - `2`: As with `1`, but a comma-separated list of tables that cannot be rewritten makes the query fail with the `INCORRECT_QUERY` error if the query has a `WHERE` clause. A JOIN written with the `CROSS JOIN` keywords that cannot be rewritten is executed as a `CROSS JOIN`.
 
-An equality written after another condition of the `WHERE` clause becomes a JOIN key only if it cannot throw an exception. A JOIN key is computed on every row, so such an equality could otherwise fail on a row that the earlier condition filters out. For example, the equality in `WHERE t1.x != 0 AND intDiv(1, t1.x) = t2.y` stays in `WHERE`, after `t1.x != 0`.
+An equality written after another condition of the `WHERE` clause becomes a JOIN key only if it cannot throw an exception. A JOIN key is computed on every row, so such an equality could otherwise fail on a row that the earlier condition filters out. For example, the equality in `WHERE t1.x != 0 AND intDiv(1, t1.x) = t2.y` stays in `WHERE`, after `t1.x != 0`. This behavior applies since version 26.12.
 
 With the value `0`, the query plan optimization controlled by [`query_plan_merge_filter_into_join_condition`](/reference/settings/session-settings/query-plan#query_plan_merge_filter_into_join_condition) can still merge an equality filter into the JOIN and execute it as an `INNER JOIN`.
 
