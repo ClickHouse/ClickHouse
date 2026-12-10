@@ -3437,7 +3437,8 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     if (info.formatReadsHivePartitionColumns())
