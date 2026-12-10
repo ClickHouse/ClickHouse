@@ -122,7 +122,6 @@ class EvalCase:
     expected_scalar: Optional[float] = None
     has_scalar: bool = False
     native_histogram: bool = False
-    load_with_nhcb: bool = False
     native_hist_series: list[tuple[dict[str, str], str, tuple[float, ...]]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
     unparsed_expected: bool = False
@@ -211,7 +210,6 @@ class Scenario:
     commands: list[LoadBlock | EvalCase]
     native_hist_series: list[tuple[dict[str, str], str, tuple[float, ...]]] = field(default_factory=list)
     start_ts_metric_names: set[str] = field(default_factory=set)
-    load_with_nhcb: bool = False
 
     @property
     def loads(self) -> list[LoadBlock]:
@@ -909,7 +907,6 @@ def parse_test_file(path: Path) -> list[Scenario]:
             return
         pending_eval.native_hist_series = list(current.native_hist_series)
         pending_eval.start_ts_metric_names = set(current.start_ts_metric_names)
-        pending_eval.load_with_nhcb = current.load_with_nhcb
         if any(s.native_histogram for s in pending_eval.expected_series):
             pending_eval.native_histogram = True
         pending_eval.stale_markers = any(
@@ -1049,8 +1046,6 @@ def parse_test_file(path: Path) -> list[Scenario]:
                                 ts_vals or (-math.inf,),
                             )
                 current.commands.append(block)
-                if with_nhcb:
-                    current.load_with_nhcb = True
                 continue
             if name == "clear":
                 finish_scenario()
@@ -1114,10 +1109,7 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 try:
                     spec = parse_series_line(stripped)
                 except (PromqltestParseError, ValueError):
-                    if "{{" in stripped:
-                        pending_eval.native_histogram = True
-                    else:
-                        pending_eval.unparsed_expected = True
+                    pending_eval.unparsed_expected = True
                     i += 1
                     continue
                 pending_eval.expected_series.append(spec)
@@ -1489,8 +1481,6 @@ _INFRASTRUCTURE_ERROR_MARKERS = (
     "connection refused",
     "read timed out",
 )
-
-_NATIVE_HISTOGRAM_FILES = frozenset({"histograms.test", "native_histograms.test"})
 
 
 def is_infrastructure_error(message: str) -> bool:
@@ -1975,11 +1965,7 @@ def update_suite_record(record: dict[str, Any], status: str, reason: str = "") -
 
 
 def is_native_histogram_eval(case: EvalCase) -> bool:
-    if (
-        case.file_name in _NATIVE_HISTOGRAM_FILES
-        or case.load_with_nhcb
-        or case.native_histogram
-    ):
+    if case.native_histogram:
         return True
     if not case.native_hist_series:
         return False

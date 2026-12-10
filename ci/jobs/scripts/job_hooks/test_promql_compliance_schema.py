@@ -236,10 +236,29 @@ def test_loader_routes_native_histograms_and_expands_schemas(tmp_path: Path):
     assert len(rows) == 5
     assert any("('demo', {}, [], [" in row and "-53" in row for row in rows)
     evals = scenarios[1].evals
-    assert promqltest.is_native_histogram_eval(evals[0])
+    assert not promqltest.is_native_histogram_eval(evals[0])
     assert promqltest.is_native_histogram_eval(evals[1])
     assert evals[0].required_native_histogram_kinds() == frozenset()
     assert evals[1].required_native_histogram_kinds() == frozenset({"cbh"})
+
+    assert not promqltest.is_native_histogram_eval(_eval_by_id("histograms.test:1134"))
+    assert not promqltest.is_native_histogram_eval(_eval_by_id("operators.test:947"))
+    assert promqltest.is_native_histogram_eval(_eval_by_id("histograms.test:1141"))
+
+
+def test_unparsed_expected_histogram_line_is_excluded(tmp_path: Path):
+    test_file = tmp_path / "unparsed_hist.test"
+    test_file.write_text(
+        "load 5m\n"
+        "\tplain_metric 1\n\n"
+        "eval instant at 5m plain_metric\n"
+        "\tplain_metric {{unknown_key:1}}\n"
+    )
+    case = promqltest.parse_test_file(test_file)[0].evals[0]
+    assert case.unparsed_expected is True
+    assert case.native_histogram is False
+    assert case.expected_series == []
+    assert promqltest.classify_eval(case) == "excluded_assertion"
 
 
 def _eval_by_id(eval_id: str) -> promqltest.EvalCase:
