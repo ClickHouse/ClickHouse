@@ -22,6 +22,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace FailPoints
@@ -79,10 +80,20 @@ MergeTreeDataPartWriterCompact::MergeTreeDataPartWriterCompact(
 
 void MergeTreeDataPartWriterCompact::addStreams(const NameAndTypePair & name_and_type)
 {
+    NameSet column_stream_names;
+
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
         chassert(!substream_path.empty());
         String stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+
+        /// Types that are known only from the data, like the variants of `Dynamic`, are not checked for collisions
+        /// at `CREATE`, and two streams of one column with the same name would share marks in `data.bin`.
+        /// Ephemeral subcolumns store no data, so they cannot collide.
+        if (!ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()) && !column_stream_names.insert(stream_name).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Column '{} {}' has two streams with collision in file name {}",
+                name_and_type.name, name_and_type.type->getName(), stream_name);
 
         /// Shared offsets for Nested type.
         if (compressed_streams.contains(stream_name))
