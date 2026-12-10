@@ -96,6 +96,8 @@ SELECT i, toInt8(assumeNotNull(arr[i]).1), toInt8(assumeNotNull(arr[5]).1)
 FROM (SELECT materialize([CAST(tuple('y', 1), 'Nullable(Tuple(Enum8(\'x\' = 1, \'y\' = 2), UInt8))')]) AS arr, arrayJoin([1, 5]) AS i)
 ORDER BY i SETTINGS enable_lazy_columns_replication = 0;
 SELECT toInt8(assumeNotNull(m['b']).1) FROM (SELECT materialize(map('a', CAST(tuple('y', 1), 'Nullable(Tuple(Enum8(\'x\' = 1, \'y\' = 2), UInt8))'))) AS m);
+SELECT i, toInt8(assumeNotNull(CAST(arrayWithConstant(40, 'y'), 'Array(Enum8(\'x\' = 1, \'y\' = 2))')[i]))
+FROM (SELECT arrayJoin([CAST(NULL, 'Nullable(UInt64)'), 1, 41]) AS i) ORDER BY i NULLS FIRST;
 
 SELECT 'tuple with nothing';
 SELECT tupleElement(arrayZip(CAST([], 'Array(Enum8(\'a\' = -1, \'z\' = 0))'), CAST([], 'Array(Nothing)'))[number + 1], 1) FROM numbers(1);
@@ -114,19 +116,19 @@ CREATE TABLE t_enum_elem_idx
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets', min_bytes_for_wide_part = 0;
 INSERT INTO t_enum_elem_idx SELECT 1, map('k', 'y'), map('k', tuple('y')) UNION ALL SELECT 2, map('o', 'y'), map('o', tuple('y'));
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] = 'x' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] = 'x' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE mt['k'] = tuple('x') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE mt['k'] = tuple('x') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m[toNullable('k')] = 'x' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m[toNullable('k')] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] = 'y' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] = 'y' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE m['k'] LIKE 'y%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE mt['k'] = tuple('y') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
-SELECT groupArray(id) FROM t_enum_elem_idx WHERE mt['k'] = tuple('y') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] = 'x' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] = 'x' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE mt['k'] = tuple('x') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE mt['k'] = tuple('x') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m[toNullable('k')] = 'x' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m[toNullable('k')] LIKE 'x%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] = 'y' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] = 'y' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE m['k'] LIKE 'y%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tbf';
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE mt['k'] = tuple('y') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
+SELECT arraySort(groupArray(id)) FROM t_enum_elem_idx WHERE mt['k'] = tuple('y') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
 
 SELECT 'skip index, tuple';
 CREATE TABLE t_enum_tuple_idx
@@ -139,14 +141,14 @@ CREATE TABLE t_enum_tuple_idx
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets', min_bytes_for_wide_part = 0;
 INSERT INTO t_enum_tuple_idx SELECT 1, map('k', tuple('y', 1)) UNION ALL SELECT 2, map('o', tuple('y', 1));
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bf';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bf';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] IN (SELECT tuple('x', 0)) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] IN (SELECT tuple('x', 0)) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('y', 1) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
-SELECT groupArray(id) FROM t_enum_tuple_idx WHERE m['k'] = tuple('y', 1) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_txt';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bf';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('x', 0) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bf';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] IN (SELECT tuple('x', 0)) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] IN (SELECT tuple('x', 0)) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_txt';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('y', 1) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bf';
+SELECT arraySort(groupArray(id)) FROM t_enum_tuple_idx WHERE m['k'] = tuple('y', 1) SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_txt';
 
 SELECT 'skip index, UInt8, Bool and strings';
 CREATE TABLE t_scalar_tbf_idx
@@ -170,34 +172,34 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets', min_bytes_for_wide_part = 0;
 INSERT INTO t_scalar_tbf_idx VALUES (1, {'k': 1}, {'k': true}, {'k': 'abc'}, {'k': 'abc'}, {'k': ('abc', 'y')}),
     (2, {'o': 1}, {'o': true}, {'o': 'abc'}, {'o': 'abc'}, {'o': ('abc', 'y')});
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE u['k'] = '0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE u['k'] = '0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE b['k'] = 'false' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bbf';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE b['k'] = 'false' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_b';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] LIKE '%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] LIKE '%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE match(f['k'], 'a*') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_regexp_functions = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE startsWith(f['k'], '\0') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE endsWith(f['k'], '\0') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE u['k'] = '0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE u['k'] = '0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE b['k'] = 'false' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_bbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE b['k'] = 'false' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_b';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] LIKE '%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] LIKE '%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE match(f['k'], 'a*') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_regexp_functions = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE startsWith(f['k'], '\0') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE endsWith(f['k'], '\0') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0;
 -- `=` ignores the trailing zeros of a `FixedString`, so these match the missing key too.
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('', 3), 'x') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('', 3), 'x') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] = toFixedString('', 3) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_s';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_fbf';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0\0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_f';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE u['k'] = '1' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_u';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE b['k'] = 'true' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_b';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE b['k'] = 'true' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bbf';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] LIKE 'a%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_s';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] LIKE 'a%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_s';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE match(f['k'], 'abc') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_regexp_functions = 0, force_data_skipping_indices = 'i_f';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE startsWith(f['k'], 'a') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0, force_data_skipping_indices = 'i_f';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE endsWith(f['k'], 'c') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0, force_data_skipping_indices = 'i_f';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('abc', 3), 'y') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tsbf';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE s['k'] = toFixedString('abc', 3) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_sbf';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE f['k'] = 'abc\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_f';
-SELECT groupArray(id) FROM t_scalar_tbf_idx WHERE f['k'] = 'abc\0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_fbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('', 3), 'x') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('', 3), 'x') SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0;
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] = toFixedString('', 3) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_s';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_fbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE f['k'] = '\0\0\0\0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, ignore_data_skipping_indices = 'i_f';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE u['k'] = '1' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_u';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE b['k'] = 'true' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_b';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE b['k'] = 'true' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_bbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] LIKE 'a%' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_s';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] LIKE 'a%' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_s';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE match(f['k'], 'abc') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_regexp_functions = 0, force_data_skipping_indices = 'i_f';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE startsWith(f['k'], 'a') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0, force_data_skipping_indices = 'i_f';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE endsWith(f['k'], 'c') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, optimize_rewrite_like_perfect_affix = 0, force_data_skipping_indices = 'i_f';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE ts['k'] = tuple(toFixedString('abc', 3), 'y') SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_tsbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE s['k'] = toFixedString('abc', 3) SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_sbf';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE f['k'] = 'abc\0' SETTINGS optimize_functions_to_subcolumns = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'i_f';
+SELECT arraySort(groupArray(id)) FROM t_scalar_tbf_idx WHERE f['k'] = 'abc\0' SETTINGS optimize_functions_to_subcolumns = 1, use_query_condition_cache = 0, force_data_skipping_indices = 'i_fbf';
 
 DROP TABLE t_enum_elem;
 DROP TABLE t_enum_elem_buckets;
