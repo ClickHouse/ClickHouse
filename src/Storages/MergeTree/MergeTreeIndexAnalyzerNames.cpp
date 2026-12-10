@@ -11,6 +11,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionActionsSettings.h>
@@ -417,6 +419,26 @@ NameSet getRequiredStorageColumns(const ActionsDAG::Node * output, const NameSet
     return result;
 }
 
+/// Whether a function of the DAG computes its result from the names of its arguments, not only from
+/// their values: `formatRow` and `formatRowNoNewline` emit them (e.g. as JSON field names), and the
+/// executable and WebAssembly user-defined functions pass them to the user code. A rewrite changes
+/// the names of the arguments (e.g. `multiIf` to `if`), so the alternative form of such a key computes
+/// a different value under the same canonical name, and cannot be used.
+bool hasFunctionDependingOnArgumentNames(const ActionsDAG & dag, const ContextPtr & context)
+{
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+            continue;
+        const String name = node.function_base->getName();
+        if (name == "formatRow" || name == "formatRowNoNewline"
+            || UserDefinedExecutableFunctionFactory::has(name, context)
+            || UserDefinedWebAssemblyFunctionFactory::instance().has(name))
+            return true;
+    }
+    return false;
+}
+
 /// The generic computation of the alternative (rewritten) form of a list of key expressions: it is
 /// the same for a skip index, a primary key and a partition key. Throws if the key expression
 /// cannot be analyzed.
@@ -429,6 +451,9 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
     const std::function<void(StorageInMemoryMetadata &)> & register_key,
     const ContextPtr & context)
 {
+    if (hasFunctionDependingOnArgumentNames(expression->getActionsDAG(), context))
+        return nullptr;
+
     auto execution_context = Context::createCopy(context);
 
     auto dag = buildRewrittenExpressionWithAnalyzer(
@@ -437,7 +462,7 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
         return nullptr;
 
     const auto & outputs = dag->getOutputs();
-    if (outputs.size() != column_names.size())
+    if (outputs.size() != column_names.size() || hasFunctionDependingOnArgumentNames(*dag, context))
         return nullptr;
 
     /// A rewrite renames an expression, it does not change what it computes: the rewritten form
