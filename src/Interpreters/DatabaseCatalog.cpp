@@ -166,8 +166,18 @@ TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryT
         global_name = "_tmp_" + toString(id);
     }
     auto table_id = StorageID(DatabaseCatalog::TEMPORARY_DATABASE, global_name, id);
-    auto table = creator(table_id);
+    /// Reserve the UUID first, so the storage constructor never registers the UUID of another table (e.g. in `DefinerDependencies`).
     DatabaseCatalog::instance().addUUIDMapping(id);
+    StoragePtr table;
+    try
+    {
+        table = creator(table_id);
+    }
+    catch (...)
+    {
+        DatabaseCatalog::instance().removeUUIDMappingFinally(id);
+        throw;
+    }
     getDatabase()->createTable(getContext(), global_name, table, original_create);
     table->startup();
 }
