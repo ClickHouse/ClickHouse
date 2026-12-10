@@ -185,6 +185,10 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
+    /// Reported after that merge, which adds the granules that the indexes exclude together.
+    std::vector<std::pair<String, DataSkippingIndexReadStats>> index_read_stats;
+    /// Positions in `index_read_stats` of the indexes whose partial results take part in that merge.
+    std::vector<size_t> indexes_in_disjunction;
 
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
@@ -220,12 +224,16 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             log);
 
         ranges = intersectWithInput(filtered_ranges, ranges);
+        const bool takes_part_in_disjunction = rpn_template_for_part
+            && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
         if (ranges.getNumberOfMarks() < total_granules)
             add_used_index(index_and_condition.index->index.name);
-        else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
+        else if (takes_part_in_disjunction)
             indexes_without_own_drops.push_back(index_and_condition.index->index.name);
 
-        add_index_read_stats(index_and_condition.index->index.name, DataSkippingIndexReadStats{
+        if (takes_part_in_disjunction)
+            indexes_in_disjunction.push_back(index_read_stats.size());
+        index_read_stats.emplace_back(index_and_condition.index->index.name, DataSkippingIndexReadStats{
             .parts = 1,
             .granules_before = total_granules,
             .granules_after = ranges.getNumberOfMarks(),
@@ -249,10 +257,20 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             for (const auto & index_name : indexes_without_own_drops)
                 add_used_index(index_name);
 
+        /// A granule is excluded under `OR` only when every part of the condition is false, so the granules that the
+        /// indexes exclude together count for each of them.
+        const size_t marks_after_disjunctions = ranges.getNumberOfMarks();
+        const size_t dropped_together = marks_after_disjunctions < total_granules ? total_granules - marks_after_disjunctions : 0;
+        for (size_t position : indexes_in_disjunction)
+            index_read_stats[position].second.granules_after -= dropped_together;
+
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
     }
+
+    for (const auto & [index_name, stats] : index_read_stats)
+        add_index_read_stats(index_name, stats);
 
     /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys). The primary key and skip indexes
     /// get a predicate on their keys only, and the global row index a predicate on it only: the conditions recognize their

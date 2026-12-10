@@ -1622,6 +1622,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
+        /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`.
+        std::vector<size_t> indexes_in_disjunction;
         size_t total_granules = ranges.ranges.getNumberOfMarks();
 
         for (size_t idx = 0; idx < num_indexes; ++idx)
@@ -1664,10 +1666,14 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     params.query_status,
                     log);
 
+                const bool takes_part_in_disjunction = rpn_template_for_part
+                    && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName());
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
-                else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName()))
+                else if (takes_part_in_disjunction)
                     indexes_without_own_drops.push_back(index_idx);
+                if (takes_part_in_disjunction)
+                    indexes_in_disjunction.push_back(index_idx);
 
                 auto & applied = stats.applied_skip_indexes[index_idx];
                 applied.total_parts.fetch_add(1, std::memory_order_relaxed);
@@ -1693,6 +1699,13 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             if (ranges.ranges.getNumberOfMarks() < total_granules)
                 for (size_t index_idx : indexes_without_own_drops)
                     stats.used_skip_indexes[index_idx] = true;
+
+            /// A granule is excluded under `OR` only when every part of the condition is false, so the granules that the
+            /// indexes exclude together count for each of them.
+            const size_t marks_after_disjunctions = ranges.ranges.getNumberOfMarks();
+            const size_t dropped_together = marks_after_disjunctions < total_granules ? total_granules - marks_after_disjunctions : 0;
+            for (size_t index_idx : indexes_in_disjunction)
+                stats.applied_skip_indexes[index_idx].granules_dropped.fetch_add(dropped_together, std::memory_order_relaxed);
 
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
         }
