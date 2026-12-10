@@ -50,10 +50,11 @@ namespace GeoDisc
 constexpr double mercator_max = 4294967296.0; /// 2^32
 /// Latitude bound of the Web Mercator projection (it diverges at the poles).
 constexpr double latitude_limit = 85.05112877980659;
-/// `snapRoundRings` requires coordinates of absolute value at most 2^31, so the non-clipping path bounds geometry to a
-/// 2^30 window. 2^30 is exactly the pixel span of the whole world at zoom 18 / extent 4096 (2^18 * 4096), so realistic
-/// geometry is validated but never clipped; only geometry projected beyond it (extreme zoom/extent) is.
-constexpr double max_unclipped_coordinate = 1073741824.0; /// 2^30
+/// The non-clipping path bounds geometry to the window `[-(2^30 - 1), 2^30 - 1]`: every delta between two of its points
+/// fits the MVT command stream (at most 2^31 - 1), and `snapRoundRings` gets coordinates of absolute value at most 2^31.
+/// 2^30 is the pixel span of the whole world at zoom 18 / extent 4096 (2^18 * 4096), so realistic geometry is validated but
+/// never clipped; only geometry projected beyond it (extreme zoom/extent) is.
+constexpr double max_unclipped_coordinate = 1073741823.0; /// 2^30 - 1
 
 /// Per-row projection from geographic (lon, lat) degrees to tile-local pixel space.
 struct Projection
@@ -112,21 +113,20 @@ void roundToGrid(Geometry & geometry)
     });
 }
 
-/// Sutherland-Hodgman clip of a ring against the axis-aligned box [lo_x, hi_x] x [lo_y, hi_y]. Unlike
+/// Sutherland-Hodgman clip of a ring against the axis-aligned box `window`. Unlike
 /// an intersection of polygons it works on any ring, including self-intersecting ("bow-tie") ones, and it bounds the
 /// output coordinates to the box, as `snapRoundRings` requires, for geometry far from the tile. The clipped ring may
 /// still be self-intersecting and may include connector edges along the box boundary; `snapRoundRings` repairs it
 /// into valid MVT polygons. Clip-introduced crossing points are rounded back to
 /// the integer grid (the input ring is already snapped).
-Geo::Ring clipRingToBox(Geo::Ring poly, Float64 lo_x, Float64 lo_y, Float64 hi_x, Float64 hi_y)
+Geo::Ring clipRingToBox(Geo::Ring poly, const BBox & window)
 {
     /// Drop a duplicate closing vertex; the clip treats the vertex list as implicitly closed.
     if (poly.size() >= 2 && poly.front().x == poly.back().x && poly.front().y == poly.back().y)
         poly.pop_back();
 
     /// The clip does not change a ring inside the box.
-    if (const BBox bounds = Geo::envelope(poly);
-        bounds.min_corner.x >= lo_x && bounds.max_corner.x <= hi_x && bounds.min_corner.y >= lo_y && bounds.max_corner.y <= hi_y)
+    if (const BBox bounds = Geo::envelope(poly); Geo::coveredBy(bounds.min_corner, window) && Geo::coveredBy(bounds.max_corner, window))
         return poly;
 
     /// Clip the vertex list against one half-plane: axis 0 = x, axis 1 = y; keep_lower keeps coord >= bound,
@@ -172,10 +172,10 @@ Geo::Ring clipRingToBox(Geo::Ring poly, Float64 lo_x, Float64 lo_y, Float64 hi_x
         return output;
     };
 
-    poly = clip_edge(poly, 0, lo_x, true);
-    poly = clip_edge(poly, 0, hi_x, false);
-    poly = clip_edge(poly, 1, lo_y, true);
-    poly = clip_edge(poly, 1, hi_y, false);
+    poly = clip_edge(poly, 0, window.min_corner.x, true);
+    poly = clip_edge(poly, 0, window.max_corner.x, false);
+    poly = clip_edge(poly, 1, window.min_corner.y, true);
+    poly = clip_edge(poly, 1, window.max_corner.y, false);
 
     /// Round the clip-introduced crossing points back to the integer grid (the input ring is already snapped).
     roundToGrid(poly);
@@ -450,9 +450,9 @@ public:
             /// the 2^30 window, so realistic geometry is validated but not clipped), then `snapRoundRings` repairs
             /// self-intersections and nested rings into MVT-valid polygons. The even-odd fill rule resolves
             /// self-intersections independently of the input ring winding.
-            BBox window(BPoint(-max_unclipped_coordinate, -max_unclipped_coordinate), BPoint(max_unclipped_coordinate, max_unclipped_coordinate));
-            if (clip)
-                window = box;
+            const BBox window = clip ? box
+                                     : BBox(BPoint(-max_unclipped_coordinate, -max_unclipped_coordinate),
+                                            BPoint(max_unclipped_coordinate, max_unclipped_coordinate));
 
             Geo::Vector<Geo::Ring> rings;
             auto add_clipped = [&](const Geo::Ring & ring)
@@ -465,8 +465,7 @@ public:
                 Geo::forEachPoint(projected, projection);
                 /// Snap to the integer pixel grid before clipping (clip-vs-snap ordering, matching PostGIS).
                 roundToGrid(projected);
-                Geo::Ring clipped = clipRingToBox(
-                    std::move(projected), window.min_corner.x, window.min_corner.y, window.max_corner.x, window.max_corner.y);
+                Geo::Ring clipped = clipRingToBox(std::move(projected), window);
                 if (clipped.size() >= 3)
                     rings.push_back(std::move(clipped));
             };
@@ -479,7 +478,7 @@ public:
 
             Geo::MultiPolygon result;
             Geo::snapRoundRings(rings, result, &cancellation);
-            if (Geo::pointCount(result) == 0)
+            if (result.empty())
             {
                 builder.addNull();
                 return;

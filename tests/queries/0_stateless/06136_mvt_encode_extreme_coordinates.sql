@@ -1,0 +1,7 @@
+-- The MVT command stream supports deltas of magnitude up to 2^31 - 1.
+SELECT MVTEncode('l')((-2147483648., 0.)::Point::Geometry); -- { serverError BAD_ARGUMENTS }
+SELECT length(MVTEncode('l')((-2147483647., 0.)::Point::Geometry));
+
+-- Unclipped polygons at the largest extents stay encodable, whatever edge of a ring is the closing one.
+SELECT length(MVTEncode('l', 1073741824)(MVTEncodeGeom([[[(-180., 20.), (-180., -20.), (-160., 0.)]], [[(160., 20.), (180., -20.), (180., 20.)]]]::MultiPolygon, 1, 1, 1, 1073741824, 0, false)));
+SELECT length(MVTEncode('l')(MVTEncodeGeom([[(0., 0.), (1., -70.), (1., 70.)]]::Polygon, 32, 2147483648, 2147483648, 1, 0, false)));
