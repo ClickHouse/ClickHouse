@@ -74,6 +74,7 @@ public:
     {
         getNested()->checkMutationIsPossible(commands, settings);
     }
+    StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const override { return getNested(); }
 
     ColumnSizeByName getColumnSizes() const override { return getNested()->getColumnSizes(); }
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override { return getNested()->getColumnSizes(columns, calculate_subcolumn_sizes); }

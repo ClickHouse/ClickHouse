@@ -1218,6 +1218,12 @@ void StorageMaterializedView::checkMutationIsPossible(const MutationCommands & c
     getTargetTable()->checkMutationIsPossible(commands, settings);
 }
 
+StoragePtr StorageMaterializedView::getStorageForMutations(const ContextPtr &) const
+{
+    checkStatementCanBeForwarded();
+    return getTargetTable();
+}
+
 Pipe StorageMaterializedView::alterPartition(
     const StorageMetadataPtr & metadata_snapshot, const PartitionCommands & commands, ContextPtr local_context)
 {

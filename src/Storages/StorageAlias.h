@@ -133,6 +133,7 @@ public:
         ContextPtr local_context) const override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
+    StoragePtr getStorageForMutations(const ContextPtr & local_context) const override { return getTargetTable(TargetAccess{local_context, AccessType::ALTER}); }
 
     /// `write` checks the grant on the target table. With asynchronous inserts, the sink is created in a background flush,
     /// so the check is repeated here, before the data is queued.
