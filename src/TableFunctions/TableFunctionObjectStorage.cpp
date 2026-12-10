@@ -1665,7 +1665,7 @@ A file is read through several connections at once, and every connection opens t
 
 Every attribute of a file is optional in the SFTP protocol, and what a server has not told is not taken for a zero:
 
-- A file whose size the server does not tell is read until the server tells that it has ended. The formats that need the size of the file, such as Parquet, cannot be read from such a server.
+- A file whose size the server does not tell is read until the server tells that it has ended. The formats that need the size of the file, such as Parquet, cannot be read from such a server. There is no size to bound such a file by, so what is said above about the files that change while they are read does not hold for it: the data appended while the query reads it are read as well, and if it becomes shorter, the query reads it up to its new end without an error.
 - For a file whose modification time the server does not tell, the caches of the inferred schema and of the number of rows are not used.
 - If the server does not tell whether a name in a directory is a file or a directory, neither in the listing nor when it is asked about this name, a path with wildcards makes the query fail, because the matching files cannot be found. A file can still be read by its full path.
 
