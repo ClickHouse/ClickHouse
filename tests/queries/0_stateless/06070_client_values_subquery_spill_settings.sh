@@ -51,7 +51,7 @@ SET group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1, ma
 INSERT INTO t_client_values_spill VALUES (0, (SELECT count() FROM (SELECT number % 100000 AS k, count() FROM numbers(1000000) GROUP BY k))); -- { clientError NOT_IMPLEMENTED }
 SET join_algorithm = 'hash', max_rows_in_join = 10;
 INSERT INTO t_client_values_spill VALUES (0, (SELECT count() FROM numbers(11) AS a CROSS JOIN numbers(100) AS b)); -- { clientError NOT_IMPLEMENTED }
-SET max_rows_in_join = 0;
+SET max_rows_in_join = 0, max_bytes_in_join = 0;
 -- A partial merge join goes to disk at `default_max_bytes_in_join` when `max_rows_in_join` and `max_bytes_in_join` are not set.
 SET join_algorithm = 'partial_merge', default_max_bytes_in_join = 1000;
 INSERT INTO t_client_values_spill VALUES (0, (SELECT count() FROM numbers(1001) AS a JOIN numbers(500) AS b ON a.number = b.number)); -- { clientError NOT_IMPLEMENTED }
