@@ -675,9 +675,8 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
 }
 
 /// The stock `default` cluster connects to its replica as `default` without a password, which the user setup replaces.
-/// If its only replica is this server, give the cluster a random secret in `default_cluster_xml` instead, unless it was
-/// configured otherwise. The server reads clusters from the configuration files only, and listens on the `tcp_port` of
-/// the arguments.
+/// If its only replica is this server, give the cluster a random secret in `default_cluster_xml`, unless configured otherwise.
+/// The server reads clusters from the configuration files only, and listens on the `tcp_port` of the arguments.
 void refreshDefaultCluster(
     const std::string & config_file, const std::vector<std::string> & extra_args, const std::string & default_cluster_xml)
 {
