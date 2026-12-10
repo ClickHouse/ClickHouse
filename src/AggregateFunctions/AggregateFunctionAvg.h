@@ -155,8 +155,10 @@ template <typename T> constexpr bool DecimalOrExtendedInt =
     is_decimal<T>
     || std::is_same_v<T, Int128>
     || std::is_same_v<T, Int256>
+    || std::is_same_v<T, Int512>
     || std::is_same_v<T, UInt128>
-    || std::is_same_v<T, UInt256>;
+    || std::is_same_v<T, UInt256>
+    || std::is_same_v<T, UInt512>;
 
 /**
  * Helper class to encapsulate values conversion for avg and avgWeighted.
@@ -464,15 +466,23 @@ private:
 
 template <typename T>
 using AvgFieldType = std::conditional_t<is_decimal<T>,
-    std::conditional_t<std::is_same_v<T, Decimal256>, Decimal256, Decimal128>,
+    std::conditional_t<
+        std::is_same_v<T, Decimal512>, Decimal512,
+        std::conditional_t<std::is_same_v<T, Decimal256>, Decimal256, Decimal128>>,
     NearestFieldType<T>>;
 
+/// It has `addBatchLookupTable8`, unlike the other descendants of `AggregateFunctionAvgBase`.
 template <typename T>
-class AggregateFunctionAvg : public AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>
+class AggregateFunctionAvg
+    : public IAggregateFunctionDataHelperWithLookupTable8<
+        AvgFraction<AvgFieldType<T>, UInt64>,
+        AggregateFunctionAvg<T>,
+        AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>>
 {
 public:
     using Base = AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>;
-    using Base::Base;
+    using WithLookupTable8 = IAggregateFunctionDataHelperWithLookupTable8<AvgFraction<AvgFieldType<T>, UInt64>, AggregateFunctionAvg<T>, Base>;
+    using WithLookupTable8::WithLookupTable8;
 
     using Numerator = typename Base::Numerator;
     using Denominator = typename Base::Denominator;

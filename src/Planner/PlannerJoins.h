@@ -6,6 +6,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
@@ -262,6 +263,8 @@ struct JoinAlgorithmParams
     UInt64 max_bytes_before_external_join = 0;
 
     bool enable_hash_join_row_store = true;
+    /// Both inputs are stored sorted by one of the equality keys.
+    bool inputs_sorted_by_join_key = false;
     Float64 min_rows_ratio_for_hash_join_row_store = 0;
     UInt64 min_rows_for_packed_string_keys_in_hash_join = 0;
     UInt64 min_string_column_bytes_for_hash_join_row_store = 0;
@@ -270,6 +273,10 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    /// The previous complete probe of this join, read once from the statistics of the join output.
+    std::optional<HashJoinMatchEntry> previous_run;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
     std::optional<UInt64> result_rows_estimation;
 
     /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when
