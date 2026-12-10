@@ -70,6 +70,7 @@ private:
         Int32 schema_id = 0;
         std::vector<String> partition_columns;
         DataTypes partition_types;
+        std::vector<UInt64> truncate_widths;
     };
 
     struct TargetManifest
@@ -82,12 +83,14 @@ private:
         std::vector<TargetManifest> fully_matched;
         std::vector<TargetManifest> partially_matched;
 
-        bool empty() const { return fully_matched.empty() && partially_matched.empty(); }
+        [[nodiscard]] bool empty() const { return fully_matched.empty() && partially_matched.empty(); }
     };
 
     struct DropPlan
     {
         TargetManifests target_manifests;
+        /// Storage paths of the files to remove. Partially matched manifests are rewritten without them.
+        std::unordered_set<String> target_file_paths;
         Iceberg::SnapshotSummaryUpdateDelete snapshot_summary_update;
     };
 
@@ -95,8 +98,8 @@ private:
 
     std::optional<SnapshotState> fetchSnapshotState();
 
-    TargetFilePaths discoverTargetFilePaths(const SnapshotState & state, const Row & target_partition) const;
-    DropPlan buildDropPlan(const SnapshotState & state, const TargetFilePaths & targets, const Row & target_partition) const;
+    [[nodiscard]] TargetFilePaths discoverTargetFilePaths(const SnapshotState & state, const Row & target_partition) const;
+    [[nodiscard]] DropPlan buildDropPlan(const SnapshotState & state, const TargetFilePaths & targets, const Row & target_partition) const;
     bool tryCommit(SnapshotState & state, const DropPlan & plan);
 
     struct ManifestListWriteResult

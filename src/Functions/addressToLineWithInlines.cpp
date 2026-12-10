@@ -8,7 +8,7 @@
 #include <Functions/FunctionFactory.h>
 #include <IO/WriteBufferFromArena.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/Context.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Access/Common/AccessFlags.h>
 
 #include <Functions/addressToLine.h>
@@ -29,9 +29,10 @@ public:
     String getSignatureString() const override { return "(UInt64) -> Array(String)"; }
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::addressToLineWithInlines);
-        return std::make_shared<FunctionAddressToLineWithInlines>();
+        return std::make_shared<FunctionAddressToLineWithInlines>(context);
     }
+    explicit FunctionAddressToLineWithInlines(const ContextPtr & context) : access_check(context) {}
+    void checkAccessOnBuild() const override { access_check.check(AccessType::addressToLineWithInlines); }
 
 protected:
     DataTypePtr getDataType() const override
@@ -39,7 +40,7 @@ protected:
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const override
+    ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
     {
         auto result_strings_column = ColumnString::create();
         auto result_offsets_column = ColumnArray::ColumnOffsets::create();
@@ -88,6 +89,7 @@ private:
         out.finalize();
     }
 
+    FunctionAccessCheck access_check;
 };
 
 }

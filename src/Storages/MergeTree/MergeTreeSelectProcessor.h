@@ -119,7 +119,7 @@ struct MergeTreeIndexBuildContext
         MergeTreeIndexReadResultPoolPtr index_reader_pool_,
         PartRemainingMarks part_remaining_marks_);
 
-    MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+    [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
 
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each
@@ -215,6 +215,9 @@ private:
     /// the current time (issue #115504), salted the same way as the consult side. Empty when none
     /// applies; then PREWHERE results are not cached.
     std::optional<std::pair<UInt64, String>> prewhere_condition_for_query_condition_cache;
+
+    /// The key above is the WHERE key of a runtime-filtered PREWHERE: record only the granules its query conjuncts empty.
+    bool prewhere_query_condition_cache_records_dropped_marks = false;
 
     /// Current task to read from.
     MergeTreeReadTaskPtr task;

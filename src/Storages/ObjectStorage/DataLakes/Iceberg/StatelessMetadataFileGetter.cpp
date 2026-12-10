@@ -11,6 +11,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
+#include <base/arithmeticOverflow.h>
 #include <Common/FailPoint.h>
 
 
@@ -195,7 +196,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
+    Int32 table_snapshot_schema_id,
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto cacheable_info = getManifestFile(
         object_storage,
@@ -204,7 +206,21 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         log,
         cache_key.manifest_file_path);
 
-    return getManifestFileEntriesHandle(cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id);
+    return getManifestFileEntriesHandle(
+        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, std::move(legacy_schema_scope));
+}
+
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    ObjectStoragePtr object_storage,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    LoggerPtr log,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id)
+{
+    return getManifestFileEntriesHandle(
+        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id,
+        persistent_table_components.schema_processor->getLegacySchemaScope());
 }
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -214,6 +230,19 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id)
 {
+    return getManifestFileEntriesHandle(
+        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id,
+        persistent_table_components.schema_processor->getLegacySchemaScope());
+}
+
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    const ManifestFileCacheableInfo & manifest_file,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id,
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
+{
     auto iterator = Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
         cache_key.manifest_file_path,
@@ -222,9 +251,11 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         cache_key.added_sequence_number,
         cache_key.added_snapshot_id,
         cache_key.first_row_id,
+        cache_key.partition_spec_id,
         local_context,
         nullptr,
-        table_snapshot_schema_id);
+        table_snapshot_schema_id,
+        std::move(legacy_schema_scope));
 
     while (iterator->next())
     {
@@ -335,8 +366,16 @@ ManifestFileCacheKeys getManifestList(
                 if (!manifest_list_deserializer.hasPath(count_field))
                     continue;
                 auto count = manifest_list_deserializer.getValueFromRowByName(i, count_field);
-                if (!count.isNull())
-                    live_files_count += std::max<Int64>(0, count.safeGet<Int64>());
+                if (count.isNull())
+                    continue;
+                /// The counts are `int` in the specification, but the type is taken from the schema of the file,
+                /// so the values can be arbitrary `long`s and their sum can overflow.
+                if (common::addOverflow(live_files_count, std::max<Int64>(0, count.safeGet<Int64>()), live_files_count))
+                    throw Exception(
+                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "Manifest list entry at index {} has too large value of the field '{}'",
+                        i,
+                        count_field);
             }
 
             std::optional<UInt64> first_row_id;
@@ -373,6 +412,30 @@ ManifestFileCacheKeys getManifestList(
     else
         manifest_file_cache_keys = create_fn();
     return manifest_file_cache_keys;
+}
+
+ManifestFileCacheKeys getEmbeddedManifests(const Poco::JSON::Object::Ptr & snapshot_object)
+{
+    const Int64 snapshot_id = snapshot_object->getValue<Int64>(f_metadata_snapshot_id);
+    const auto manifests = snapshot_object->getArray(f_manifests);
+    if (!manifests)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Field '{}' of snapshot {} is not an array", f_manifests, snapshot_id);
+
+    ManifestFileCacheKeys result;
+    result.reserve(manifests->size());
+    for (UInt32 i = 0; i < manifests->size(); ++i)
+        result.emplace_back(
+            IcebergPathFromMetadata::deserialize(manifests->getElement<String>(i)),
+            /* manifest_file_byte_size */ 0,
+            /* added_sequence_number */ 0,
+            /* added_snapshot_id */ snapshot_id,
+            ManifestFileContentType::DATA,
+            /* partition_spec_id */ 0,
+            PartitionFieldSummaries{},
+            /* live_files_count */ 0,
+            /* first_row_id */ std::nullopt);
+    return result;
 }
 
 ManifestFilesPrefetcher::Fetch::Fetch(ManifestFilesPrefetcher & owner_, const ManifestFileCacheKey & manifest_, size_t leased_bytes_)
@@ -445,7 +508,8 @@ void ManifestFilesPrefetcher::fill()
             cached = persistent_table_components.metadata_cache->tryGetManifestFile(
                 IcebergMetadataFilesCache::getKey(*persistent_table_components.table_uuid, manifest.manifest_file_path.serialize()));
 
-        const size_t bytes = cached ? 0 : manifest.manifest_file_byte_size;
+        const size_t known_bytes = manifest.manifest_file_byte_size;
+        const size_t bytes = cached ? 0 : (known_bytes != 0 ? known_bytes : max_manifest_bytes_in_flight);
         if (bytes != 0 && leased_bytes != 0 && leased_bytes + bytes > max_manifest_bytes_in_flight)
             break;
 

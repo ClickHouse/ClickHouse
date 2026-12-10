@@ -1,5 +1,6 @@
 #include <optional>
 #include "config.h"
+#include <IO/WriteHelpers.h>
 
 #if USE_AVRO
 
@@ -471,6 +472,11 @@ std::optional<Range> rangeOfPartitionValue(const String & transform_name, const 
 PruningReturnStatus ManifestFilesPruner::canBePruned(
     const ProcessedManifestFileEntryPtr & entry, const std::unordered_map<Int32, DB::Range> & entry_hyperrectangles) const
 {
+    /// The partition values and the statistics of the entry are kept by field ids, and the file may be matched by names
+    /// that are not known to be the names of those fields in it.
+    if (entry->matched_by_unconfirmed_names)
+        return PruningReturnStatus::NOT_PRUNED;
+
     const auto & partition_value = entry->normalized_partition_key_value;
 
     if (partition_key_condition.has_value())

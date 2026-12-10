@@ -29,6 +29,9 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -38,7 +41,7 @@ namespace
 
 using namespace LogsQLUtils;
 
-const std::unordered_set<String> stats_func_names = {
+[[clang::no_destroy]] const UnorderedSetWithMemoryTracking<String> stats_func_names = {
     "any", "avg", "count", "count_empty", "count_uniq", "count_uniq_hash", "field_max", "field_min",
     "histogram", "json_values", "max", "median", "min", "quantile", "rate", "rate_sum",
     "row_any", "row_max", "row_min", "stddev", "sum", "sum_len", "uniq_values", "values"};
@@ -46,14 +49,14 @@ const std::unordered_set<String> stats_func_names = {
 /// Pipes which exist in LogsQL but are not translated: they either introspect the internal
 /// storage of VictoriaLogs or require the dynamic set of fields, which does not exist
 /// for a ClickHouse table with a fixed schema.
-const std::unordered_set<String> unsupported_pipes = {
+[[clang::no_destroy]] const UnorderedSetWithMemoryTracking<String> unsupported_pipes = {
     "block_stats", "blocks_count", "collapse_nums",
     "facets", "field_names",
     "query_stats", "set_stream_fields",
     "stream_context", "top_stats",
     "unpack_syslog"};
 
-const std::vector<std::string_view> field_name_stop_tokens = {":"};
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::string_view> field_name_stop_tokens = {":"};
 
 ASTPtr makeUInt64Literal(UInt64 value)
 {
@@ -446,7 +449,7 @@ void LogsQLParser::parsePipeDelete(Layer & layer)
 {
     lex.nextToken();
 
-    std::vector<String> names;
+    VectorWithMemoryTracking<String> names;
     while (true)
     {
         String name = lex.nextCompoundToken();
@@ -480,7 +483,7 @@ void LogsQLParser::parsePipeCopy(Layer & layer)
 {
     lex.nextToken();
 
-    std::vector<std::pair<String, String>> copies;
+    VectorWithMemoryTracking<std::pair<String, String>> copies;
     while (true)
     {
         String source = lex.nextCompoundToken();
@@ -533,7 +536,7 @@ void LogsQLParser::parsePipeRename(Layer & layer)
 {
     lex.nextToken();
 
-    std::vector<std::pair<String, String>> renames;
+    VectorWithMemoryTracking<std::pair<String, String>> renames;
     while (true)
     {
         String source = lex.nextCompoundToken();
@@ -565,7 +568,7 @@ void LogsQLParser::parsePipeRename(Layer & layer)
     /// and an already-existing target column is overwritten rather than duplicated.
     /// The non-strict EXCEPT is a no-op for names that do not exist.
     auto except = make_intrusive<ASTColumnsExceptTransformer>();
-    std::unordered_set<String> excluded;
+    UnorderedSetWithMemoryTracking<String> excluded;
     for (const auto & [source, target] : renames)
         for (const auto & name : {source, target})
             if (excluded.insert(name).second)
@@ -621,9 +624,9 @@ void LogsQLParser::parsePipeOffset(Layer & layer)
     layer.offset = offset;
 }
 
-std::vector<LogsQLParser::SortField> LogsQLParser::parseSortFields()
+VectorWithMemoryTracking<LogsQLParser::SortField> LogsQLParser::parseSortFields()
 {
-    std::vector<SortField> fields;
+    VectorWithMemoryTracking<SortField> fields;
     if (!lex.isKeyword("("))
         throwSyntaxError("missing '('");
 
@@ -686,7 +689,7 @@ void LogsQLParser::parsePipeSort(Layer & layer)
 {
     lex.nextToken();
 
-    std::vector<SortField> fields;
+    VectorWithMemoryTracking<SortField> fields;
     bool has_fields = false;
     if (lex.isKeyword("by") || lex.isKeyword("("))
     {
@@ -710,7 +713,7 @@ void LogsQLParser::parsePipeSort(Layer & layer)
     std::optional<UInt64> sort_limit;
     std::optional<UInt64> sort_offset;
     String rank_name;
-    std::vector<String> partition_fields;
+    VectorWithMemoryTracking<String> partition_fields;
     while (true)
     {
         if (lex.isKeyword("offset"))
@@ -772,9 +775,9 @@ void LogsQLParser::parsePipeSort(Layer & layer)
 
 void LogsQLParser::applySortWithExtras(
     Layer & layer,
-    const std::vector<SortField> & fields,
+    const VectorWithMemoryTracking<SortField> & fields,
     bool global_desc,
-    const std::vector<String> & partition_fields,
+    const VectorWithMemoryTracking<String> & partition_fields,
     const String & rank_name,
     std::optional<UInt64> sort_limit,
     std::optional<UInt64> sort_offset)
@@ -946,7 +949,7 @@ void LogsQLParser::parsePipeUniq(Layer & layer)
         need_fields = true;
     }
 
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     if (lex.isKeyword("("))
     {
         lex.nextToken();
@@ -1037,7 +1040,7 @@ void LogsQLParser::parsePipeTop(Layer & layer)
         need_fields = true;
     }
 
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     if (lex.isKeyword("("))
     {
         lex.nextToken();
@@ -1124,11 +1127,11 @@ void LogsQLParser::parsePipeFirstLast(Layer & layer, bool is_last)
     if (lex.isKeyword("by"))
         lex.nextToken();
 
-    std::vector<SortField> fields;
+    VectorWithMemoryTracking<SortField> fields;
     if (lex.isKeyword("("))
         fields = parseSortFields();
 
-    std::vector<String> partition_fields;
+    VectorWithMemoryTracking<String> partition_fields;
     String rank_name;
     while (true)
     {
@@ -1168,7 +1171,7 @@ void LogsQLParser::parsePipeFirstLast(Layer & layer, bool is_last)
     if ((!rank_name.empty() || !partition_fields.empty()) && fields.empty())
         throwNotImplemented("The 'rank' and 'partition by' clauses of a first/last pipe without explicit 'by' fields");
 
-    std::vector<SortField> effective = fields;
+    VectorWithMemoryTracking<SortField> effective = fields;
     if (is_last)
         for (auto & field : effective)
             field.is_desc = !field.is_desc;
@@ -1300,7 +1303,7 @@ void LogsQLParser::parsePipeCoalesce(Layer & layer)
         throwSyntaxError("missing '(' after 'coalesce'");
     lex.nextToken();
 
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     while (!lex.isKeyword(")"))
     {
         fields.push_back(parseFieldName());
@@ -1601,7 +1604,7 @@ void LogsQLParser::parsePipeReplace(Layer & layer, bool is_regexp)
 
     if (!lex.isKeyword("("))
         throwSyntaxError("missing '(' with the ('old', 'new') arguments of the replace pipe");
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 2)
         throwSyntaxError(fmt::format("unexpected number of arguments of the replace pipe; got {}; want 2", args.size()));
 
@@ -1700,7 +1703,7 @@ void LogsQLParser::parsePipeUnroll(Layer & layer)
     if (lex.isKeyword("by"))
         lex.nextToken();
 
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     if (lex.isKeyword("("))
     {
         lex.nextToken();
@@ -1797,7 +1800,7 @@ void LogsQLParser::parsePipePack(Layer & layer, bool is_logfmt)
     if (!lex.isKeyword("("))
         throwSyntaxError("missing '(' after 'fields'");
     lex.nextToken();
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     while (!lex.isKeyword(")"))
     {
         fields.push_back(parseFieldName());
@@ -1902,13 +1905,13 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
 
                 if (name == "_time")
                 {
-                    static const std::unordered_map<String, String> named_steps = {
+                    static const UnorderedMapWithMemoryTracking<String, String> named_steps = {
                         {"nanosecond", "toIntervalNanosecond"}, {"microsecond", "toIntervalMicrosecond"},
                         {"millisecond", "toIntervalMillisecond"}, {"second", "toIntervalSecond"},
                         {"minute", "toIntervalMinute"}, {"hour", "toIntervalHour"}, {"day", "toIntervalDay"},
                         {"week", "toIntervalWeek"}, {"month", "toIntervalMonth"}, {"year", "toIntervalYear"}};
 
-                    static const std::unordered_map<String, Int64> named_step_ns = {
+                    static const UnorderedMapWithMemoryTracking<String, Int64> named_step_ns = {
                         {"nanosecond", 1LL}, {"microsecond", 1000LL}, {"millisecond", 1000000LL},
                         {"second", 1000000000LL}, {"minute", 60000000000LL}, {"hour", 3600000000000LL}};
 
@@ -2124,7 +2127,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
                 bool is_default = false;
                 String result_name;
             };
-            std::vector<SwitchCase> switch_cases;
+            VectorWithMemoryTracking<SwitchCase> switch_cases;
             bool seen_default = false;
             while (!lex.isKeyword(")"))
             {
@@ -2292,7 +2295,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         throwNotImplemented("The stats function 'histogram' (its VictoriaMetrics bucket format has no ClickHouse equivalent)");
 
     bool wildcard = false;
-    std::vector<String> args = parseArgsInParens(&wildcard);
+    VectorWithMemoryTracking<String> args = parseArgsInParens(&wildcard);
 
     std::optional<UInt64> limit;
     if ((name == "json_values") && (lex.isKeyword("sort") || lex.isKeyword("order")))
@@ -2318,7 +2321,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         canonical += ")";
     }
 
-    auto column_args = [this](const std::vector<String> & arg_names)
+    auto column_args = [this](const VectorWithMemoryTracking<String> & arg_names)
     {
         ASTs columns;
         for (const auto & arg_name : arg_names)
@@ -2420,7 +2423,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
     {
         /// These return rows as JSON objects. The set of fields must be explicit,
         /// because the schema is not known at parse time; empty values are omitted.
-        std::vector<String> row_fields = args;
+        VectorWithMemoryTracking<String> row_fields = args;
         String tracked;
         if (name == "row_min" || name == "row_max")
         {
@@ -2583,7 +2586,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
 
     if (name == "sum" || name == "avg")
     {
-        std::vector<ASTPtr> columns;
+        VectorWithMemoryTracking<ASTPtr> columns;
         columns.reserve(args.size());
         for (const auto & arg : args)
             columns.push_back(numericValueExpr(arg));
@@ -2640,7 +2643,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         }};
     }
 
-    static const std::unordered_map<String, String> simple_aggregates = {
+    static const UnorderedMapWithMemoryTracking<String, String> simple_aggregates = {
         {"any", "any"}, {"median", "median"}, {"stddev", "stddevPop"}};
 
     if (auto it = simple_aggregates.find(name); it != simple_aggregates.end())
@@ -2662,7 +2665,7 @@ void LogsQLParser::parsePipeMath(Layer & layer)
 {
     lex.nextToken();
 
-    std::vector<ASTPtr> computed;
+    VectorWithMemoryTracking<ASTPtr> computed;
     while (true)
     {
         const char * expression_begin = lex.getTokenBegin();
@@ -2721,7 +2724,7 @@ ASTPtr LogsQLParser::parseMathExpr(int max_priority)
             return left;
 
         struct BinaryOp { int priority; const char * function; };
-        static const std::unordered_map<String, BinaryOp> binary_ops = {
+        static const UnorderedMapWithMemoryTracking<String, BinaryOp> binary_ops = {
             {"^", {1, "pow"}}, {"*", {2, "multiply"}}, {"/", {2, "divide"}}, {"%", {2, "modulo"}},
             {"+", {3, "plus"}}, {"-", {3, "minus"}}, {"&", {4, "bitAnd"}},
             {"xor", {5, "bitXor"}}, {"or", {6, "bitOr"}}, {"default", {10, "__default"}}};
@@ -2790,7 +2793,7 @@ ASTPtr LogsQLParser::parseMathExprOperand()
     /// Function calls.
     if (!lex.isQuoted())
     {
-        static const std::unordered_map<String, String> math_functions = {
+        static const UnorderedMapWithMemoryTracking<String, String> math_functions = {
             {"abs", "abs"}, {"ceil", "ceil"}, {"exp", "exp"}, {"floor", "floor"},
             {"ln", "log"}, {"max", "greatest"}, {"min", "least"}};
 
@@ -2844,7 +2847,7 @@ ASTPtr LogsQLParser::parseMathExprOperand()
     }
 
     /// A number literal or a field name.
-    static const std::vector<std::string_view> math_stop_tokens = {"+", "-", "/"};
+    static const VectorWithMemoryTracking<std::string_view> math_stop_tokens = {"+", "-", "/"};
     String token = lex.nextCompoundToken(math_stop_tokens);
     if (token.size() >= 2 && (token.back() == 'e' || token.back() == 'E') && isNumberPrefix(token)
         && !lex.skippedSpace() && (lex.isKeyword("+") || lex.isKeyword("-")))

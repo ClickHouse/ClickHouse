@@ -7,9 +7,8 @@
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <base/StringViewHash.h>
 #include <base/defines.h>
-#include <sparsehash/dense_hash_map>
+#include <absl/container/flat_hash_map.h>
 #include <Poco/String.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -33,11 +32,11 @@ public:
     /// Sets the size of the map
     virtual void setSize(size_t size) = 0;
     /// Gets the size
-    virtual size_t size() const = 0;
+    [[nodiscard]] virtual size_t size() const = 0;
     /// Gets the value for the given key, returns NOT_FOUND if key is not present
-    virtual size_t get(std::string_view key) const = 0;
+    [[nodiscard]] virtual size_t get(std::string_view key) const = 0;
     /// Method used by the map to compare strings
-    virtual bool stringCompare(std::string_view left, std::string_view right) const = 0;
+    [[nodiscard]] virtual bool stringCompare(std::string_view left, std::string_view right) const = 0;
 };
 
 struct CaseInsensitiveHash
@@ -69,23 +68,27 @@ struct CaseInsensitiveEquality
     }
 };
 
+/// The hash tables have room for twice as many names as they hold. A lookup of a name that is not in the table
+/// (an unknown field, or a name in a different case) checks a group of slots, and goes to the next group if none
+/// of them is empty. A group is 8 slots on AArch64, and a table without spare room is up to 7/8 full, so the number
+/// of groups to check would depend on the name, and the CPU mispredicts it: 30 more CPU cycles per missing name.
+constexpr size_t reserve_multiplier = 2;
+
 /// Case aware map
 class CaseSensitiveBlockNameMap : public IBlockNameMap
 {
 public:
-    CaseSensitiveBlockNameMap() { map.set_empty_key(std::string_view{}); }
-
     void setSize(size_t size) override
     {
         expected_size = size;
-        map.resize(size);
+        map.reserve(size * reserve_multiplier);
     }
 
     void add(const std::string_view key, size_t idx) override { map[key] = idx; }
 
-    size_t size() const override { return expected_size; }
+    [[nodiscard]] size_t size() const override { return expected_size; }
 
-    size_t get(const std::string_view key) const override
+    [[nodiscard]] size_t get(const std::string_view key) const override
     {
         auto it = map.find(key);
         if (it == map.end())
@@ -95,10 +98,10 @@ public:
         return it->second;
     }
 
-    bool stringCompare(std::string_view left, std::string_view right) const override { return left == right; }
+    [[nodiscard]] bool stringCompare(std::string_view left, std::string_view right) const override { return left == right; }
 
 private:
-    ::google::dense_hash_map<std::string_view, size_t, StringViewHash> map;
+    absl::flat_hash_map<std::string_view, size_t> map;
     size_t expected_size{0};
 };
 
@@ -106,12 +109,10 @@ private:
 class CaseInsensitiveBlockNameMap : public IBlockNameMap
 {
 public:
-    CaseInsensitiveBlockNameMap() { map.set_empty_key(std::string_view{}); }
-
     void setSize(size_t size) override
     {
         expected_size = size;
-        map.resize(size);
+        map.reserve(size * reserve_multiplier);
     }
 
     void add(const std::string_view key, size_t idx) override
@@ -125,12 +126,12 @@ public:
         map[key] = idx;
     }
 
-    size_t size() const override { return expected_size; }
+    [[nodiscard]] size_t size() const override { return expected_size; }
 
     /// Retrieves the position of a given key
     /// Can throw in the case where `key` is ambiguous
     /// For example: Name and namE will both map to the same key (name)
-    size_t get(const std::string_view key) const override
+    [[nodiscard]] size_t get(const std::string_view key) const override
     {
         auto it = map.find(key);
         if (it == map.end())
@@ -144,10 +145,10 @@ public:
         return it->second;
     }
 
-    bool stringCompare(std::string_view left, std::string_view right) const override { return CaseInsensitiveEquality::equal(left, right); }
+    [[nodiscard]] bool stringCompare(std::string_view left, std::string_view right) const override { return CaseInsensitiveEquality::equal(left, right); }
 
 protected:
-    ::google::dense_hash_map<std::string_view, size_t, CaseInsensitiveHash, CaseInsensitiveEquality> map;
+    absl::flat_hash_map<std::string_view, size_t, CaseInsensitiveHash, CaseInsensitiveEquality> map;
     UnorderedSetWithMemoryTracking<std::string_view, CaseInsensitiveHash, CaseInsensitiveEquality> ambiguous_keys;
     size_t expected_size{0};
 };
@@ -170,7 +171,7 @@ public:
         i_map.add(key, idx);
     }
 
-    size_t size() const override { return expected_size; }
+    [[nodiscard]] size_t size() const override { return expected_size; }
 
     /** Retrieves the position of a given key
       * Can throw in the case where `key` is ambiguous
@@ -181,7 +182,7 @@ public:
       *  map[namE] -> 1
       *  map[name] -> error, ambiguous
       */
-    size_t get(const std::string_view key) const override
+    [[nodiscard]] size_t get(const std::string_view key) const override
     {
         // First check if the key has an exact match
         auto idx = map.get(key);
@@ -194,7 +195,7 @@ public:
         return i_map.get(key);
     }
 
-    bool stringCompare(std::string_view left, std::string_view right) const override { return map.stringCompare(left, right); }
+    [[nodiscard]] bool stringCompare(std::string_view left, std::string_view right) const override { return map.stringCompare(left, right); }
 
 private:
     CaseSensitiveBlockNameMap map;
