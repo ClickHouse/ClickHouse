@@ -5,9 +5,32 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
+#include <functional>
+#include <optional>
+
 
 namespace DB
 {
+
+/// Returns `true` if there is a `Nullable` column in `src_block` whose namesake in `dst_block` is not `Nullable`.
+bool changedNullabilityOneWay(const Block & src_block, const Block & dst_block);
+
+/// Returns `true` if the query contains, at any level of nesting, a `LEFT ARRAY JOIN` executed with `array_join_use_nulls`
+/// enabled. `context` is the context outside the query; the `SETTINGS` clauses of the query and of its subqueries are
+/// applied to it in their own scopes, clamped by the settings constraints, as the query tree builder applies them.
+bool hasLeftArrayJoinWithUseNulls(const IAST & ast, const ContextPtr & context);
+
+/// Returns `true` if a column of `header` (the result of `query` executed in `context`) is `Nullable` while its namesake
+/// in `expected_header` is not, and it is so only because of `array_join_use_nulls`: the column is not `Nullable` when
+/// the query is analyzed with the setting disabled in `context` and in every `SETTINGS` clause of the query.
+/// `analyze` returns the header of a query in a context; it is called only if the query has a `LEFT ARRAY JOIN`
+/// with the setting enabled and the headers mismatch.
+bool arrayJoinUseNullsChangedNullability(
+    const ASTPtr & query,
+    const ContextPtr & context,
+    const Block & header,
+    const Block & expected_header,
+    const std::function<Block(const ASTPtr &, const ContextPtr &)> & analyze);
 
 class StorageView final : public StorageWithCommonVirtualColumns
 {
