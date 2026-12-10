@@ -1561,6 +1561,20 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 break;
             }
         }
+
+        /// `StorageMerge::getQueryProcessingStage` looks at every table the `Merge` table matches, while the children read
+        /// here can exclude the one whose conversion breaks the order, such as a table the user cannot read. They must still
+        /// evaluate the query in the `Merge` types, so look at every table, as it does.
+        if (!cast_drifted_columns)
+        {
+            const auto & merge = assert_cast<const StorageMerge &>(*storage_merge);
+            cast_drifted_columns = StorageMerge::traverseTablesUntilImpl(context, &merge, merge.database_name_or_regexp,
+                [&](const StoragePtr & table)
+                {
+                    const auto table_metadata = table->getInMemoryMetadataPtr(context, false);
+                    return findOrderBreakingConversions(table_metadata->getColumns(), merge_columns).any;
+                }) != nullptr;
+        }
     }
     if (!cast_drifted_columns && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree
         && query_info.table_expression)
