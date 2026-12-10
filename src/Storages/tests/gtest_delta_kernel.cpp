@@ -10,7 +10,7 @@
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
-#include <Common/unsetEnvironmentVariable.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Common/logger_useful.h>
 
 #include <IO/ReadHelpers.h>

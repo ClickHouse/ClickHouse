@@ -11,7 +11,7 @@
 #include <Client/AI/AIProviderSetup.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Common/unsetEnvironmentVariable.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>

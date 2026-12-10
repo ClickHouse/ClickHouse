@@ -1,5 +1,5 @@
 #pragma once
 
-/// `unsetEnvironmentVariable` has moved to `Common/unsetEnvironmentVariable.h`.
-/// This header remains for the pull requests that still include it.
+/// The tests remove environment variables with `unsetEnvironmentVariable`.
+/// The function is in `Common/unsetEnvironmentVariable.h`, because the programs use it as well.
 #include <Common/unsetEnvironmentVariable.h>
