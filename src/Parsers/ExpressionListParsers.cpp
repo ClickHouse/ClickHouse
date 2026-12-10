@@ -4059,11 +4059,13 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
-    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. Only a bare word is
-    /// checked: it is always one identifier, so the token after it is read anyway.
+    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
+
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
+    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
     bool maybe_qualified = true;
     bool maybe_function = true;
-    if (pos->type == TokenType::BareWord)
+    if (pos->type == TokenType::BareWord && !is_array_constructor)
     {
         auto next = pos;
         ++next;
@@ -4086,7 +4088,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     }
     else
     {
-        if (isArrayConstructorWithKeyword(pos))
+        if (is_array_constructor)
         {
             ++pos;
             ++pos;
