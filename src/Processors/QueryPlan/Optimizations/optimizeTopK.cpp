@@ -227,7 +227,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         && (!sort_column_tuple_type || !sort_column_tuple_type->getElements().empty())
         && (!sort_column_is_variable_length || settings.use_top_k_dynamic_filtering_for_variable_length_types || single_string_sort_column);
 
-    /// Refused before stamping: `applyParallelReplicas` keeps a stamped read local even if no filter is added later.
+    /// The filter drops rows in PREWHERE, so a stateful or non-deterministic function of the PREWHERE, the filter or
+    /// the expression above the read would see other rows. Checked here: `installTopKDynamicFilter` sees only the PREWHERE.
     if (use_dynamic_filter
         && (steps_depend_on_block || (facts.prewhere_info && dependsOnItsBlock(facts.prewhere_info->prewhere_actions))))
         use_dynamic_filter = false;
