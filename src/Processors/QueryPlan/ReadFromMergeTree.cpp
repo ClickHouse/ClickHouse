@@ -5633,14 +5633,17 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
-            ? alter_conversions->getColumnOldName(column_name)
-            : column_name;
+        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
+        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
         /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
         /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
-        const auto column_in_part = data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
+        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
+        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
+        const auto column_in_part = is_renamed
+            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
+            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
