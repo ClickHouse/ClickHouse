@@ -216,6 +216,7 @@ def test_reload_without_local_location_is_rejected(start_cluster):
     )
     error = node.query_and_get_error("SYSTEM RELOAD CONFIG")
     assert "INVALID_CONFIG_PARAMETER" in error
+    assert "has no local location" in error
     node.query("INSERT INTO no_local_location VALUES (2)")
     assert node.query("SELECT sum(x) FROM no_local_location") == "3\n"
 

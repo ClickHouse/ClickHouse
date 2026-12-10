@@ -9,10 +9,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A disk whose section `locations` has no local location is rejected with a configuration error.
 
 # A dynamic disk definition is a flat list, so `locations` there has no locations at all.
-${CLICKHOUSE_CLIENT} -q "
+ERROR=$(${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE no_local_location (x UInt8) ENGINE = MergeTree ORDER BY x
     SETTINGS disk = disk(type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_DATABASE}_blobs/', locations = '')
-" 2>&1 | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+" 2>&1)
+echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+echo "$ERROR" | grep -oF "has no local location" | head -n 1
 
 CONFIG="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_locations.xml"
 
@@ -47,11 +49,15 @@ query_disk()
 
 # No locations.
 write_config ""
-query_disk | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+ERROR=$(query_disk)
+echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+echo "$ERROR" | grep -oF "has no local location" | head -n 1
 
 # A single location that is not local.
 write_config "$(location false)"
-query_disk | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+ERROR=$(query_disk)
+echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
+echo "$ERROR" | grep -oF "has no local location" | head -n 1
 
 # The same configuration with a local location works.
 write_config "$(location true)"
