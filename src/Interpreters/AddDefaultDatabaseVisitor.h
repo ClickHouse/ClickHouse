@@ -474,7 +474,9 @@ private:
             {
                 for (size_t i = 0; i < child->children.size(); ++i)
                 {
-                    if (dictionary_name_position == i && (is_dict_get || (qualify_assign_centroid && child->children[i]->as<ASTLiteral>())))
+                    /// An aliased literal may also be read through its alias as a plain string.
+                    bool is_assign_centroid_name = qualify_assign_centroid && child->children[i]->as<ASTLiteral>() && child->children[i]->tryGetAlias().empty();
+                    if (dictionary_name_position == i && (is_dict_get || is_assign_centroid_name))
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {

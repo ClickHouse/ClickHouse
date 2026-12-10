@@ -47,6 +47,10 @@ SELECT * FROM v_lambda;
 SELECT * FROM v_lambda_alias;
 SELECT * FROM v_lambda_parameter;
 
+-- An aliased literal keeps its string, which is also read through the alias.
+CREATE VIEW v_literal_alias AS SELECT c, s FROM (SELECT assignCentroid([1.0, 1.0], 'centroids_dict' AS s) AS c, s);
+SELECT * FROM v_literal_alias;
+
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_bound ORDER BY id;
 INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.mv_src VALUES (1, [1.0, 1.0]), (2, [9.0, 9.0]);
@@ -89,11 +93,13 @@ SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_unbound_restored ORDER BY id;
 
 -- Restoring the dictionary under a new name renames the qualified name.
 USE {CLICKHOUSE_DATABASE:Identifier};
-BACKUP TABLE v_bound, TABLE v_identifier_alias, DICTIONARY centroids_dict TO Memory('05353_bound') FORMAT Null;
+BACKUP TABLE v_bound, TABLE v_identifier_alias, TABLE v_literal_alias, DICTIONARY centroids_dict TO Memory('05353_bound') FORMAT Null;
 RESTORE TABLE v_bound AS v_restored, TABLE v_identifier_alias AS v_identifier_alias_restored,
+TABLE v_literal_alias AS v_literal_alias_restored,
 DICTIONARY centroids_dict AS centroids_dict_restored FROM Memory('05353_bound') FORMAT Null;
 SELECT name, countSubstrings(create_table_query, concat('''', currentDatabase(), '.centroids_dict_restored''')) FROM system.tables
 WHERE database = currentDatabase() AND name IN ('v_restored', 'v_identifier_alias_restored') ORDER BY name;
+SELECT * FROM v_literal_alias_restored;
 DROP DICTIONARY centroids_dict;
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_restored ORDER BY id;
