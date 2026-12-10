@@ -423,10 +423,10 @@ ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std:
     weight <<= num_bits - 1;
 #endif
 
-    for (UInt32 bit = num_bits; bit-- > 0;)
+    for (UInt32 bit = num_bits; bit > 0; --bit)
     {
         Bytes8 plane;
-        memcpy(&plane, &matrix[bit], sizeof(plane));
+        memcpy(&plane, &matrix[bit - 1], sizeof(plane));
         const Bytes64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
         /// 1 where the bit is set.
         const Bytes64 hit = __builtin_convertvector(__builtin_convertvector(expanded & pattern, Lanes64), Bytes64);
