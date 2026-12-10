@@ -139,7 +139,8 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(configuration->format, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
 
     return info.formatReturnsColumnUnchanged(sort_column.name, sort_column.type) && !info.defaultsDependOnTheirBlock(getContext());

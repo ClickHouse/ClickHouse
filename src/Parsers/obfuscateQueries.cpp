@@ -15,6 +15,8 @@
 #include <iterator>
 
 #include <pcg_random.hpp>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -29,11 +31,11 @@ namespace ErrorCodes
 namespace
 {
 
-const std::unordered_set<std::string> & getObfuscateKeywords()
+const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 {
     auto initialize = []()
     {
-        std::unordered_set<std::string> instance = {
+        UnorderedSetWithMemoryTracking<std::string> instance = {
             "!=",
             "",
             "%",
@@ -78,7 +80,7 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
 
         /// Additional words used in SYSTEM commands, dictionary definitions, special SQL
         /// constructs, and substitution syntax that are not registered as standalone keywords.
-        const std::vector<std::string> additional_keywords =
+        const VectorWithMemoryTracking<std::string> additional_keywords =
         {
             /// SYSTEM command words
             "FLUSH", "LOGS", "UNCOMPRESSED", "RELOAD", "FETCHES", "MOVES", "SENDS", "REPLICATION",
@@ -107,13 +109,13 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
         return instance;
     };
 
-    static std::unordered_set<std::string> instance = initialize();
+    static UnorderedSetWithMemoryTracking<std::string> instance = initialize();
     return instance;
 };
 
 /// We want to keep some words inside quotes. For example we want to keep HOUR inside:
 /// Select now() + INTERVAL '1 HOUR'
-[[clang::no_destroy]] const std::unordered_set<std::string_view> keep_words
+[[clang::no_destroy]] const UnorderedSetWithMemoryTracking<std::string_view> keep_words
 {
     "DAY",
     "HOUR",
