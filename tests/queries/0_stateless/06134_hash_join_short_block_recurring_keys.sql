@@ -30,6 +30,17 @@ FROM (SELECT intHash64(if(i = 0, 0, 16384 + if(i < 65536, i, 0))) AS k FROM fp_r
 ALL INNER JOIN fp_recur_b AS b USING (k)
 SETTINGS log_comment = '06134_constant';
 
+SELECT count(), sum(b.v)
+FROM (SELECT intHash64(if(i = 0, 0, 16384 + if(i < 65536, i, intHash64(i) % 8192))) AS k FROM fp_recur_p) AS p
+ALL INNER JOIN fp_recur_b AS b USING (k)
+SETTINGS log_comment = '06134_random';
+
+INSERT INTO fp_recur_b SELECT intHash64(16384 + number), 16385 + number FROM numbers(16384);
+SELECT count(), sum(b.v)
+FROM (SELECT intHash64(if(i = 0, 0, 32768 + if(i < 65536, i, i % 8192))) AS k FROM fp_recur_p) AS p
+ALL INNER JOIN fp_recur_b AS b USING (k)
+SETTINGS log_comment = '06134_dense_cycle';
+
 SYSTEM FLUSH LOGS query_log;
 WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS arm
 SELECT log_comment, selected = arm,
@@ -43,7 +54,7 @@ FROM
            ProfileEvents['HashJoinAutoFingerprintOrdinaryProbeDispatches'] AS ordinary
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-      AND log_comment IN ('06134_constant', '06134_cycle', '06134_dispersed')
+      AND log_comment IN ('06134_constant', '06134_cycle', '06134_dense_cycle', '06134_dispersed', '06134_random')
     ORDER BY event_time_microseconds DESC LIMIT 1 BY log_comment
 )
 ORDER BY log_comment;
