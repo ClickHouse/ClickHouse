@@ -202,6 +202,13 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
     writeFieldBinary(frame.end_offset, out);
 }
 
+static void writeIntervalKindForCacheKey(const std::optional<IntervalKind> & kind, WriteBuffer & out)
+{
+    writeBinary(kind.has_value(), out);
+    if (kind)
+        writeStringBinary(std::string_view{kind->toKeyword()}, out);
+}
+
 static WindowFrame deserializeWindowFrame(ReadBuffer & in)
 {
     WindowFrame frame;
@@ -332,6 +339,14 @@ void WindowStep::serialize(Serialization & ctx) const
             "make_distributed_plan: serializing a WindowStep requires query plan serialization "
             "version >= {}; all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP);
 
+    const auto & frame = window_description.frame;
+    const bool has_interval_kind = frame.begin_offset_interval_kind || frame.end_offset_interval_kind;
+    /// The query plan format of this release has no room for the `IntervalKind` of a window frame offset, and a peer
+    /// would apply the count of units as a plain offset. A cache key is only hashed in this process, so it gets the kinds.
+    if (has_interval_kind && !ctx.for_cache_key)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A Window step with an INTERVAL window frame offset cannot be sent in a serialized query plan in this version");
+
     UInt8 flags = 0;
     if (streams_fan_out)
         flags |= 1;
@@ -342,7 +357,12 @@ void WindowStep::serialize(Serialization & ctx) const
     serializeSortDescription(window_description.partition_by, ctx.out);
     serializeSortDescription(window_description.order_by, ctx.out);
 
-    serializeWindowFrame(window_description.frame, ctx.out);
+    serializeWindowFrame(frame, ctx.out);
+    if (has_interval_kind)
+    {
+        writeIntervalKindForCacheKey(frame.begin_offset_interval_kind, ctx.out);
+        writeIntervalKindForCacheKey(frame.end_offset_interval_kind, ctx.out);
+    }
 
     serializeWindowFunctions(window_functions, ctx.out);
 }
