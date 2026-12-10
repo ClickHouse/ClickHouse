@@ -1,0 +1,130 @@
+---
+title: 'How to format a number with a thousands separator'
+sidebarTitle: 'Format a number with a thousands separator'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'ClickHouse has no built-in function that adds a thousands separator to a number. Learn how to group the digits with string functions, with any separator and a fixed number of decimal places.'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['thousands separator', 'digit grouping', 'number formatting', 'decimal places', 'locale', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+ClickHouse has no built-in function that adds a thousands separator to a number. Build the string from string functions instead, as shown below, or format the number in your application.
+
+The functions with related names do not group digits:
+
+- [`printf`](/reference/functions/regular-functions/string-replace-functions#printf) has no grouping flag: `printf('%\'d', 1234567)` fails with `BAD_ARGUMENTS`.
+- [`format`](/reference/functions/regular-functions/string-replace-functions#format) substitutes values into `{}` placeholders and has no format specifiers.
+- [`formatReadableQuantity`](/reference/functions/regular-functions/other-functions#formatReadableQuantity) rounds the number and adds a word: `formatReadableQuantity(1234567)` returns `1.23 million`.
+
+## Group the digits of an integer {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+The expression works in four steps:
+
+1. `reverse(toString(n))` writes the digits backwards, so that the groups of three start at the last digit.
+2. [`extractAll`](/reference/functions/regular-functions/string-search-functions#extractAll) with the pattern `\d{1,3}` cuts the digits into groups of up to three. The minus sign does not match the pattern, so it is dropped.
+3. [`arrayStringConcat`](/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat) joins the groups with `,`, and the outer `reverse` restores the order.
+4. `if(n < 0, '-', '')` adds the minus sign back.
+
+The common regular expression `\B(?=(\d{3})+(?!\d))` does not work with `replaceRegexpAll`. ClickHouse regular expressions use the RE2 syntax, which has no lookahead.
+
+## Add decimal places and use another separator {#add-decimal-places-and-use-another-separator}
+
+The examples below use a table of account balances:
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+[`toDecimalString`](/reference/functions/regular-functions/type-conversion-functions#toDecimalString) rounds a number to a fixed number of decimal places. Split its result at the decimal point and group the digits of the integer part. Then join the two parts with the decimal separator you need:
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(balance, 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+The `en`, `ru` and `de` columns follow the English, Russian and German conventions.
+
+[`replaceAll`](/reference/functions/regular-functions/string-replace-functions#replaceAll) changes the group separator after the digits are grouped. This also works for a multi-byte separator, such as the no-break space `'\xC2\xA0'`. Passing such a separator to `arrayStringConcat` directly would break it, because `reverse` works on bytes.
+
+## Reuse it as a function {#reuse-it-as-a-function}
+
+Wrap the expression in a [SQL user-defined function](/reference/statements/create/function) to reuse it:
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(x, scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(x, scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+With `scale` set to `0`, the function rounds to an integer and ignores `decimal_separator`. It expects a finite number, so check `nan` and `inf` values with `isFinite` first.
+
+## Format the number in the client {#format-the-number-in-the-client}
+
+If you only display the number, you can format it in your application instead. Most languages can group digits, for example `format(x, ',.2f')` in Python or `Intl.NumberFormat` in JavaScript.
+
+In a terminal, `clickhouse-client` underlines the digit groups of numbers in `Pretty` formats. The [`output_format_pretty_highlight_digit_groups`](/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups) setting controls this, and it is enabled by default. It changes only how the number is displayed, not the value.
