@@ -1,6 +1,8 @@
 #include <Interpreters/AdaptiveSet/Builders/AdaptiveSetBuilderBase.h>
 
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/Exception.h>
@@ -70,8 +72,25 @@ const TemporaryDataOnDiskScope * AdaptiveSetBuilderBase::getSpillScope() const
     return set->getSpillScope();
 }
 
-ColumnPtr AdaptiveSetBuilderBase::materializeSingleKeyColumn(const IColumn & column)
+ColumnPtr AdaptiveSetBuilderBase::getSingleKeyColumnValues(const IColumn & column)
 {
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        /// The values start with the default value, which is a key only when a row holds it.
+        const ColumnPtr & values = sparse->getValuesPtr();
+        if (sparse->getNumberOfDefaultRows())
+            return getSingleKeyColumnValues(*values);
+        return getSingleKeyColumnValues(*values->cut(1, values->size() - 1));
+    }
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(&column))
+    {
+        /// The rows of the nested column that no index references are not keys.
+        const ColumnPtr & nested = replicated->getNestedColumn();
+        const auto used_rows = replicated->getIndexes().buildUsedRowsFilter(nested->size());
+        if (used_rows)
+            return getSingleKeyColumnValues(*nested->filter(*used_rows, /*result_size_hint=*/-1));
+        return getSingleKeyColumnValues(*nested);
+    }
     ColumnPtr materialized = column.convertToFullIfWrapped();
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(materialized.get()))
         return low_cardinality->getMinimalDictionary(0, materialized->size());
@@ -82,7 +101,7 @@ ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns) c
 {
     SetKeyColumns holder;
     const ConstNullMapPtr null_map = columns.size() == 1
-        ? set->prepareKeyColumns({materializeSingleKeyColumn(*columns.front())}, holder)
+        ? set->prepareKeyColumns({getSingleKeyColumnValues(*columns.front())}, holder)
         : set->prepareKeyColumns(columns, holder);
     return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map);
 }

@@ -43,7 +43,7 @@ public:
     {
         addKeyBytes(chunk.bytes());
         BitmapSet<Key> & values = streams[stream_index].values;
-        const ColumnPtr column = materializeSingleKeyColumn(*chunk.getColumns().front());
+        const ColumnPtr column = getSingleKeyColumnValues(*chunk.getColumns().front());
         const auto insert_values = [&](const IColumn & keys, auto skip_row)
         {
             const char * data = keys.getRawData().data();

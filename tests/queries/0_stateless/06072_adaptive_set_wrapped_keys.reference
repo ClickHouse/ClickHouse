@@ -1,0 +1,7 @@
+sparse	62500
+sparse without defaults	62499
+sparse strings	62500
+sparse nullable	31250
+sparse keys of 1 byte	63
+replicated	100000
+replicated, rows left out	66666

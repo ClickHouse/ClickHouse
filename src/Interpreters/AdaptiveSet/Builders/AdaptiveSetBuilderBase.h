@@ -39,14 +39,18 @@ protected:
     /// Adds `bytes` of key columns that a stream received, and returns the total of all the streams.
     size_t addKeyBytes(size_t bytes) { return total_key_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes; }
 
-    /// Materializes a single key column. For `LowCardinality`, returns only the values of its dictionary that
-    /// its rows use, because the set keeps each key once.
-    static ColumnPtr materializeSingleKeyColumn(const IColumn & column);
+    /// Returns the values that the rows of a single key column hold, as a full column, because the set keeps
+    /// each key once and needs no row positions:
+    /// - `Sparse`: its non-default values, and the default value when a row holds it;
+    /// - `Replicated`: the rows of its nested column that its indexes reference;
+    /// - `LowCardinality`: the values of its dictionary that its rows use;
+    /// - any other column: the column itself, materialized.
+    /// For example, a `Sparse` column of 65,536 rows with 100 non-default values gives at most 101 values.
+    static ColumnPtr getSingleKeyColumnValues(const IColumn & column);
 
     /// Computes the fingerprints of the keys of `columns`, a chunk of the subquery. With
-    /// `transform_null_in = 0` a row with a NULL key is skipped. A single `LowCardinality` key column gives
-    /// one fingerprint per value of its dictionary that its rows use, because the set keeps each key once.
-    /// Different streams run it at the same time.
+    /// `transform_null_in = 0` a row with a NULL key is skipped. A single key column gives the fingerprints
+    /// of the values that `getSingleKeyColumnValues` returns. Different streams run it at the same time.
     [[nodiscard]] ColumnPtr computeFingerprints(const Columns & columns) const;
 
     const SetPtr set;

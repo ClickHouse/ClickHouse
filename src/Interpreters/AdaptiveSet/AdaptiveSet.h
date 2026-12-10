@@ -91,8 +91,9 @@ public:
     [[nodiscard]] bool hasFixedSizeKeys() const { return encoding.hasFixedSizeKeys(); }
 
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key. The caller prepares the probed
-    /// columns as for the table of the set: cast to the key types, and with `transform_null_in = 0` as the
-    /// nested columns of `Nullable` ones. The caller settles the rows with a NULL key itself.
+    /// columns as for the table of the set: cast to the key types, without wrappers, and with
+    /// `transform_null_in = 0` as the nested columns of `Nullable` ones. The caller settles the rows with a
+    /// NULL key itself.
     void containsBatch(const ColumnRawPtrs & key_columns, std::span<UInt8> found) const;
 
     /// Appends the keys to `key_columns`, one row per key. The caller guarantees that the keys are in memory

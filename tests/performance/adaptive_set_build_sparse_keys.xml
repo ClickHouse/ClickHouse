@@ -1,0 +1,17 @@
+<test>
+    <!-- The build of an `IN` set from a sparse column of 100M rows, one in 16 not the default value: the build takes the
+         non-default values and the default value once, instead of every row. Few probe rows, so each query measures the
+         build. -->
+    <create_query>CREATE TABLE sparse_numbers (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9</create_query>
+    <create_query>CREATE TABLE sparse_strings (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9</create_query>
+    <fill_query>INSERT INTO sparse_numbers SELECT if(number % 16 = 0, intHash64(number), 0) FROM numbers(100000000)</fill_query>
+    <fill_query>INSERT INTO sparse_strings SELECT if(number % 16 = 0, concat('a_long_common_prefix_', toString(intHash64(number))), '') FROM numbers(100000000)</fill_query>
+
+    <!-- `UInt64` keys. -->
+    <query>SELECT count() FROM numbers(100000) WHERE intHash64(number * 16) IN (SELECT k FROM sparse_numbers) FORMAT Null</query>
+    <!-- Long strings. -->
+    <query>SELECT count() FROM numbers(100000) WHERE concat('a_long_common_prefix_', toString(intHash64(number * 16))) IN (SELECT s FROM sparse_strings) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS sparse_numbers</drop_query>
+    <drop_query>DROP TABLE IF EXISTS sparse_strings</drop_query>
+</test>
