@@ -189,6 +189,37 @@ FIELDS=$(printf '{"name":"c%d","type":"int"},' $(seq 1 1714))
 created limit_at_a_field "hoodie.table.create.schema=$(schema "$CHAIN" "${FIELDS%,}")\n"
 describe limit_at_a_field 2>&1 | grep -o "limit_at_a_field/ has more than 100000 elements" | head -1
 
+echo "A schema that keeps more than 10000000 bytes of names is refused, whether a reference or a named type passes this limit"
+# The field of `R0` has a name of 262144 bytes, and each reference to `R0` copies this name. With the definition of `R0`,
+# 37 references keep 38 copies of it, 9961472 bytes, and one more reference passes the limit.
+LONG_NAME=$(printf 'v%.0s' $(seq 1 262144))
+REFERENCES=$(printf '{"name":"c%d","type":"R0"},' $(seq 1 38))
+LONG_RECORD="{\"name\":\"f0\",\"type\":{\"type\":\"record\",\"name\":\"R0\",\"fields\":[{\"name\":\"${LONG_NAME}\",\"type\":\"long\"}]}}"
+created limit_at_a_name "hoodie.table.create.schema=$(schema "$LONG_RECORD" "${REFERENCES%,}")\n"
+describe limit_at_a_name 2>&1 | grep -o "limit_at_a_name/ has more than 10000000 bytes of names" | head -1
+# The record has a namespace of 262144 bytes, and the full name of each enum starts with it. The record and 37 enums keep
+# 38 copies of it, and one more enum passes the limit.
+ENUMS=''
+for i in $(seq 1 38)
+do
+    ENUMS="${ENUMS},{\"name\":\"c${i}\",\"type\":{\"type\":\"enum\",\"name\":\"e${i}\",\"symbols\":[\"A\"]}}"
+done
+created limit_at_a_full_name "hoodie.table.create.schema={\"type\":\"record\",\"name\":\"t\",\"namespace\":\"${LONG_NAME}\",\"fields\":[${ENUMS#,}]}\n"
+describe limit_at_a_full_name 2>&1 | grep -o "limit_at_a_full_name/ has more than 10000000 bytes of names" | head -1
+
+echo "A reference does not keep the name of the field that defines its type"
+# The field that defines `F` has the name of 262144 bytes. A copy of this name for each of the 600 references would take
+# 157286400 bytes.
+REFERENCES=$(printf '{"name":"c%d","type":"F"},' $(seq 1 600))
+LONG_DEFINITION="{\"name\":\"${LONG_NAME}\",\"type\":{\"type\":\"fixed\",\"name\":\"F\",\"size\":1}}"
+created name_of_a_definition "hoodie.table.create.schema=$(schema "$LONG_DEFINITION" "${REFERENCES%,}")\n"
+QUERY_ID="${CLICKHOUSE_TEST_UNIQUE_NAME}_name_of_a_definition"
+${CLICKHOUSE_CLIENT} --query_id "$QUERY_ID" -q "DESCRIBE hudi(s3_conn, filename='${TABLE_PATH}/name_of_a_definition/') FORMAT Null"
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} -q "
+    SELECT memory_usage < 67108864 FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '${QUERY_ID}' AND type = 'QueryFinish'"
+
 echo "Only a table of Parquet base files read as Parquet takes its columns from a commit"
 # Hudi reads the base file format from `hoodie.table.base.file.format`, then from its former name, and Parquet is the default.
 for key in hoodie.table.base.file.format hoodie.table.ro.file.format

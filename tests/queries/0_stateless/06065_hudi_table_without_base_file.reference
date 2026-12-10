@@ -57,6 +57,11 @@ INCORRECT_DATA
 A schema of more than 100000 elements is refused, whether a reference or a field passes this limit
 limit_at_a_reference/ has more than 100000 elements
 limit_at_a_field/ has more than 100000 elements
+A schema that keeps more than 10000000 bytes of names is refused, whether a reference or a named type passes this limit
+limit_at_a_name/ has more than 10000000 bytes of names
+limit_at_a_full_name/ has more than 10000000 bytes of names
+A reference does not keep the name of the field that defines its type
+1
 Only a table of Parquet base files read as Parquet takes its columns from a commit
 CANNOT_EXTRACT_TABLE_STRUCTURE
 CANNOT_EXTRACT_TABLE_STRUCTURE

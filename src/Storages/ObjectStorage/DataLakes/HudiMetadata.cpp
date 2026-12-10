@@ -6,6 +6,7 @@
 #include <Storages/ObjectStorage/DataLakes/HudiMetadata.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/find_symbols.h>
+#include <base/scope_guard.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/String.h>
 #include <Common/FailPoint.h>
@@ -474,6 +475,8 @@ struct ParquetSchemaOfAvro
 
     const String & table_path;
     std::vector<parq::SchemaElement> elements;
+    /// The names of the elements and the full names of the named types.
+    size_t bytes_of_names = 0;
     /// The records, enums and fixed types defined so far, by full name. A reference copies the elements of its type, so a
     /// name is bound once, where its type is defined.
     std::unordered_map<String, NamedType> named_types;
@@ -484,22 +487,46 @@ Exception unsupportedAvroType(const ParquetSchemaOfAvro & schema, const String &
     return Exception(ErrorCodes::NOT_IMPLEMENTED, "The schema of Hudi table {} has {}, which is not supported", schema.table_path, description);
 }
 
-/// Each reference to a named type copies the elements of this type: a schema of a few kilobytes whose records refer twice to
-/// one another asks for hundreds of millions of elements. Every element that is added goes through this limit.
-void checkSizeOfSchema(const ParquetSchemaOfAvro & schema, size_t added_elements)
+/// Each reference to a named type copies the elements of this type with their names, and each named type keeps its full
+/// name with its namespace: a schema of a few kilobytes whose records refer twice to one another asks for hundreds of
+/// millions of elements, and for gigabytes of names when one name is long. The schema counts a name here before it keeps
+/// a copy of it.
+void countName(ParquetSchemaOfAvro & schema, const String & name)
 {
-    static constexpr size_t max_elements = 100000;
-    if (schema.elements.size() + added_elements > max_elements)
-        throw unsupportedAvroType(schema, fmt::format("more than {} elements", max_elements));
+    static constexpr size_t max_bytes_of_names = 10000000;
+    if (schema.bytes_of_names + name.size() > max_bytes_of_names)
+        throw unsupportedAvroType(schema, fmt::format("more than {} bytes of names", max_bytes_of_names));
+    schema.bytes_of_names += name.size();
 }
 
-parq::SchemaElement & addElement(ParquetSchemaOfAvro & schema, const String & name, parq::FieldRepetitionType::type repetition)
+/// Every element is added here.
+parq::SchemaElement & addElement(
+    ParquetSchemaOfAvro & schema, const String & name, parq::FieldRepetitionType::type repetition, parq::SchemaElement element = {})
 {
-    checkSizeOfSchema(schema, 1);
-    auto & element = schema.elements.emplace_back();
+    static constexpr size_t max_elements = 100000;
+    if (schema.elements.size() >= max_elements)
+        throw unsupportedAvroType(schema, fmt::format("more than {} elements", max_elements));
+    countName(schema, name);
+
     element.__set_name(name);
     element.__set_repetition_type(repetition);
+    return schema.elements.emplace_back(std::move(element));
+}
+
+/// A copy of an element without its name: `addElement` gives it a name once the limits are checked.
+parq::SchemaElement withoutName(parq::SchemaElement & element)
+{
+    auto name = std::exchange(element.name, {});
+    SCOPE_EXIT(element.name = std::move(name));
     return element;
+}
+
+/// Every named type is bound to its full name here.
+ParquetSchemaOfAvro::NamedType & namedType(ParquetSchemaOfAvro & schema, const String & full_name)
+{
+    if (!schema.named_types.contains(full_name))
+        countName(schema, full_name);
+    return schema.named_types[full_name];
 }
 
 String fullNameOfAvroType(const Poco::JSON::Object::Ptr & definition, const String & enclosing_namespace)
@@ -630,7 +657,7 @@ void addAvroRecord(
         throw unsupportedAvroType(schema, "a record without fields");
 
     const auto first_element = schema.elements.size();
-    schema.named_types[full_name] = {};
+    namedType(schema, full_name) = {};
     addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(fields->size()));
     for (const auto & field : *fields)
     {
@@ -642,7 +669,7 @@ void addAvroRecord(
             parq::FieldRepetitionType::REQUIRED,
             namespaceOfAvroType(full_name));
     }
-    schema.named_types[full_name] = {first_element, schema.elements.size() - first_element};
+    namedType(schema, full_name) = {first_element, schema.elements.size() - first_element};
 }
 
 void addAvroArray(
@@ -739,7 +766,7 @@ void addAvroEnum(
     const String & enclosing_namespace)
 {
     addAvroPrimitive(schema, "enum", parq::Type::BYTE_ARRAY, definition, name, repetition);
-    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.size() - 1, 1};
+    namedType(schema, fullNameOfAvroType(definition, enclosing_namespace)) = {schema.elements.size() - 1, 1};
 }
 
 void addAvroFixed(
@@ -750,7 +777,7 @@ void addAvroFixed(
     const String & enclosing_namespace)
 {
     addAvroPrimitive(schema, "fixed", parq::Type::FIXED_LEN_BYTE_ARRAY, definition, name, repetition);
-    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.size() - 1, 1};
+    namedType(schema, fullNameOfAvroType(definition, enclosing_namespace)) = {schema.elements.size() - 1, 1};
 }
 
 std::optional<parq::Type::type> physicalTypeOfAvroPrimitive(const String & type)
@@ -798,14 +825,13 @@ void addAvroTypeByName(
     const auto [first_element, size] = referenced->second;
     if (size == 0)
         throw unsupportedAvroType(schema, fmt::format("the recursive type '{}'", type));
-    checkSizeOfSchema(schema, size);
 
-    schema.elements.reserve(schema.elements.size() + size);
-    for (size_t offset = 0; offset < size; ++offset)
-        schema.elements.push_back(schema.elements[first_element + offset]);
-    auto & root = schema.elements[schema.elements.size() - size];
-    root.__set_name(name);
-    root.__set_repetition_type(repetition);
+    addElement(schema, name, repetition, withoutName(schema.elements[first_element]));
+    for (size_t offset = 1; offset < size; ++offset)
+    {
+        auto & copied = schema.elements[first_element + offset];
+        addElement(schema, copied.name, copied.repetition_type, withoutName(copied));
+    }
 }
 
 void addAvroTypeByDefinition(
@@ -885,7 +911,7 @@ void addAvroType(
 NamesAndTypesList getColumnsOfAvroSchema(
     const String & avro_schema, const String & table_path, const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
 {
-    ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .named_types = {}};
+    ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .bytes_of_names = 0, .named_types = {}};
     try
     {
         const auto root = Poco::JSON::Parser().parse(avro_schema);
