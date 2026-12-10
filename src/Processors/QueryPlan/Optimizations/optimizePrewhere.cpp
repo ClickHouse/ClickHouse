@@ -6,21 +6,29 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <Databases/enableAllExperimentalSettings.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionsLogical.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -177,6 +185,134 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
+/// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
+/// A lambda is stateful if any function in its body is, and expensive if any is, so it can be both while none of its functions is.
+static bool isRowDependentFunction(const IFunctionBase & function)
+{
+    if (!function.isStateful())
+        return false;
+    if (!function.isExpensive())
+        return true;
+    if (const auto * expression = typeid_cast<const FunctionExpression *>(&function))
+        return hasRowDependentFunctions(expression->getAcionsDAG());
+    if (const auto * capture = typeid_cast<const FunctionCapture *>(&function))
+        return hasRowDependentFunctions(capture->getAcionsDAG());
+    return false;
+}
+
+bool hasRowDependentFunctions(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
+    });
+}
+
+/// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
+static bool hasStatefulDefaultOfMissingColumn(
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const RangesInDataParts & parts,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context,
+    ContextMutablePtr & defaults_context,
+    NameSet & visited_columns)
+{
+    checkStackSize();
+
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    String name_in_storage = column ? column->getNameInStorage() : column_name;
+    if (!visited_columns.insert(name_in_storage).second)
+        return false;
+
+    auto column_default = columns.getDefault(name_in_storage);
+    if (!column_default || !column_default->expression)
+        return false;
+
+    auto current_column = columns.tryGetPhysical(name_in_storage);
+
+    /// Like the reader, find the column in the part, following pending renames and drops.
+    auto is_read_without_default = [&](const auto & part)
+    {
+        String name_in_part = name_in_storage;
+        if (mutations_snapshot)
+        {
+            /// Only renames and drops matter here, and data mutations may throw if they cannot be applied on fly.
+            MutationCommands metadata_commands;
+            for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part))
+                if (AlterConversions::isSupportedMetadataMutation(command.type))
+                    metadata_commands.push_back(command);
+
+            AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
+            if (conversions.isColumnRenamed(name_in_storage))
+                name_in_part = conversions.getColumnOldName(name_in_storage);
+            if (conversions.isColumnDropped(name_in_part) || conversions.isColumnDropped(name_in_storage))
+                return false;
+        }
+
+        auto column_in_part = part.data_part->getColumnsDescription().tryGetPhysical(name_in_part);
+        if (!column_in_part)
+            return false;
+
+        /// Reading a Nullable column as a non-Nullable one replaces NULLs with the default.
+        return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
+            || isNullableOrLowCardinalityNullable(current_column->type);
+    };
+    if (std::ranges::all_of(parts, is_read_without_default))
+        return false;
+
+    /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
+    if (!defaults_context)
+    {
+        defaults_context = Context::createCopy(context);
+        enableAllExperimentalSettings(defaults_context);
+    }
+
+    /// Building a function of the default may throw, e.g. if the user has no privilege for it. The part may still be
+    /// skipped by the primary key or a skip index, so keep the filter in WHERE and let the reader decide.
+    TablesWithColumns tables;
+    ExpressionInfoVisitor::Data expression_info{WithContext{defaults_context}, tables};
+    try
+    {
+        ExpressionInfoVisitor(expression_info).visit(column_default->expression);
+    }
+    catch (const Exception &)
+    {
+        return true;
+    }
+    if (expression_info.is_stateful_function)
+        return true;
+
+    IdentifierNameSet identifiers;
+    column_default->expression->collectIdentifierNames(identifiers);
+    for (const auto & identifier : identifiers)
+        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+            return true;
+
+    return false;
+}
+
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
+{
+    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    ContextMutablePtr defaults_context;
+    NameSet visited_columns;
+    return std::ranges::any_of(columns, [&](const String & column)
+    {
+        return hasStatefulDefaultOfMissingColumn(
+            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            visited_columns);
+    });
+}
+
+bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
+{
+    const auto & row_level_filter = read.getRowLevelFilter();
+    const auto & prewhere_info = read.getPrewhereInfo();
+    return (row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
+        || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
+}
+
 void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
 {
     /// Assume that there are at least 2 nodes:
@@ -225,6 +361,10 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (is_final && read_from_merge_tree_step && read_from_merge_tree_step->isPrewhereDeferredAfterFinal())
         return;
 
+    /// A stateful function in the filter expression would be calculated only on the rows that passed PREWHERE.
+    if (hasRowDependentFunctions(filter_step->getExpression()))
+        return;
+
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
     /// Statistics are only used to reorder conditions, so skip if there is just one.
@@ -239,6 +379,13 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
+
+    /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
+    if (read_from_merge_tree_step
+        && hasStatefulDefaultOfMissingColumns(
+            *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
+        return;
+
     auto column_sizes = use_pruned_parts
         ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
         : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
@@ -407,6 +554,55 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         *parent_node.step->getInputHeaders()[0],
         "after removing unused columns in optimizePrewhere");
 #endif
+}
+
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+{
+    /// Of the filters only the `WHERE` of the query of a view is merged. A row policy or an additional filter must see the rows first.
+    auto is_child_where = [&] { return node.children.size() == 1 && node.children.front()->step->getStepDescription() == "WHERE"; };
+    while (tryMergeExpressions(&node, nodes, {}) || (is_child_where() && tryMergeFilters(&node, nodes, {})))
+    {
+    }
+
+    if (node.children.size() != 1)
+        return false;
+
+    /// A table without data is not read at all.
+    const auto & child_step = node.children.front()->step;
+    if (typeid_cast<const ReadNothingStep *>(child_step.get()))
+        return true;
+
+    auto * source = dynamic_cast<SourceStepWithFilter *>(child_step.get());
+    if (!source || source->getPrewhereInfo() || source->isQueryWithFinal())
+        return false;
+
+    const auto & storage_snapshot = source->getStorageSnapshot();
+    const auto & storage = storage_snapshot->storage;
+    if (!storage.canMoveConditionsToPrewhere())
+        return false;
+
+    /// A function that depends on other rows, like `rowNumberInAllBlocks`, would see only the rows that pass the filter.
+    auto & filter_step = typeid_cast<FilterStep &>(*node.step);
+    auto & dag = filter_step.getExpression();
+    if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
+        return false;
+
+    const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
+    if (const auto supported_columns = storage.supportedPrewhereColumns())
+        for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
+            if (!prewhereSupportedColumnsContain(*supported_columns,
+                    storage.supportedPrewhereColumnsIncludeSubcolumns(), storage_snapshot->metadata->getColumns(), input->result_name))
+                return false;
+
+    auto prewhere_info = std::make_shared<PrewhereInfo>();
+    auto remaining_expression = splitAndFillPrewhereInfo(
+        prewhere_info, filter_step.removesFilterColumn(), std::move(dag), filter_step.getFilterColumnName(), {&condition}, {&condition});
+    source->updatePrewhereInfo(prewhere_info);
+
+    auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));
+    expression_step->setStepDescription(filter_step);
+    node.step = std::move(expression_step);
+    return true;
 }
 
 }

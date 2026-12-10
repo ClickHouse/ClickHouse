@@ -1,6 +1,7 @@
 #include <Interpreters/extractStringValueFilters.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -348,6 +349,7 @@ bool filterNodeRejectsEmptyString(
 {
     bool rejects = false;
     std::vector<const ActionsDAG::Node *> stack;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     stack.push_back(skipAliases(filter_node));
     while (!stack.empty())
     {
@@ -359,6 +361,8 @@ bool filterNodeRejectsEmptyString(
         const String & name = node->function_base->getName();
         if (name == "and")
         {
+            if (!visited.insert(node).second)
+                continue;
             if (conjunction_nodes)
                 conjunction_nodes->insert(node);
             for (const auto * child : node->children)
@@ -503,7 +507,8 @@ StringValueFiltersPtr extractStringValueFilters(
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
         {
-            and_nodes.insert(node);
+            if (!and_nodes.insert(node).second)
+                continue;
             for (const auto * child : node->children)
                 stack.push_back(skipAliases(child));
             continue;
