@@ -81,6 +81,20 @@ struct FormatStringImpl
         res_data.resize(final_size);
         res_offsets.resize(input_rows_count);
 
+        /// The bytes and the offsets of the arguments as plain pointers, null where `data` or `offsets` has no value.
+        /// The loop below reads them for every row and every argument and writes bytes in between, so the compiler
+        /// cannot keep what it has read from an optional, and `libc++` checks that an optional has a value at every
+        /// access, in the release build as well: three accesses per argument per row.
+        VectorWithMemoryTracking<const UInt8 *> data_begins(argument_number);
+        VectorWithMemoryTracking<const UInt64 *> offsets_begins(argument_number);
+        for (size_t arg = 0; arg < argument_number; ++arg)
+        {
+            if (data[arg])
+                data_begins[arg] = data[arg]->data();
+            if (offsets[arg])
+                offsets_begins[arg] = offsets[arg]->data();
+        }
+
         UInt64 offset = 0;
         for (UInt64 i = 0; i < input_rows_count; ++i)
         {
@@ -92,29 +106,30 @@ struct FormatStringImpl
                 for (size_t j = 1; j < substrings.size(); ++j)
                 {
                     UInt64 arg = index_positions[j - 1];
-                    const auto & offset_ptr = offsets[arg];
+                    const UInt64 * arg_offsets = offsets_begins[arg];
                     UInt64 arg_offset = 0;
                     UInt64 size = 0;
 
                     if constexpr (has_column_string)
                     {
-                        if (!has_column_fixed_string || offset_ptr)
+                        if (!has_column_fixed_string || arg_offsets)
                         {
-                            arg_offset = (*offset_ptr)[static_cast<ssize_t>(i) - 1];
-                            size = (*offset_ptr)[i] - arg_offset;
+                            /// For the first row it is the element before the first offset, which is zero.
+                            arg_offset = arg_offsets[static_cast<ssize_t>(i) - 1];
+                            size = arg_offsets[i] - arg_offset;
                         }
                     }
 
                     if constexpr (has_column_fixed_string)
                     {
-                        if (!has_column_string || !offset_ptr)
+                        if (!has_column_string || !arg_offsets)
                         {
                             arg_offset = fixed_string_N[arg] * i;
                             size = fixed_string_N[arg];
                         }
                     }
 
-                    memcpySmallAllowReadWriteOverflow15(res_data.data() + offset, data[arg]->data() + arg_offset, size);
+                    memcpySmallAllowReadWriteOverflow15(res_data.data() + offset, data_begins[arg] + arg_offset, size);
                     offset += size;
                     memcpySmallAllowReadWriteOverflow15(res_data.data() + offset, substrings[j].data(), substrings[j].size());
                     offset += substrings[j].size();
