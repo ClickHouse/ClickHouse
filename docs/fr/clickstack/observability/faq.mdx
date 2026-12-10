@@ -2,14 +2,14 @@
 slug: /clickstack/observability/faq
 title: 'FAQ ClickHouse Observability'
 sidebarTitle: 'FAQ'
-description: 'Questions fréquentes sur ClickHouse Observability, en version entièrement gérée ou autogérée : collecte de données, alertes, tableaux de bord et découverte des métriques.'
+description: 'Questions fréquentes sur ClickHouse Observability, en version entièrement gérée ou autogérée : collecte de données, facturation, alertes, tableaux de bord et Découverte des métriques.'
 doc_type: 'guide'
-keywords: ['ClickHouse Observability', 'FAQ', 'alertes', 'tableaux de bord', 'drill-down', 'découverte des métriques']
+keywords: ['ClickHouse Observability', 'FAQ', 'facturation', 'tarification', 'alertes', 'tableaux de bord', 'exploration détaillée', 'Découverte des métriques']
 ---
 
 import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 
-Cette page présente les modes entièrement géré et autogéré de ClickHouse Observability, et répond aux questions fréquentes sur la collecte des données, les alertes, les tableaux de bord et la découverte des métriques.
+Cette page présente les modes entièrement géré et autogéré de ClickHouse Observability, et répond aux questions fréquentes sur la collecte des données, la facturation, les alertes, les tableaux de bord et la Découverte des métriques.
 
 ## Déploiement et collecte des données {#data-collection}
 
@@ -41,6 +41,12 @@ Cette page présente les modes entièrement géré et autogéré de ClickHouse O
   Respectez le format d’endpoint requis par l’outil que vous utilisez. Les [données d’exemple et démos](/fr/clickstack/observability/example-datasets) fournissent des exemples de configuration pour chaque outil.
 </Accordion>
 
+<Accordion title="Comment ClickHouse Observability est-il facturé ?">
+  **Entièrement géré :** vous payez pour la télémétrie que vous envoyez, et non pour la capacité de calcul et le stockage. Les logs et les traces sont facturés selon leur volume non compressé, et les metrics selon le nombre de points de données plutôt qu’au nombre de séries temporelles. Pendant la bêta publique, les données sont conservées 30 jours. Pour connaître les tarifs en vigueur, consultez la [tarification de ClickHouse](https://clickhouse.com/pricing).
+
+  **Autogéré :** vous payez la capacité de calcul et le stockage de votre service ClickHouse Cloud. La tarification reste identique à celle de Managed ClickStack, l’ancien nom de cette option. Consultez la [tarification de ClickHouse Cloud](/fr/products/cloud/reference/billing/billing-overview).
+</Accordion>
+
 ## Alertes {#alerting}
 
 <Accordion title="Quels types d’alertes ClickHouse Observability prend-il en charge ?">
@@ -58,12 +64,12 @@ Cette page présente les modes entièrement géré et autogéré de ClickHouse O
   Pour les calculs nécessitant du SQL, utilisez une [alerte de graphique basée sur SQL](/fr/clickstack/observability/features/alerts#sql-based-alerts). Les alertes SQL prennent en charge les graphiques de type Ligne, Barres empilées et Nombre. Enregistrez le tableau de bord pour activer l’alerte.
 </Accordion>
 
-## Tableaux de bord et drill-downs {#dashboards-and-drill-downs}
+## Tableaux de bord et explorations détaillées {#dashboards-and-drill-downs}
 
 <Accordion title="Des tableaux de bord prédéfinis sont-ils fournis ?">
   Oui. Ouvrez **Tableaux de bord** pour accéder aux tableaux de bord prédéfinis **Services**, **Kubernetes** et **LLM**. Ces tableaux de bord affichent des données lorsque la télémétrie correspondante est en cours d’ingestion et que l’intervalle de temps sélectionné couvre ces données.
 
-  Vous pouvez également créer des tableaux de bord personnalisés à partir de vos journaux, traces et metrics ingérés. Consultez [Tableaux de bord](/fr/clickstack/observability/features/dashboards/overview) pour savoir comment créer des graphiques et les organiser en tableaux de bord.
+  Vous pouvez également créer des tableaux de bord personnalisés à partir de vos logs, traces et metrics ingérés. Consultez [Tableaux de bord](/fr/clickstack/observability/features/dashboards/overview) pour savoir comment créer des graphiques et les organiser en tableaux de bord.
 </Accordion>
 
 <Accordion title="ClickHouse Observability prend-il en charge les tableaux de bord paramétrés ou les variables de tableau de bord ?">
@@ -73,15 +79,15 @@ Cette page présente les modes entièrement géré et autogéré de ClickHouse O
 </Accordion>
 
 <Accordion title="Quelles sont les possibilités d’exploration détaillée ?">
-  ClickHouse Observability prend en charge les flux de travail de drill-down suivants :
+  ClickHouse Observability prend en charge les flux de travail d’exploration détaillée suivants :
 
-  * [Filtrage au niveau du tableau de bord](/fr/clickstack/observability/features/dashboards/overview#filter-dashboards) : les filtres Lucene ou SQL définis au niveau du tableau de bord s’appliquent aux tuiles pour lesquelles **Apply filters** est activé. Vous pouvez également ajuster l’intervalle de temps du tableau de bord.
+  * [Filtrage au niveau du tableau de bord](/fr/clickstack/observability/features/dashboards/overview#filter-dashboards) : les filtres Lucene ou SQL et les ajustements de l’intervalle de temps appliqués au niveau du tableau de bord se propagent aux tuiles créées avec l’éditeur de graphiques. Les tuiles SQL brut ne les appliquent que via les [paramètres de requête](/fr/clickstack/observability/features/dashboards/sql-visualizations#query-parameters) et les [macros](/fr/clickstack/observability/features/dashboards/sql-visualizations#macros), tandis que les tuiles PromQL appliquent l’intervalle de temps, mais pas les filtres Lucene ou SQL.
   * Filtres de tableau de bord personnalisés : les tableaux de bord personnalisés proposent des contrôles de filtre explicites, alimentés par des valeurs issues de vos données, qui permettent aux utilisateurs de restreindre les tuiles concernées sans avoir à écrire de requêtes.
-  * Affichage des événements en un clic : cliquer sur des données dans une tuile de tableau de bord, puis sélectionner **View Events**, ouvre la page [Recherche](/fr/clickstack/observability/features/search) avec les filtres appropriés pour les données de journal et de trace.
-  * [Drill-down par clic sur une ligne de tableau](/fr/clickstack/observability/features/dashboards/row-click-drilldowns) : une tuile de tableau peut être configurée de sorte qu’un clic sur une ligne ouvre la page Recherche ou un autre tableau de bord, en transmettant les valeurs de la ligne sous forme de filtres. Cela permet de mettre en place des flux de travail à plusieurs niveaux, par exemple un inventaire des services qui renvoie vers un tableau de bord détaillé propre à chaque service.
+  * Affichage des événements en un clic : cliquer sur des données dans une tuile de tableau de bord, puis sélectionner **View Events**, ouvre la page [Recherche](/fr/clickstack/observability/features/search) avec les filtres appropriés pour les données de log et de trace.
+  * [Exploration détaillée par clic sur une ligne de tableau](/fr/clickstack/observability/features/dashboards/row-click-drilldowns) : une tuile de tableau peut être configurée de sorte qu’un clic sur une ligne ouvre la page Recherche ou un autre tableau de bord, en transmettant les valeurs de la ligne sous forme de filtres. Cela permet de mettre en place des flux de travail à plusieurs niveaux, par exemple un inventaire des services qui renvoie vers un tableau de bord détaillé propre à chaque service.
 
   <Note>
-    Utilisez [Recherche](/fr/clickstack/observability/features/search) pour examiner individuellement les journaux et les traces. Utilisez l’Explorateur de graphiques pour explorer les metrics.
+    Utilisez [Recherche](/fr/clickstack/observability/features/search) pour examiner individuellement les logs et les traces. Utilisez l’Explorateur de graphiques pour explorer les metrics.
   </Note>
 </Accordion>
 

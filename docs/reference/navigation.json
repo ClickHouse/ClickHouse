@@ -354,6 +354,7 @@
                 "reference/engines/table-engines/integrations/mysql",
                 "reference/engines/table-engines/integrations/nats",
                 "reference/engines/table-engines/integrations/odbc",
+                "reference/engines/table-engines/integrations/oracle",
                 "reference/engines/table-engines/integrations/paimon",
                 "reference/engines/table-engines/integrations/postgresql",
                 "reference/engines/table-engines/integrations/rabbitmq",
@@ -778,6 +779,7 @@
             "reference/functions/table-functions/null",
             "reference/functions/table-functions/numbers",
             "reference/functions/table-functions/odbc",
+            "reference/functions/table-functions/oracle",
             "reference/functions/table-functions/paimon",
             "reference/functions/table-functions/paimonCluster",
             "reference/functions/table-functions/postgresql",
@@ -915,6 +917,7 @@
             "reference/formats/JSON/format-settings"
           ]
         },
+        "reference/formats/LaTeX",
         {
           "expanded": false,
           "group": "LineAsString",
@@ -1019,6 +1022,8 @@
         "reference/formats/Values",
         "reference/formats/Vertical",
         "reference/formats/Vortex",
+        "reference/formats/XLS",
+        "reference/formats/XLSX",
         "reference/formats/XML"
       ]
     },

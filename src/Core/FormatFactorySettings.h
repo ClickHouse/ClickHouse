@@ -240,7 +240,9 @@ When reading Parquet files, skip whole row groups based on the WHERE expressions
         {"25.5", false, true, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}, \
         {"24.10", false, false, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}) \
     DECLARE(UInt64, input_format_parquet_dictionary_filter_push_down, 1024 * 1024, R"(
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 )", 0, \
         {"26.8", 0, 1024 * 1024, "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}) \
     DECLARE(UInt64, input_format_parquet_footer_read_size, 0, R"(
@@ -1817,6 +1819,17 @@ Only the buffers named above are bounded: a column of a fixed-width type has no 
 Write `String` columns of the `Vortex` format as `Utf8` instead of `Binary`. Vortex compresses `Utf8` better. A `Utf8` value has to be valid UTF-8 and the Vortex writer does not check that, so ClickHouse checks every value and throws an exception if one is not valid UTF-8; disable the setting to write such data as `Binary`. `FixedString` columns are always written as `Binary`. Both types are read back as `String`.
 )", 0, \
         {"26.11", true, true, "New setting to write `String` columns of the `Vortex` format as `Utf8`, which Vortex compresses better than `Binary`."}) \
+    DECLARE(VortexCompression, output_format_vortex_compression, "default", R"(
+The preset of the compressor that writes `Vortex` files. Possible values:
+
+- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
+- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
+)", 0, \
+        {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Map, output_format_vortex_compression_by_column, "", R"(
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
+)", 0, \
+        {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns
@@ -1910,6 +1923,31 @@ Iceberg snapshot id written to `apache-datasketches-theta-v1` blobs by the `Puff
 Iceberg sequence number written to `apache-datasketches-theta-v1` blobs by the `Puffin` output format: the sequence number of the snapshot the statistics were computed from. Required to write Theta sketches.
 )", 0, \
         {"26.11", -1, -1, "New setting for the `Puffin` output format: the sequence number of Theta sketch blobs."}) \
+    \
+    DECLARE(String, input_format_excel_sheet, "", R"(
+The sheet to read from `XLSX` and `XLS` input: its name, or its 1-based index if no sheet has such a name. If empty, the first visible worksheet is read.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the sheet to read."}) \
+    DECLARE(String, input_format_excel_range, "", R"(
+The range of cells to read from `XLSX` and `XLS` input, like `B2:D10`. The range can be open-ended: `B2:D` (from row 2 to the end of the data), `A:C` (whole columns), `3:10` (whole rows), or just the top-left cell like `B2`. If empty, the used range of the sheet is read. A range with the last column has all its columns, even if the last ones are empty.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the range of cells to read."}) \
+    DECLARE(UInt64Auto, input_format_excel_header, "auto", R"(
+Whether the first row of the range in `XLSX` and `XLS` input is a header with the column names. Possible values: `1`, `0`, or `auto` - the first row is a header if all its non-empty cells are strings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting for the `XLSX` and `XLS` input formats: whether the first row is a header."}) \
+    DECLARE(Bool, input_format_excel_skip_empty_rows, true, R"(
+Skip empty rows inside the data in `XLSX` and `XLS` input. If disabled, empty rows are read as rows with all values empty (`NULL` or default values). Empty rows before and after the data are skipped, unless the range is set by `input_format_excel_range`: then the empty rows from its first row and up to its last row are read too.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` and `XLS` input formats: skip empty rows."}) \
+    DECLARE(String, output_format_xlsx_sheet_name, "Sheet1", R"(
+The name of the sheet in `XLSX` output. If the output has more rows than a sheet can contain, the following sheets are named with a suffix like ` (2)`.
+)", 0, \
+        {"26.12", "Sheet1", "Sheet1", "New setting for the `XLSX` output format: the name of the sheet."}) \
+    DECLARE(Bool, output_format_xlsx_write_header, true, R"(
+Write the column names in the first row of each sheet in `XLSX` output.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` output format: write the column names."}) \
     \
     DECLARE(Bool, output_format_values_escape_quote_with_quote, false, R"(
 If true escape ' with '', otherwise quoted with \\'

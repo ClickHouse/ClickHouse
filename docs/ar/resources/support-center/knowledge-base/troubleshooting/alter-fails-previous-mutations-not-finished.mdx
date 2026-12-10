@@ -1,0 +1,163 @@
+---
+title: 'حل الخطأ "Previous mutation queries are not finished yet" عند تنفيذ ALTER'
+sidebarTitle: 'تعذّر تنفيذ ALTER بسبب عمليات تعديل البيانات غير المكتملة'
+slug: /resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished
+description: 'يُرفض أمر ALTER أو يفشل لأن عمليات تعديل سابقة على الجدول لم تكتمل بعد. حدّد عملية التعديل العالقة في system.mutations وأزلها باستخدام KILL MUTATION.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['mutation', 'ALTER', 'KILL MUTATION', 'system.mutations', 'latest_fail_reason', 'DROP PROJECTION', 'UNFINISHED', 'stuck mutation']
+---
+
+يتعذّر تنفيذ أمر `ALTER` لأن عمليات تعديل سابقة على الجدول نفسه لم تكتمل بعد. ومن الأسباب الشائعة لذلك وجود عملية تعديل تفشل في كل محاولة، فتتكدّس خلفها في قائمة الانتظار جميع العمليات المُرسلة بعدها. حدّد عملية التعديل هذه في [`system.mutations`](/ar/reference/system-tables/mutations)، واطّلع على قيمة `latest_fail_reason` الخاصة بها، ثم انتظر اكتمالها أو أزلها باستخدام [`KILL MUTATION`](/ar/reference/statements/kill#kill-mutation).
+
+## الخطأ {#the-error}
+
+في ClickHouse Cloud، قد تُرفض عملية `ALTER` مثل `DROP PROJECTION` برسالة على النحو التالي:
+
+```text
+Previous <N> mutation queries are not finished yet. First not done mutation ID: <mutation_id>, first not done mutation query '<command>'. Last not done mutation ID: <mutation_id>, last not done mutation query: '<command>' Probably too many alters executing concurrently (highly not recommended). You can retry this error.
+```
+
+تذكر الرسالة أقدم عملية تعديل غير مكتملة على الجدول وأحدثها، وتقترح إعادة المحاولة. غير أن إعادة المحاولة لا تُجدي إلا إذا كانت عمليات التعديل هذه تُحرز تقدمًا. فإذا كانت إحدى عمليات تعديل البيانات غير المكتملة تفشل في كل محاولة، فعالجها أولًا.
+
+أما جدول `MergeTree` المُدار ذاتيًا، فيُبلغ عن الحالة نفسها بطريقة مختلفة، كما يوضح المثال أدناه، لكن التشخيص والحل يبقيان كما هما.
+
+## مثال {#example}
+
+أنشئ جدولاً وعملية تعديل يتعذّر نجاحها:
+
+```sql
+CREATE TABLE page_views
+(
+    view_date Date,
+    user_id UInt64,
+    duration_text String,
+    duration UInt32 DEFAULT 0,
+    PROJECTION by_user (SELECT user_id, count() GROUP BY user_id)
+)
+ENGINE = MergeTree
+ORDER BY (view_date, user_id);
+
+INSERT INTO page_views (view_date, user_id, duration_text) VALUES
+    ('2026-11-01', 1, '12'),
+    ('2026-11-01', 2, '48'),
+    ('2026-11-02', 1, 'n/a');
+
+-- 'n/a' is not a number, so this mutation fails on every attempt.
+ALTER TABLE page_views UPDATE duration = toUInt32(duration_text) WHERE 1;
+```
+
+يُعيد استعلام `UPDATE` نتيجته دون أي error، لأن عمليات التعديل تُنفَّذ افتراضيًا بشكل غير متزامن. لكن استعلام `ALTER` لاحقًا يفشل:
+
+```sql
+ALTER TABLE page_views DROP PROJECTION by_user;
+```
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutations 'mutation_2.txt, mutation_3.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query. (UNFINISHED)
+```
+
+في هذا الجدول المُدار ذاتيًا، لا يُتراجَع عن `ALTER`. فلم تعد `SHOW CREATE TABLE page_views` تُدرج الإسقاط، بينما تُضاف `DROP PROJECTION by_user` إلى قائمة الانتظار باسم `mutation_3.txt` خلف عملية التعديل الفاشلة. ونظرًا إلى أن عمليات التعديل الفاشلة تُعاد محاولتها بفترات تأخير متزايدة، فقد تنتظر العبارة أيضًا، بحسب التوقيت، مدةً طويلة قبل أن تُعيد هذا الخطأ.
+
+## تحديد التعديل الذي يعرقل قائمة الانتظار {#find-the-mutation-that-blocks-the-queue}
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views' AND NOT is_done
+ORDER BY create_time
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+mutation_id:        mutation_2.txt
+command:            (UPDATE duration = toUInt32(duration_text) WHERE 1)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+
+Row 2:
+──────
+mutation_id:        mutation_3.txt
+command:            (DROP PROJECTION by_user)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+```
+
+اختُصرت قيم `latest_fail_reason` الطويلة هنا. واقرأ النتيجة على النحو التالي:
+
+* يُسجَّل الفشل لكل تعديل طُبِّق على جزء البيانات في المحاولة نفسها، لذا قد تُظهر جميع الصفوف قيمة `latest_fail_reason` نفسها. ولا يدل موضع الصف على التعديل الذي يفشل: فالتعديل الصالح الذي أُرسل قبل التعديل الفاشل ولم يُطبَّق بعد يُبلغ عن السبب نفسه.
+* حدِّد التعديل الفاشل من خلال قيمة `command` الخاصة به. فالنص الكامل للسبب يذكر التعبير الذي فشل بعد `while executing`، وهو هنا `toUInt32(duration_text)`، ولا يحتوي عليه سوى `mutation_2.txt`. وإذا لم يكن السبب واضحًا، فاختبر تعبير كل أمر غير مكتمل باستخدام `SELECT`.
+* إذا كانت قيمة `latest_fail_reason` فارغة وكانت قيمة `parts_to_do` تتناقص بين تشغيلين للاستعلام، فهذا يعني أن التعديل قيد التنفيذ. انتظر حتى يكتمل، ثم شغِّل `ALTER` مرة أخرى.
+* أما تكرار قيمة `latest_fail_reason` نفسها في كل تشغيل، فيعني أن التعديل لن يكتمل من تلقاء نفسه.
+
+في ClickHouse Cloud، يعرض `system.mutations` على كل عقدة جميع التعديلات. أما في العنقود المُدار ذاتيًا، فاستعلم من جميع النسخ المتماثلة باستخدام `clusterAllReplicas`.
+
+## إزالة التعديل العالق {#remove-the-stuck-mutation}
+
+```sql
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'page_views' AND mutation_id = 'mutation_2.txt';
+```
+
+```text
+   ┌─kill_status─┬─database─┬─table──────┬─mutation_id────┬─command─────────────────────────────────────────────┐
+1. │ waiting     │ default  │ page_views │ mutation_2.txt │ (UPDATE duration = toUInt32(duration_text) WHERE 1) │
+   └─────────────┴──────────┴────────────┴────────────────┴─────────────────────────────────────────────────────┘
+```
+
+يكتمل الآن التعديل الذي كان ينتظر خلفه في قائمة الانتظار:
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views'
+ORDER BY create_time;
+```
+
+```text
+   ┌─mutation_id────┬─command───────────────────┬─is_done─┬─parts_to_do─┐
+1. │ mutation_3.txt │ (DROP PROJECTION by_user) │       1 │           0 │
+   └────────────────┴───────────────────────────┴─────────┴─────────────┘
+```
+
+ضع في اعتبارك ما يلي:
+
+* لا يتراجع `KILL MUTATION` عن أجزاء البيانات التي أعادت عملية التعديل كتابتها بالفعل.
+* في ClickHouse Cloud، قد تبقى عملية التعديل التي أُوقفت في الحالة `is_killed = 1` و`is_done = 0` لبعض الوقت إذا كانت تسبقها عملية تعديل أخرى طويلة التنفيذ.
+* قبل إعادة تنفيذ أمر `ALTER` الذي فشل، افحص `SHOW CREATE TABLE` و`system.mutations`، فقد يكون قد طُبِّق بالفعل أو أُدرج في قائمة الانتظار، كما في هذا المثال.
+
+بعد ذلك، عالج السبب ثم أرسل عملية التعديل من جديد. السبب هنا دالة تُطلق استثناءً عند معالجة صف واحد:
+
+```sql
+ALTER TABLE page_views UPDATE duration = toUInt32OrZero(duration_text) WHERE 1
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM page_views ORDER BY view_date, user_id;
+```
+
+```text
+   ┌──view_date─┬─user_id─┬─duration_text─┬─duration─┐
+1. │ 2026-11-01 │       1 │ 12            │       12 │
+2. │ 2026-11-01 │       2 │ 48            │       48 │
+3. │ 2026-11-02 │       1 │ n/a           │        0 │
+   └────────────┴─────────┴───────────────┴──────────┘
+```
+
+## خطأ ذو صلة {#a-related-error}
+
+يُرفض فورًا أي أمر `ALTER` يحذف عمودًا تستخدمه عملية تعديل غير مكتملة أو يعيد تسميته، والحل في هذه الحالة هو نفسه:
+
+```text
+Code: 36. DB::Exception: Cannot drop column duration_text because it's affected by mutation with ID 'mutation_2.txt' which is not finished yet. Wait this mutation, or KILL it with command "KILL MUTATION WHERE mutation_id = 'mutation_2.txt'". (BAD_ARGUMENTS)
+```
+
+## كيفية تجنّب ذلك {#how-to-avoid-it}
+
+* اختبر تعبير `UPDATE` أو `DELETE` باستخدام `SELECT` قبل إرسال التعديل. في المثال، يُعيد `SELECT count() FROM page_views WHERE toUInt32OrNull(duration_text) IS NULL` القيمة `1`، أي الصف الذي يتسبب في فشل `toUInt32`.
+* لا ترسل عدة عبارات `ALTER` إلى الجدول نفسه في آنٍ واحد. بدلًا من ذلك، ادمجها في عبارة واحدة، أو شغّلها واحدة تلو الأخرى وانتظر اكتمال كل منها، كما هو موضح في [إسناد `ALTER` المتزامن على جدول واحد](/ar/reference/statements/alter/index#concurrent-alter-assignment-on-one-table).
+* راقب عدد عمليات تعديل البيانات غير المكتملة؛ راجع [كيف أعرض عدد التعديلات النشطة أو التعديلات في قائمة الانتظار؟](/ar/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations).

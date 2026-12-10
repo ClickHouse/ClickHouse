@@ -4022,9 +4022,23 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// Second, check if we can perform a conversion on column with default value.
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        test_col->insertDefault();
+        /// An Enum is converted to a string by the name of each value, and 0 is not a value of an Enum
+        /// without a 0 element, so such a conversion is checked on every value of the Enum.
+        auto insert_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
+        {
+            if (enum_type && !enum_type->hasValue(0))
+                for (const auto & [_, value] : enum_type->getValues())
+                    assert_cast<ColumnVector<T> &>(*test_col).getData().push_back(value);
+        };
+        if (isStringOrFixedString(removeLowCardinalityAndNullable(to)))
+        {
+            insert_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            insert_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
+        }
+        if (test_col->empty())
+            test_col->insertDefault();
         ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        wrapper(column_from, to, nullptr, 1);
+        wrapper(column_from, to, nullptr, test_col->size());
         return wrapper;
     }
     catch (const Exception &)
@@ -4563,32 +4577,32 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
         return createStringToEnumWrapper<ColumnFixedString, EnumType>(requested_result_is_nullable);
     else if (isNativeNumber(from_type))
     {
-        if (!settings.check_conversion_from_numbers_to_enum)
+        if (!settings.check_conversion_from_numbers_to_enum && cast_type == CastType::nonAccurate)
         {
             auto function = Function::createFromSettings(settings);
             return createFunctionAdaptor(function, from_type);
         }
 
         if (checkAndGetDataType<DataTypeInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt8>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt8, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt8, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt16>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt16, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt16, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt32, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeUInt64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnUInt64, EnumType>();
+            return createNumberToEnumWrapper<ColumnUInt64, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat32>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat32, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat32, EnumType>(requested_result_is_nullable);
         else if (checkAndGetDataType<DataTypeFloat64>(from_type.get()))
-            return createNumberToEnumWrapper<ColumnFloat64, EnumType>();
+            return createNumberToEnumWrapper<ColumnFloat64, EnumType>(requested_result_is_nullable);
     }
     else if (isEnum(from_type))
     {
@@ -4694,12 +4708,17 @@ FunctionCast::WrapperType FunctionCast::createStringToEnumWrapper(bool requested
 }
 
 template <typename ColumnNumberType, typename EnumType>
-FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
+FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper(bool requested_result_is_nullable) const
 {
     using FieldType = EnumType::FieldType;
+    using ValueType = typename ColumnNumberType::ValueType;
 
-    return [function_name = cast_name] (
-        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/)
+    const bool accurate_or_null = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+    const bool strict = cast_type != CastType::nonAccurate;
+    const bool check_value = settings.check_conversion_from_numbers_to_enum;
+
+    return [function_name = cast_name, accurate_or_null, strict, check_value] (
+        ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, const ColumnNullable * nullable_col, size_t /*input_rows_count*/) -> ColumnPtr
     {
         const auto & first_col = arguments.front().column.get();
         const auto & result_type = typeid_cast<const EnumType &>(*res_type);
@@ -4726,23 +4745,49 @@ FunctionCast::WrapperType FunctionCast::createNumberToEnumWrapper() const
         if (nullable_col)
             null_map = &nullable_col->getNullMapData();
 
+        ColumnUInt8::MutablePtr col_null_map_to;
+        if (accurate_or_null)
+            col_null_map_to = ColumnUInt8::create(size, false);
+
         for (size_t i = 0; i < size; ++i)
         {
             if (null_map && (*null_map)[i])
             {
                 out_data[i] = default_enum_value;
             }
-            else
+            else if (accurate_or_null)
             {
                 FieldType converted_value;
-                if (!accurate::convertNumeric<typename ColumnNumberType::ValueType, FieldType, false>(in_data[i], converted_value))
+                if (isFinite(in_data[i]) && accurate::convertNumeric(in_data[i], converted_value)
+                    && (!check_value || result_type.hasValue(converted_value)))
+                {
+                    out_data[i] = converted_value;
+                }
+                else
+                {
+                    out_data[i] = default_enum_value;
+                    col_null_map_to->getData()[i] = true;
+                }
+            }
+            else
+            {
+                FieldType converted_value{};
+                const bool converted = isFinite(in_data[i])
+                    && (strict
+                        ? accurate::convertNumeric(in_data[i], converted_value)
+                        : accurate::convertNumeric<ValueType, FieldType, false>(in_data[i], converted_value));
+                if (!converted)
                     throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be converted to enum type", toString(in_data[i]));
 
                 /// Validate that value exists in Enum (throws if not found)
-                (void)result_type.getNameForValue(converted_value);
+                if (check_value)
+                    (void)result_type.getNameForValue(converted_value);
                 out_data[i] = converted_value;
             }
         }
+
+        if (accurate_or_null)
+            return ColumnNullable::create(std::move(res), std::move(col_null_map_to));
 
         return res;
     };
@@ -5193,8 +5238,8 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         using ToDataType = typename Types::LeftType;
 
         if constexpr (is_any_of<ToDataType,
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
             DataTypeBFloat16, DataTypeFloat32, DataTypeFloat64,
             DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeTime,
             DataTypeUUID, DataTypeIPv4, DataTypeIPv6>)
@@ -5211,7 +5256,7 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         }
         if constexpr (is_any_of<ToDataType,
             DataTypeDecimal<Decimal32>, DataTypeDecimal<Decimal64>,
-            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>,
+            DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal512>,
             DataTypeDateTime64, DataTypeTime64>)
         {
             ret = createDecimalWrapper(from_type, checkAndGetDataType<ToDataType>(to_type.get()), requested_result_is_nullable);
@@ -5423,8 +5468,8 @@ FunctionBasePtr createFunctionBaseCast(
         };
     }
     else if (castTypeToEither<
-        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+        DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+        DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
         DataTypeFloat32, DataTypeFloat64,
         DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64, DataTypeTime, DataTypeTime64,
         DataTypeString>(monotonicity_result_type.get(), [&](auto & type)
