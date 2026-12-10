@@ -51,6 +51,9 @@ SET input_format_mysql_dump_table_name = 'src', input_format_mysql_dump_map_colu
 
 SELECT a, b FROM file('${repeated}', MySQLDump, 'a Int64,b Int64') ORDER BY a;
 SELECT count() FROM file('${repeated}', MySQLDump, 'a Int64,b Int64');
+SELECT n, b FROM format(MySQLDump, 'n UInt64,b UInt64', 'CREATE TABLE src (n int, b BIT(8));
+    INSERT INTO src (n,b) VALUES (1,_binary \'A\');
+    INSERT INTO src (b,n) VALUES (_binary \'B\',2);') ORDER BY n;
 SELECT a, b FROM file('${implicit}', MySQLDump, 'a Int64,b Int64') ORDER BY a;
 SELECT ID, B FROM file('${case_names}', MySQLDump, 'ID Int64,B Int64') ORDER BY ID; -- { serverError INCORRECT_DATA }
 SELECT a, b FROM file('${eof}', MySQLDump, 'a Int64,b Int64') ORDER BY a;

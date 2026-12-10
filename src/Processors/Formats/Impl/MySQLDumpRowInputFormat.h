@@ -1,7 +1,8 @@
 #pragma once
 
-#include <Core/BlockNameMap.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/BlockNameMap.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
@@ -40,6 +41,8 @@ private:
     Names last_raw_column_names;
     DataTypes types;
     BlockNameMap column_indexes_by_names;
+    UnorderedSetWithMemoryTracking<String> bit_columns;
+    VectorWithMemoryTracking<bool> is_bit_column;
     const FormatSettings format_settings;
 };
 
