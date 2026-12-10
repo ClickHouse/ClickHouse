@@ -204,7 +204,7 @@ bool isBlocked(std::string_view id, String & normalized)
     return false;
 }
 
-void appendNumber(UInt64 number, const Alphabet & alphabet, String & id)
+void appendNumber(UInt64 number, const Alphabet & alphabet, ColumnString::Chars & id)
 {
     /// The first character of the alphabet is the separator, the remaining ones are the digits.
     constexpr size_t base = ALPHABET_SIZE - 1;
@@ -215,12 +215,12 @@ void appendNumber(UInt64 number, const Alphabet & alphabet, String & id)
         *--begin = alphabet[1 + number % base];
         number /= base;
     } while (number > 0);
-    id.append(begin, std::end(digits));
+    id.insert(begin, std::end(digits));
 }
 
-void encode(std::span<const UInt64> numbers, String & id, String & scratch)
+/// Appends the ID to `chars`.
+void encode(std::span<const UInt64> numbers, ColumnString::Chars & chars, String & scratch)
 {
-    id.clear();
     if (numbers.empty())
         return;
 
@@ -234,20 +234,21 @@ void encode(std::span<const UInt64> numbers, String & id, String & scratch)
         const size_t offset = (base_offset + increment) % ALPHABET_SIZE;
         Alphabet alphabet = arrangeAlphabet(offset);
 
-        id.clear();
-        id.push_back(SHUFFLED_ALPHABET[offset]);
+        const size_t start = chars.size();
+        chars.push_back(SHUFFLED_ALPHABET[offset]);
         for (size_t i = 0; i < numbers.size(); ++i)
         {
-            appendNumber(numbers[i], alphabet, id);
+            appendNumber(numbers[i], alphabet, chars);
             if (i + 1 < numbers.size())
             {
-                id.push_back(alphabet[0]);
+                chars.push_back(alphabet[0]);
                 shuffle(alphabet);
             }
         }
 
-        if (!isBlocked(id, scratch))
+        if (!isBlocked({reinterpret_cast<const char *>(chars.data() + start), chars.size() - start}, scratch))
             return;
+        chars.resize(start);
     }
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Every sqid generated for the numbers contains a blocked word");
 }
@@ -320,15 +321,16 @@ public:
         auto col_res = ColumnString::create();
         col_res->reserve(input_rows_count);
 
+        auto & chars = col_res->getChars();
+        auto & offsets = col_res->getOffsets();
         PaddedPODArray<UInt64> numbers(arguments.size());
-        String id;
         String scratch;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             for (size_t j = 0; j < arguments.size(); ++j)
                 numbers[j] = arguments[j].column->getUInt(i);
-            Sqids::encode(numbers, id, scratch);
-            col_res->insertData(id.data(), id.size());
+            Sqids::encode(numbers, chars, scratch);
+            offsets.push_back(chars.size());
         }
         return col_res;
     }
