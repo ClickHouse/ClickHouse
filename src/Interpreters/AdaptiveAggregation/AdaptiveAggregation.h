@@ -24,10 +24,10 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// bucket. A record carries the key's bytes, plus the number of its rows when the only aggregate is `count`,
 /// or the row's aggregate-argument values otherwise. A miss of the key of the last record in its partition
 /// combines into that record (see `AdaptivePartitionTails`): a count record counts it, a key-only record
-/// takes it for free, and when every aggregate selects one row by one ordering column, the record keeps the
-/// best row and the number of rows for a `count` (see `AdaptiveRowSelection`). Variable-length records also
-/// carry the hash; fixed-stride records omit it because rehashing a fixed-width key costs less than storing
-/// and reading the extra bytes. Records never point into the source block, so the block is released.
+/// takes it for free, and when every aggregate depends on only some rows of its group, the record keeps the
+/// rows they need and the number of rows for a `count` (see `AdaptiveRowSelection`). Variable-length records
+/// also carry the hash; fixed-stride records omit it because rehashing a fixed-width key costs less than
+/// storing and reading the extra bytes. Records never point into the source block, so the block is released.
 ///
 /// The byte bound of the freeze measures the table's hash-table buffer, the cells that every probe
 /// walks, so wide cells freeze the table before its key count would. The memory of the states is no
@@ -73,8 +73,8 @@ class AdaptiveDistinctKeyCounter;
 /// The record layout of the aggregate arguments that general payloads stage.
 struct AdaptiveArgumentLayout;
 
-/// The aggregates that select one row of their group by one ordering column, whose misses of a key combine
-/// into one record.
+/// The rows of their groups on which the aggregate functions of an aggregation depend, which let the misses
+/// of a key combine into one record.
 struct AdaptiveRowSelection;
 
 /// What the record writer staged beyond the fixed parts of a batch's records, for the accounting of the batch.

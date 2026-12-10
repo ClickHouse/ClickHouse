@@ -6,16 +6,13 @@
 #include <bit>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
 #include <Common/CacheLine.h>
 #include <Common/FailPoint.h>
-#include <Common/assert_cast.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/TopK/GrowingCountTopK.h>
@@ -622,48 +619,6 @@ namespace
         std::vector<size_t> null_key_sources;
     };
 
-    /// Decodes the variable-size arguments of argument records of `format` into one column per variable field of
-    /// `layout`, in the order of the records. The values of a record follow its key: a `String` as `writeStagedString`
-    /// staged it, appended without a read buffer or a virtual call, and another value in its column's own serialization.
-    template <typename Format>
-    MutableColumns decodeStagedVariableArguments(
-        const Format & format, const AdaptiveArgumentLayout & layout, const RowPointers & records)
-    {
-        MutableColumns columns;
-        std::vector<ColumnString *> string_columns;
-        columns.reserve(layout.variable_fields.size());
-        string_columns.reserve(layout.variable_fields.size());
-        for (const auto & field : layout.variable_fields)
-        {
-            auto column = field.type->createColumn();
-            column->reserve(records.size());
-            string_columns.push_back(isStagedString(field) ? &assert_cast<ColumnString &>(*column) : nullptr);
-            columns.push_back(std::move(column));
-        }
-
-        const IColumn::SerializationSettings serialization_settings;
-        for (const char * record : records)
-        {
-            const auto [key_pos, key_size] = format.key(record);
-            const char * value = key_pos + key_size;
-            for (size_t j = 0; j < columns.size(); ++j)
-            {
-                if (auto * string = string_columns[j])
-                {
-                    const std::string_view staged = readStagedString(value);
-                    string->insertData(staged.data(), staged.size());
-                }
-                else
-                {
-                    ReadBufferFromMemory in(value, record + format.bytes(record) - value);
-                    columns[j]->deserializeAndInsertFromArena(in, &serialization_settings);
-                    value = in.position();
-                }
-            }
-        }
-        return columns;
-    }
-
 }
 
 template <typename Method, bool copy_keys, typename Table, typename Filter>
@@ -758,7 +713,18 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 #endif
 
             places.clear();
-            records.clear();
+            /// The records that carry slot fields (see `AdaptiveArgumentLayout`), which the walk notes while
+            /// it reads them anyway.
+            PaddedPODArray<UInt32> diverged_records;
+
+            /// The walk writes `records` by index from its start and grows it only past its size, by doubling,
+            /// to at least 4096 records, which spares the smallest steps. The records of this drain are its
+            /// first `places.size()` entries, and the size stays for the next drain, so a drain fills no zeros
+            /// where an earlier one has grown the buffer. `push_back` of a `std::vector` would pass the record
+            /// by reference to its out-of-line slow path, which keeps the record pointer in memory for the
+            /// whole walk. The flag of `any` is taken by value, so the walk keeps it in a register instead of
+            /// loading the member after every call.
+            size_t records_end = 0;
 
             walk = walkStagedRecords<Key>(
                 format,
@@ -766,7 +732,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                 ranges,
                 filter,
                 prefetch,
-                [&](const char * record, UInt64 hash) ALWAYS_INLINE
+                [&, take_any_row = adaptive_aggregates_take_any_row](const char * record, UInt64 hash) ALWAYS_INLINE
                 {
                     typename Table::LookupResult it;
                     bool inserted = false;
@@ -779,8 +745,16 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                         createAggregateStates(place, use_compiled_functions);
                         it->getMapped() = place;
                     }
+                    /// Every aggregate takes any one row of its group, and the key has one already, from the
+                    /// record that created it here or from its source cell, so this record changes nothing.
+                    else if (take_any_row)
+                        return;
+                    if (format.slots.mask(record))
+                        diverged_records.push_back(static_cast<UInt32>(records_end));
                     places.push_back(it->getMapped());
-                    records.push_back(record);
+                    if (records_end == records.size()) [[unlikely]]
+                        records.resize(std::max<size_t>(2 * records_end, 4096));
+                    records[records_end++] = record;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -800,7 +774,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                 });
 
             if (!places.empty())
-                executeStagedArgumentRecords(format, arena, places, records, use_compiled_functions);
+                executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
         }
     });
 
@@ -1065,6 +1039,7 @@ void Aggregator::executeStagedArgumentRecords(
     Arena * arena,
     PaddedPODArray<AggregateDataPtr> & places,
     const RowPointers & records,
+    const PaddedPODArray<UInt32> & diverged_records,
     bool use_compiled_functions) const
 {
     const auto & argument_layout = *adaptive_argument_layout;
@@ -1098,9 +1073,47 @@ void Aggregator::executeStagedArgumentRecords(
     /// Only the records with a variable size carry variable-size arguments, after the key.
     if (!argument_layout.variable_fields.empty())
     {
-        auto variable_columns = decodeStagedVariableArguments(format, argument_layout, records);
-        for (size_t j = 0; j < variable_columns.size(); ++j)
-            arguments[argument_layout.variable_fields[j].position] = std::move(variable_columns[j]);
+        StagedVariableArgumentsReader reader(argument_layout, rows);
+        for (size_t i = 0; i < rows; ++i)
+            reader.read(format, records[i]);
+        reader.releaseInto(arguments);
+    }
+
+    /// The slot fields of each sharing slot are rebuilt at their staged positions, one row per record whose
+    /// divergence byte names the slot, in the order of the records: the reader rebuilt the variable-size
+    /// ones. The slot aggregates take the rows of their slots before the fields.
+    if (!diverged_records.empty())
+    {
+        /// The divergence byte of each diverged record and where its fixed-size slot fields start.
+        PaddedPODArray<StagedSlotMask> diverged_masks(diverged_records.size());
+        RowPointers diverged_fields(diverged_records.size());
+        for (size_t d = 0; d < diverged_records.size(); ++d)
+        {
+            const char * record = records[diverged_records[d]];
+            diverged_masks[d] = format.slots.mask(record);
+            diverged_fields[d] = format.slots.fixedFields(record, format.bytes(record), diverged_masks[d]);
+        }
+        VectorWithMemoryTracking<PaddedPODArray<UInt32>> slot_records(argument_layout.sharing_slots.size());
+        RowPointers slot_fields;
+        for (size_t k = 0; k < argument_layout.sharing_slots.size(); ++k)
+        {
+            slot_fields.clear();
+            for (size_t d = 0; d < diverged_records.size(); ++d)
+            {
+                if ((diverged_masks[d] >> k) & 1U)
+                {
+                    slot_records[k].push_back(diverged_records[d]);
+                    slot_fields.push_back(diverged_fields[d] + format.slots.fixedFieldsOffset(diverged_masks[d], k));
+                }
+            }
+            for (const auto & field : argument_layout.sharing_slots[k].fixed_fields)
+            {
+                auto column = field.type->createColumn();
+                column->gatherFromRows(slot_fields, field.offset, field.size, 0, slot_fields.size());
+                arguments[field.staged_position] = std::move(column);
+            }
+        }
+        executeStagedSlotArguments(arena, places, slot_records, arguments);
     }
 
     executeStagedArguments(arena, places, arguments, use_compiled_functions);
@@ -1134,6 +1147,56 @@ void Aggregator::executeStagedArguments(
         /*all_keys_are_const=*/false,
         /*all_places_are_non_null=*/true,
         use_compiled_functions);
+}
+
+void Aggregator::executeStagedSlotArguments(
+    Arena * arena,
+    const PaddedPODArray<AggregateDataPtr> & places,
+    std::span<const PaddedPODArray<UInt32>> slot_records,
+    const Columns & arguments) const
+{
+    const auto & argument_layout = *adaptive_argument_layout;
+    AggregateColumns aggregate_columns(params.aggregates_size);
+    AggregateFunctionInstructions instructions(params.aggregates_size + 1);
+    NestedColumnsHolder nested_columns_holder;
+    for (size_t k = 0; k < slot_records.size(); ++k)
+    {
+        const auto & records = slot_records[k];
+        if (records.empty())
+            continue;
+        PaddedPODArray<AggregateDataPtr> slot_places;
+        slot_places.reserve(records.size());
+        for (const UInt32 i : records)
+            slot_places.push_back(places[i]);
+
+        /// The arguments of the slot's aggregates at the records that carry its fields: their slot fields,
+        /// and the columns that every row of a record repeats.
+        const auto & sharing = argument_layout.sharing_slots[k];
+        Columns slot_arguments(argument_layout.num_positions);
+        for (const auto * slot_fields : {&sharing.fixed_fields, &sharing.variable_fields})
+            for (const auto & field : *slot_fields)
+                slot_arguments[field.staged_position] = arguments[field.staged_position];
+        auto rows = ColumnUInt32::create();
+        rows->getData().assign(records.begin(), records.end());
+
+        /// The executor of the instructions applies every aggregate, with the compiled functions where it has
+        /// them, so each slot aggregate is applied alone.
+        for (const auto & [aggregate, positions] : sharing.aggregates)
+        {
+            aggregate_columns[aggregate].resize(positions.size());
+            for (size_t j = 0; j < positions.size(); ++j)
+            {
+                auto & argument = slot_arguments[positions[j]];
+                if (!argument)
+                    argument = arguments[positions[j]]->index(*rows, 0);
+                chassert(argument->size() == records.size());
+                aggregate_columns[aggregate][j] = argument.get();
+            }
+            buildAggregateFunctionInstruction(
+                aggregate, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+            addBatch(0, slot_places.size(), &instructions[aggregate], slot_places.data(), arena, /*all_places_are_non_null=*/true);
+        }
+    }
 }
 
 size_t Aggregator::collectAdaptiveTableStatistics(

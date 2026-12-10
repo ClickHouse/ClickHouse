@@ -175,9 +175,9 @@ public:
         UInt64 adaptive_aggregator_freeze_threshold = 0;
         UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
         bool adaptive_aggregator_disable_thaw = false;
-        /// Whether a frozen producer combines the misses of a key into one record, of their best row, when
-        /// every aggregate selects one row by the same ordering column (see `AdaptiveRowSelection`).
-        bool adaptive_aggregator_combine_arg_min_max = false;
+        /// Whether a frozen producer combines the misses of a key into one record when every aggregate
+        /// depends on only some rows of its group (see `AdaptiveRowSelection`).
+        bool adaptive_aggregator_combine_rows = false;
 
         bool use_aggregation_memory_tracker = true;
 
@@ -418,7 +418,7 @@ public:
             UInt64 adaptive_aggregator_freeze_threshold_,
             UInt64 adaptive_aggregator_freeze_threshold_bytes_,
             bool adaptive_aggregator_disable_thaw_,
-            bool adaptive_aggregator_combine_arg_min_max_,
+            bool adaptive_aggregator_combine_rows_,
             bool use_aggregation_memory_tracker_);
 
         /// Only parameters that matter during merge.
@@ -849,9 +849,13 @@ private:
     /// The record layout of the staged aggregate arguments; set when the adaptive aggregation is engaged and the
     /// query has aggregate functions.
     std::unique_ptr<const AdaptiveArgumentLayout> adaptive_argument_layout;
-    /// Set with the layout when every aggregate selects one row of its group by one ordering column, so the
-    /// misses of a key combine into one record (see `AdaptiveRowSelection`).
+    /// Set with the layout when every aggregate depends on only some rows of its group, so the misses of a
+    /// key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
+    /// Whether every aggregate takes any one row of its group, as `any` does (see
+    /// `AggregateFunctionRowSelection::Kind::AnyRow`). The drain then applies only the record that creates
+    /// a key (see `drainAdaptivePartition`).
+    bool adaptive_aggregates_take_any_row = false;
     /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
     /// `stagedFixedKeyBytes`).
     size_t adaptive_packed_key_bytes = 0;
@@ -1339,8 +1343,8 @@ private:
     /// `collectCombinedMisses`. With `record_places` it stores the place of every row in `places_data`, null
     /// for a miss. A NULL key goes to its slot (`emplace_null_key`) without a lookup and needs a place, so
     /// without `record_places` the block has no such rows. Under a row selection (`adaptive_row_selection`) a
-    /// miss of the key of its partition's tail combines into the tail, whose record keeps the best of their
-    /// rows (see `AdaptiveMissCombiner`); otherwise every miss is a record.
+    /// miss of the key of its partition's tail combines into the tail by the rules of the selection (see
+    /// `AdaptiveRowSelection`); otherwise every miss is a record.
     template <bool record_places, typename RecordKey, typename LocalMethod, typename State, typename EmplaceNullKey, typename StageMisses>
     AdaptiveLocalProbes collectArgumentMisses(
         LocalMethod & local_method,
@@ -1359,11 +1363,13 @@ private:
     /// a multiplicity (an aggregation by a lone `count`), no payload (no aggregates), or the row's aggregate
     /// arguments laid out by `adaptive_argument_layout`, read from the argument columns of the block's
     /// `aggregate_instructions`, with the multiplicity of the combined rows when the layout has one (see
-    /// `AdaptiveRowSelection`). The records of byte-staged keys also carry a hash and lengths; those of
-    /// fixed-width keys recover the hash from the key when drained. The tails of the producer's partitions
-    /// learn where the records went while they are open, and their gate watches the batch while they are
-    /// closed (see `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the
-    /// batch (see `accountStagedBatch`).
+    /// `AdaptiveRowSelection`). A record of several ordering groups reads each field at the row of its slot,
+    /// and a diverged record carries the slot fields (see `AdaptiveArgumentLayout`). The records of
+    /// byte-staged keys also carry a hash and lengths; those of fixed-width keys recover the hash from the
+    /// key when drained. The tails of the producer's partitions learn where the records went while they are
+    /// open, and their gate watches the batch while they are closed (see
+    /// `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the batch (see
+    /// `accountStagedBatch`).
     template <typename Method, typename State>
     AdaptiveStagedBytes appendDelayedRecords(
         const AggregateFunctionInstruction * aggregate_instructions,
@@ -1502,20 +1508,43 @@ private:
         AdaptiveMergeTask & task,
         size_t & pruned_records) const;
 
-    /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`) into
-    /// dense columns and applies them to the places of their groups (see `executeStagedArguments`).
+    /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`)
+    /// into dense columns and applies them to the places of their groups (see `executeStagedArguments`).
+    /// The caller guarantees that the first `places.size()` entries of `records` are the records of `places`;
+    /// the entries after them are left over from earlier drains. `diverged_records` lists, in ascending order,
+    /// the records that carry slot fields: their slot fields go to the slot aggregates first (see
+    /// `executeStagedSlotArguments`).
     template <typename Record>
     void executeStagedArgumentRecords(
         const Record & format,
         Arena * arena,
         PaddedPODArray<AggregateDataPtr> & places,
         const RowPointers & records,
+        const PaddedPODArray<UInt32> & diverged_records,
         bool use_compiled_functions) const;
 
     /// Applies the argument columns rebuilt from drained records to the places of their groups, as the batch executor
     /// applies a block.
     void executeStagedArguments(
         Arena * arena, PaddedPODArray<AggregateDataPtr> & places, const Columns & arguments, bool use_compiled_functions) const;
+
+    /// Applies the rows of the slots of drained records to the slot aggregates of their groups (see
+    /// `AdaptiveArgumentLayout::SharingSlot::aggregates`), before `executeStagedArguments` applies the fields of
+    /// all the records to `places`. `slot_records[k]` holds, in ascending order, the records that carry the slot
+    /// fields of sharing slot `k`. `arguments` holds the arguments rebuilt from the records: the fields of every
+    /// record at the header's positions, of which the slot aggregates read the columns that every row of a
+    /// record repeats, and the slot fields of each sharing slot, one row per record of `slot_records[k]`, at
+    /// their staged positions. The fields then give a slot aggregate the row of its slot's base, which is no
+    /// better in its group and, on a tie, a later row of the record, so a function that selects the best row
+    /// keeps the row of its slot, as it keeps the earlier of two tied rows. Only a tie with the fields of an
+    /// earlier record that carries no slot fields of the slot keeps the later row, also within one producer.
+    /// `argMin` and `argMax` do not define which row of a tie they return, and a tie between the states of two
+    /// producers may keep the later row as well.
+    void executeStagedSlotArguments(
+        Arena * arena,
+        const PaddedPODArray<AggregateDataPtr> & places,
+        std::span<const PaddedPODArray<UInt32>> slot_records,
+        const Columns & arguments) const;
 
     /// Estimates the work of the selected aggregate states and, when requested, adds rank counts to the
     /// producer's top-K bins, or, with `max_count_per_bucket`, raises its largest rank count of each bucket, or,
