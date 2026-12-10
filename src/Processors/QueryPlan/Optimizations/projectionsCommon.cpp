@@ -9,6 +9,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
@@ -18,7 +19,6 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
@@ -67,17 +67,8 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
 
-    /// A streaming read resolves which rows it returns at runtime, from the subscription bounds and
-    /// the cursor; plan-time part selection is skipped for it. A projection describes the whole
-    /// table, so an answer derived from one ignores those bounds.
-    if (reading->getQueryInfo().isStream())
-        return std::unexpected("the query uses STREAM");
-
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
-
-    if (reading->hasLazilyReadColumns())
-        return std::unexpected("some columns of the read are read lazily by their part offsets");
 
     if (reading->isQueryWithSampling())
         return std::unexpected("the query uses SAMPLE");
@@ -158,6 +149,14 @@ void QueryDAG::appendExpression(const ActionsDAG & expression)
         dag = std::move(cloned);
 }
 
+void QueryDAG::appendDescription(const IQueryPlanStep & step)
+{
+    const auto step_description = step.getStepDescription();
+    if (step_description.empty())
+        return;
+    description = description.empty() ? String(step_description) : fmt::format("({} + {})", step_description, description);
+}
+
 static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::string & name, bool remove)
 {
     auto & outputs = dag.getOutputs();
@@ -230,6 +229,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*expression);
         return true;
     }
 
@@ -240,6 +240,12 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*filter);
+
+        /// The projection read applies the filter in PREWHERE, so a stateful function below it would see fewer rows.
+        if (hasRowDependentFunctions(*dag))
+            return false;
+
         const auto * filter_expression = findInOutputs(*dag, filter->getFilterColumnName(), filter->removesFilterColumn());
         if (!filter_expression)
             return false;
@@ -360,6 +366,15 @@ static bool projectionPartHasRequiredColumns(
 {
     const auto & parent_table_columns = parent_metadata->getColumns();
 
+    /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
+    if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
+        return false;
+
+    /// A read that needs no column still reads one column of the part, so the projection must have that column now.
+    if (required_column_names.empty())
+        return std::ranges::all_of(
+            projection_part.getColumns(), [&](const auto & column) { return projection.metadata->getColumns().has(column.name); });
+
     for (const auto & name : required_column_names)
     {
         /// (1) Stored by the projection part.
@@ -453,8 +468,14 @@ bool analyzeProjectionCandidate(
     bool allow_query_condition_cache,
     bool allow_top_k_prewhere_query_condition_cache,
     const ContextPtr & context,
-    const HypotheticalProjection * hypothetical_projection)
+    const HypotheticalProjection * hypothetical_projection,
+    const Names & lazily_read_column_names)
 {
+    /// The columns a projection part has to have to serve its part: the ones of the read, and the ones a lazy read reads
+    /// from it. A part can lack a column its projection has now, e.g. after an `ALIAS` the projection selects changed.
+    Names part_column_names = required_column_names;
+    part_column_names.insert(part_column_names.end(), lazily_read_column_names.begin(), lazily_read_column_names.end());
+
     RangesInDataParts projection_parts;
     size_t parent_parts_sum_marks = 0;
     for (const auto & part_with_ranges : parent_reading_select_result.parts_with_ranges)
@@ -468,9 +489,9 @@ bool analyzeProjectionCandidate(
         if (projection_part
             && !(parent_reading_select_result.exact_ranges_excluded && !part_with_ranges.exact_ranges.empty())
             && projectionPartHasRequiredColumns(
-                *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, required_column_names)
+                *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
-                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, required_column_names))
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,
@@ -619,6 +640,17 @@ void filterPartsAndCollectProjectionCandidates(
 
     auto projection_marks_to_read = projection_parts.getMarksCountAllParts();
 
+    size_t max_projection_rows_to_use_projection_index = context->getSettingsRef()[Setting::max_projection_rows_to_use_projection_index];
+    size_t min_table_rows_to_use_projection_index = context->getSettingsRef()[Setting::min_table_rows_to_use_projection_index];
+
+    /// Otherwise the analysis below only decides which parent parts have no matching rows.
+    const bool may_use_projection_index = projection.sample_block.has("_parent_part_offset")
+        && max_projection_rows_to_use_projection_index > 0
+        && std::any_of(
+            projection_parts.begin(),
+            projection_parts.end(),
+            [&](const auto & part) { return part.parent_ranges.total_rows >= min_table_rows_to_use_projection_index; });
+
     /// Always request `_parent_part_offset` for projection analysis, even if the column does not exist. This does not
     /// affect the analysis itself. Later code will not use it as an index if the column is missing.
     static Names required_column_names = {"_parent_part_offset"};
@@ -634,7 +666,8 @@ void filterPartsAndCollectProjectionCandidates(
         /*max_block_numbers_to_read=*/nullptr,
         /// The result filters the parts of the actual read, so keep the read's own cache gate.
         reading.isQueryConditionCacheAllowed(),
-        reading.isTopKPrewhereQueryConditionCacheAllowed());
+        reading.isTopKPrewhereQueryConditionCacheAllowed(),
+        /*stop_at_first_match=*/ !may_use_projection_index);
 
     /// Projection has no filtering effect, skip it
     if (projection_result_ptr->selected_marks == projection_marks_to_read)
@@ -647,8 +680,6 @@ void filterPartsAndCollectProjectionCandidates(
     bool projection_index_allowed
         = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
 
-    size_t max_projection_rows_to_use_projection_index = context->getSettingsRef()[Setting::max_projection_rows_to_use_projection_index];
-    size_t min_table_rows_to_use_projection_index = context->getSettingsRef()[Setting::min_table_rows_to_use_projection_index];
     auto & desc = reading.getProjectionIndexReadDescription();
     bool in_use = false;
     for (auto & part : projection_result_ptr->parts_with_ranges)
