@@ -1419,6 +1419,12 @@ bool StorageMaterializedView::supportsColumnsWithDynamicStructure() const
     return target_table ? target_table->supportsColumnsWithDynamicStructure() : true;
 }
 
+bool StorageMaterializedView::supportsQuantizedCodec() const
+{
+    auto target_table = tryGetTargetTable();
+    return target_table ? target_table->supportsQuantizedCodec() : true;
+}
+
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     /// We backup the target table's data only if it's inner.
