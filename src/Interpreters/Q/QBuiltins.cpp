@@ -1690,14 +1690,15 @@ QValue castOrCond(Call & call)
         {
             same_qtype &= branch->qtype.has_value() && branch->qtype == branches.front()->qtype;
             all_exact &= branch->qtype_is_exact;
-            all_strings &= branch->is_string && branch->depth == 0;
+            /// The branches may be lists of strings, like `$[c;("abc";"de");("f";"gh")]`: their items keep being strings.
+            all_strings &= branch->is_string && branch->depth == branches.front()->depth;
         }
         if (same_qtype)
         {
             result.qtype = branches.front()->qtype;
             result.qtype_is_exact = all_exact;
         }
-        if (all_strings && result.depth == 0)
+        if (all_strings)
             result.is_string = true;
         return result;
     }
@@ -2197,6 +2198,10 @@ const std::unordered_map<String, Handler> & handlers()
             QValue item = c.scalarArg(1);
             if (list.depth == 0 || list.kind == QValueKind::Column)
                 c.unsupported("This form of '?' (random numbers or find in a column)");
+            /// The list is captured in the search, not passed to `atomic`: an aggregated list is broadcast for an item
+            /// that is a column, and it makes the result aggregated otherwise, like `(sum x;2*sum x)?3`.
+            if (item.kind == QValueKind::Column && list.aggregated)
+                list = c.compiler.broadcast(list, c.scope);
             QValue result = c.compiler.atomic(c.name, {item},
                 [&](const ASTs & asts)
                 {
@@ -2204,6 +2209,10 @@ const std::unordered_map<String, Handler> & handlers()
                     return fn("if", fn("equals", position, lit(Field(static_cast<UInt64>(0)))), fn("length", list.ast), fn("minus", position, one()));
                 },
                 c.scope);
+            if (result.kind == QValueKind::Column)
+                result.windowed |= list.windowed;
+            else
+                result.aggregated |= list.aggregated;
             result.qtype = QType::Long;
             return result;
         };

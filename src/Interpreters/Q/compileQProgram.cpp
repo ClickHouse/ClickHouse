@@ -508,14 +508,12 @@ QValue columnValue(const NameAndTypePair & column, const QTypes & qtypes)
     value.kind = QValueKind::Column;
     value.ast = makeIdentifier(column.name);
     value.depth = arrayDepth(column.type, value.is_string);
-    if (value.depth > 0)
-        value.is_string = false;
     if (auto it = qtypes.find(column.name); it != qtypes.end())
         value.qtype = it->second;
     else
         value.qtype = dataTypeToQType(column.type);
     /// A `String` column holds symbols, unless the table knows that it holds strings (lists of chars): a symbol is
-    /// one atom, whatever the length of its name.
+    /// one atom, whatever the length of its name. So does a column of lists of `String`, like `s:(("abc";"de");("f";"gh"))`.
     if (value.qtype == QType::Symbol)
         value.is_string = false;
     return value;
@@ -889,7 +887,7 @@ QValue QCompiler::toScalar(const QValue & value, size_t offset)
         size_t depth = arrayDepth(column.type, is_string);
         QValue result = scalar(make_intrusive<ASTSubquery>(builder.build()), depth + 1);
         result.qtype = columnValue(column, value.table->qtypes).qtype;
-        result.is_string = depth == 0 && is_string && result.qtype != QType::Symbol;
+        result.is_string = is_string && result.qtype != QType::Symbol;
         return result;
     }
     throwQError(ErrorCodes::TYPE_MISMATCH, offset, "A function cannot be used as a value here");
@@ -1600,6 +1598,11 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
 
     if (target.kind == QValueKind::Scalar && target.is_string && target.depth == 0)
     {
+        QValue string = target;
+        /// The string is captured in the lookup, not passed to `atomic`: an aggregated string is broadcast for an index
+        /// that is a column, and it makes the result aggregated otherwise, like `(string sum x) 0`.
+        if (index.kind == QValueKind::Column && string.aggregated)
+            string = broadcast(string, scope);
         QValue result = atomic("@", {index},
             [&](const ASTs & asts)
             {
@@ -1607,12 +1610,16 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 /// an empty string; `substring` would count a negative index from the end.
                 ASTPtr in_bounds = makeASTFunction("and",
                     makeASTFunction("greaterOrEquals", asts[0], makeLiteral(Field(static_cast<UInt64>(0)))),
-                    makeASTFunction("less", asts[0], makeASTFunction("length", target.ast)));
-                ASTPtr character = makeASTFunction("substring", target.ast,
+                    makeASTFunction("less", asts[0], makeASTFunction("length", string.ast)));
+                ASTPtr character = makeASTFunction("substring", string.ast,
                     makeASTFunction("plus", asts[0], makeLiteral(Field(static_cast<UInt64>(1)))), makeLiteral(Field(static_cast<UInt64>(1))));
                 return makeASTFunction("if", in_bounds, character, makeLiteral(Field(String())));
             },
             scope);
+        if (result.kind == QValueKind::Column)
+            result.windowed |= string.windowed;
+        else
+            result.aggregated |= string.aggregated;
         result.is_string = true;
         return result;
     }
