@@ -60,3 +60,8 @@ SELECT CAST(variantElement(v, 'Array({{ E }})'), 'Array(Int8)') FROM file(curren
 SELECT CAST(variantElement(v, 'Array({{ E }})'), 'Array(Int8)') FROM file(currentDatabase() || '_05876_variant.Parquet', 'Parquet', 'v Variant(Array({{ E }}), String)') SETTINGS check_conversion_from_numbers_to_enum = 0;
 {% endif -%}
 {% endfor -%}
+
+SELECT 'PCAP';
+-- One capture record: packet number 1.
+SELECT CAST(number, 'Int8') FROM format(PCAP, 'number {{ E }}', unhex('d4c3b2a1020004000000000000000000ffff00000100000000000000000000000000000000000000')); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
+SELECT CAST(number, 'Int8') FROM format(PCAP, 'number {{ E }}', unhex('d4c3b2a1020004000000000000000000ffff00000100000000000000000000000000000000000000')) SETTINGS check_conversion_from_numbers_to_enum = 0;
