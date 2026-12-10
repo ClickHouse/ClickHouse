@@ -2861,10 +2861,14 @@ bool Aggregator::executeOnBlock(Columns columns,
 
     prepareAggregateInstructions(columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder);
 
+    /// A frozen producer with a bypassed probe stages key-only and lone `count` blocks itself, see `tryStageFrozenBlockDirectly`.
+    const bool stages_blocks_itself = adaptive && adaptive->isFrozen() && (is_simple_count || params.aggregates_size == 0)
+        && std::get<AdaptiveAggregationProducer::FrozenState>(adaptive->phase).bypass_local_probe;
+
     /// Not once new keys are refused, where the constant-key path behaves differently, not while the top-K heap ranks
     /// rows, which the constant-key path neither checks nor feeds, not for sparse arguments, whose one-place batches add
     /// the default rows last, and not for `key8`, whose lookup-table batches beat one-place batches for some aggregates.
-    if (aggregate_key_runs_as_constant && !all_keys_are_const && !no_more_keys && !top_k_active
+    if (aggregate_key_runs_as_constant && !all_keys_are_const && !no_more_keys && !top_k_active && !stages_blocks_itself
         && result.type != AggregatedDataVariants::Type::key8 && !hasSparseArguments(aggregate_functions_instructions.data()))
     {
         key_runs = findKeyRuns(*key_columns[0], row_begin, row_end);
