@@ -1,4 +1,12 @@
 #include <Interpreters/convertFieldToType.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
+#include <Common/assert_cast.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -2144,6 +2152,103 @@ void convertUUID2LeavesToUUIDLayoutInPlace(Field & value, const IDataType & type
         return;
     value = uuid2LeavesToUUIDLayout(value, type);
 }
+
+Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IDataType & type, bool convert_leaves_to_type)
+{
+    /// Object, Dynamic and Variant values nest into each other to a depth that comes from the data.
+    checkStackSize();
+
+    if (!typeContainsUUID2(type))
+    {
+        Field res = column[row];
+        if (convert_leaves_to_type && !res.isNull())
+            res = convertFieldToType(res, type);
+        return res;
+    }
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        const auto & column_low_cardinality = assert_cast<const ColumnLowCardinality &>(column);
+        if (column_low_cardinality.isNullAt(row))
+            return Null();
+        return getColumnFieldInUUIDLayout(
+            *column_low_cardinality.getDictionary().getNestedColumn(),
+            column_low_cardinality.getIndexAt(row),
+            *removeNullable(low_cardinality_type->getDictionaryType()), convert_leaves_to_type);
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
+        if (column_nullable.isNullAt(row))
+            return Null();
+        return getColumnFieldInUUIDLayout(column_nullable.getNestedColumn(), row, *nullable_type->getNestedType(), convert_leaves_to_type);
+    }
+
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        const auto & column_variant = assert_cast<const ColumnVariant &>(column);
+        const auto discriminator = column_variant.globalDiscriminatorAt(row);
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return Null();
+        return getColumnFieldInUUIDLayout(
+            column_variant.getVariantByGlobalDiscriminator(discriminator),
+            column_variant.offsetAt(row),
+            *variant_type->getVariant(discriminator), convert_leaves_to_type);
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & element_types = tuple_type->getElements();
+        Tuple result;
+        result.reserve(element_types.size());
+        for (size_t i = 0; i < element_types.size(); ++i)
+            result.push_back(getColumnFieldInUUIDLayout(column_tuple.getColumn(i), row, *element_types[i], convert_leaves_to_type));
+        return result;
+    }
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        const auto & column_array = assert_cast<const ColumnArray &>(column);
+        const size_t begin = column_array.getOffset(row);
+        const size_t end = begin + column_array.getSize(row);
+        Array result;
+        result.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i)
+            result.push_back(getColumnFieldInUUIDLayout(column_array.getData(), i, *array_type->getNestedType(), convert_leaves_to_type));
+        return result;
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        const auto & column_map = assert_cast<const ColumnMap &>(column);
+        const auto entries = getColumnFieldInUUIDLayout(column_map.getNestedColumn(), row, *map_type->getNestedType(), convert_leaves_to_type);
+        Map result;
+        for (const auto & entry : entries.safeGet<Array>())
+            result.push_back(entry);
+        return result;
+    }
+
+    if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
+    {
+        /// Only the typed paths can have a `UUID2` value in its own layout: the `Field`s of the dynamic paths and of
+        /// the shared data are the `Field`s of `Dynamic` values, which are already in the `UUID` layout.
+        const auto & column_object = assert_cast<const ColumnObject &>(column);
+        Field result = column[row];
+        auto & object = result.safeGet<Object>();
+        for (const auto & [path, path_type] : object_type->getTypedPaths())
+            object[path] = getColumnFieldInUUIDLayout(*column_object.getTypedPaths().at(path), row, *path_type, convert_leaves_to_type);
+        return result;
+    }
+
+    Field res = column[row];
+    if (convert_leaves_to_type && !res.isNull())
+        res = convertFieldToType(res, type);
+    convertUUID2LeavesToUUIDLayoutInPlace(res, type);
+    return res;
+}
+
 
 DataTypePtr getTypeOfDynamicValueField(const DataTypePtr & type)
 {

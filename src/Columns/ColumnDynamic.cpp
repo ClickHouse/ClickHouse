@@ -347,13 +347,16 @@ void ColumnDynamic::get(size_t n, Field & res) const
     /// Check if value is not in shared variant.
     if (variant_col.globalDiscriminatorAt(n) != getSharedVariantDiscriminator())
     {
-        variant_col.get(n, res);
-        if (!res.isNull())
+        const auto discriminator = variant_col.globalDiscriminatorAt(n);
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
         {
-            const auto type = getTypeAt(n);
-            res = convertFieldToType(res, *type);
-            convertUUID2LeavesToUUIDLayoutInPlace(res, *type);
+            res = Null();
+            return;
         }
+        /// The values are taken from the typed column, because the `Field` of a `Variant` with both `UUID` and `UUID2`
+        /// (also nested, e.g. in a `Tuple`) does not tell which alternative a value has.
+        res = getColumnFieldInUUIDLayout(
+            variant_col.getVariantByGlobalDiscriminator(discriminator), variant_col.offsetAt(n), *getTypeAt(n), /* convert_leaves_to_type = */ true);
         return;
     }
 
@@ -364,12 +367,7 @@ void ColumnDynamic::get(size_t n, Field & res) const
     auto type = decodeDataType(buf);
     auto tmp_column = type->createColumn();
     type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
-    tmp_column->get(0, res);
-    if (!res.isNull())
-    {
-        res = convertFieldToType(res, *type);
-        convertUUID2LeavesToUUIDLayoutInPlace(res, *type);
-    }
+    res = getColumnFieldInUUIDLayout(*tmp_column, 0, *type, /* convert_leaves_to_type = */ true);
 }
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const

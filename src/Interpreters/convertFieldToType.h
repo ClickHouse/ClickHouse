@@ -10,6 +10,7 @@
 namespace DB
 {
 
+class IColumn;
 class IDataType;
 
 /** Used to interpret expressions in a set in IN,
@@ -119,6 +120,14 @@ Field convertUUID2LeavesToUUIDLayout(const Field & value, const IDataType & type
 
 /// The same in place. Cheap for a value that cannot have a `UUID` value, so it can be called for every value of a column.
 void convertUUID2LeavesToUUIDLayoutInPlace(Field & value, const IDataType & type);
+
+/// The value of the row `row` of `column` of the type `type` as a `Field` with its `UUID2` values in the `UUID` layout,
+/// as `convertUUID2LeavesToUUIDLayout` makes it. Unlike a conversion of the `Field` of the row, it takes the active
+/// alternative of a `Variant` from the column (also nested in a `Tuple`, an `Array`, a `Map`, a `Nullable`, a
+/// `LowCardinality` or a typed path of a `JSON`), so it works for a `Variant` with both `UUID` and `UUID2`.
+/// If `convert_leaves_to_type` is set, the `Field` of every value without `UUID2` and of every `UUID2` value is passed
+/// through `convertFieldToType` to its type, as `ColumnDynamic::get` does for the `Field` of its value.
+Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IDataType & type, bool convert_leaves_to_type = false);
 
 /// Converts a `Field` without a type, with `UUID` values in the layout described above, to `to_type`.
 Field convertUntypedFieldToType(const Field & value, const IDataType & to_type);

@@ -551,9 +551,15 @@ private:
         return values;
     }
 
-    static bool hasUUID2(const IDataType & type)
+    /// Whether a value of the type can have a `UUID2` value, whose layout `ColumnDynamic::get` changes: a nested `Dynamic`
+    /// or `JSON` can have it whatever the type says.
+    static bool mayHaveUUID2(const IDataType & type)
     {
-        return anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isUUID2(); });
+        return anyInTypeTree(type, [](const IDataType & t)
+        {
+            WhichDataType which(t);
+            return which.isUUID2() || which.isDynamic() || which.isObject();
+        });
     }
 
     /// The value of the row as a `Field` to compare the values with, the same as the `Field` of the value (so the values
@@ -626,7 +632,7 @@ private:
 
             if (discriminator != column_dynamic->getSharedVariantDiscriminator())
             {
-                if (!hasUUID2(*column_dynamic->getTypeAt(row)))
+                if (!mayHaveUUID2(*column_dynamic->getTypeAt(row)))
                     return column[row];
                 return getSortKey(variant_column.getVariantByGlobalDiscriminator(discriminator), variant_column.offsetAt(row));
             }
@@ -634,7 +640,7 @@ private:
             /// The value in the shared variant is serialized together with its type.
             ReadBufferFromMemory buf(column_dynamic->getSharedVariant().getDataAt(variant_column.offsetAt(row)));
             const auto type = decodeDataType(buf);
-            if (!hasUUID2(*type))
+            if (!mayHaveUUID2(*type))
                 return column[row];
             auto value = type->createColumn();
             type->getDefaultSerialization()->deserializeBinary(*value, buf, getDefaultFormatSettings());
