@@ -59,6 +59,18 @@ constexpr Float64 MIN_STEPS_IN_BIN_TO_SPLIT_STEP = 16;
 /// The differences of the whole numbers below 2^53 are exact.
 constexpr Float64 MAX_EXACT_WHOLE_NUMBER = 9007199254740992.0;
 
+/// The tolerance for comparing with a whole number a distance between two values that is measured in `unit`,
+/// where the values are up to `magnitude`: the share of the unit that is lost in the precision of the values.
+/// A time of today in seconds has seven digits after the decimal point, so only four of them are left for a millisecond.
+Float64 lostShareOfUnit(Float64 magnitude, Float64 unit)
+{
+    Float64 lost = 8 * std::numeric_limits<Float64>::epsilon() * std::abs(magnitude) / unit;
+    /// Also for NaN.
+    if (!(lost > EPSILON))
+        return EPSILON;
+    return std::min(lost, MAX_DEVIATION_FROM_LATTICE);
+}
+
 size_t widthInCharacters(const String & text)
 {
     return UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
@@ -183,10 +195,16 @@ struct Bins
         return size * static_cast<Float64>(count);
     }
 
+    /// The largest absolute value on the axis.
+    [[nodiscard]] Float64 magnitude() const
+    {
+        return std::max(std::abs(min), std::abs(min + width * static_cast<Float64>(count)));
+    }
+
     /// The bin of a value. A value at the boundary of two bins is in the second one, and the last bin includes its end.
     [[nodiscard]] size_t index(Float64 value) const
     {
-        Float64 bin = std::floor((toRegular(value) - min) / width + EPSILON);
+        Float64 bin = std::floor((toRegular(value) - min) / width + lostShareOfUnit(magnitude(), width));
         /// Also for NaN: a range that is tiny relative to its values is lost in the precision of floating point numbers.
         if (!(bin > 0))
             return 0;
@@ -311,6 +329,8 @@ private:
     const ChartMetrics & m;
     ChartScene scene;
     bool with_tooltips = false;
+    /// Where the labels of the horizontal axis end, if they begin at the left side of the chart: see `layoutHorizontalAxis`.
+    Float64 x_labels_right = 0;
 
     /// The text of the name of the single series of a heatmap, in the caption. The key of the colors is after it.
     std::optional<size_t> key_name;
@@ -559,11 +579,17 @@ private:
         Float64 bottom = top + band * static_cast<Float64>(num_categories) - (m.cells ? group_gap : 0);
         scene.axes.push_back({.vertical = true, .position = base, .begin = top, .end = bottom, .ticks = {}, .grid = true});
 
+        /// Where the longest bar ends, as it is drawn: the base line could have been moved to a whole cell,
+        /// and a bar is at least one cell long if there are only the characters of ASCII.
+        Float64 values_end = base + m.axis_thickness + length_of(std::max(max_value, 0.0));
+        if (m.cells)
+            values_end = std::max(std::ceil(values_end), base + m.axis_thickness + (max_value > 0 ? 1 : 0));
+
         scene.plot_left = values_left;
         scene.plot_top = top;
-        scene.plot_right = values_left + m.axis_thickness + span;
+        scene.plot_right = values_end;
         scene.plot_bottom = bottom;
-        scene.width = std::max(m.width, scene.plot_right + m.label_gap + positive_label_width + m.padding);
+        scene.width = std::max(m.width, values_end + m.label_gap + positive_label_width + m.padding);
         scene.height = bottom + m.padding;
     }
 
@@ -586,7 +612,9 @@ private:
     }
 
     /// The horizontal axis under the plot: the line, the ticks at the `positions` with their labels, and the name of X.
-    /// A label that does not fit next to the previous one is omitted with its tick. Returns the position below all of that.
+    /// A label that does not fit next to the previous one is omitted with its tick. Its second line, the date
+    /// that begins at this tick, is not lost: it goes under the next tick that is shown, unless that one has its own.
+    /// Returns the position below all of that.
     Float64 layoutHorizontalAxis(
         const VectorWithMemoryTracking<ChartTick> & ticks, const VectorWithMemoryTracking<Float64> & positions,
         Float64 plot_left, Float64 plot_right, Float64 plot_bottom, size_t label_lines, bool has_title)
@@ -598,27 +626,39 @@ private:
         /// A plot that is wider than what was requested makes the chart wider: see where the width of the scene is set.
         Float64 rightmost = std::max(m.width - m.padding, plot_right);
         Float64 previous_right = -std::numeric_limits<Float64>::infinity();
+        const String * omitted_sublabel = nullptr;
         for (size_t i = 0; i < ticks.size(); ++i)
         {
             const auto & tick = ticks[i];
             Float64 x = positions[i];
-            Float64 width = std::max(textWidth(tick.label), textWidth(tick.sublabel));
+            const String & sublabel = tick.sublabel.empty() && omitted_sublabel ? *omitted_sublabel : tick.sublabel;
+            Float64 width = std::max(textWidth(tick.label), textWidth(sublabel));
 
             /// The place of the label is reserved by its widest line.
             Float64 left = std::clamp(x - width / 2, leftmost, std::max(leftmost, rightmost - width));
             if (left < previous_right + m.char_width)
+            {
+                if (!sublabel.empty())
+                    omitted_sublabel = &sublabel;
                 continue;
+            }
             previous_right = left + width;
+            omitted_sublabel = nullptr;
 
             axis.ticks.push_back(x);
 
             /// Every line is under the tick by itself, and it is moved inside the chart only if it does not fit.
             /// So a short time is under its tick even if the date under it is not.
+            /// A line that is wider than the whole chart, as a time with microseconds is in a tiny image,
+            /// begins at the left side, and the chart gets wider: a time that is cut is another time.
             auto add_line = [&](const String & line, Float64 y)
             {
                 Float64 line_width = textWidth(line);
-                if (x - line_width / 2 < leftmost)
+                if (x - line_width / 2 < leftmost || line_width > rightmost - leftmost)
+                {
                     addText(leftmost, y, line, Anchor::Start, TextRole::Label);
+                    x_labels_right = std::max(x_labels_right, leftmost + line_width);
+                }
                 else if (x + line_width / 2 > rightmost)
                     addText(rightmost, y, line, Anchor::End, TextRole::Label);
                 else
@@ -627,7 +667,7 @@ private:
 
             add_line(tick.label, labels_top);
             if (label_lines > 1)
-                add_line(tick.sublabel, labels_top + m.line_height);
+                add_line(sublabel, labels_top + m.line_height);
         }
         scene.axes.push_back(std::move(axis));
 
@@ -731,6 +771,20 @@ private:
         Float64 step = uniformStep(tick_values);
         if (step > 0 && max > min)
         {
+            const Float64 magnitude = std::max(std::abs(min), std::abs(max));
+
+            /// Whether a bin is a whole number of the steps of the lattice is found out in whole numbers:
+            /// the step of the ticks is that many steps of the lattice, and it is divided into that many bins.
+            UInt64 nodes_in_tick_step = 0;
+            if (nodes)
+            {
+                Float64 quotient = step / node_step;
+                Float64 nearest = std::round(quotient);
+                Float64 tolerance = std::min(quotient * lostShareOfUnit(magnitude, node_step), MAX_DEVIATION_FROM_LATTICE);
+                if (nearest >= 1 && nearest < MAX_EXACT_WHOLE_NUMBER && std::abs(quotient - nearest) <= tolerance)
+                    nodes_in_tick_step = static_cast<UInt64>(nearest);
+            }
+
             Float64 origin = tick_values.front();
             Float64 bins_in_tick_step = std::floor(max_bins * step / (max - min));
             /// No bins for NaN: the range is lost in the precision of its values.
@@ -743,13 +797,14 @@ private:
                 if (nodes)
                 {
                     Float64 steps_in_bin = width / node_step;
-                    bool whole = std::round(steps_in_bin) >= 1 && std::abs(steps_in_bin - std::round(steps_in_bin)) <= EPSILON * steps_in_bin;
+                    bool whole = nodes_in_tick_step && nodes_in_tick_step % number_of_bins == 0;
                     if (!whole && !(steps_in_bin >= MIN_STEPS_IN_BIN_TO_SPLIT_STEP))
                         continue;
                 }
 
-                Float64 first = std::floor((min - origin) / width + EPSILON);
-                Float64 last = std::floor((max - origin) / width + EPSILON);
+                Float64 tolerance = lostShareOfUnit(magnitude, width);
+                Float64 first = std::floor((min - origin) / width + tolerance);
+                Float64 last = std::floor((max - origin) / width + tolerance);
                 Float64 count = last - first + 1;
                 /// A bin between every pair of the adjacent ticks is the last resort.
                 if (count >= 1 && count <= (bins_in_step > 1 ? max_bins : static_cast<Float64>(std::max(limit, max_count))))
@@ -791,8 +846,9 @@ private:
 
         /// The nodes from the beginning of the bin to its end, not including the end.
         auto last_node = static_cast<Float64>(lattice.count - 1);
-        Float64 first_in_bin = std::clamp(std::ceil((begin - lattice.first) / lattice.step - EPSILON), 0.0, last_node);
-        Float64 last_in_bin = std::clamp(std::ceil((end - lattice.first) / lattice.step - EPSILON) - 1, first_in_bin, last_node);
+        Float64 tolerance = lostShareOfUnit(bins.magnitude(), lattice.step);
+        Float64 first_in_bin = std::clamp(std::ceil((begin - lattice.first) / lattice.step - tolerance), 0.0, last_node);
+        Float64 last_in_bin = std::clamp(std::ceil((end - lattice.first) / lattice.step - tolerance) - 1, first_in_bin, last_node);
 
         String res = format(lattice.valueOfNode(static_cast<size_t>(first_in_bin)));
         if (last_in_bin > first_in_bin)
@@ -901,7 +957,6 @@ private:
             max_x_ticks = std::min(max_x_ticks, max_x_bins);
             if (x_lattice)
                 max_x_ticks = std::min(max_x_ticks, x_lattice->count);
-            max_x_ticks = std::max<size_t>(max_x_ticks, 2);
 
             x_ticks = data.x_kind == ChartAxisKind::Time
                 ? makeTimeTicks(x_min, x_max, max_x_ticks, *data.time_zone, data.x_has_time_of_day)
@@ -929,7 +984,6 @@ private:
                 max_y_ticks = std::min(max_y_ticks, max_y_bins);
                 if (y_lattice)
                     max_y_ticks = std::min(max_y_ticks, y_lattice->count);
-                max_y_ticks = std::max<size_t>(max_y_ticks, 2);
 
                 y_ticks = makeNumericTicks(y_min, y_max, max_y_ticks);
                 y_bins = chooseBins(y_min, y_max, y_lattice, y_ticks, available_height, max_y_bins, y_bins_limit, 1);
@@ -1140,7 +1194,7 @@ private:
         /// The key of the colors has a fixed width, and the largest sum at its end is written in full.
         /// If the requested width is not enough for them after a short name, the chart gets wider:
         /// a key that is cut says nothing, and a number that is cut is another number.
-        scene.width = std::max({m.width, plot_right + m.padding, key_right + m.padding});
+        scene.width = std::max({m.width, plot_right + m.padding, key_right + m.padding, x_labels_right + m.padding});
         scene.height = bottom + m.padding;
     }
 
@@ -1262,7 +1316,7 @@ private:
             plot_bottom = top + y_spacing * static_cast<Float64>(y_scale.count - 1) + (centered ? 1 : 0);
             y_ticks = makeLinearTicks(y_scale);
 
-            auto max_x_ticks = std::max<size_t>(static_cast<size_t>((plot_right - plot_left) / (x_label_characters * m.char_width)), 2);
+            auto max_x_ticks = static_cast<size_t>((plot_right - plot_left) / (x_label_characters * m.char_width));
             x_domain_min = x_min;
             x_domain_max = x_max;
             x_ticks.clear();
@@ -1518,7 +1572,7 @@ private:
         scene.plot_top = top;
         scene.plot_right = plot_right;
         scene.plot_bottom = plot_bottom;
-        scene.width = std::max(m.width, plot_right + m.padding);
+        scene.width = std::max({m.width, plot_right + m.padding, x_labels_right + m.padding});
         scene.height = bottom + m.padding;
     }
 };

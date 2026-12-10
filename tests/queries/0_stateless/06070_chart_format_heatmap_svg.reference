@@ -222,7 +222,7 @@ name: b
 value: 5</title></path>
 </g>
 <path class="axis" d="M25 56V106"/>
-<path class="axis" d="M25 106H226M125.5 106v4"/>
+<path class="axis" d="M25 106H226M58.5 106v4M192.5 106v4"/>
 <g class="ramp">
 <path class="s0" d="M67 15h5v10h-5z" fill-opacity="0.2"/>
 <path class="s0" d="M72 15h5v10h-5z" fill-opacity="0.26"/>
@@ -247,7 +247,8 @@ value: 5</title></path>
 <text x="153" y="23.6">5</text>
 <text x="19" y="71.6" text-anchor="end">a</text>
 <text x="19" y="97.6" text-anchor="end">b</text>
-<text x="125.5" y="123.6" text-anchor="middle">2026-02-02</text>
+<text x="58.5" y="123.6" text-anchor="middle">2026-02-01</text>
+<text x="192.5" y="123.6" text-anchor="middle">2026-02-03</text>
 </svg>
 -- a stripe
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">

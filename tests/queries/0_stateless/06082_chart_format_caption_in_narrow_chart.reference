@@ -15,12 +15,12 @@ image: 107x400 | inside of the image: True | caption: A title … | y
 -- a title in a wider image
 image: 300x400 | inside of the image: True | caption: A title of the chart that is muc… | y
 -- a heatmap in the narrowest text
-a_long_… 0 ░▒▓█ 138000000000
-░░░░▒▒▒▒▓▓▓▓████▓
-░░░░▒▒▒▒▓▓▓▓████▓
-┬────────────────
-0
-        x
+a_long_… 0 ░▒▓█ 182000000000
+░░░▒▒▒▓▓▓███▓
+░░░▒▒▒▓▓▓███▓
+┬─────────┬──
+0        40
+      x
 -- more place: the text is not wider, the name is shortened
 a_long_name_of_the_v… 0 ░▒▓█ 97000000000
 ░░░░░░▒▒▒▒▒▒▓▓▓▓▓▓███████
@@ -29,9 +29,9 @@ a_long_name_of_the_v… 0 ░▒▓█ 97000000000
 0   10   20   30   40
             x
 -- with colors, the key is longer (the colors are removed here)
-a_long_… 0            138000000000
-                 
-                 
-┬────────────────
-0
-        x
+a_long_… 0            182000000000
+             
+             
+┬─────────┬──
+0        40
+      x

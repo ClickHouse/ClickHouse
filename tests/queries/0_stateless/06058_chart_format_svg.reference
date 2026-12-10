@@ -82,11 +82,12 @@
 <path class="bar s0" d="M46.83 86V80.8Q46.83 76.8 50.83 76.8H66.83Q70.83 76.8 70.83 80.8V86Z"><title>2026-02-01: 1</title></path>
 <path class="bar s0" d="M114.5 86V71.6Q114.5 67.6 118.5 67.6H134.5Q138.5 67.6 138.5 71.6V86Z"><title>2026-02-02: 2</title></path>
 <path class="bar s0" d="M182.17 86V62.4Q182.17 58.4 186.17 58.4H202.17Q206.17 58.4 206.17 62.4V86Z"><title>2026-02-03: 3</title></path>
-<path class="axis" d="M25 86H228M126.5 86v4"/>
+<path class="axis" d="M25 86H228M58.83 86v4M194.17 86v4"/>
 <text x="12" y="23.6">value</text>
 <text x="19" y="89.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">5</text>
-<text x="126.5" y="103.6" text-anchor="middle">2026-02-02</text>
+<text x="58.83" y="103.6" text-anchor="middle">2026-02-01</text>
+<text x="228" y="103.6" text-anchor="end">2026-02-03</text>
 </svg>
 -- scatter
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="122" viewBox="0 0 240 122" role="img">

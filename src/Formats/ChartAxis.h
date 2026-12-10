@@ -34,11 +34,14 @@ ChartLinearScale chooseLinearScale(Float64 min, Float64 max, size_t max_ticks);
 /// The ticks of a scale, labelled in one style.
 VectorWithMemoryTracking<ChartTick> makeLinearTicks(const ChartLinearScale & scale);
 
-/// Round values inside [min, max], at most `max_ticks` of them. Unlike a scale, they do not have to include the ends.
+/// Round values inside [min, max]. Unlike a scale, they do not have to include the ends.
+/// `max_ticks` is the number of the labels that have a place on the axis. There are no more ticks than that,
+/// but not fewer than two if two have a place and the range has two round values: one tick does not show the scale.
+/// If less than two have a place, there are one or two ticks: the labels that do not fit are for the caller to drop.
 VectorWithMemoryTracking<ChartTick> makeNumericTicks(Float64 min, Float64 max, size_t max_ticks);
 
 /// The ticks of a time axis inside [min, max] (in seconds since the epoch), at the boundaries of
-/// calendar units in the time zone: at most `max_ticks` of them.
+/// calendar units in the time zone. `max_ticks` is the same as in `makeNumericTicks`.
 VectorWithMemoryTracking<ChartTick> makeTimeTicks(Float64 min, Float64 max, size_t max_ticks, const DateLUTImpl & time_zone, bool has_time_of_day);
 
 /// A number as it is shown next to a mark or in a tooltip.

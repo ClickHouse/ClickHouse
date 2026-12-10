@@ -243,8 +243,10 @@ The type of the X column defines the horizontal axis:
 | Numeric types                              | A numeric axis.                                                       |
 | Other types                                | A category for every distinct value, in the order of the result.      |
 
-Rows with `NULL`, `NaN`, or infinity as the value of X are skipped, and so are the values of Y of that kind.
-The same applies to the numbers with a magnitude above 1e300.
+Rows with `NULL`, `NaN`, or infinity as the value of X on a time axis or a numeric axis are skipped,
+and so are the values of Y of that kind. The same applies to the numbers with a magnitude above 1e300.
+On an axis of categories, `NULL` is a category of its own. A row that has no value of Y left adds nothing to the chart:
+it starts neither a category nor a series.
 
 The roles of the columns of a heatmap are different: see [Heatmaps](#heatmaps).
 
@@ -309,7 +311,8 @@ The tiles are chosen by the data:
   of about 10 pixels, and `chart_grid_size` sets the largest number of the tiles along the horizontal axis instead.
 - If there are more values than tiles, and the values are whole numbers of some unit, as the times in seconds or
   the times rounded to hours are, a tile is a whole number of such units, so that every tile has the same number of the values.
-  Otherwise the tiles with one value more would look as if they had more data.
+  Otherwise the tiles with one value more would look as if they had more data. It is not so for the tiles of 16 units
+  or more, where one more value is not visible: their boundaries are at round numbers.
 
 For the boundaries of the tiles to be at round numbers, the plot can be narrower and lower than the chart.
 
@@ -348,6 +351,8 @@ The two pairs are independent: both can be set at once, for example in a profile
 By default, the text takes the width of the terminal, and the image is 800 by 400 pixels.
 In the text, the distance between the ticks of an axis is a whole number of characters or lines, so the ticks are at equal distances
 from each other. For that, the chart can take a few characters and lines less than requested.
+It is not so for the ticks that are not at equal distances in time, as the beginnings of months are,
+and for the bars that are thinner than a character: there the ticks are where their values are.
 A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap with a row for every category.
 A chart is also larger than requested if something has no place in it: the plot (it is at least eight characters wide
 and has a place for two labels of the vertical axis), the bars of many series of one value of X

@@ -777,6 +777,14 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
         {
             ++row_number;
 
+            /// A row without a value adds nothing, and it does not start a category or a series.
+            /// Otherwise the categories without a single bar would take the place on the chart, and any number of them.
+            bool has_value = false;
+            for (const auto & values : y_values)
+                has_value = has_value || canBeDrawn(values.get(row));
+            if (!has_value)
+                continue;
+
             Float64 x = 0;
             if (x_texts)
             {
@@ -871,11 +879,8 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
     }
     else if (data.type == FormatSettings::ChartType::Bar)
     {
-        /// The sum of the values of a bar can be out of the range of what is drawn, or not a number,
-        /// if it was infinite on the way. Such a bar is skipped, as a row with such a value is.
-        for (auto & series : data.series)
-            removePointsThatCannotBeDrawn(series);
-
+        /// The bars are counted before the ones that cannot be drawn are skipped: the category of a skipped bar
+        /// still has its place on the chart.
         size_t num_bars = 0;
         for (const auto & series : data.series)
             num_bars += series.x.size();
@@ -884,6 +889,11 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
                 "A chart cannot have {} bars: the maximum is {}. Aggregate the data in the query into fewer bars, "
                 "or choose another kind of the chart with the setting `chart_type`",
                 num_bars, MAX_BARS);
+
+        /// The sum of the values of a bar can be out of the range of what is drawn, or not a number,
+        /// if it was infinite on the way. Such a bar is skipped, as a row with such a value is.
+        for (auto & series : data.series)
+            removePointsThatCannotBeDrawn(series);
     }
 
     return data;
