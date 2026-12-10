@@ -1,0 +1,28 @@
+-- With `group_by_use_nulls`, if an argument of a lambda as it is written is `untuple(tuple(e_1, ..., e_n))`, only the element
+-- that the body uses before the aggregation is resolved again, as it is before the aggregation. An alias of a single
+-- expression is such an element too. A named `APPLY` lambda keeps the aliases of the other elements when the element uses them.
+
+SET enable_analyzer = 1;
+SET group_by_use_nulls = 1;
+
+SELECT 'an alias of a single expression as an element';
+WITH number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((n, toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH n AS m, number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((m, toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH number AS n, ((x, y) -> sum(x) + y) AS f
+SELECT f(* REPLACE (untuple((n, toUInt64(if(isNullable(number), '1', 'invalid')))) AS number)) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((number + 1 AS a, toUInt64(if(isNullable(a), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of another element in a named APPLY lambda';
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

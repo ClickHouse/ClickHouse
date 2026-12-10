@@ -3360,6 +3360,31 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
         scope.scope_node->formatASTForErrorMessage());
 }
 
+namespace
+{
+
+/// Whether the expression or anything inside of it has an alias.
+bool hasNodeWithAlias(const QueryTreeNodePtr & expression)
+{
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression.get()};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (node->hasAlias())
+            return true;
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
+}
+
 /** If only one of the nodes that the matched column is resolved into is needed, see `MatchedNodeToResolve`,
   * returns the transformer that makes only this node of it. Otherwise returns the transformer itself.
   *
@@ -3406,6 +3431,17 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
     auto element = tryGetUntupledElementAsWritten(lambda.getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, scope);
     if (!element)
         return transformer;
+
+    /** The aliases of the lambda are collected from its body, so the element must not use an alias of another element,
+      * which is not in the body that is left. If the siblings have no aliases, the element cannot use one of them:
+      *
+      * WITH 1000 AS a, ((x, y) -> sum(y)) AS f SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_'))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    const auto & elements = lambda.getExpression()->as<FunctionNode &>().getArguments().getNodes().front()->as<FunctionNode &>().getArguments().getNodes();
+    for (size_t element_index = 0; element_index < elements.size(); ++element_index)
+        if (element_index != node_to_resolve->node && hasNodeWithAlias(elements[element_index]))
+            return transformer;
 
     auto lambda_of_element = apply_transformer->getExpressionNode()->clone();
     lambda_of_element->as<LambdaNode &>().getExpression() = std::move(element);

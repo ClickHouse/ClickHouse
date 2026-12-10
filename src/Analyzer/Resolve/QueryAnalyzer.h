@@ -497,6 +497,10 @@ private:
     QueryTreeNodePtr tryGetUntupledElementAsWritten(
         const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope);
 
+    /// Whether the expression as it is written is certainly resolved into exactly one node: it is not a matcher,
+    /// `untuple`, a call of a lambda, or an alias of any of them.
+    bool isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope);
+
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
 

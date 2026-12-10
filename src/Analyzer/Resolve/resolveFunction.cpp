@@ -1636,24 +1636,54 @@ NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetUntupledElementAsWritten(
       * FROM numbers(3) GROUP BY ROLLUP(number) SETTINGS group_by_use_nulls = 1;
       */
     for (const auto & element : elements)
-    {
-        if (element->getNodeType() == QueryTreeNodeType::MATCHER)
+        if (!isResolvedIntoOneNode(element, scope))
             return {};
-
-        if (const auto * element_function = element->as<FunctionNode>();
-            element_function && (element_function->getFunctionName() == "untuple" || isLambdaCall(*element_function, scope)))
-            return {};
-
-        if (const auto * element_identifier = element->as<IdentifierNode>())
-        {
-            const auto & alias_name = element_identifier->getIdentifier().at(0);
-            for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
-                if (alias_scope->aliases.alias_name_to_expression_node.contains(alias_name))
-                    return {};
-        }
-    }
 
     return elements.at(element_index)->clone();
+}
+
+NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope)
+{
+    /** An alias of a single-node expression is a single node too, and it is followed to the expression it names:
+      *
+      * WITH number AS n, ((x, y) -> sum(x) + y) AS f SELECT f(untuple((n, toUInt64(if(isNullable(number), '1', 'invalid')))))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * The aliases can refer to each other in a cycle (it is an error found later), so the number of followed aliases is limited.
+      */
+    static constexpr size_t max_followed_aliases = 100;
+
+    const IQueryTreeNode * node = expression.get();
+    for (size_t followed_aliases = 0; followed_aliases <= max_followed_aliases; ++followed_aliases)
+    {
+        if (node->getNodeType() == QueryTreeNodeType::MATCHER)
+            return false;
+
+        if (const auto * function = node->as<FunctionNode>())
+            return function->getFunctionName() != "untuple" && !isLambdaCall(*function, scope);
+
+        const auto * identifier_node = node->as<IdentifierNode>();
+        if (!identifier_node)
+            return true;
+
+        const auto & identifier = identifier_node->getIdentifier();
+        const IQueryTreeNode * alias_expression = nullptr;
+        for (const auto * alias_scope = &scope; alias_scope && !alias_expression; alias_scope = alias_scope->parent_scope)
+            if (auto it = alias_scope->aliases.alias_name_to_expression_node.find(identifier.at(0));
+                it != alias_scope->aliases.alias_name_to_expression_node.end())
+                alias_expression = it->second.get();
+
+        if (!alias_expression)
+            return true;
+
+        /// A compound identifier is an element of what the alias names, which can be anything.
+        if (identifier.getPartsSize() != 1)
+            return false;
+
+        node = alias_expression;
+    }
+
+    return false;
 }
 
 /** The functions below are not parts of `resolveFunction` to keep its stack frame small: `resolveFunction` calls itself
