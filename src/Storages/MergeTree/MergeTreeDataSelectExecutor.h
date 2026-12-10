@@ -351,7 +351,7 @@ public:
     struct IndexAnalysisStats
     {
         IndexAnalysisStats(size_t num_skip_index_stats, size_t num_skip_indexes)
-            : skip_indexes(num_skip_index_stats), used_skip_indexes(num_skip_indexes)
+            : skip_indexes(num_skip_index_stats), used_skip_indexes(num_skip_indexes), applied_skip_indexes(num_skip_indexes)
         {
         }
 
@@ -363,6 +363,9 @@ public:
         std::atomic<size_t> marks_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
+        /// By position in `UsefulSkipIndexes::useful_indices`: the parts and granules of the analysis that applied the index,
+        /// for `system.query_log`. The order of the indexes can differ between parts, so `skip_indexes` cannot give it.
+        std::vector<IndexAnalysisStat> applied_skip_indexes;
     };
 
     /// Query-level inputs of `analyzeSinglePart`, shared by all parts and threads.

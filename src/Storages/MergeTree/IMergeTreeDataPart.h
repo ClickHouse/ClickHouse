@@ -21,6 +21,7 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
+#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/MergeTree/SecondaryIndexColumnTypes.h>
 #include <Storages/MergeTree/SharedPartColumns.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
@@ -195,6 +196,11 @@ public:
     /// Otherwise return information about secondary index size on disk.
     IndexSize getSecondaryIndexSize(const String & secondary_index_name) const;
     IndexSizeByNameConstPtr getSecondaryIndexSizes() const;
+
+    /// Adds the cost of writing the data skipping index `index_name` by the operation that creates this part, for `system.part_log`.
+    void addSkipIndexWriteStats(const String & index_name, const DataSkippingIndexWriteStats & stats) const;
+    /// Returns the costs added by `addSkipIndexWriteStats` and forgets them.
+    DataSkippingIndexWriteStatsByName extractSkipIndexWriteStats() const;
 
     /// Returns true if there is materialized index with specified name in part.
     bool hasSecondaryIndex(const String & index_name, const StorageMetadataPtr & metadata) const;
@@ -913,6 +919,10 @@ private:
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
     mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
         CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
+
+    /// See `addSkipIndexWriteStats`.
+    mutable std::mutex skip_index_write_stats_mutex;
+    mutable DataSkippingIndexWriteStatsByName skip_index_write_stats TSA_GUARDED_BY(skip_index_write_stats_mutex);
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.

@@ -3632,6 +3632,8 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
     {
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
+        for (const auto & [index_name, stats] : build_text_index_transform->getWriteStats())
+            ctx->new_data_part->addSkipIndexWriteStats(index_name, stats);
         auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(ctx->context->getReadSettings());
         const auto & indexes = build_text_index_transform->getIndexes();
 

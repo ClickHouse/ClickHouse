@@ -1,0 +1,11 @@
+t_skip_index_stats	NewPart	s_text	Calculated	10000	1	0
+t_skip_index_stats	NewPart	s_text	Calculated	10000	1	0
+t_skip_index_stats	NewPart	v_minmax	Calculated	10000	1	0
+t_skip_index_stats	NewPart	v_minmax	Calculated	10000	1	0
+t_skip_index_stats	MergeParts	s_text	Merged	0	1	0
+t_skip_index_stats	MergeParts	v_minmax	Calculated	20000	1	0
+t_skip_index_stats_replacing	NewPart	s_text	Calculated	10000	1	0
+t_skip_index_stats_replacing	NewPart	s_text	Calculated	10000	1	0
+t_skip_index_stats_replacing	MergeParts	s_text	Calculated	10000	1	1
+06134_at_read	t_skip_index_stats.v_minmax	1	1	1
+06134_before_read	t_skip_index_stats.v_minmax	1	1	1

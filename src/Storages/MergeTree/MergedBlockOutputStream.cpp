@@ -309,6 +309,9 @@ const MergedBlockOutputStream::FinishedColumns & MergedBlockOutputStream::finali
     writer->fillChecksums(checksums, removed);
     for (const auto & name : removed)
         checksums.files.erase(name);
+    /// The writer is replaced below, so its index stats go to the part now.
+    for (const auto & [index_name, stats] : writer->getSkipIndexWriteStats())
+        part->addSkipIndexWriteStats(index_name, stats);
     auto columns_substreams = writer->getColumnsSubstreams();
     auto index_granularity = writer->getIndexGranularity();
     writer->finish(sync);
@@ -341,6 +344,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
 
     /// Finish columns serialization.
     writer->fillChecksums(checksums, checksums_to_remove);
+
+    for (const auto & [index_name, stats] : writer->getSkipIndexWriteStats())
+        new_part->addSkipIndexWriteStats(index_name, stats);
 
     for (const auto & name : checksums_to_remove)
         checksums.files.erase(name);

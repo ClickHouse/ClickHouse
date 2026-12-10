@@ -383,8 +383,22 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
                 ++skip_index_accumulated_marks[i];
 
             execution_stats.skip_indices_build_us[i] += watch.elapsed();
+            execution_stats.skip_indices_rows[i] += granule.rows_to_write;
         }
     }
+}
+
+DataSkippingIndexWriteStatsByName MergeTreeDataPartWriterOnDisk::getSkipIndexWriteStats() const
+{
+    DataSkippingIndexWriteStatsByName result;
+    for (size_t i = 0; i < skip_indices.size(); ++i)
+    {
+        result[skip_indices[i]->index.name].add(DataSkippingIndexWriteStats{
+            .mode = DataSkippingIndexWriteStats::Mode::Calculated,
+            .rows = execution_stats.skip_indices_rows[i],
+            .build_us = execution_stats.skip_indices_build_us[i]});
+    }
+    return result;
 }
 
 void MergeTreeDataPartWriterOnDisk::fillPrimaryIndexChecksums(MergeTreeData::DataPart::Checksums & checksums)

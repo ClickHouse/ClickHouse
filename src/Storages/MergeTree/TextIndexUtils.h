@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeProjectionsIndexesTask.h>
@@ -46,6 +47,8 @@ public:
     /// Returns all segments created by this transform for the given index and part.
     std::vector<TextIndexSegment> getSegments(const String & index_name, size_t part_idx) const;
     const std::vector<MergeTreeIndexPtr> & getIndexes() const { return indexes; }
+    /// The rows, the time and the temporary bytes of each index that this transform built, by the name of the index.
+    DataSkippingIndexWriteStatsByName getWriteStats() const;
     bool hasIndex(const String & index_name) const { return index_position_by_name.contains(index_name); }
 
 private:
@@ -69,6 +72,8 @@ private:
     std::vector<size_t> segment_numbers;
     /// Estimated memory retained by each index builder.
     std::vector<size_t> estimated_allocated_bytes;
+    /// For each index.
+    std::vector<DataSkippingIndexWriteStats> write_stats;
     size_t max_processed_tokens;
     size_t max_allocated_bytes;
 };
@@ -96,6 +101,7 @@ public:
 
     ~MergeTextIndexesTask() noexcept override;
 
+    /// Adds the time of the merge to the index stats of the new part when the merge is done.
     bool executeStep() override;
     void cancel() noexcept override;
 
@@ -103,6 +109,7 @@ public:
     void addToChecksums(MergeTreeDataPartChecksums & checksums) override;
 
 private:
+    bool executeStepImpl();
     void finalize();
     void cancelImpl() noexcept;
     [[nodiscard]] Block getHeader() const;
@@ -167,6 +174,8 @@ private:
     bool need_fsync;
 
     size_t step_time_ms;
+    /// The time of all steps of the merge.
+    UInt64 elapsed_us = 0;
 
     std::vector<MergeTreeIndexInputStreams> input_streams;
     std::vector<std::unique_ptr<MergeTreeIndexReaderStream>> input_streams_holders;

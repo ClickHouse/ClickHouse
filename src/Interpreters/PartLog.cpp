@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <Interpreters/Context.h>
@@ -162,6 +163,23 @@ ColumnsDescription PartLogElement::getColumnsDescription()
         {"ProfileEvents", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "All the profile events captured during this operation."},
 
         {"projections_duration_ms", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "Per-projection merge/rebuild duration in milliseconds."},
+
+        {"data_skipping_indices_stats", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeTuple>(
+            DataTypes{
+                std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+                    {"Calculated", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Calculated)},
+                    {"Merged", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Merged)}}),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>()},
+            Names{"mode", "rows", "bytes", "temporary_bytes", "build_us", "merge_us"})),
+            "The cost of writing each data skipping index into the new part, by the name of the index. "
+            "`mode` is `Calculated` if the index was calculated from the rows of the part and `Merged` if it was merged from the indexes "
+            "of the source parts. `rows` is the number of rows the index was calculated from, `bytes` is the size of the index files in the part, "
+            "`temporary_bytes` is the size of the temporary files written and removed by the operation, such as the temporary segments of "
+            "a text index, `build_us` and `merge_us` are the times to calculate the index and to merge its data in microseconds."},
     };
 }
 
@@ -248,6 +266,24 @@ void PartLogElement::appendToBlock(MutableColumns & columns) const
             map.push_back(Tuple{name, duration});
         columns[i++]->insert(map);
     }
+
+    {
+        Map map;
+        map.reserve(data_skipping_indices_stats.size());
+        for (const auto & [name, stats] : data_skipping_indices_stats)
+            map.push_back(Tuple{name, Tuple{static_cast<Int64>(stats.mode), stats.rows, stats.bytes, stats.temporary_bytes, stats.build_us, stats.merge_us}});
+        columns[i++]->insert(map);
+    }
+}
+
+void PartLogElement::fillDataSkippingIndicesStats(const IMergeTreeDataPart & part)
+{
+    data_skipping_indices_stats = part.extractSkipIndexWriteStats();
+    for (auto & [index_name, stats] : data_skipping_indices_stats)
+    {
+        auto size = part.getSecondaryIndexSize(index_name);
+        stats.bytes = size.data_compressed + size.marks;
+    }
 }
 
 bool PartLog::addNewPartsImpl(
@@ -307,6 +343,8 @@ bool PartLog::addNewPartsImpl(
 
                 if (part_log_entry.profile_counters)
                     element.profile_counters = *part_log_entry.profile_counters;
+
+                element.fillDataSkippingIndicesStats(*part);
             });
         }
     }

@@ -2982,6 +2982,16 @@ bool MergeTask::MergeTextIndexStage::prepare() const
     if (global_ctx->temporary_text_index_storage)
         global_ctx->temporary_text_index_storage->commitTransaction();
 
+    /// The reading pipeline is done, so the transforms have built all their segments.
+    for (const auto & [part_name, transforms] : global_ctx->build_text_index_transforms)
+    {
+        for (const auto & transform : transforms)
+        {
+            for (const auto & [index_name, stats] : transform->getWriteStats())
+                global_ctx->new_data_part->addSkipIndexWriteStats(index_name, stats);
+        }
+    }
+
     auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(global_ctx->context->getReadSettings());
 
     for (const auto & index : global_ctx->text_indexes_to_merge)

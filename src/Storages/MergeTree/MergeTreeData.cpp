@@ -15478,6 +15478,9 @@ try
         element.mutation_ids = mutation_ids;
 
         element.projections_duration_ms = projections_duration_ms;
+
+        if (result_part && (type == PartLogElement::NEW_PART || type == PartLogElement::MERGE_PARTS || type == PartLogElement::MUTATE_PART))
+            element.fillDataSkippingIndicesStats(*result_part);
     });
 }
 catch (...)

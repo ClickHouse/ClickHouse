@@ -1668,6 +1668,12 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     stats.used_skip_indexes[index_idx] = true;
                 else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName()))
                     indexes_without_own_drops.push_back(index_idx);
+
+                auto & applied = stats.applied_skip_indexes[index_idx];
+                applied.total_parts.fetch_add(1, std::memory_order_relaxed);
+                applied.total_granules.fetch_add(total_granules, std::memory_order_relaxed);
+                applied.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
+                applied.elapsed_us.fetch_add(watch.elapsed(), std::memory_order_relaxed);
             }
 
             stat.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -2009,6 +2015,24 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         for (auto [used, index_and_condition] : std::views::zip(stats.used_skip_indexes, skip_indexes.useful_indices))
             if (used)
                 add_used_index(index_and_condition.index);
+
+        if (!parts_with_ranges.empty())
+        {
+            const auto storage_id = parts_with_ranges.front().data_part->storage.getStorageID();
+            for (auto [applied, index_and_condition] : std::views::zip(stats.applied_skip_indexes, skip_indexes.useful_indices))
+            {
+                const size_t parts = applied.total_parts.load(std::memory_order_relaxed);
+                if (parts == 0)
+                    continue;
+
+                const size_t granules_before = applied.total_granules.load(std::memory_order_relaxed);
+                context->getQueryContext()->addDataSkippingIndexReadStats(storage_id, index_and_condition.index->index.name, DataSkippingIndexReadStats{
+                    .parts = parts,
+                    .granules_before = granules_before,
+                    .granules_after = granules_before - applied.granules_dropped.load(std::memory_order_relaxed),
+                    .elapsed_us = applied.elapsed_us.load(std::memory_order_relaxed)});
+            }
+        }
 
         if (perform_top_k_optimization && sum_marks_after_top_k < sum_marks_before_top_k)
             add_used_index(skip_indexes.skip_index_for_top_k_filtering);

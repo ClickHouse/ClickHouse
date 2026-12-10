@@ -166,6 +166,13 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             context->getQueryContext()->addUsedDataSkippingIndex(data_part->storage.getStorageID(), index_name);
     };
 
+    auto add_index_read_stats = [&](const String & index_name, const DataSkippingIndexReadStats & stats)
+    {
+        auto data_part = part_info->getDataPart();
+        if (data_part && context->hasQueryContext())
+            context->getQueryContext()->addDataSkippingIndexReadStats(data_part->storage.getStorageID(), index_name, stats);
+    };
+
     IndexGranulesMap index_granules;
 
     /// The same RPN template must be used for sizing the bitset, recording and merging the partial results.
@@ -216,6 +223,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             add_used_index(index_and_condition.index->index.name);
         else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
             indexes_without_own_drops.push_back(index_and_condition.index->index.name);
+
+        add_index_read_stats(index_and_condition.index->index.name, DataSkippingIndexReadStats{
+            .parts = 1,
+            .granules_before = total_granules,
+            .granules_after = ranges.getNumberOfMarks(),
+            .elapsed_us = watch.elapsed()});
 
         for (auto & [name, granule] : filtered_hints.index_granules)
             index_granules[name] = std::move(granule);

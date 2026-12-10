@@ -3548,6 +3548,16 @@ void Context::addUsedDataSkippingIndex(const StorageID & storage_id, const Strin
     query_access_info->data_skipping_indices.emplace(fmt::format("{}.{}", storage_id.getFullTableName(), backQuoteIfNeed(index_name)));
 }
 
+void Context::addDataSkippingIndexReadStats(const StorageID & storage_id, const String & index_name, const DataSkippingIndexReadStats & stats)
+{
+    if (isGlobalContext())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Global context cannot have query access info");
+
+    auto name = fmt::format("{}.{}", storage_id.getFullTableName(), backQuoteIfNeed(index_name));
+    std::lock_guard<std::mutex> lock(query_access_info->mutex);
+    query_access_info->data_skipping_indices_stats[name].add(stats);
+}
+
 void Context::addViewAccessInfo(const String & view_name)
 {
     if (isGlobalContext())
