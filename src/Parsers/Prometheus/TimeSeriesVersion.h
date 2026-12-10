@@ -59,6 +59,8 @@ namespace DB
 ///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
 ///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
 ///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
+///       The setting `ttl_seconds` sets the retention of the "samples" and "tags" target tables: each inner table gets
+///       a `TTL` derived from `bucket` plus its bucket step and `ttl_only_drop_parts = 1`.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
