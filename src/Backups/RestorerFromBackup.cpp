@@ -437,6 +437,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
                 if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
                     required_access.emplace_back(AccessType::READ | AccessType::WRITE);
+                /// The restored `CREATE` builds the disk without the check of a remote source, so it is done here.
+                if (DiskFromAST::definesRemoteDisk(database_info.create_database_query))
+                    uses_remote_sources_without_grant = true;
             }
 
             if (!flags)

@@ -285,6 +285,13 @@ def test_on_cluster():
             assert "ACCESS_DENIED" in error, query
             assert USERS_WITHOUT_PASSWORD in error, query
 
+        # A local disk defined in the query is not a remote source.
+        node.query(
+            "CREATE TABLE local_disk_table ON CLUSTER some_cluster (x UInt8) ENGINE = MergeTree ORDER BY x"
+            " SETTINGS disk = disk(type = local, path = '/var/lib/clickhouse/disks/local_disk/')",
+            **ALICE,
+        )
+
         # A source replaced with `null` is not a remote source.
         node.query(
             "CREATE DICTIONARY remote_source_dictionary (id UInt64, value UInt64) PRIMARY KEY id"

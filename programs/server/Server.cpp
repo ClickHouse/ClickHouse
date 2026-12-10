@@ -802,7 +802,8 @@ std::atomic_bool keeper_http_control_was_started = false;
 #endif
 
 /// Whether a composable endpoint of the `protocols` section speaks the interserver protocol. Its type is found by walking
-/// the `impl` chain, as in `buildProtocolStackFromConfig`.
+/// the `impl` chain, as in `buildProtocolStackFromConfig`. A module without a `port` is not listened on (see `createServers`):
+/// it is only a part of the stack of another one, which is checked by itself.
 bool hasInterserverProtocol(const Poco::Util::AbstractConfiguration & config)
 {
     if (!config.has("protocols"))
@@ -813,6 +814,9 @@ bool hasInterserverProtocol(const Poco::Util::AbstractConfiguration & config)
 
     for (const auto & protocol : protocols)
     {
+        if (!config.has("protocols." + protocol + ".port"))
+            continue;
+
         std::string conf_name = "protocols." + protocol;
         std::string prefix = conf_name + ".";
         std::unordered_set<std::string> pset {conf_name};

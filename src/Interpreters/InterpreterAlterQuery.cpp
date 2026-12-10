@@ -3,6 +3,7 @@
 #include <Interpreters/InterpreterFactory.h>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Access/EnabledRowPolicies.h>
@@ -718,6 +719,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
             {
+                /// Without the user, the hosts do not apply the restriction of remote sources to a disk defined in the query,
+                /// which they build, see `ContextAccess::checkRemoteSourcesAllowed`.
+                if (DiskFromAST::definesRemoteDisk(captured_alter.command_list->ptr()))
+                    context->getAccess()->checkRemoteSourcesAllowed();
+
                 for (const auto & child : captured_alter.command_list->children)
                 {
                     const auto & command = child->as<const ASTAlterCommand &>();

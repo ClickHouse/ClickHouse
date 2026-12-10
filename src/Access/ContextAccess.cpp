@@ -111,8 +111,11 @@ namespace
     {
         if (parameter_type == AccessFlags::SOURCE)
         {
+            /// `READ` or `WRITE` without a source does not use one: it is required as a whole set of grants, e.g. for a disk
+            /// defined in a query of `ON CLUSTER` or `RESTORE`, even if the disk is local. Every use of a source is checked
+            /// with its name, and the remote disks defined in queries are checked separately, see `DiskFromAST::definesRemoteDisk`.
             if (parameter.empty())
-                return true;
+                return false;
             const auto & sources = AccessTypeObjects::getAliasesMapSource();
             const auto it = sources.find(String(parameter));
             /// A name that is not known as a source cannot be known as a local one.
