@@ -205,6 +205,63 @@ bool hasInlineDiskDefinition(const ASTCreateQuery & create_query)
         && isDiskFunction(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast);
 }
 
+/// Whether the storage settings of the table refer by name to a disk that does not exist now: with the `disk` setting
+/// or with the implicit storage policy of the disk (`storage_policy = '__<disk>'`). Unlike `collectCustomDiskNames`,
+/// it resolves nothing, so it does not need `include`, `from_env` or `from_zk`.
+bool refersToMissingDiskByName(const ASTCreateQuery & create_query, const ContextPtr & context)
+{
+    if (!create_query.storage || !create_query.storage->settings)
+        return false;
+
+    const auto & changes = create_query.storage->settings->changes;
+    NameSet referenced;
+    if (const Field * policy_setting = changes.tryGet("storage_policy"); policy_setting && policy_setting->getType() == Field::Types::String)
+    {
+        const auto & policy_name = policy_setting->safeGet<String>();
+        if (policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+            referenced.insert(policy_name.substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
+    }
+    if (const Field * disk_setting = changes.tryGet("disk"); disk_setting && disk_setting->getType() == Field::Types::String)
+        referenced.insert(disk_setting->safeGet<String>());
+
+    if (referenced.empty())
+        return false;
+
+    auto disks = context->getDisksMap();
+    return std::any_of(referenced.begin(), referenced.end(), [&](const String & name) { return !disks.contains(name); });
+}
+
+/// With `lazy_load_tables`, a table defining a disk inline with `disk(...)` creates the disk only when it is loaded on first
+/// access, see `DatabaseOrdinary::loadTablesMetadata`. So before a table referring by name to a disk that does not exist is
+/// loaded, the tables of its database defining a disk inline that are not loaded yet are loaded, as without `lazy_load_tables`
+/// a table defining a disk is loaded before the tables referring to it. Such a table does not load other tables itself
+/// (see the caller), so this cannot recurse.
+void loadLazyTablesDefiningDisks(const StorageID & table_id, const ContextPtr & context)
+{
+    DatabasePtr database;
+    if (table_id.hasUUID())
+        database = DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).first;
+    else
+        database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    if (!database)
+        return;
+
+    for (auto it = database->getTablesIterator(context); it->isValid(); it->next())
+    {
+        if (it->name() == table_id.table_name)
+            continue;
+
+        const auto table = it->table();
+        const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
+        if (!proxy || !proxy->isLazyStandIn() || proxy->tryGetNested())
+            continue;
+
+        auto create_query = database->tryGetCreateTableQuery(it->name(), context);
+        if (const auto * create = create_query ? create_query->as<ASTCreateQuery>() : nullptr; create && hasInlineDiskDefinition(*create))
+            proxy->getNested();
+    }
+}
+
 }
 
 DatabaseOrdinary::DatabaseOrdinary(
@@ -647,9 +704,10 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
                 /// (as the disk wrapped by a `cache` disk, with the `disk` setting, or with the implicit storage policy
                 /// of the disk), so such a table is processed after all others, see below.
                 /// With `lazy_load_tables`, the scan creates no custom disks and does not look up the disks referenced
-                /// by name (see `getStoragePolicyFromCreateQuery`), so the order does not matter. The names are not
-                /// resolved then either: that may need `include`, `from_env` or `from_zk`, which would make attaching
-                /// the database depend on them before any table is accessed.
+                /// by name (see `getStoragePolicyFromCreateQuery`), so the order does not matter here: a table referring
+                /// by name to a disk that does not exist loads the tables defining disks inline before it is loaded itself
+                /// (see `loadLazyTablesDefiningDisks`). The names are not resolved then either: that may need `include`,
+                /// `from_env` or `from_zk`, which would make attaching the database depend on them before any table is accessed.
                 TableWithNamedDiskReferences table_with_references{.ast = ast, .file_name = file_name, .defined_disks = {}, .referenced_disks = {}};
                 if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
                     collectCustomDiskNames(*create_query, local_context, table_with_references.defined_disks, table_with_references.referenced_disks);
@@ -966,6 +1024,7 @@ void DatabaseOrdinary::loadTableLazy(
     auto get_nested = [query_str = ast->formatWithSecretsMultiLine(),
                         db_name = name.database,
                         table_data_path,
+                        table_id,
                         global_context = local_context->getGlobalContext(),
                         mode]() -> StoragePtr
     {
@@ -980,6 +1039,9 @@ void DatabaseOrdinary::loadTableLazy(
             load_context->getSettingsRef()[Setting::max_parser_depth],
             load_context->getSettingsRef()[Setting::max_parser_backtracks]);
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
+        /// A table defining a disk inline does not load other tables: two such tables could wait for each other otherwise.
+        if (!hasInlineDiskDefinition(create_query) && refersToMissingDiskByName(create_query, load_context))
+            loadLazyTablesDefiningDisks(table_id, load_context);
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
         return table;
