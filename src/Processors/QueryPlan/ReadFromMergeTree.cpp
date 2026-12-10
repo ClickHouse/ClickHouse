@@ -1442,12 +1442,19 @@ Pipe ReadFromMergeTree::readInOrder(
     /// of a previous sorting key. If the caller needs every stream in the order of the current one, they are sorted here.
     ExpressionActionsPtr sorting_key_prefix_expr;
     SortDescription sort_description_for_parts_with_previous_sorting_key;
+    UInt64 limit_for_parts_with_previous_sorting_key = 0;
     if (order_for_parts_with_previous_sorting_key)
     {
         const size_t prefix_size = order_for_parts_with_previous_sorting_key->used_prefix_of_sorting_key_size;
         const int direction = order_for_parts_with_previous_sorting_key->direction;
         const auto & sorting_columns = storage_snapshot->metadata->getSortingKey().column_names;
         const auto reverse_flags = storage_snapshot->metadata->getSortingKeyReverseFlags();
+
+        /// The limit of the order is set only if nothing filters the rows above the reading, but the filter of `SAMPLE`
+        /// is added in `initializePipeline`, after the rows have been sorted here: keeping only the first rows would
+        /// lose the rows that pass it.
+        if (!getAnalysisResult().sampling.use_sampling)
+            limit_for_parts_with_previous_sorting_key = order_for_parts_with_previous_sorting_key->limit;
 
         sorting_key_prefix_expr = getSortingKeyPrefixExpression(storage_snapshot->metadata, prefix_size);
         sort_description_for_parts_with_previous_sorting_key.reserve(prefix_size);
@@ -1568,7 +1575,7 @@ Pipe ReadFromMergeTree::readInOrder(
                 return std::make_shared<ExpressionTransform>(header, sorting_key_prefix_expr);
             });
 
-            sortPipe(pipe, sort_description_for_parts_with_previous_sorting_key, context, order_for_parts_with_previous_sorting_key->limit);
+            sortPipe(pipe, sort_description_for_parts_with_previous_sorting_key, context, limit_for_parts_with_previous_sorting_key);
 
             /// The expression of the sorting key has added columns and has put its own columns first.
             /// All the streams have to have the same header, so restore the one that the stream had.
