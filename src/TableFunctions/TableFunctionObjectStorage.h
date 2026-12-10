@@ -57,6 +57,7 @@ public:
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)
     {
         auto configuration_to_initialize = getConfiguration(context);
+        configuration_to_initialize->arguments_from_stored_definition = arguments_from_stored_definition;
         if (isClusterFunction() && isSecondaryQueryAuthenticatedByClusterSecret(context))
             configuration_to_initialize->accept_sent_not_overridable_auto = true;
         StorageObjectStorageConfiguration::initialize(*configuration_to_initialize, args, context, true);
