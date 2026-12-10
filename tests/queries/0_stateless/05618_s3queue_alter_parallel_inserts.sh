@@ -83,6 +83,14 @@ upload 7
 upload 8
 wait_rows 8
 
+# The number of streaming tasks deactivated by each ALTER
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS text_log;
+    SELECT message FROM system.text_log
+    WHERE logger_name = 'StorageS3Queue (' || currentDatabase() || '.queue)' AND message LIKE 'Deactivating % streaming tasks'
+    ORDER BY event_time_microseconds;
+"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE mv SYNC;
     DROP TABLE queue SYNC;

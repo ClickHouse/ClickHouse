@@ -52,6 +52,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
+#include <Common/noexcept_scope.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
@@ -984,6 +985,11 @@ size_t StorageObjectStorageQueue::getDependencies() const
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
     if (shutdown_called)
+        return;
+
+    /// `ALTER` is about to replace this task, and it will schedule the new ones.
+    /// Return before `claimCycle`, otherwise a pending REFRESH would be consumed by a cycle which does nothing.
+    if (restarting_streaming_tasks)
         return;
 
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::threadFunc");
@@ -2025,10 +2031,18 @@ void StorageObjectStorageQueue::alter(
             restarting_streaming_tasks = recreate_streaming_tasks;
             SCOPE_EXIT({ restarting_streaming_tasks = false; });
 
-            std::lock_guard lock(streaming_tasks_mutex);
-            LOG_TRACE(log, "Deactivating {} streaming tasks", streaming_tasks.size());
+            /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
+            /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
+            std::vector<StreamingTask *> tasks_to_deactivate;
+            {
+                std::lock_guard lock(streaming_tasks_mutex);
+                tasks_to_deactivate.reserve(streaming_tasks.size());
+                for (auto & task : streaming_tasks)
+                    tasks_to_deactivate.push_back(task.get());
+            }
+            LOG_TRACE(log, "Deactivating {} streaming tasks", tasks_to_deactivate.size());
 
-            for (auto & task : streaming_tasks)
+            for (auto * task : tasks_to_deactivate)
                 task->holder->deactivate();
 
             LOG_TRACE(log, "Deactivated streaming tasks");
@@ -2110,8 +2124,9 @@ void StorageObjectStorageQueue::alter(
                 parallel_inserts = new_parallel_inserts;
         }
 
+        /// The settings are already changed in keeper and in memory, so the tasks must match them.
         if (recreate_streaming_tasks)
-            createStreamingTasks(parallel_inserts ? metadata->getTableMetadata().processing_threads_num.load() : 1);
+            NOEXCEPT_SCOPE({ createStreamingTasks(parallel_inserts ? metadata->getTableMetadata().processing_threads_num.load() : 1); });
 
         metadata->updateSettings(changed_settings);
         /// Reset streaming_iterator as it can hold state which we could have just altered.
