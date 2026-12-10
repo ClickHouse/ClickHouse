@@ -309,7 +309,7 @@ Strings listNumberedFiles(const String & path)
     if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory)
         return {};
 
-    std::vector<std::pair<UInt64, String>> numbered;
+    VectorWithMemoryTracking<std::pair<UInt64, String>> numbered;
     for (; !ec && it != fs::directory_iterator(); it.increment(ec))
     {
         const String entry_name = pathToGenericString(it->path().filename());
@@ -4733,7 +4733,7 @@ Strings StorageFile::getPathsForQuery(const ContextPtr & context) const
     const String & path = snapshot.front();
     const Strings numbered = listNumberedFiles(path);
 
-    const std::unordered_set<std::string_view> remembered(snapshot.begin(), snapshot.end());
+    const UnorderedSetWithMemoryTracking<std::string_view> remembered(snapshot.begin(), snapshot.end());
     if (!file_renamer.isEmpty() && std::ranges::any_of(numbered, [&](const String & p) { return !remembered.contains(p); }))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
@@ -4748,7 +4748,7 @@ Strings StorageFile::getPathsForQuery(const ContextPtr & context) const
     result.insert(result.end(), numbered.begin(), numbered.end());
 
     /// A remembered file the listing did not find stays in the list, as without the setting.
-    const std::unordered_set<std::string_view> listed(numbered.begin(), numbered.end());
+    const UnorderedSetWithMemoryTracking<std::string_view> listed(numbered.begin(), numbered.end());
     for (size_t i = 1; i < snapshot.size(); ++i)
         if (!listed.contains(snapshot[i]))
             result.push_back(snapshot[i]);
@@ -4811,13 +4811,16 @@ void StorageFile::truncate(
             }
             else
             {
-                const std::unordered_set<std::string_view> remembered(to_truncate.begin(), to_truncate.end());
+                const UnorderedSetWithMemoryTracking<std::string_view> remembered(to_truncate.begin(), to_truncate.end());
                 constexpr size_t max_listed = 3;
                 size_t unremembered = 0;
                 String listed;
                 for (const auto & path : all)
                 {
                     if (remembered.contains(path))
+                        continue;
+                    std::error_code size_ec;
+                    if (fs::file_size(pathFromString(path), size_ec) == 0 && !size_ec)
                         continue;
                     if (unremembered < max_listed)
                         listed += (listed.empty() ? "" : ", ") + path;

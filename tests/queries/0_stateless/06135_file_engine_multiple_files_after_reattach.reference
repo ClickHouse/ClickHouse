@@ -14,12 +14,19 @@ with the setting	f.2.json	10
 with the setting	f.5.json	10
 with the setting	f.json	10
 without the setting	f.json	10
+-- the numbered files are read in the order of their numbers
+0
+2
+10
 -- TRUNCATE of a table without a path
 after truncate	0
 -- TRUNCATE of a table with a path
 BAD_ARGUMENTS
 after the refused truncate	30
 after truncate without the setting	trunc.1.json	10
+-- TRUNCATE of a table with a path after its files were emptied
+truncate after the reload: OK
+after the second truncate	0
 -- rename_files_after_processing
 no numbered files	10
 NOT_IMPLEMENTED
