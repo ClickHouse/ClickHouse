@@ -103,6 +103,12 @@ namespace DB
 
     bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings);
 
+    /// Whether the reader of `format_name` drops the rows beyond the threshold of `ORDER BY ... LIMIT` on a column of
+    /// `sort_column_type` (`FormatFilterInfo::top_k_filter`). The sort stops filtering by its own threshold once the
+    /// reader does. The Vortex scan does it for these types with the filter pushdown, see
+    /// `VortexExpressionConverter::tryConvertTopKThreshold`.
+    bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings);
+
     /// Eagerly materialise IN-subquery sets that a format-level KeyCondition can consume.
     void prepareEagerKeyConditionSets(
         const std::shared_ptr<const ActionsDAG> & filter_actions_dag,
