@@ -20,25 +20,12 @@ namespace DB
 
 class QuerySlot;
 
-/// The scheduling identity of one query on this server, shared by all parts of the query that run
-/// here: the query itself, its `PARALLEL WITH` subqueries and the tasks of its distributed plan.
-///
-/// Members share one workload classifier and therefore one `ResourceSchedulingContext`: the
-/// query-aware schedulers see the query as a single flow with one weight, one priority and one
-/// attained service, no matter how many parts it is split into. Requests of one flow are served in
-/// arrival order by every scheduler, so a member is never starved by its siblings.
-///
-/// Members also share one query slot (`CREATE RESOURCE ... (QUERY)`). The first member to need a
-/// slot acquires it, and the others join it instead of queueing behind other queries. Otherwise a
-/// part of an admitted query could wait for admission while its siblings hold slots and wait for its
-/// output.
-///
-/// A query can run several distributed plans (e.g. one per distributed subquery). The tasks of all of
-/// them carry the id of the initiator's group, so on every server they join one group per query.
-///
-/// A part of the query always joins the query's group, under the query's `workload` and scheduling
-/// settings, so that all parts of a query share its resources and the query is never split. If a part
-/// sets its own values of them, they are not used for scheduling.
+/// The scheduling identity of one query on this server, shared by its query context, the copies of it and
+/// the tasks of its distributed plans, in this process or on a stateless worker. They share one classifier,
+/// so the schedulers see one flow with one weight, priority and attained service. They also share one query
+/// slot (`CREATE RESOURCE ... (QUERY)`): the first task to need a slot acquires it and the others join it, so
+/// a task of an admitted query never waits for admission behind other queries. The tasks of all distributed
+/// plans of a query carry the id of the initiator's group, so they join one group per query on every server.
 class QuerySchedulingGroup : private boost::noncopyable
 {
 public:
@@ -52,7 +39,7 @@ public:
     const String & getWorkload() const { return workload; }
     const ClassifierSettings & getSettings() const { return settings; }
 
-    const ClassifierPtr & getClassifier() const { return classifier; }
+    [[nodiscard]] const ClassifierPtr & getClassifier() const { return classifier; }
 
     /// Returns the query slot of the group, acquiring one through `link` if no member holds it.
     /// Waits while another member is being admitted. The slot is released when the last member
