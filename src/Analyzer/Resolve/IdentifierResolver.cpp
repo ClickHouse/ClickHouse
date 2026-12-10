@@ -350,19 +350,27 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     }
     else
     {
+        /// A lazily loaded candidate that the user may not load is not loaded here: it is a table the user cannot see,
+        /// so it must not stop the resolution from choosing the other, visible candidate.
         std::shared_ptr<TableNode> current_database_result;
+        std::optional<StorageID> current_database_denied;
         if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
-            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+            current_database_result = tryResolveTableIdentifier(
+                "", table_identifier.getFullName(), context, replaced_storage, &current_database_denied);
 
         IdentifierView table_identifier_view = table_identifier;
         table_identifier_view.popFirst();
+        std::optional<StorageID> specified_database_denied;
         auto specified_database_result = tryResolveTableIdentifier(
-            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
+            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage, &specified_database_denied);
 
-        if (current_database_result && specified_database_result)
+        const bool current_exists = current_database_result || current_database_denied;
+        const bool specified_exists = specified_database_result || specified_database_denied;
+
+        if (current_exists && specified_exists)
         {
-            const bool current_visible = isTableMetadataVisible(*current_database_result, context);
-            const bool specified_visible = isTableMetadataVisible(*specified_database_result, context);
+            const bool current_visible = current_database_result && isTableMetadataVisible(*current_database_result, context);
+            const bool specified_visible = specified_database_result && isTableMetadataVisible(*specified_database_result, context);
 
             /// A table the user cannot see does not make the name ambiguous.
             if (current_visible && specified_visible)
@@ -374,9 +382,18 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
                 return specified_database_result;
 
             /// Neither is visible: deny the table the identifier means without table namespaces.
-            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
+            if (specified_database_denied)
+                context->checkAccess(AccessType::SELECT, *specified_database_denied);
+            else
+                context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
             return specified_database_result;
         }
+
+        /// The only candidate is a table the user may not load.
+        if (current_database_denied)
+            context->checkAccess(AccessType::SELECT, *current_database_denied);
+        if (specified_database_denied)
+            context->checkAccess(AccessType::SELECT, *specified_database_denied);
 
         result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
     }
@@ -391,7 +408,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const std::string & database_name,
     const std::string & table_name,
     const ContextPtr & context,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    std::optional<StorageID> * denied_lazy_table)
 {
     StorageID storage_id(database_name, table_name);
 
@@ -469,7 +487,15 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// that only reveals metadata, like `EXPLAIN QUERY TREE` (see `checkAccessToTableMetadata`), and the planner
     /// checks the read columns precisely later. This is checked before `lockForShare`, because `StorageAlias::lockForShare`
     /// resolves the target, which reports an error about a missing target to a user who may not access it.
-    checkAccessBeforeLoadingLazyTable(storage, storage_id, context, {AccessType::SELECT, AccessType::SHOW_COLUMNS});
+    if (denied_lazy_table)
+    {
+        *denied_lazy_table = findAccessDeniedBeforeLoadingLazyTable(
+            storage, storage_id, context, {AccessType::SELECT, AccessType::SHOW_COLUMNS});
+        if (*denied_lazy_table)
+            return {};
+    }
+    else
+        checkAccessBeforeLoadingLazyTable(storage, storage_id, context, {AccessType::SELECT, AccessType::SHOW_COLUMNS});
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     storage->updateExternalDynamicMetadataIfExists(context);

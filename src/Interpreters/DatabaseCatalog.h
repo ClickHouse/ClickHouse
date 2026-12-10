@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -451,6 +452,16 @@ enum class LazyTableThroughAlias : uint8_t
 /// background work, and reports errors from the table definition. So a command that names a table explicitly
 /// checks this before loading it, and keeps its precise checks (per column, per engine) for later.
 void checkAccessBeforeLoadingLazyTable(
+    const StoragePtr & table,
+    const StorageID & table_id,
+    const ContextPtr & context,
+    std::initializer_list<AccessType> accesses,
+    LazyTableThroughAlias through_alias = LazyTableThroughAlias::Check);
+
+/// The same check as `checkAccessBeforeLoadingLazyTable`, without throwing: returns the table of the chain whose
+/// rights are missing, or nothing if the table may be loaded. For a caller that resolves a name with several
+/// interpretations and must not fail on an interpretation the user cannot see.
+std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
     const StoragePtr & table,
     const StorageID & table_id,
     const ContextPtr & context,

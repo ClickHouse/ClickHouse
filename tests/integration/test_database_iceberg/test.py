@@ -3264,6 +3264,8 @@ def test_namespace_two_part_name_resolution(started_cluster):
     TT = f"tt_{test_ref}"
     policy = f"pol_{test_ref}"
     policy_user = f"u_policy_{test_ref}"
+    XL = f"nslazy_{test_ref}"
+    lazy_user = f"u_lazy_{test_ref}"
 
     catalog = load_catalog_impl(started_cluster)
 
@@ -3418,6 +3420,23 @@ def test_namespace_two_part_name_resolution(started_cluster):
         _, err = node.query_and_get_answer_with_error(query, settings=on, user=f"u_neither_{test_ref}")
         assert "ACCESS_DENIED" in err, f"no candidate visible: {err}"
 
+        # a cold table of a database with `lazy_load_tables` that the user cannot see does not hide the catalog table
+        catalog.create_namespace(XL)
+        create_table(catalog, XL, T).append(df)
+        node.query(f"CREATE DATABASE `{XL}` ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+        node.query(f"CREATE TABLE `{XL}`.{T} (id UInt64) ENGINE = MergeTree ORDER BY id")
+        node.query(f"DROP USER IF EXISTS {lazy_user}")
+        node.query(f"CREATE USER {lazy_user} IDENTIFIED WITH no_password")
+        node.query(f"GRANT SELECT ON {CATALOG_NAME}.`{XL}.{T}` TO {lazy_user}")
+        node.query(f"DETACH DATABASE `{XL}` SYNC")
+        node.query(f"ATTACH DATABASE `{XL}`")
+        result = int(node.query(f"USE {CATALOG_NAME}; SELECT count() FROM {XL}.{T}", settings=on, user=lazy_user))
+        assert result == 5, f"only the catalog table visible, the database table cold: expected 5 rows, got {result}"
+        _, err = node.query_and_get_answer_with_error(
+            f"USE {CATALOG_NAME}; SELECT count() FROM {XL}.{T}", settings=on, user=f"u_neither_{test_ref}"
+        )
+        assert "ACCESS_DENIED" in err, f"no candidate visible, the database table cold: {err}"
+
         columns = node.query(f"USE {CATALOG_NAME}; SHOW COLUMNS FROM {CATALOG_NAME}.{X}.{T}", settings=on)
         assert "symbol" in columns, f"SHOW COLUMNS must list the table columns: {columns}"
 
@@ -3571,6 +3590,8 @@ def test_namespace_two_part_name_resolution(started_cluster):
         node.query(f"DROP TABLE IF EXISTS default.{T2}")
         node.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`default.{T2}`")
         node.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`{X}.{P}`")
+        node.query(f"DROP USER IF EXISTS {lazy_user}")
+        node.query(f"DROP DATABASE IF EXISTS `{XL}`")
         node.query(f"DROP DATABASE IF EXISTS `{X}`")
         node.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`system.one`")
         node.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`system.columns`")

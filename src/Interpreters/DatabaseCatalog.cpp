@@ -2812,7 +2812,7 @@ void loadTableIfLazy(const StorageID & table_id, ContextPtr context, AccessType 
     resolveStorageProxyLoading(table);
 }
 
-void checkAccessBeforeLoadingLazyTable(
+std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
     const StoragePtr & table,
     const StorageID & table_id,
     const ContextPtr & context,
@@ -2820,7 +2820,6 @@ void checkAccessBeforeLoadingLazyTable(
     LazyTableThroughAlias through_alias)
 {
     chassert(accesses.size() != 0);
-    const auto deny = [&](const StorageID & id) { context->checkAccess(*accesses.begin(), id.database_name, id.table_name); };
 
     std::optional<AliasChain> chain;
     if (through_alias == LazyTableThroughAlias::Check)
@@ -2829,8 +2828,8 @@ void checkAccessBeforeLoadingLazyTable(
     if (!chain)
     {
         if (isUnloadedLazyTable(table) && !isAnyAccessGranted(*table, table_id, context, accesses))
-            deny(table_id);
-        return;
+            return table_id;
+        return {};
     }
 
     /// A broken chain: asking the alias anything reports an error about the table it misses, which a user who
@@ -2839,20 +2838,32 @@ void checkAccessBeforeLoadingLazyTable(
     {
         for (const auto & hop : chain->intermediate)
             if (!isAnyAccessGrantedByName(hop, context, accesses))
-                deny(hop);
+                return hop;
         if (!chain->last_id.empty() && !isAnyAccessGrantedByName(chain->last_id, context, accesses))
-            deny(chain->last_id);
-        return;
+            return chain->last_id;
+        return {};
     }
 
     if (!isUnloadedLazyTable(chain->last))
-        return;
+        return {};
 
     for (const auto & hop : chain->intermediate)
         if (!isAnyAccessGrantedByName(hop, context, accesses))
-            deny(hop);
+            return hop;
     if (!isAnyAccessGranted(*chain->last, chain->last_id, context, accesses))
-        deny(chain->last_id);
+        return chain->last_id;
+    return {};
+}
+
+void checkAccessBeforeLoadingLazyTable(
+    const StoragePtr & table,
+    const StorageID & table_id,
+    const ContextPtr & context,
+    std::initializer_list<AccessType> accesses,
+    LazyTableThroughAlias through_alias)
+{
+    if (auto denied = findAccessDeniedBeforeLoadingLazyTable(table, table_id, context, accesses, through_alias))
+        context->checkAccess(*accesses.begin(), denied->database_name, denied->table_name);
 }
 
 }
