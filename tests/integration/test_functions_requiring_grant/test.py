@@ -288,17 +288,26 @@ def test_plan_optimization_records_function_grant():
 
     for enabled in (0, 1):
         query_id = str(uuid4())
-        assert instance.query(
-            "SELECT arr FROM t ARRAY JOIN arr ORDER BY x LIMIT 1",
-            settings={"query_plan_top_k_through_array_join": enabled, "log_queries": 1},
-            user="A",
-            query_id=query_id,
-        ) == "42\n"
+        assert (
+            instance.query(
+                "SELECT arr FROM t ARRAY JOIN arr ORDER BY x LIMIT 1",
+                settings={
+                    "query_plan_top_k_through_array_join": enabled,
+                    "log_queries": 1,
+                },
+                user="A",
+                query_id=query_id,
+            )
+            == "42\n"
+        )
         instance.query("SYSTEM FLUSH LOGS query_log")
-        assert instance.query(
-            "SELECT has(used_privileges, 'FUNCTION ON notEmpty') FROM system.query_log "
-            f"WHERE type = 'QueryFinish' AND query_id = '{query_id}'"
-        ) == f"{enabled}\n"
+        assert (
+            instance.query(
+                "SELECT has(used_privileges, 'FUNCTION ON notEmpty') FROM system.query_log "
+                f"WHERE type = 'QueryFinish' AND query_id = '{query_id}'"
+            )
+            == f"{enabled}\n"
+        )
 
 
 def test_plan_optimization_uses_view_definer():
@@ -489,7 +498,9 @@ def test_stored_view_keeps_sql_udf_dependencies():
         assert "DEPENDS ON FUNCTION" in definition and "listed_udf" in definition
         instance.query("GRANT SELECT ON default.grant_view TO A")
         instance.query("GRANT FUNCTION ON listed_udf TO A")
-        instance.query("CREATE VIEW nested_grant_view SQL SECURITY INVOKER AS SELECT result FROM grant_view")
+        instance.query(
+            "CREATE VIEW nested_grant_view SQL SECURITY INVOKER AS SELECT result FROM grant_view"
+        )
         instance.query("GRANT SELECT ON default.nested_grant_view TO A")
         instance.query("ALTER TABLE grant_view MODIFY SQL SECURITY INVOKER")
         instance.query("DROP FUNCTION wrap_hex")
@@ -498,7 +509,9 @@ def test_stored_view_keeps_sql_udf_dependencies():
         for inline in (0, 1):
             settings = {"analyzer_inline_views": inline}
             assert (
-                instance.query("SELECT result FROM nested_grant_view", user="A", settings=settings)
+                instance.query(
+                    "SELECT result FROM nested_grant_view", user="A", settings=settings
+                )
                 == "42\n"
             )
             instance.query("REVOKE FUNCTION ON listed_udf FROM A")
@@ -531,6 +544,8 @@ def test_parameterized_view_keeps_sql_udf_dependencies():
         read_view = "SELECT result FROM grant_param_view(n = 41)"
         assert instance.query(read_view, user="A") == "42\n"
         instance.query("REVOKE FUNCTION ON listed_udf FROM A")
-        assert "FUNCTION ON listed_udf" in instance.query_and_get_error(read_view, user="A")
+        assert "FUNCTION ON listed_udf" in instance.query_and_get_error(
+            read_view, user="A"
+        )
     finally:
         instance.query("DROP VIEW IF EXISTS grant_param_view")
