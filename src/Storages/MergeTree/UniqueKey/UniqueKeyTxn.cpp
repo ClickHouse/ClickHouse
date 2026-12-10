@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -62,20 +63,17 @@ void rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept
 }
 
 /// The commit's Keeper reply was lost. The transaction log's updating thread resolves the transaction once
-/// it knows whether the csn entry exists; a commit that never reached Keeper passes through UnknownCSN on its
-/// way to RolledBackCSN.
+/// it knows whether the csn entry exists.
 CSN waitForLostCommitReply(const MergeTreeTransactionPtr & txn, std::string_view kind)
 {
-    /// TODO(unique-key): KILL QUERY and a cancelled background task cannot interrupt this wait.
-    if (txn->waitStateChange(Tx::CommittingCSN) && txn->getCSN() == Tx::UnknownCSN)
-        txn->waitStateChange(Tx::UnknownCSN);
+    txn->waitForCommitOutcome();
 
     if (txn->getState() == MergeTreeTransaction::ROLLED_BACK)
         throw Exception(ErrorCodes::ABORTED,
             "UNIQUE KEY {}: transaction {} lost its commit reply and was rolled back, retry the query", kind, txn->tid);
     if (txn->getState() != MergeTreeTransaction::COMMITTED)
         throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
-            "UNIQUE KEY {}: transaction {} lost its commit reply and is unresolved at shutdown", kind, txn->tid);
+            "UNIQUE KEY {}: transaction {} lost its commit reply and is unresolved, will finalize it later", kind, txn->tid);
     return txn->getCSN();
 }
 
@@ -108,6 +106,7 @@ CSN UniqueKeyTxnManager::creationCSN(const IMergeTreeDataPart & part)
     CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid);
     if (csn == Tx::UnknownCSN)
     {
+        LOG_TRACE(log, "UNIQUE KEY: part {} waits for tid {} to commit", part.name, info.creation_tid);
         waitForCommitsInFlight(part.info.getPartitionId());
         csn = TransactionManager::getCSN(info.creation_tid);
     }
@@ -137,7 +136,8 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(
     CSN sources_csn = Tx::NonTransactionalCSN;
     for (const auto & part : source_parts)
         sources_csn = std::max(sources_csn, part->storage.uniqueKeyTxnManager().creationCSN(*part));
-    manager.waitForCSNLoaded(sources_csn);
+    if (!manager.waitForCSNLoaded(sources_csn))
+        CurrentThread::checkIfNotCancelled();
 
     auto txn = manager.beginTransaction();
     chassert(txn->getSnapshot() >= sources_csn || manager.isShuttingDown(),
@@ -145,9 +145,10 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(
     return MergeTreeTransactionHolder(txn, /*autocommit=*/false);
 }
 
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation)
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts)
 {
-    return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation, /*source_parts=*/{});
+    return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation, source_parts);
 }
 
 CSN UniqueKeyTxnManager::commitTransaction(

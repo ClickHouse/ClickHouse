@@ -12,7 +12,7 @@
 
 #include <roaring/roaring.hh>
 #include <roaring/roaring64map.hh>
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 
 #include <algorithm>
 #include <cstring>
@@ -47,11 +47,10 @@ namespace
     /// CRC over (magic, version, body_size, body); the trailing crc itself is not covered.
     UInt32 computeCRC32(const char * header, size_t header_size, const char * body, size_t body_size)
     {
-        uLong crc = crc32(0L, Z_NULL, 0);
-        crc = crc32(crc, reinterpret_cast<const Bytef *>(header), static_cast<uInt>(header_size));
+        UInt32 crc = Deflate::crc32(0, header, header_size);
         if (body_size)
-            crc = crc32(crc, reinterpret_cast<const Bytef *>(body), static_cast<uInt>(body_size));
-        return static_cast<UInt32>(crc);
+            crc = Deflate::crc32(crc, body, body_size);
+        return crc;
     }
 
     /// Pack/unpack a UInt32 to/from a little-endian byte sequence. The
@@ -220,9 +219,8 @@ namespace
         const UInt64 hi_inclusive = std::min(end - 1, max_row);
         if (hi_inclusive < begin)
             return 0;
-        const uint64_t upper = r.rank(static_cast<uint32_t>(hi_inclusive));
-        const uint64_t lower = (begin == 0) ? 0 : r.rank(static_cast<uint32_t>(begin - 1));
-        return static_cast<size_t>(upper - lower);
+        return static_cast<size_t>(roaring::api::roaring_bitmap_range_cardinality_closed(
+            &r.roaring, static_cast<uint32_t>(begin), static_cast<uint32_t>(hi_inclusive)));
     }
     size_t rangeCardinalityAny(const roaring::Roaring64Map & r, UInt64 begin, UInt64 end)
     {
@@ -364,7 +362,6 @@ bool DeleteBitmap::empty() const
 
 size_t DeleteBitmap::rangeCardinality(UInt64 begin, UInt64 end) const
 {
-    /// |bitmap ∩ [begin, end)| = rank(end-1) - rank(begin-1).
     if (end <= begin || empty())
         return 0;
     return std::visit([&](const auto & p) { return rangeCardinalityAny(*p, begin, end); }, bitmap);
@@ -379,6 +376,12 @@ std::vector<UInt64> DeleteBitmap::toVector() const
     out.resize(card);
     std::visit([&](const auto & p) { toVectorAny(*p, out); }, bitmap);
     return out;
+}
+
+void DeleteBitmap::forEach(const std::function<void(UInt64)> & visit) const
+{
+    /// Not the C-callback `Roaring::iterate`: `visit` may throw, and an exception must not unwind through CRoaring's C frames.
+    std::visit([&](const auto & p) { for (const auto row : *p) visit(row); }, bitmap);
 }
 
 IColumn::Permutation DeleteBitmap::toPermutation() const

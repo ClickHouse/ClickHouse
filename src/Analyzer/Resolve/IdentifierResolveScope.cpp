@@ -30,8 +30,8 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         context = parent_scope->context;
         projection_mask_map = parent_scope->projection_mask_map;
         global_with_aliases = parent_scope->global_with_aliases;
-        in_prewhere = parent_scope->in_prewhere;
         resolving_join_on_expression = parent_scope->resolving_join_on_expression;
+        allow_compound_table_identifier_qualification = parent_scope->allow_compound_table_identifier_qualification;
 
         if (parent_scope->identifier_resolve_cache_force_disabled)
             disableIdentifierCachePermanently();
@@ -45,19 +45,21 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
     {
         if (parent_scope && parent_scope->context)
             union_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
+        if (!allow_compound_table_identifier_qualification)
+            union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
 
         context = union_node->getContext();
-        in_prewhere = false;
     }
     else if (auto * query_node = scope_node->as<QueryNode>())
     {
         if (parent_scope && parent_scope->context)
             query_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
+        if (!allow_compound_table_identifier_qualification)
+            query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
 
         context = query_node->getContext();
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
             && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube());
-        in_prewhere = false;
     }
 
     if (context)
@@ -162,7 +164,7 @@ bool subtreeContainsQueryOrUnion(const QueryTreeNodePtr & root)
 
 /// Whether the subtree contains any node that is a key in `nodes` (the registered nullable GROUP BY
 /// key shapes), compared by the map's hash (ignoring aliases, exact types).
-bool subtreeContainsAnyNode(const QueryTreeNodePtr & root, const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nodes)
+bool subtreeContainsAnyNode(const QueryTreeNodePtr & root, const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nodes)
 {
     std::vector<QueryTreeNodePtr> nodes_to_process;
     nodes_to_process.push_back(root);
@@ -238,7 +240,7 @@ std::optional<IdentifierResolveResult> IdentifierResolveScope::findCachedIdentif
 
     /// There are 2 kinds of expressions:
     /// 1. Does not contain any subquery -- it is safe to return by reference
-    /// 2. Contains subqueries -- it is required to make a deep copy becuase
+    /// 2. Contains subqueries -- it is required to make a deep copy because
     ///    distributed queries may fail.
     /// It could be simplified once StorageDistributed and Parallel Replicas
     /// stop using AST to send task to the shards.

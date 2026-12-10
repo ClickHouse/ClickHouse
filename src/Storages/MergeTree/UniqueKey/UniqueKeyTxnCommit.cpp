@@ -14,7 +14,7 @@
 #include <Storages/MergeTree/UniqueKey/BlockAllocation.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
-#include <Storages/MergeTree/UniqueKey/ReadSnapshot.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyMergedIndex.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
@@ -223,8 +223,8 @@ public:
         own_part = request.temp_part.part;
     }
 
-    String partitionId() const override { return own_part->info.getPartitionId(); }
-    std::string_view writeKind() const override { return "INSERT"; }
+    [[nodiscard]] String partitionId() const override { return own_part->info.getPartitionId(); }
+    [[nodiscard]] std::string_view writeKind() const override { return "INSERT"; }
 
     const IMergeTreeDataPart & publish(
         const PartitionWriteGuard &, const MergeTreeTransactionPtr & txn, const StagedWrite &) override
@@ -238,7 +238,7 @@ public:
 
     std::vector<std::string> run();
 
-    bool partDiscarded() const { return part_discarded; }
+    [[nodiscard]] bool partDiscarded() const { return part_discarded; }
 
 protected:
     bool resolveConflicts() override;
@@ -248,10 +248,10 @@ private:
 
     std::vector<ProbeResult> probeActiveParts(const String & partition_id, const Settings & query_settings);
 
-    const Block & incomingBlock() const { return *block; }
+    [[nodiscard]] const Block & incomingBlock() const { return *block; }
 
     /// Compute the kills of this part's own conflicting rows
-    DeleteBitmapPtr computeOwnKills(const std::vector<size_t> & conflict_rows) const;
+    [[nodiscard]] DeleteBitmapPtr computeOwnKills(const std::vector<size_t> & conflict_rows) const;
 
     StorageMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
@@ -282,9 +282,9 @@ ProbeTargetPartPtr UniqueKeyTxnCommit::InsertCommit::makeSSTProbeTarget(const Me
             target->name, target->rows_count);
 #if USE_ROCKSDB
     return std::make_shared<SSTProbeTargetPart>(
-        target.get(),
+        target,
         delete_bitmap_store.readLatestBitmap(target->info),
-        openSSTReaderFromStorage(target->getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, context->getReadSettings()));
+        target->getOrOpenSSTReader());
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "UNIQUE KEY duplicate probing requires RocksDB support (USE_ROCKSDB=1)");
@@ -457,9 +457,21 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-    if (csn != INVALID_CSN)
-        allocation->commit();
+    try
+    {
+        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+        if (csn != INVALID_CSN)
+            allocation->commit();
+    }
+    catch (...)
+    {
+        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
+        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
+        const auto state = transaction.getTransaction()->getState();
+        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
+            allocation->commit();
+        throw;
+    }
 
     return allocation->dedupConflicts();
 }
@@ -486,10 +498,10 @@ public:
     {
     }
 
-    String partitionId() const override { return request.merged_part->info.getPartitionId(); }
-    std::string_view writeKind() const override { return "MERGE"; }
+    [[nodiscard]] String partitionId() const override { return request.merged_part->info.getPartitionId(); }
+    [[nodiscard]] std::string_view writeKind() const override { return "MERGE"; }
 
-    const DeleteBitmapPtr & lateKills() const { return own_kills; }
+    [[nodiscard]] const DeleteBitmapPtr & lateKills() const { return own_kills; }
 
 protected:
     std::vector<DeleteBitmapStore::CarriedBitmap> selectCarriedBitmaps() override
@@ -559,7 +571,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
         newly_dead.merge(*delete_bitmap_store.readLatestBitmap(sources[i]->info));
         newly_dead.subtract(*read_snapshot.bitmapAt(sources[i]->info));
 
-        for (const UInt64 source_offset : newly_dead.toVector())
+        newly_dead.forEach([&](const UInt64 source_offset)
         {
             const auto merged_row = row_map.toMergedRow(i, source_offset);
             if (!merged_row)
@@ -567,7 +579,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
                     "UNIQUE KEY merge into {}: late-killed row {} of {} has no merged row",
                     merged_part.name, source_offset, sources[i]->name);
             late_kills->add(*merged_row);
-        }
+        });
     }
 
     return late_kills->empty() ? nullptr : late_kills;
@@ -646,6 +658,24 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
     checkPartExistence();
     if (target_parts.empty())
         return false;
+
+    /// The scan skipped rows dead at the snapshot, so a matched row dead now was killed after it.
+    for (const auto & t : target_parts)
+    {
+        const auto [latest, latest_csn] = delete_bitmap_store.readBitmap(t.part->info, UNBOUNDED_CSN);
+        DeleteBitmap still_live;
+        still_live.merge(*t.kills);
+        still_live.subtract(*latest);
+        if (still_live.cardinality() != t.kills->cardinality())
+        {
+            if (request.out_conflict_csn)
+                *request.out_conflict_csn = latest_csn;
+            throw Exception(ErrorCodes::ABORTED,
+                "UNIQUE KEY DELETE conflicts with other operation on part {}: {} matched row(s) were deleted concurrently, "
+                "rerun the DELETE",
+                t.part->name, t.kills->cardinality() - still_live.cardinality());
+        }
+    }
 
     stageOwnerMarkerPart();
 

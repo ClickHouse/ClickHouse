@@ -4,12 +4,16 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/TransactionManager.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTPartition.h>
+#include <Parsers/ASTSubquery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -19,11 +23,13 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageMergeTree.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -53,7 +59,9 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
 }
 
@@ -98,12 +106,75 @@ std::vector<String> partitionsToVisit(const MergeTreeData & storage, const ASTDe
     return {partition_ids->begin(), partition_ids->end()};
 }
 
+/// A literal, `tuple` or `array` of constant sets, or a `CAST` of one (a query parameter arrives as `_CAST(literal, 'T')`).
+/// Its set is built in one block, which a `break` set limit cannot cut short.
+bool isConstantSet(const IAST & ast)
+{
+    if (ast.as<ASTLiteral>())
+        return true;
+
+    const auto * function = ast.as<ASTFunction>();
+    if (!function)
+        return false;
+
+    if (function->name == "tuple" || function->name == "array")
+        return !function->arguments
+            || std::ranges::all_of(function->arguments->children, [](const ASTPtr & argument) { return isConstantSet(*argument); });
+
+    if (function->name == "CAST" || function->name == "_CAST")
+    {
+        const auto * arguments = function->arguments.get();
+        return arguments && arguments->children.size() == 2 && isConstantSet(*arguments->children[0])
+            && arguments->children[1]->as<ASTLiteral>();
+    }
+
+    return false;
+}
+
+/// The expression reads only the deleted table, with constants on the right of `IN`: a subquery or a table brings in
+/// SQL with its own settings, whose limits could end it early and leave a `NOT IN` set incomplete.
+void throwIfReadsTables(const IAST & ast)
+{
+    if (ast.as<ASTSubquery>())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "DELETE on a UNIQUE KEY table does not support subqueries");
+
+    if (const auto * function = ast.as<ASTFunction>();
+        function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+    {
+        if (!isConstantSet(*function->arguments->children[1]))
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "DELETE on a UNIQUE KEY table supports only constants on the right of `{}`", function->name);
+    }
+
+    for (const auto & child : ast.children)
+        throwIfReadsTables(*child);
+}
+
+bool hasAlias(const IAST & ast, std::string_view alias)
+{
+    return ast.tryGetAlias() == alias
+        || std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return hasAlias(*child, alias); });
+}
+
 /// `READ_COLUMN _part, _part_offset` plus an `UPDATE _row_exists = 0 IN PARTITION ID ... WHERE <predicate>`
 /// that is never applied: it only carries the predicate and the partition to `MutationsInterpreter`.
 /// An UPDATE because a DELETE stage reads every column; the UPDATE reads only the predicate's.
 MutationCommands scanCommands(
     const ASTDeleteQuery & query, const StorageInMemoryMetadata & metadata, const String & partition_id, const ContextPtr & context)
 {
+    /// `READ_COLUMN` and the `IN PARTITION ID` filter on `_partition_id` resolve their column by name,
+    /// where a table column, or a predicate alias, of the same name wins.
+    for (const auto * name : {"_part", "_part_offset", "_partition_id"})
+    {
+        if (metadata.getColumns().has(name))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "DELETE on a UNIQUE KEY table reads the virtual column `{}`, which a table column of the same name shadows", name);
+        if (hasAlias(*query.predicate, name))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "DELETE on a UNIQUE KEY table reads the virtual column `{}`, which an alias of the same name in its predicate shadows",
+                name);
+    }
+
     MutationCommands commands;
     for (const auto * name : {"_part", "_part_offset"})
     {
@@ -158,22 +229,26 @@ struct DeleteStatement
     StorageMergeTree & storage;
     const ASTDeleteQuery & query;
     const ContextPtr query_context;
+    /// The one the predicate was checked against.
+    const StorageMetadataPtr metadata_snapshot;
     const LoggerPtr log;
 
     /// The rows of one partition the predicate matches at `txn`'s snapshot. Scanned like a lightweight
-    /// update: the storage is read directly, so only `ALTER DELETE` is checked, and the predicate's own
-    /// subqueries still check `SELECT` on what they read.
-    DeleteRowsByPart findRowsInPartition(const MergeTreeTransactionPtr & txn, const String & partition_id) const
+    /// update: the storage is read directly, so only `ALTER DELETE` is checked.
+    [[nodiscard]] DeleteRowsByPart findRowsInPartition(const MergeTreeTransactionPtr & txn, const String & partition_id) const
     {
         auto scan_context = Context::createCopy(query_context);
         scan_context->makeQueryContext();
         scan_context->setCurrentTransaction(txn);
 
+        /// The DELETE ignores the query's read limits; in `throw` mode the scan's index analysis would check them.
+        for (const auto * name : {"max_rows_to_read", "max_bytes_to_read", "max_rows_to_read_leaf", "max_bytes_to_read_leaf"})
+            scan_context->setSetting(name, Field(UInt64(0)));
+
         MutationsInterpreter::Settings settings(/*can_execute_=*/true);
         settings.return_mutated_rows = true;
         settings.max_threads = query_context->getSettingsRef()[Setting::max_threads];
 
-        const auto metadata_snapshot = storage.getInMemoryMetadataPtr(scan_context, /*bypass_metadata_cache=*/false);
         MutationsInterpreter interpreter(
             storage.shared_from_this(),
             metadata_snapshot,
@@ -206,10 +281,14 @@ struct DeleteStatement
     /// Scan and commit one partition under one transaction, retrying on a conflict.
     /// Each partition has its own snapshot, so a DELETE is atomic per partition, not statement-wide as a mutation.
     /// Returns the newly-dead rows committed.
-    size_t deleteInPartition(const String & partition_id) const
+    [[nodiscard]] size_t deleteInPartition(const String & partition_id) const
     {
+        CSN conflict_csn = 0;
         for (size_t attempt = 1;; ++attempt)
         {
+            /// The winner releases the guard before `latest_snapshot` loads its csn; a snapshot below it rescans the same rows.
+            if (!TransactionManager::instance().waitForCSNLoaded(conflict_csn))
+                CurrentThread::checkIfNotCancelled();
             auto uk_txn = beginUniqueKeyTransaction(query_context, "DELETE");
             const auto rows_by_part = findRowsInPartition(uk_txn.getTransaction(), partition_id);
             if (rows_by_part.empty())
@@ -221,7 +300,8 @@ struct DeleteStatement
             try
             {
                 return UniqueKeyTxnCommit::deleteRows(
-                    storage, {.transaction = uk_txn, .partition_id = partition_id, .rows_by_part = rows_by_part});
+                    storage,
+                    {.transaction = uk_txn, .partition_id = partition_id, .rows_by_part = rows_by_part, .out_conflict_csn = &conflict_csn});
             }
             catch (Exception & e)
             {
@@ -243,6 +323,19 @@ struct DeleteStatement
 
 }
 
+/// A synchronous `DELETE FROM`: each partition is scanned and committed under its own transaction, so the statement is
+/// atomic per partition, not as a whole.
+///
+/// The predicate must evaluate completely: a set built from another table's rows can be cut short by its own limits, and
+/// a truncated `NOT IN` set would delete rows that should stay.
+/// - Supported: the table's columns, constants and functions, e.g. `id = 5`, `startsWith(s, 'a')`, `has(arr, id)`,
+///   `dictGet(...)`; `IN` / `NOT IN` with constants: `id IN (1, 2)`, `id IN [1, 2]`, `id IN {ids:Array(UInt64)}`,
+///   `id IN CAST([1, 2], 'Array(UInt64)')`.
+/// - Refused: a subquery (`IN (SELECT ...)`, scalar, `EXISTS`); anything else on the right of `IN`: a table, a table
+///   function, a column, a lambda parameter, a computed list such as `(1, x + 1)`.
+/// - Refused: any DELETE on a table where an `ALIAS`, `DEFAULT` or `MATERIALIZED` column expression breaks these rules,
+///   whether or not the predicate names the column.
+/// - Refused before this point: `ON CLUSTER`, a table in a Replicated database.
 void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
 {
     assertNotReadonly();
@@ -254,10 +347,30 @@ void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr qu
     throwIfInsideTransaction(query_context->getCurrentTransaction(), "DELETE");
 
     const auto & query = query_ptr->as<ASTDeleteQuery &>();
+    const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/false);
+    throwIfReadsTables(*query.predicate);
+    /// Every column's expression, as any column can enter the scan (by name, through `*`, or under a `Nested` prefix):
+    /// an `ALIAS` one on every read, a `DEFAULT` or `MATERIALIZED` one in a part written before it was added.
+    for (const auto & column : metadata_snapshot->getColumns())
+    {
+        if (!column.default_desc.expression)
+            continue;
+        try
+        {
+            throwIfReadsTables(*column.default_desc.expression);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("in the expression of column {}", column.name);
+            throw;
+        }
+    }
+
     const DeleteStatement statement{
         .storage = *this,
         .query = query,
         .query_context = query_context,
+        .metadata_snapshot = metadata_snapshot,
         .log = getLogger(getLogName())};
 
     const auto partition_ids = partitionsToVisit(*this, query, query_context);
