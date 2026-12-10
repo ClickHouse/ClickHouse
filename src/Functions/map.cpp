@@ -695,7 +695,7 @@ tokenizer answers this function from the index.
         {"Key and value of different entries", "SELECT mapContainsKeyValue(map('k1', 'v1', 'k2', 'v2'), 'k1', 'v2')", "0"},
         {"Repeated key", "SELECT mapContainsKeyValue(map('k', 'v1', 'k', 'v2'), 'k', 'v2'), map('k', 'v1', 'k', 'v2')['k'] = 'v2'", "1\t0"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in_mapContainsKeyValue = {26, 9};
+    FunctionDocumentation::IntroducedIn introduced_in_mapContainsKeyValue = {26, 10};
     FunctionDocumentation::Category category_mapContainsKeyValue = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapContainsKeyValue = {description_mapContainsKeyValue, syntax_mapContainsKeyValue, arguments_mapContainsKeyValue, {}, returned_value_mapContainsKeyValue, examples_mapContainsKeyValue, introduced_in_mapContainsKeyValue, category_mapContainsKeyValue};
     factory.registerFunction<FunctionMapContainsKeyValue>(documentation_mapContainsKeyValue);

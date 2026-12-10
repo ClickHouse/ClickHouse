@@ -115,6 +115,9 @@ Text indexes can be defined on columns of these types:
 
 Columns of type [Nullable(T)](/reference/data-types/nullable) and [LowCardinality()](/reference/data-types/lowcardinality) are also supported, including `Array(Nullable(String or FixedString))`.
 
+Nested arrays such as `Array(Array(String))` are not supported.
+Index a flattened array instead, see [Maps with array values](#text-index-map-array-values).
+
 Alternatively, to add a text index to an existing table:
 
 ```sql title="Query"
@@ -190,6 +193,25 @@ ALTER TABLE table DROP INDEX text_idx;
 - `keyValuePairs` combines the key-value pairs of a `Map` column to a single token. This helps to perform combined key-value lookups such as `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` or `WHERE mapContainsKeyValue(map, 'key', 'value')` (see [the `keyValuePairs` tokenizer](#tokenizer-key-value-pairs)).
 
 All available tokenizers are listed in [system.tokenizers](/reference/system-tables/tokenizers).
+
+The tokenizers are available since these versions:
+
+| Tokenizer         | Available since                            |
+|-------------------|--------------------------------------------|
+| `splitByNonAlpha` | 25.10                                      |
+| `splitByString`   | 25.10                                      |
+| `ngrams`          | 25.10                                      |
+| `sparseGrams`     | 25.10                                      |
+| `array`           | 25.10 (alias `keyword` since 26.8)         |
+| `asciiCJK`        | 26.4 (named `unicode_word` in 26.3)        |
+| `japanese`        | 26.8                                       |
+| `icu`             | 26.8                                       |
+| `chinese`         | 26.8                                       |
+| `splitByRegexp`   | 26.8 (argument `match_tokens` since 26.9)  |
+| `keyValuePairs`   | 26.9                                       |
+
+Text indexes are experimental in versions 25.10 to 25.12 and beta in version 26.1.
+They are generally available since version 26.2.
 
 ### Japanese tokenizer dictionary {#japanese-tokenizer-dictionary}
 
@@ -705,6 +727,46 @@ SHOW CREATE TABLE table;
 The huge index granularity ensures that the text index is created for the entire part.
 An explicitly specified index granularity is ignored.
 
+### Several text indexes on one column {#multiple-text-indexes}
+
+Each index expression can have at most one text index.
+A second text index on the same expression is rejected, even if it uses another tokenizer or a preprocessor:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+Text indexes on different expressions over the same column are allowed:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+A query uses an index only if it searches the index expression:
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+For example, one `Map` column can have a `keyValuePairs` index, a `mapKeys` index and a `mapValues` index at the same time.
+
 ## Using a Text Index {#using-a-text-index}
 
 Using a text index in SELECT queries is straightforward as common string search functions will leverage the index automatically.
@@ -1080,6 +1142,9 @@ Which index to create depends on what you search for: a key together with its va
 
 #### Combined key-value lookups with the `keyValuePairs` tokenizer {#tokenizer-key-value-pairs}
 
+The `keyValuePairs` tokenizer is available since version 26.9.
+Lookups with `IN` and the function `mapContainsKeyValue` are answered from the index since version 26.10.
+
 Use the `keyValuePairs` tokenizer on the `Map` column itself when you search for a specific key holding a specific value:
 
 ```sql
@@ -1149,6 +1214,41 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- fast
 -- Finds all logs where any attribute includes an error:
 SELECT * FROM logs WHERE mapContainsValueLike(attributes, '% error %'); -- fast
 ```
+
+#### Maps with array values {#text-index-map-array-values}
+
+For a column of type `Map(String, Array(String))`, `mapValues` returns the nested array type `Array(Array(String))`, which the text index does not support.
+The `keyValuePairs` tokenizer cannot be used either, because it requires `String` values.
+
+Instead, index the keys with `mapKeys` and the flattened values with [arrayFlatten](/reference/functions/regular-functions/array-functions#arrayFlatten):
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    attributes Map(String, Array(String)),
+    INDEX keys_idx mapKeys(attributes) TYPE text(tokenizer = array),
+    INDEX values_idx arrayFlatten(mapValues(attributes)) TYPE text(tokenizer = array)
+)
+ENGINE = MergeTree
+ORDER BY id;
+```
+
+A query uses the values index only if it searches the same expression `arrayFlatten(mapValues(attributes))`:
+
+```sql
+-- Finds all events from a specific IP:
+SELECT * FROM events WHERE has(arrayFlatten(mapValues(attributes)), '192.168.1.1'); -- fast
+
+-- Finds all events with an IP attribute:
+SELECT * FROM events WHERE mapContainsKey(attributes, 'ip'); -- fast
+```
+
+Choose the tokenizer of the values index by how you search the values:
+- `array` stores every value as one token. Use it to match whole values, for example with `has`.
+- `splitByNonAlpha` splits the values into words. Use it to search for words with `hasAnyTokens` or `hasAllTokens`.
+
+Like a `mapValues` index, this index does not know which key a value belongs to.
 
 ### Indexing JSON columns {#text-index-example-json}
 
