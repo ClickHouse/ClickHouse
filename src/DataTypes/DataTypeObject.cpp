@@ -1275,6 +1275,7 @@ This is the recommended way to query a `JSON` column.
 In a `MergeTree` table, a subcolumn does not read the whole column, only the data of its path.
 In a Compact `MergeTree` part, this needs the part to be written with [`write_marks_for_substreams_in_compact_parts`](/reference/settings/merge-tree-settings/write#write_marks_for_substreams_in_compact_parts) enabled, the default.
 Reading a path stored in [shared data](#shared-data-structure) can also read the other paths stored there.
+In this table, `a`, `a.b` and `c` are paths without a type hint, unless stated otherwise.
 
 | Syntax | Returns |
 |---|---|
@@ -1283,7 +1284,7 @@ Reading a path stored in [shared data](#shared-data-structure) can also read the
 | `json.^a` | The object at `a`, as `JSON`. See [Reading JSON sub-objects as sub-columns](#reading-json-sub-objects-as-sub-columns). |
 | `json.@a` | The value at `a`, or the object at `a` if there is no value, as `Dynamic`. If `a` has a type hint, the value of `a`, with the type of the hint. Available since version 26.4. See [Reading JSON combined sub-columns](#reading-json-combined-sub-columns). |
 | `json.a.b[].c` | The values at `c` in the objects of the array `a.b`. See [Handling arrays of JSON objects](#handling-arrays-of-json-objects). |
-| `json['a']['b']` | For a path `a` without a type hint, usually the value of `json.@a.b`, as `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns) for when it is not. |
+| `json['a']['b']` | Usually the value of `json.@a.b`, as `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns) for when it is not. |
 
 If a row has no value at `a.b`, `json.a.b` returns `NULL`, or the default value of the type hint.
 
@@ -1342,7 +1343,8 @@ SELECT JSONExtractString('{"user" : {"name" : "Alice"}}', 'user', 'name') AS nam
 
 Some of these functions also accept a `JSON` column, but they read the whole column.
 On a `JSON` column, use subcolumns and introspection functions instead.
-They are not drop-in replacements: the types of the results, the conversions of values, and the results for a missing path or a `null` value, differ.
+They are not drop-in replacements.
+The types of the results differ, and so do the conversions of values and the results for a missing path or a `null` value.
 In this table, `a` and `a.b` are paths without a type hint.
 
 | Task | JSON text in a `String` value `s` | A `JSON` column `json` |
@@ -1424,12 +1426,12 @@ while a non-nullable typed path such as `Array` or `Map` keeps its default value
 For a path `a` without a type hint, chained bracket access is flattened into a single JSON path when
 `optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
 Then `json['a']['b']` reads the combined subcolumn `json.@a.b`, and a row where `a` holds a scalar
-instead of an object has no `a.b` and yields `NULL`.
+instead of an object has no `a.b` and yields `NULL`, or the default value of the type hint of `a.b`.
 Otherwise, for example when the same query also reads the whole `json` column, `['b']` is applied
 to the `Dynamic` value of `json['a']`.
 Then a row where `a` holds a scalar follows the `dynamic_throw_on_type_mismatch` setting: by default,
 the query throws an exception.
-To get `NULL` for such rows, read `json.@a.b` directly.
+To avoid the exception, read `json.@a.b` directly.
 
 If the requested path wasn't found in the data, it will be filled with `NULL` values:
 
