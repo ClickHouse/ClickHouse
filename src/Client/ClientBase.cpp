@@ -565,6 +565,26 @@ public:
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 };
 
+/// Returns true when both descriptors refer to the same open file or pipe.
+static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
+{
+    if (lhs_fd < 0 || rhs_fd < 0)
+        return false;
+
+    if (lhs_fd == rhs_fd)
+        return true;
+
+    struct stat lhs_stat{};
+    struct stat rhs_stat{};
+    if (fstat(lhs_fd, &lhs_stat) != 0 || fstat(rhs_fd, &rhs_stat) != 0)
+        return false;
+
+    /// `st_ino` is always zero on Windows, so do not treat unrelated files as the same stream there.
+    return lhs_stat.st_ino != 0
+        && lhs_stat.st_dev == rhs_stat.st_dev
+        && lhs_stat.st_ino == rhs_stat.st_ino;
+}
+
 /// Wrapper for write buffer to execute callback before flush.
 /// Used to prevent progress flickering.
 /// The nested buffer is treated as a borrowed reference: this wrapper
@@ -1224,10 +1244,12 @@ try
             underlying_buf = std_out.get();
         }
 
-        /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
-        /// either directly or through a pager. Otherwise (e.g., stdout is redirected to a pipe or a file),
+        /// The data written to stdout can mix with the progress if it is displayed on the terminal,
+        /// either directly or through a pager, or if the progress is written to the same file or pipe
+        /// (e.g. `--progress=err 2>&1`). Otherwise (e.g., stdout is redirected to a different pipe or file),
         /// clearing the progress on every flush only makes it flicker.
-        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty();
+        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty()
+            || (tty_buf && fileDescriptorsReferToSameFile(stdout_fd, tty_buf->getFD()));
 
         /// Use the flush callback wrapper to prevent progress flickering
         std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
