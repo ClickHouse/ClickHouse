@@ -12,6 +12,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyNativeHistogramFunction.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
+#include <algorithm>
+
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -49,7 +51,7 @@ namespace
         return isNativeHistogramFunction(static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name);
     }
 
-    SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
+    SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
                                     const Node * node,
                                     bool filter_stale_markers,
                                     ConverterContext & context)
@@ -71,6 +73,8 @@ namespace
         const StoreMethod store_method = request_histograms ? StoreMethod::SAMPLES_WITH_HISTOGRAMS
             : table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE;
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, store_method};
+        res.single_metric_name = std::ranges::any_of(instant_selector_node->matchers, [](const PrometheusQueryTree::Matcher & matcher)
+            { return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ); });
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
@@ -133,7 +137,7 @@ namespace
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
-            make_intrusive<ASTLiteral>(String{instant_selector_text}),
+            make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
             timeSeriesTimestampToAST(min_time, context.result_timestamp_type),
             timeSeriesTimestampToAST(max_time, context.result_timestamp_type),
             make_intrusive<ASTLiteral>(String{request_histograms ? "samples_and_histograms"
@@ -234,8 +238,8 @@ namespace
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
-    auto instant_selector_text = instant_selector_node->toString(*context.promql_tree);
-    auto range_selector = fromRangeSelector(instant_selector_text, instant_selector_node, /* filter_stale_markers = */ false, context);
+    auto range_selector = fromRangeSelector(
+        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
     auto vector_grid = applyFunctionOverRange(
         instant_selector_node, "last_over_time", {std::move(range_selector)}, context);
     return replaceStaleMarkersWithNulls(std::move(vector_grid), context);
@@ -244,8 +248,8 @@ SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_
 
 SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
-    auto instant_selector_text = instant_selector_node->toString(*context.promql_tree);
-    auto range_selector = fromRangeSelector(instant_selector_text, instant_selector_node, /* filter_stale_markers = */ false, context);
+    auto range_selector = fromRangeSelector(
+        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
 
     /// Replaces the value of every sample with its timestamp. Stale markers are kept so that last_over_time() can still
     /// select them and they are turned into absence below, exactly as for a plain instant selector.
@@ -340,8 +344,8 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
     /// The range functions evaluate the float samples only (see selectorRequestsHistograms), so the histograms aren't requested.
-    auto instant_selector_text = range_selector_node->getInstantSelector()->toString(*context.promql_tree);
-    return fromRangeSelector(instant_selector_text, range_selector_node, /* filter_stale_markers = */ true, context);
+    return fromRangeSelector(
+        range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
 }
 
 }

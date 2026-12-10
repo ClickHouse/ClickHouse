@@ -173,6 +173,7 @@ SQLQueryPiece applyNativeHistogramFunction(
     res.end_time = argument.end_time;
     res.step = argument.step;
     res.metric_name_dropped = argument.metric_name_dropped;
+    res.single_metric_name = argument.single_metric_name;
 
     /// The functions drop the metric name, as the other functions returning an instant vector do.
     return dropMetricName(std::move(res), context);
