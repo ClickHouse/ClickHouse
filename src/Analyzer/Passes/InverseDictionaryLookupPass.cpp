@@ -250,9 +250,8 @@ void unwrapSingleColumnTupleKey(QueryTreeNodePtr & key_expr_node, const ContextP
 }
 
 /// Comparing a value of `type` with values of `target_type` by `=` or `IN` over constants is the same as converting it
-/// to `target_type` first (as `dictGet` and `dictGetKeys` do) only for the same type and for native integers that
-/// `target_type` holds. For other pairs `IN` converts the constant to the value's type (truncating `DateTime` to `Date`,
-/// rejecting `Decimal` for an integer), and `=` pads a `FixedString` compared with a `String`.
+/// to `target_type` first (as `dictGet` and `dictGetKeys` do) only for the same type and for native integers that `target_type`
+/// holds. Otherwise `IN` converts the constant to the value's type, and `=` pads a `FixedString` compared with a `String`.
 bool canCompareWithoutCast(const DataTypePtr & type, const DataTypePtr & target_type)
 {
     const DataTypePtr stripped_type = removeLowCardinalityAndNullable(type);
