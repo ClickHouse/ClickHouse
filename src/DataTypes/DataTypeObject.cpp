@@ -1345,7 +1345,7 @@ Some of these functions also accept a `JSON` column, but they read the whole col
 On a `JSON` column, use subcolumns and introspection functions instead.
 They are not drop-in replacements.
 The types of the results differ, and so do the conversions of values and the results for a missing path or a `null` value.
-In this table, `a` and `a.b` are paths without a type hint.
+In this table, neither `a` nor any path under it, such as `a.b`, has a type hint.
 
 | Task | JSON text in a `String` value `s` | A `JSON` column `json` |
 |---|---|---|
@@ -1425,8 +1425,8 @@ while a non-nullable typed path such as `Array` or `Map` keeps its default value
 
 For a path `a` without a type hint, chained bracket access is flattened into a single JSON path when
 `optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
-Then `json['a']['b']` reads the combined subcolumn `json.@a.b`, and a row where `a` holds a scalar
-instead of an object has no `a.b` and yields `NULL`, or the default value of the type hint of `a.b`.
+Then `json['a']['b']` returns the value of the combined subcolumn `json.@a.b`, as `Dynamic`,
+for every row, including a row where `a` holds a scalar instead of an object.
 Otherwise, for example when the same query also reads the whole `json` column, `['b']` is applied
 to the `Dynamic` value of `json['a']`.
 Then a row where `a` holds a scalar follows the `dynamic_throw_on_type_mismatch` setting: by default,
