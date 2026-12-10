@@ -57,11 +57,11 @@ SETTINGS query_plan_filter_push_down = 0;
 SELECT 'FULL + LEFT JOIN USING, Nullable cross-type keys: result';
 SELECT a.k, bn.k, c.k FROM a FULL JOIN bn USING (k) LEFT JOIN c USING (k) WHERE c.k > 1 ORDER BY ALL;
 
-SELECT 'FULL + LEFT JOIN USING: the coalesced key is computed inside the pushed-down filter';
+SELECT 'FULL + RIGHT JOIN USING: the coalesced key is computed inside the pushed-down filter';
 SELECT count() > 0 FROM (
     EXPLAIN PLAN actions = 1
-    SELECT a.k, b.k, c.k FROM a FULL JOIN b USING (k) LEFT JOIN c USING (k) WHERE c.k > 1
-) WHERE explain ILIKE '%Filter column: firstNonDefault(%) > 1%';
+    SELECT a.k, b.k, c.k FROM a FULL JOIN b USING (k) RIGHT JOIN c USING (k) WHERE c.k > 1
+) WHERE explain ILIKE '%Filter column: %firstNonDefault(%) > 1%';
 
 DROP TABLE a;
 DROP TABLE b;

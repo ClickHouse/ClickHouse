@@ -15,7 +15,9 @@ doc_type: 'guide'
 | ------ | ------ | ----- |
 | ✔      | ✔      |       |
 
-## Description {#description}
+<div id="description">
+  ## Description
+</div>
 
 Le format `Values` affiche chaque ligne entre parenthèses.
 
@@ -36,9 +38,13 @@ Jeu minimal de caractères à échapper lors de la transmission de données au f
 
 C’est le format utilisé dans `INSERT INTO t VALUES ...`, mais vous pouvez également l’utiliser pour le formatage du résultat de la requête.
 
-## Exemple d’utilisation {#example-usage}
+<div id="example-usage">
+  ## Exemple d’utilisation
+</div>
 
-### Insertion de données {#inserting-data}
+<div id="inserting-data">
+  ### Insertion de données
+</div>
 
 Le format `Values` est celui utilisé par `INSERT`, donc toute instruction `INSERT ... VALUES`
 l&#39;utilise déjà. La clause `FORMAT Values` peut être indiquée explicitement, et les
@@ -61,12 +67,14 @@ SELECT * FROM t ORDER BY id;
 └────┴──────┴─────────┘
 ```
 
-### Utilisation des expressions en entrée {#using-expressions}
+<div id="using-expressions">
+  ### Utilisation des expressions en entrée
+</div>
 
 Contrairement à la plupart des formats d’entrée, `Values` peut évaluer des expressions SQL dans chaque champ,
 au lieu d’accepter uniquement des littéraux. Ce comportement est contrôlé par
 [`input_format_values_interpret_expressions`](#format-settings) (activé par
-défaut) : lorsqu’un champ ne peut pas être lu par le parseur de streaming rapide, ClickHouse
+défaut) : lorsqu’un champ ne peut pas être lu par le parseur de streaming rapide, ClickHouse
 bascule vers le parseur SQL et interprète le champ comme une expression.
 
 ```sql title="Query"
@@ -84,22 +92,9 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-Une expression est évaluée avec les droits d’accès de l’utilisateur qui exécute la requête,
-exactement comme si elle figurait dans la requête elle-même. Par exemple, une sous-requête présente dans
-les données ne peut lire que les tables que cet utilisateur est autorisé à lire.
-
-Un moteur de table de flux ([Kafka](/fr/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/fr/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/fr/reference/engines/table-engines/integrations/nats),
-[S3Queue](/fr/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/fr/reference/engines/table-engines/special/filelog), etc.) consomme les
-données de manière autonome lorsqu’il alimente des vues matérialisées, et aucun utilisateur ne peut alors faire valoir ses droits d’accès.
-Il en va de même pour la source d’un [dictionnaire](/fr/reference/statements/create/dictionary)
-(un fichier, la réponse d’un serveur HTTP, la sortie d’une commande). Les expressions ne sont jamais
-interprétées dans ces données, quels que soient les paramètres : seuls les littéraux sont acceptés, et toute
-valeur qui n’est pas un littéral provoque une erreur d’analyse syntaxique.
-
-### Sélection des données {#selecting-data}
+<div id="selecting-data">
+  ### Sélection des données
+</div>
 
 Le format `Values` peut également être utilisé pour formater les résultats de la requête. Les nombres sont
 écrits sans guillemets, les tableaux entre `[]`, et les chaînes ainsi que les dates entre apostrophes simples ;
@@ -114,7 +109,9 @@ SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
 (1,'O\'Reilly',NULL)
 ```
 
-## Paramètres de format {#format-settings}
+<div id="format-settings">
+  ## Paramètres de format
+</div>
 
 | Paramètre                                                                                                                                             | Description                                                                                                                                                                                                                                        | Par défaut |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |

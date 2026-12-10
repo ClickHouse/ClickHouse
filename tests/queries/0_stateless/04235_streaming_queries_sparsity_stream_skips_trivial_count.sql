@@ -1,9 +1,10 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-old-analyzer
+-- no-old-analyzer: Not supported
 
 -- `STREAM` reshapes the row set under the count (cursor / window semantics),
 -- so the trivial-count-with-sparsity-filter rewrite must not answer it from
 -- whole-table `num_defaults` / `num_rows` stats. EXPLAIN PLAN should show
--- `StreamFromMergeTree`, never `ReadFromPreparedSource`.
+-- `ReadFromMergeTree`, never `ReadFromPreparedSource`.
 
 SET enable_streaming_queries = 1;
 SET optimize_trivial_count_query = 1;
@@ -31,7 +32,7 @@ FROM (EXPLAIN SELECT count() FROM t_sparsity_stream WHERE b != 0
 
 SELECT 'stream',
        countIf(explain LIKE '%Optimized trivial count with sparsity filter%')
-FROM (EXPLAIN SELECT count() FROM t_sparsity_stream STREAM BOUNDED WHERE b != 0
+FROM (EXPLAIN SELECT count() FROM t_sparsity_stream STREAM WHERE b != 0
       SETTINGS optimize_trivial_count_with_sparsity_filter = 1, use_skip_indexes_on_data_read = 0);
 
 DROP TABLE t_sparsity_stream;
