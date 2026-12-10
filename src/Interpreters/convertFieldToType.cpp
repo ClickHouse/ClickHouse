@@ -625,6 +625,21 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+/// The element type of an `Array` or a `FixedArray` source type, so that the elements are converted like their own type,
+/// e.g. a `Date` element to `DateTime` is converted from days to seconds.
+const IDataType * getArrayElementTypeHint(const IDataType * from_type_hint)
+{
+    if (!from_type_hint)
+        return nullptr;
+    if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint))
+        from_type_hint = nullable_hint->getNestedType().get();
+    if (const auto * array_hint = typeid_cast<const DataTypeArray *>(from_type_hint))
+        return array_hint->getNestedType().get();
+    if (const auto * fixed_array_hint = typeid_cast<const DataTypeFixedArray *>(from_type_hint))
+        return fixed_array_hint->getNestedType().get();
+    return nullptr;
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1213,11 +1228,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * element_type_hint = getArrayElementTypeHint(from_type_hint);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1246,11 +1262,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     type.getName(), size, src_arr.size());
 
             const auto & element_type = *(type_fixed_array->getNestedType());
+            const auto * element_type_hint = getArrayElementTypeHint(from_type_hint);
             bool have_unconvertible_element = false;
             Array res(size);
             for (size_t i = 0; i < size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// The same as for Array above.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                     have_unconvertible_element = true;

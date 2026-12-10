@@ -93,6 +93,29 @@ Field DataTypeFixedArray::getDefault() const
     return Array(n, nested->getDefault());
 }
 
+void DataTypeFixedArray::insertDefaultInto(IColumn & column) const
+{
+    if (nested->isDefaultInsertTrivial())
+    {
+        column.insertDefault();
+        return;
+    }
+
+    auto & data = assert_cast<ColumnFixedArray &>(column).getData();
+    const size_t old_size = data.size();
+    try
+    {
+        for (size_t i = 0; i < n; ++i)
+            nested->insertDefaultInto(data);
+    }
+    catch (...)
+    {
+        /// Keep the number of elements a multiple of `n`.
+        data.popBack(data.size() - old_size);
+        throw;
+    }
+}
+
 bool DataTypeFixedArray::equals(const IDataType & rhs) const
 {
     if (typeid(rhs) != typeid(*this))

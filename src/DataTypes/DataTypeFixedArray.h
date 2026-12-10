@@ -53,6 +53,9 @@ public:
     }
 
     Field getDefault() const override;
+    /// The elements get the defaults of the nested type, like `Enum8('a' = 1)`, whose default is not zero.
+    void insertDefaultInto(IColumn & column) const override;
+    bool isDefaultInsertTrivial() const override { return nested->isDefaultInsertTrivial(); }
 
     DataTypePtr getNormalizedType() const override { return std::make_shared<DataTypeFixedArray>(n, nested->getNormalizedType()); }
     bool equals(const IDataType & rhs) const override;

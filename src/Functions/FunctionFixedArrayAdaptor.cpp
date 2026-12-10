@@ -18,6 +18,7 @@ public:
     explicit ExecutableFunctionFixedArrayAdaptor(ExecutableFunctionPtr function_) : function(std::move(function_)) {}
 
     [[nodiscard]] String getName() const override { return function->getName(); }
+    void cancelExecution() const override { function->cancelExecution(); }
 
 protected:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

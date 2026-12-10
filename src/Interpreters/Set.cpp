@@ -847,11 +847,15 @@ static bool markFixedArraySizeMismatches(
     if (const auto * to_map = typeid_cast<const DataTypeMap *>(to_type.get()))
     {
         /// A map is an array of tuples of a key and a value, and a map is converted to a map by its keys and values.
-        const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get());
-        if (!from_map)
-            return false;
-        const auto & column_map = assert_cast<const ColumnMap &>(column);
-        return markFixedArraySizeMismatches(column_map.getNestedColumn(), from_map->getNestedType(), to_map->getNestedType(), mismatch);
+        if (const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get()))
+        {
+            const auto & column_map = assert_cast<const ColumnMap &>(column);
+            return markFixedArraySizeMismatches(column_map.getNestedColumn(), from_map->getNestedType(), to_map->getNestedType(), mismatch);
+        }
+        /// An array of tuples of a key and a value is converted to a map as well, like `[('a', [1])]`.
+        if (isArray(from_type))
+            return markFixedArraySizeMismatches(column, from_type, to_map->getNestedType(), mismatch);
+        return false;
     }
 
     if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_type.get()))

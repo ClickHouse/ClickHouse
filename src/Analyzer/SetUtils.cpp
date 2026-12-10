@@ -809,6 +809,18 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
     {
         WhichDataType rhs_which_type(rhs_type);
 
+        /// (1, 2) IN [NULL, NULL]::FixedArray(2, Nullable(UInt8)): the same as for the `Array` of the same elements.
+        if (lhs_is_tuple && rhs_which_type.isFixedArray())
+        {
+            const auto & rhs_fixed_array_type = assert_cast<const DataTypeFixedArray &>(*rhs_type);
+            ColumnPtr rhs_full_column = rhs_column->convertToFullColumnIfConst();
+            return getSetElementsForConstantValue(
+                lhs_expression_type,
+                assert_cast<const ColumnFixedArray &>(*rhs_full_column).convertToArray(),
+                std::make_shared<DataTypeArray>(rhs_fixed_array_type.getNestedType()),
+                params);
+        }
+
         bool is_null_in_rhs = columnCollectionHasNull(rhs_column, rhs_which_type);
         bool has_tuple_in_rhs = columnCollectionHasTuple(rhs_column, rhs_type, rhs_which_type);
 
