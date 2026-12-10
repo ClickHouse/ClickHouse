@@ -27,7 +27,7 @@ check 10000 --chart_title $'</title><script>alert(1)</script> ]]> <!-- &amp; \' 
     SELECT '<script>alert(1)</script> ]]> <!-- &lt; \' \"' AS \`<b onload=\"alert(1)\">\`, 1 AS \`</text><script>alert(1)</script>\`, 2 AS \`]]>&\`"
 
 echo "-- control characters and invalid UTF-8"
-check 10000 --query "SELECT arrayJoin(['a\0b', 'c\x01\x1Fd', 'e\nf\rg', '\xFF\xFE', '\xE2\x80', 'h i‮j']) AS name, 1 AS value"
+check 10000 --query "SELECT arrayJoin(['a\0b', 'c\x01\x1Fd', 'e\nf\rg', '\xFF\xFE', '\xE2\x80', 'h\xE2\x80\xA8i\xE2\x80\xAEj']) AS name, 1 AS value"
 check 10000 --query "SELECT number AS x, 'series \0\x7F\xC3' AS name, number AS y FROM numbers(3)"
 
 echo "-- numbers at the limits of the floating point type"
