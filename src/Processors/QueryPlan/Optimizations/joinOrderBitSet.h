@@ -21,7 +21,7 @@ SelectivityEstimate computeSelectivity(
     const PlanMemo & dp_table,
     SelectivityCache & expression_selectivity,
     const VectorWithMemoryTracking<JoinActionRef *> & edges,
-    const BitSet & left,
-    const BitSet & right);
+    const DPJoinEntryPtr & left,
+    const DPJoinEntryPtr & right);
 
 }

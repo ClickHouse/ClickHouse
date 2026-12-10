@@ -3,8 +3,11 @@
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/IDataType.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -31,14 +34,27 @@ struct SelectivityEstimate
     bool has_equi = false;
 };
 
-using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
-
 struct ColumnDistinctValues
 {
     /// Number of distinct values from real statistics, or nullopt when there are none.
     std::optional<UInt64> ndv;
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
+    /// The column is a unique key of its relation: it has as many distinct values as the relation has rows.
+    /// A distinct count that a filter on the relation has cut to the row count does not tell this.
+    bool is_unique_key = false;
+
+    /// The range that encloses the values of the column, when the statistics have it for a discrete type.
+    /// Ranges of different units do not compare: values of an integer, days of a `Date`.
+    enum class RangeUnit : UInt8
+    {
+        None,
+        Integer,
+        Days,
+    };
+    RangeUnit range_unit = RangeUnit::None;
+    double range_min = 0;
+    double range_max = 0;
 };
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
@@ -82,9 +98,80 @@ inline ColumnDistinctValues getColumnStats(
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv};
+        const bool is_unique_key = relation_stat.estimated_rows && ndv >= *relation_stat.estimated_rows
+            && !it->second.ndv_provenance.has(EstimatedRowCountClamp);
+        return {ndv, ndv, is_unique_key};
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
+}
+
+/// A numeric statistics value as a double.
+inline std::optional<double> statisticsNumber(const Field & value)
+{
+    switch (value.getType())
+    {
+        case Field::Types::UInt64: return static_cast<double>(value.safeGet<UInt64>());
+        case Field::Types::Int64: return static_cast<double>(value.safeGet<Int64>());
+        default: return std::nullopt;
+    }
+}
+
+/// `getColumnStats` of a key column, with its value range.
+inline ColumnDistinctValues getKeyColumnStats(const QueryGraph & query_graph, const PlanMemo & dp_table, const JoinActionRef & column)
+{
+    auto values = getColumnStats(query_graph, dp_table, column.getSourceRelations(), column.getColumnName());
+    auto relation = column.getSourceRelations().getSingleBit();
+    if (!relation)
+        return values;
+
+    const auto & column_stats = query_graph.relation_stats.at(*relation).column_stats;
+    auto it = column_stats.find(column.getColumnName());
+    if (it == column_stats.end())
+        return values;
+
+    const auto type = removeLowCardinalityAndNullable(column.getType());
+    const auto unit = isInteger(type) ? ColumnDistinctValues::RangeUnit::Integer
+        : (isDateOrDate32(type) ? ColumnDistinctValues::RangeUnit::Days : ColumnDistinctValues::RangeUnit::None);
+    if (unit == ColumnDistinctValues::RangeUnit::None)
+        return values;
+
+    if (auto range = it->second.valueRange(ValueRangeGuarantee::Superset))
+    {
+        auto min = statisticsNumber(range->min);
+        auto max = statisticsNumber(range->max);
+        if (min && max && *min <= *max)
+        {
+            values.range_unit = unit;
+            values.range_min = *min;
+            values.range_max = *max;
+        }
+    }
+    return values;
+}
+
+/// The two arguments of a condition that is an equality: their relations and their distinct values in these relations.
+struct EquiConditionKeys
+{
+    bool is_equality = false;
+    BitSet lhs_relations;
+    BitSet rhs_relations;
+    ColumnDistinctValues lhs;
+    ColumnDistinctValues rhs;
+};
+
+using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, EquiConditionKeys>;
+
+inline EquiConditionKeys getEquiConditionKeys(const QueryGraph & query_graph, const PlanMemo & dp_table, const JoinActionRef & edge)
+{
+    auto [op, lhs, rhs] = edge.asBinaryPredicate();
+    if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+        return {};
+    return {
+        .is_equality = true,
+        .lhs_relations = lhs.getSourceRelations(),
+        .rhs_relations = rhs.getSourceRelations(),
+        .lhs = getKeyColumnStats(query_graph, dp_table, lhs),
+        .rhs = getKeyColumnStats(query_graph, dp_table, rhs)};
 }
 
 /// Accounts for an equality between key columns with the largest NDV `max_ndv` (0 if unknown)
@@ -101,47 +188,104 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
         estimate.reported_value = std::min(estimate.reported_value, 1.0 / static_cast<double>(max_ndv_upper_bound));
 }
 
-inline SelectivityEstimate computeSelectivity(
-    const QueryGraph & query_graph,
-    const PlanMemo & dp_table,
-    SelectivityCache & expression_selectivity,
-    const JoinActionRef & edge)
+/// The range that encloses the values of the key columns of one input of a join.
+struct JoinKeyRange
 {
-    auto [it, inserted] = expression_selectivity.try_emplace(edge);
-    auto & estimate = it->second;
-    if (!inserted)
-        return estimate;
+    ColumnDistinctValues::RangeUnit unit = ColumnDistinctValues::RangeUnit::None;
+    double min = 0;
+    double max = 0;
+    bool mixed_units = false;
 
-    auto [op, lhs, rhs] = edge.asBinaryPredicate();
+    void add(const ColumnDistinctValues & values)
+    {
+        using RangeUnit = ColumnDistinctValues::RangeUnit;
+        if (values.range_unit == RangeUnit::None || mixed_units)
+            return;
+        if (unit == RangeUnit::None)
+        {
+            unit = values.range_unit;
+            min = values.range_min;
+            max = values.range_max;
+        }
+        else if (unit == values.range_unit)
+        {
+            min = std::max(min, values.range_min);
+            max = std::min(max, values.range_max);
+        }
+        else
+        {
+            unit = RangeUnit::None;
+            mixed_units = true;
+        }
+    }
+};
 
-    if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
-        return estimate;
+/// The distinct values of a key column in an input of a join that has `input_rows` rows.
+/// A unique key of a relation has one value per row, so an input that a join has reduced has at most `input_rows` of them.
+/// The rows of the other input are spread over the keys of the relation in their value range, `other`. So the limit is
+/// not below the number of these keys: the reduced input keeps as many of them as it has rows, but not only them.
+inline ColumnDistinctValues distinctValuesInJoinInput(
+    ColumnDistinctValues values, std::optional<UInt64> input_rows, const JoinKeyRange & other)
+{
+    using RangeUnit = ColumnDistinctValues::RangeUnit;
+    if (!values.is_unique_key || !values.ndv || !input_rows || values.range_unit == RangeUnit::None || other.unit != values.range_unit)
+        return values;
 
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
-    applyEquiKeyDistinctValues(
-        estimate,
-        std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
-        std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
-    return estimate;
+    const double width = values.range_max - values.range_min + 1;
+    const double overlap = std::min(values.range_max, other.max) - std::max(values.range_min, other.min) + 1;
+    const double keys_in_range = std::ceil(static_cast<double>(*values.ndv) * std::clamp(overlap / width, 0.0, 1.0));
+
+    const UInt64 limit = std::max({*input_rows, static_cast<UInt64>(keys_in_range), UInt64(1)});
+    values.ndv = std::min(*values.ndv, limit);
+    values.upper_bound = std::min(values.upper_bound, limit);
+    return values;
 }
 
-inline SelectivityEstimate computeSelectivity(
-    const QueryGraph & query_graph,
-    const PlanMemo & dp_table,
-    SelectivityCache & expression_selectivity,
-    const VectorWithMemoryTracking<JoinActionRef *> & edges)
+/// Accounts for the equality of the key columns of the two inputs of a join: the columns of one equality, or of one
+/// equivalence class. `for_each_column(f)` calls `f(side, values)` for each column of the left (0) and of the right (1) input.
+/// `input_rows` are the row counts of the inputs, see `distinctValuesInJoinInput`, or nullopt to take the distinct counts
+/// as they are in the relations.
+template <typename ForEachColumn>
+void applyEquiKeyColumns(
+    SelectivityEstimate & estimate, const std::array<std::optional<UInt64>, 2> & input_rows, ForEachColumn && for_each_column)
 {
-    SelectivityEstimate estimate;
-    for (const auto & edge : edges)
+    struct Side
     {
-        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge);
-        estimate.value = std::min(estimate.value, edge_estimate.value);
-        estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
-        estimate.reliable |= edge_estimate.reliable;
-        estimate.has_equi |= edge_estimate.has_equi;
+        bool has_columns = false;
+        UInt64 ndv = 0;
+        UInt64 upper_bound = 0;
+        JoinKeyRange range;
+    };
+    std::array<Side, 2> sides;
+    bool has_reduced_unique_key = false;
+    for_each_column([&](size_t side, const ColumnDistinctValues & values)
+    {
+        sides[side].has_columns = true;
+        sides[side].ndv = std::max(sides[side].ndv, values.ndv.value_or(0));
+        sides[side].upper_bound = std::max(sides[side].upper_bound, values.upper_bound);
+        sides[side].range.add(values);
+        if (values.is_unique_key && input_rows[side] && *input_rows[side] < values.upper_bound)
+            has_reduced_unique_key = true;
+    });
+    if (!sides[0].has_columns || !sides[1].has_columns)
+        return;
+
+    UInt64 max_ndv = std::max(sides[0].ndv, sides[1].ndv);
+    UInt64 max_ndv_upper_bound = std::max(sides[0].upper_bound, sides[1].upper_bound);
+
+    /// A second pass, because the limit of a column needs the range of all columns of the other input.
+    if (has_reduced_unique_key)
+    {
+        max_ndv = 0;
+        max_ndv_upper_bound = 0;
+        for_each_column([&](size_t side, const ColumnDistinctValues & values)
+        {
+            const auto in_input = distinctValuesInJoinInput(values, input_rows[side], sides[1 - side].range);
+            max_ndv = std::max(max_ndv, in_input.ndv.value_or(0));
+            max_ndv_upper_bound = std::max(max_ndv_upper_bound, in_input.upper_bound);
+        });
     }
-    return estimate;
+    applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
 }
 
 /// Expected number of rows an inner join of `lhs_rows` x `rhs_rows` keeps under `selectivity`.
