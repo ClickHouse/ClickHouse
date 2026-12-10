@@ -28,7 +28,7 @@ $CLICKHOUSE_CLIENT --query "INSERT INTO t_cancel_before_start SELECT number FROM
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_pause_before_start_task"
 $CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --query "SELECT sum(k) FROM t_cancel_before_start
-    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, distributed_plan_task_dispatch_threads = 2, distributed_plan_default_reader_bucket_count = 4" \
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, distributed_plan_default_reader_bucket_count = 4" \
     > /dev/null 2>&1 &
 CLIENT_PID=$!
 

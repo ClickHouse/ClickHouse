@@ -32,7 +32,7 @@ public:
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
-    /// Queues the tasks of one stage; `flush` sends them.
+    /// Appends each worker's part of the stage to that worker's queued batch; `flush` sends the batches.
     void enqueueStage(StagePerWorker stage);
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
     void flush();
@@ -54,14 +54,8 @@ private:
         std::optional<String> token TSA_GUARDED_BY(mutex);
     };
 
-    /// Appends each worker's part of the stage to that worker's last queued batch, or one batch per task when batching is off.
-    void appendStagesToBatches(StagePerWorker stage);
-
-    /// A new queued batch of `worker`, with the query's fields.
-    DistributedQueryTaskBatch & addBatch(WorkerIndex worker);
-
-    /// Tracks the tasks of `batches` before they are sent, so the teardown cancels a task whose start is in flight.
-    void registerQueuedTasks(WorkerIndex worker, const VectorWithMemoryTracking<DistributedQueryTaskBatch> & batches);
+    /// Tracks the tasks of `batch` before it is sent, so the teardown cancels a task whose start is in flight.
+    void registerQueuedTasks(WorkerIndex worker, const DistributedQueryTaskBatch & batch);
 
     /// Pops the next batch of `queue` or returns nullopt when none is available
     /// Clears the flag to enable new thread to send tasks over the same worker queue
@@ -86,14 +80,10 @@ private:
     /// The stateless worker endpoint of each worker, by `WorkerIndex`.
     VectorWithMemoryTracking<String> worker_endpoint_uris;
     RemoteTaskTracker running_tasks;
-    const bool batch_dispatch;
-    const std::optional<UInt64> stages_per_flush;
     /// How long a worker keeps the query without a request from the coordinator.
     const UInt64 query_lease_ms;
-    /// Stages queued since `enqueueStage` last flushed; query thread only.
-    size_t stages_since_flush = 0;
-    /// The batches `enqueueStage` built and `flush` has not handed over yet; query thread only.
-    UnorderedMapWithMemoryTracking<WorkerIndex, VectorWithMemoryTracking<DistributedQueryTaskBatch>> queued_batches;
+    /// The batch of each worker that `enqueueStage` built and `flush` has not handed over yet; query thread only.
+    UnorderedMapWithMemoryTracking<WorkerIndex, DistributedQueryTaskBatch> queued_batches;
     /// The send queue of each worker that got batches; query thread only, a sender job holds its own queue.
     UnorderedMapWithMemoryTracking<WorkerIndex, std::shared_ptr<WorkerSendQueue>> send_queues;
     /// Sends the batches, so the query thread never waits for a worker; set in the constructor. Declared last, so its jobs are
