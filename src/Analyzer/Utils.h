@@ -11,6 +11,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
@@ -27,6 +28,7 @@ class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
 
 class JoinNode;
+class QueryNode;
 struct Settings;
 
 struct IdentifierResolveScope;
@@ -83,6 +85,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -287,7 +294,9 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
+/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
+/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.
