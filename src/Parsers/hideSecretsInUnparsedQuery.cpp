@@ -4,7 +4,6 @@
 #include <Common/HiddenSecret.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
@@ -393,8 +392,11 @@ struct ValuesOfFormattedQuery
 {
     /// The values that are hidden, and whether a token of the query has this value.
     UnorderedMapWithMemoryTracking<String, bool> hidden;
-    /// Everything that the text without the secrets has: it is what the log of such a query has.
-    UnorderedSetWithMemoryTracking<String> shown;
+    /// Everything that the text without the secrets has, and how many times: it is what the log of such a query has.
+    /// A value can be shown in one place and be a secret in another one that the AST does not have:
+    /// `TO File('x') SETTINGS base_backup = S3('url', 'key', 'x'), base_backup = DEFAULT`. So a token of the query
+    /// is shown only while the formatted text has more occurrences of its value than the tokens before it take.
+    UnorderedMapWithMemoryTracking<String, size_t> shown;
 };
 
 ValuesOfFormattedQuery findValuesOfFormattedQuery(const IAST & ast)
@@ -420,7 +422,7 @@ ValuesOfFormattedQuery findValuesOfFormattedQuery(const IAST & ast)
             if (carriesValue(token.type, /*is_formatted_query=*/ true))
                 counts[value] += show_secrets ? 1 : -1;
             if (!show_secrets)
-                res.shown.insert(std::move(value));
+                ++res.shown[std::move(value)];
         }
     };
 
@@ -610,13 +612,21 @@ String hideSecretsInQueryWithSyntaxError(
             {
                 hidden_tokens[i] = true;
                 it->second = true;
+                continue;
             }
-            else if ((type == TokenType::StringLiteral || type == TokenType::HereDoc) && !values.shown.contains(value))
+
+            /// Every token of the query that is shown takes one occurrence of its value in the formatted text.
+            auto shown_it = values.shown.find(value);
+            if (shown_it != values.shown.end() && shown_it->second)
             {
-                /// A string literal that the query is formatted without. The parser has read it, and the AST does not
-                /// have it, or has it in another form. It can be a secret that the AST tells nothing about:
-                /// `SETTINGS base_backup = S3('url', 'key', 'qwerty'), base_backup = DEFAULT` of a `BACKUP` query
-                /// leaves no `S3` in the AST.
+                --shown_it->second;
+            }
+            else if (type == TokenType::StringLiteral || type == TokenType::HereDoc)
+            {
+                /// A string literal that the query is formatted without, or with fewer occurrences of it. The parser
+                /// has read it, and the AST does not have it, or has it in another form. It can be a secret that
+                /// the AST tells nothing about: `SETTINGS base_backup = S3('url', 'key', 'qwerty'), base_backup = DEFAULT`
+                /// of a `BACKUP` query leaves no `S3` in the AST.
                 hidden_tokens[i] = true;
             }
         }
