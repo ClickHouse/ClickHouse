@@ -4,6 +4,7 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/ZstdIncrementalDecompressor.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
@@ -91,6 +92,44 @@ TEST(CompressedReadBufferFromFile, partialReadChecksDecompressedSize)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
     }
+}
+
+/// After a frame is read to the end, the next 1, then 2, 4, ... frames are decompressed at once, until a frame is left early.
+TEST(ZstdIncrementalDecompressor, decompressesNextFramesAtOnceAfterFrameReadToEnd)
+{
+    String data(512 * 1024, '\0');
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<char>((i * 2654435761u) >> 24);
+
+    const auto codec = CompressionCodecFactory::instance().get("ZSTD", 1);
+    String compressed(codec->getCompressedReserveSize(static_cast<UInt32>(data.size())), '\0');
+    const UInt32 compressed_size = codec->compress(data.data(), static_cast<UInt32>(data.size()), compressed.data());
+    const char * frame = compressed.data() + ICompressionCodec::getHeaderSize();
+    const size_t frame_size = compressed_size - ICompressionCodec::getHeaderSize();
+
+    String dest(data.size(), '\0');
+    ZstdIncrementalDecompressor decompressor;
+    auto start = [&] { return decompressor.start(frame, frame_size, dest.data(), dest.size()); };
+    auto read_to_end = [&]
+    {
+        ASSERT_TRUE(start());
+        while (decompressor.inProgress())
+            decompressor.decompressAtLeast(decompressor.decompressedBytes() + 1);
+        EXPECT_EQ(dest, data);
+    };
+
+    read_to_end();
+    EXPECT_FALSE(start());
+    read_to_end();
+    EXPECT_FALSE(start());
+    EXPECT_FALSE(start());
+
+    ASSERT_TRUE(start());
+    EXPECT_EQ(decompressor.decompressAtLeast(1), ZstdIncrementalDecompressor::max_block_size);
+    decompressor.reset();
+    read_to_end();
+    EXPECT_FALSE(start());
+    EXPECT_TRUE(start());
 }
 
 std::string randomBytes(size_t size, UInt64 seed)
