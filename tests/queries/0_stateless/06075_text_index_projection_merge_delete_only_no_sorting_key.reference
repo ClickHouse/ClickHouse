@@ -1,0 +1,10 @@
+merge that keeps all rows	10000	1	10000
+merge that applies lightweight deletes	9333	1	9333
+9333
+2666
+1
+0
+14999
+text indexes merged, rebuilt; projections merged, rebuilt
+1	0	1	0
+1	0	0	1
