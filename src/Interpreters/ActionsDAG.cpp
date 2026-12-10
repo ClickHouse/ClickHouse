@@ -4115,8 +4115,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     return actions;
 }
 
-/// A condition copied to the other side of a JOIN also runs on rows with a NULL key, which match nothing.
-/// Puts `isNotNull(key)` in front of each atom of the filter that reads such a key and can throw.
+/// a condition copied across a join also runs on null keys that match nothing, so check the key before an atom that can throw
 static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet & keys)
 {
     if (keys.empty())
@@ -4370,7 +4369,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
-        /// The replacements that hold no NULL in a row that the JOIN matches.
+        /// replacements that are never null in a matched row
         NameSet null_rejecting_keys;
 
         auto replace = [&](const ActionsDAG::Node * node, const auto & replacement)

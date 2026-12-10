@@ -672,7 +672,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_right_stream_column_to_left_stream_column;
     VectorWithMemoryTracking<JoinActionRefPair> equivalent_expressions;
-    /// A NULL in a key of a plain equality matches nothing, and neither does a NULL in a key equivalent to it.
+    /// a null key of a plain equality matches nothing, same for a key equivalent to it
     NameSet null_rejecting_equivalent_columns;
 
     bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;

@@ -1,5 +1,4 @@
--- A WHERE condition on a JOIN key is copied to the other table, where it also runs on rows with a NULL key.
--- Every result is the same as with query_plan_filter_push_down = 0.
+-- a where condition on a join key is copied to the other table and must not throw on its null keys
 
 DROP TABLE IF EXISTS l;
 DROP TABLE IF EXISTS r;
@@ -41,21 +40,21 @@ SELECT count() FROM l INNER JOIN r ON l.k + 5 = r.k WHERE CAST(l.k + 5, 'UInt64'
 SELECT count() FROM l INNER JOIN m ON l.k = m.k INNER JOIN r ON m.k = r.k WHERE CAST(l.k, 'UInt64') > 5;
 
 SELECT 'conditions';
--- the NULL key becomes 0 before the function that throws
+-- the null key becomes 0 before the function that throws
 SELECT count() FROM l INNER JOIN r ON l.k = r.k WHERE intDiv(10, ifNull(l.k, 0)) > 0;
 
 SELECT 'rows with a NULL key that stay';
--- NULL matches NULL
+-- null matches null
 SELECT count() FROM ln INNER JOIN r ON ln.k <=> r.k WHERE ifNull(ln.k, 0) = 0;
--- the left table of LEFT JOIN keeps its rows
+-- the left table of a left join keeps its rows
 SELECT count() FROM ln LEFT JOIN r ON ln.k = r.k WHERE ifNull(ln.k, 0) = 0;
 
 SELECT 'plan';
--- the copy that can throw is still pushed down, behind a NULL check
+-- the copy that can throw is still pushed down, behind a null check
 SELECT countIf(explain LIKE '%Filter column: k IS NOT NULL AND CAST(k AS UInt64) > 5%') FROM (EXPLAIN actions = 1
     SELECT count() FROM l INNER JOIN r ON l.k = r.k WHERE CAST(l.k, 'UInt64') > 5
     SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
--- a comparison cannot throw and needs no NULL check
+-- a comparison cannot throw and needs no null check
 SELECT countIf(explain LIKE '%Filter column: k > 5%'), countIf(explain LIKE '%NOT NULL%') FROM (EXPLAIN actions = 1
     SELECT count() FROM l INNER JOIN r ON l.k = r.k WHERE l.k > 5
     SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
