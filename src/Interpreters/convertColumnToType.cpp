@@ -740,6 +740,11 @@ bool convertCompositeToVariant(
             if (convert)
                 candidate = convertFieldToType(
                     candidate, *variant, source.get(), format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
+            /// As it is: the members must keep their values. Converting them to the members of `variant` can
+            /// change a value (a `UInt8` member `5` becomes `'5'` in `Array(String)`): that is a conversion, which
+            /// must not take precedence over an alternative that holds the value unchanged (`Array(UInt8)`).
+            else if (candidate != field)
+                return false;
         }
         catch (...) // Ok: a try-pattern, as `tryConvertFieldToType`
         {
