@@ -920,7 +920,12 @@ void BackupEntriesCollector::makeBackupEntriesForTablesData()
     for (const auto & it : table_infos)
     {
         if (!it.second.should_backup_data)
+        {
+            /// A structure_only backup has no data entries at all.
+            if (!backup_settings.structure_only && it.second.storage)
+                it.second.storage->backupWithoutData(*this, it.second.data_path_in_backup);
             continue;
+        }
         runner.enqueueAndKeepTrack([&]()
         {
             makeBackupEntriesForTableData(it.first);

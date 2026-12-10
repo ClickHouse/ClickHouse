@@ -145,6 +145,7 @@ public:
     Strings getDataPaths() const override;
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+    void backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup) override;
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void finalizeRestoreFromBackup() override;
     bool supportsBackupPartition() const override;

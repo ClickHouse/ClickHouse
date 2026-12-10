@@ -122,6 +122,7 @@ public:
     void alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+    void backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup) override;
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
@@ -155,6 +156,9 @@ private:
 
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;
+
+    /// Returns the folder of the inner target table of the given kind in a backup of this table.
+    String getTargetDataPathInBackup(ViewTarget::Kind target_kind, const String & data_path_in_backup) const;
 
     /// Implementation for getTargetTable() and tryGetTargetTable().
     StoragePtr getTargetTableImpl(ViewTarget::Kind target_kind, const ContextPtr & local_context, bool throw_if_not_found) const;
