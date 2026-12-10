@@ -241,6 +241,11 @@ public:
     void setForbidSQLAccessEntitiesTargetingUsersConfig(bool enable) { forbid_sql_access_entities_targeting_users_config = enable; }
     bool doesForbidSQLAccessEntitiesTargetingUsersConfig() const { return forbid_sql_access_entities_targeting_users_config; }
 
+    /// Sets whether a dictionary with the `ClickHouse` source of this server and without credentials runs
+    /// with the privileges set by its SQL SECURITY clause instead of authenticating as the `default` user.
+    void setDictionariesWithoutCredentialsUseSQLSecurity(bool enable) { dictionaries_without_credentials_use_sql_security = enable; }
+    bool doDictionariesWithoutCredentialsUseSQLSecurity() const { return dictionaries_without_credentials_use_sql_security; }
+
     bool isEntityFromUsersConfig(const UUID & id) const;
 
     /// True when a SQL-created access entity is about to be applied to a users.xml user and the setting is on.
@@ -346,6 +351,7 @@ private:
         const String & destination_storage_name) TSA_REQUIRES(access_entities_mutex);
     bool removeImpl(const UUID & id, bool throw_if_not_exists) override;
     bool updateImpl(const UUID & id, const UpdateFunc & update_func, bool throw_if_not_exists) override;
+    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids) override;
 
     mutable std::mutex access_entities_mutex;
 
@@ -372,6 +378,7 @@ private:
     std::atomic_bool table_engines_require_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
     std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
+    std::atomic_bool dictionaries_without_credentials_use_sql_security = false;
     std::atomic_int bcrypt_workfactor = 12;
     std::atomic<AuthenticationType> default_password_type = AuthenticationType::SHA256_PASSWORD;
     std::atomic_bool allow_experimental_tier_settings = true;

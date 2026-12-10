@@ -31,6 +31,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int PARAMETER_OUT_OF_BOUND;
 }
@@ -295,17 +296,9 @@ void ColumnDynamic::insert(const Field & x)
     {
         /// We reached maximum number of variants and couldn't add new variant.
         /// In this case we add the value of this new variant into special shared variant.
-        /// We store values in shared variant in binary form with binary encoded type.
-        auto & shared_variant = getSharedVariant();
-        auto & chars = shared_variant.getChars();
-        {
-            WriteBufferFromVector<ColumnString::Chars> value_buf(chars, AppendModeTag());
-            encodeDataType(field_data_type, value_buf);
-            getVariantSerialization(field_data_type, field_data_type_name)->serializeBinary(x, value_buf, getDefaultFormatSettings());
-        }
-        shared_variant.getOffsets().push_back(chars.size());
-        variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(shared_variant_discr));
-        variant_col.getOffsets().push_back(shared_variant.size() - 1);
+        auto tmp_column = field_data_type->createColumn();
+        tmp_column->insert(x);
+        insertValueIntoSharedVariant(*tmp_column, field_data_type, field_data_type_name, 0);
     }
 }
 
@@ -343,7 +336,11 @@ void ColumnDynamic::get(size_t n, Field & res) const
     auto value_data = shared_variant.getDataAt(variant_col.offsetAt(n));
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
-    type->getDefaultSerialization()->deserializeBinary(res, buf, getDefaultFormatSettings());
+    auto tmp_column = type->createColumn();
+    type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+    tmp_column->get(0, res);
+    if (!res.isNull())
+        res = convertFieldToType(res, *type);
 }
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const
@@ -616,8 +613,6 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
 
     /// Iterate over the range and perform insertion.
     const auto & src_variant_column = dynamic_src.getVariantColumn();
-    const auto & src_local_discriminators = src_variant_column.getLocalDiscriminators();
-    const auto & src_offsets = src_variant_column.getOffsets();
     const auto & src_variant_columns = src_variant_column.getVariants();
     const auto src_shared_variant_discr = dynamic_src.getSharedVariantDiscriminator();
     const auto src_shared_variant_local_discr = src_variant_column.localDiscriminatorByGlobal(src_shared_variant_discr);
@@ -626,6 +621,9 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     local_discriminators.reserve(local_discriminators.size() + length);
     auto & offsets = variant_col.getOffsets();
     offsets.reserve(offsets.size() + length);
+    /// The spans of the source are taken after the reservation, so they stay valid if the source is this column.
+    auto src_local_discriminators = src_variant_column.getLocalDiscriminators();
+    auto src_offsets = src_variant_column.getOffsets();
     auto & variant_columns = variant_col.getVariants();
     const auto shared_variant_discr = getSharedVariantDiscriminator();
     const auto shared_variant_local_discr = variant_col.localDiscriminatorByGlobal(shared_variant_discr);
@@ -897,11 +895,21 @@ void ColumnDynamic::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn
     /// Otherwise insert this value into shared variant.
     else
     {
+        /// The payload is stored as is; the value is decoded only to check that it takes the whole declared size.
+        auto tmp_column = variant_type->createColumn();
+        getVariantSerialization(variant_type, variant_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
         auto & shared_variant = getSharedVariant();
         shared_variant.insertData(type_and_value.data(), type_and_value.size());
         variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(getSharedVariantDiscriminator()));
         variant_col.getOffsets().push_back(shared_variant.size() - 1);
     }
+
+    if (!buf.eof())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Extra bytes ({}) found after deserializing a value of type {} of Dynamic column",
+            buf.available(),
+            variant_name);
 }
 
 void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
@@ -1906,12 +1914,12 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     }
 }
 
-void ColumnDynamic::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
+void ColumnDynamic::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
 {
     variant_column_ptr->applyNullMap(null_map);
 }
 
-void ColumnDynamic::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnDynamic::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(
