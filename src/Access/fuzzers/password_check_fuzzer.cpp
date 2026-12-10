@@ -176,12 +176,13 @@ std::string referenceOneTimePassword(const std::vector<UInt8> & key, UInt64 coun
         case OneTimePasswordParams::Algorithm::SHA512: md = EVP_sha512(); break;
     }
 
-    UInt8 message[8];
+    /// `UInt8` is `char8_t`, so the buffers passed to OpenSSL are `unsigned char`.
+    unsigned char message[8];
     for (size_t i = 0; i < 8; ++i)
-        message[i] = static_cast<UInt8>(counter >> (56 - 8 * i));
+        message[i] = static_cast<unsigned char>(counter >> (56 - 8 * i));
 
     static constexpr UInt8 empty_key = 0;
-    UInt8 digest[EVP_MAX_MD_SIZE];
+    unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int digest_size = 0;
     if (!HMAC(md, key.empty() ? &empty_key : key.data(), static_cast<int>(key.size()), message, sizeof(message), digest, &digest_size))
         abort();
