@@ -7,6 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Read only the part of `system.text_log` written since the start of the test: it can be large in CI
+# and exceed `max_rows_to_read`.
+start_time=$($CLICKHOUSE_CLIENT -q "SELECT toUnixTimestamp(now())")
+
 # `reattach_tables_before_query_execution_probability` runs `DETACH` and `ATTACH` with full access,
 # so it requires `ALL ON *.*`: it must not reattach a table whose engine takes its configuration from a named collection
 # which the user has no access to, because the user could not `ATTACH` such a table itself.
@@ -32,7 +36,7 @@ function was_reattached()
 {
     $CLICKHOUSE_CLIENT -q "
         SYSTEM FLUSH LOGS text_log;
-        SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR
+        SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= toDateTime($start_time)
             AND message = 'Waiting for detached table $uuid to be no longer in use'"
 }
 
