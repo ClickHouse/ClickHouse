@@ -21,6 +21,8 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnConst.h>
@@ -113,8 +115,8 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 NameSet collectLambdaArgumentNames(const QueryTreeNodePtr & expression_node)
 {
     NameSet result;
-    std::unordered_set<const IQueryTreeNode *> visited;
-    std::vector<const IQueryTreeNode *> nodes_to_process{expression_node.get()};
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{expression_node.get()};
 
     while (!nodes_to_process.empty())
     {
