@@ -60,7 +60,7 @@ public:
             {
                 form = std::make_unique<Form>();
                 typename Form::LookupResult it;
-                bool inserted;
+                bool inserted = false;
                 for (const Key fingerprint : data)
                     form->emplace(fingerprint, it, inserted);
             }

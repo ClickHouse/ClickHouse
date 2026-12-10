@@ -83,7 +83,9 @@ public:
     {
         const size_t bit = hash % sample_bitmap_bits;
         const UInt64 mask = 1ULL << (bit % 64);
-        UInt64 & word = sample_bitmap.data()[bit / 64];
+        /// Through a pointer, so that the hardened `operator[]` adds no bounds check to the routing loop.
+        UInt64 * const words = sample_bitmap.data();
+        UInt64 & word = words[bit / 64];
         sample_repeats += (word & mask) != 0;
         word |= mask;
         return ++sample_keys == sample_keys_to_judge && judgeSample();
