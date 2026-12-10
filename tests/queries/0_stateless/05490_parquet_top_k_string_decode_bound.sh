@@ -20,6 +20,7 @@ LOCAL=(${CLICKHOUSE_LOCAL}
     --input_format_parquet_filter_push_down=1
     --input_format_parquet_preserve_order=0
     --input_format_parquet_dictionary_filter_push_down=1048576
+    --input_format_parquet_skip_prewhere_for_matching_row_groups=1
     --use_query_condition_cache=0
     --use_columns_cache=0
     --optimize_move_to_prewhere=1
@@ -193,6 +194,7 @@ cp "${DIR}/p.parquet" "${USER_FILES_PATH}/${DATA_DIR}/p.parquet"
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH}/${DATA_DIR}/p.parquet"
 QCC="${ST}, use_query_condition_cache = 1, query_plan_max_limit_for_top_k_optimization = 1000,
     input_format_parquet_filter_push_down = 1, input_format_parquet_preserve_order = 0, use_columns_cache = 0,
+    input_format_parquet_skip_prewhere_for_matching_row_groups = 1,
     max_block_size = 65409, optimize_move_to_prewhere = 1, enable_parallel_replicas = 0"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_05490 (s String, k UInt64) ENGINE = File(Parquet, '${DATA_DIR}/p.parquet');

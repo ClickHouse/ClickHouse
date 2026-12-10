@@ -1082,6 +1082,10 @@ void Reader::prepareFilterPassCondition()
     if (format_filter_info->row_level_filter)
         return;
 
+    /// PREWHERE drops the rows whose values the `TopKStringBound` decodes as empty strings.
+    if (top_k_column_rejects_empty)
+        return;
+
     if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
         return;
 
