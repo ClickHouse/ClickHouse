@@ -45,10 +45,6 @@ namespace ErrorCodes
 /// calculated according to discriminators column.
 /// Offsets column is not serialized and stored only in memory.
 ///
-/// The mode of discriminators is written as a prefix of the bulk serialization. The exception is
-/// a serialization created without this prefix (see `DiscriminatorsModePrefix`): it always uses the
-/// basic mode, so a column without rows is serialized to zero bytes.
-///
 /// During binary bulk deserialization we first deserialize discriminators from corresponding stream
 /// and use them to calculate the limit for each variant. Each variant is deserialized from
 /// corresponding stream using calculated limit. Offsets column is not deserialized and constructed
@@ -75,44 +71,15 @@ public:
         Value value;
     };
 
-    /// Whether the bulk serialization starts with the mode of discriminators (a `UInt64`).
-    ///
-    /// The prefix is written even for a column without rows. It is a problem for a `Variant` nested into
-    /// an alternative that was added to an existing `Variant` later, like the elements of `GeometryCollection`
-    /// inside `Geometry`: in the formats where all alternatives are written one after another (the `Native`
-    /// format and protocol, compact parts without marks of substreams) the prefix would appear in every
-    /// column of the outer type, so the data written before the alternative was added could not be read,
-    /// and the older versions could not read the new data even when the new alternative is not used.
-    /// Without the prefix, an alternative without values takes no bytes, the same way as an array does.
-    enum class DiscriminatorsModePrefix : UInt8
-    {
-        Present,
-        /// Discriminators are always in the basic mode, and nothing is written in the prefix.
-        Absent,
-    };
-
     using VariantSerializations = VectorWithMemoryTracking<SerializationPtr>;
     using VariantTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 private:
-    explicit SerializationVariant(
-        const DataTypes & variant_types_,
-        const VariantSerializations & variant_serializations_,
-        const Names & variant_names_,
-        const String & variant_name_,
-        DiscriminatorsModePrefix discriminators_mode_prefix_);
+    explicit SerializationVariant(const DataTypes & variant_types_, const VariantSerializations & variant_serializations_, const Names & variant_names_, const String & variant_name_);
 
 public:
-    static UInt128 getHash(
-        const VariantSerializations & variant_serializations_,
-        const String & variant_name_,
-        DiscriminatorsModePrefix discriminators_mode_prefix_ = DiscriminatorsModePrefix::Present);
-    static SerializationPtr create(
-        const DataTypes & variant_types_,
-        const VariantSerializations & variant_serializations_,
-        const Names & variant_names_,
-        const String & variant_name_,
-        DiscriminatorsModePrefix discriminators_mode_prefix_ = DiscriminatorsModePrefix::Present);
+    static UInt128 getHash(const VariantSerializations & variant_serializations_, const String & variant_name_);
+    static SerializationPtr create(const DataTypes & variant_types_, const VariantSerializations & variant_serializations_, const Names & variant_names_, const String & variant_name_);
 
     /// Whether a resolved subcolumn is really this variant, which its name alone cannot tell: a
     /// sibling element can flatten to the same name.
@@ -254,8 +221,7 @@ private:
 
     static DeserializeBinaryBulkStatePtr deserializeDiscriminatorsStatePrefix(
         DeserializeBinaryBulkSettings & settings,
-        SubstreamsDeserializeStatesCache * cache,
-        DiscriminatorsModePrefix discriminators_mode_prefix = DiscriminatorsModePrefix::Present);
+        SubstreamsDeserializeStatesCache * cache);
 
     std::vector<size_t> deserializeCompactDiscriminators(
         IColumn & discriminators_column,
@@ -310,7 +276,6 @@ private:
     VectorWithMemoryTracking<size_t> deserialize_text_order;
     /// Name of Variant data type for better exception messages.
     String variant_name;
-    DiscriminatorsModePrefix discriminators_mode_prefix;
 };
 
 }

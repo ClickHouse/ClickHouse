@@ -29,11 +29,10 @@ struct DeserializeBinaryBulkStateVariantElementNullMap : public ISerialization::
 };
 
 
-UInt128 SerializationVariantElementNullMap::getHash(const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool has_discriminators_mode_prefix_)
+UInt128 SerializationVariantElementNullMap::getHash(const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_)
 {
     SipHash hash;
-    /// A different tag rather than one more field, so that the hashes of the serializations with the prefix do not change.
-    hash.update(has_discriminators_mode_prefix_ ? "VariantElementNullMap" : "VariantElementNullMapWithoutDiscriminatorsModePrefix");
+    hash.update("VariantElementNullMap");
     hash.update(variant_element_name_.size());
     hash.update(variant_element_name_);
     hash.update(variant_discriminator_);
@@ -44,12 +43,9 @@ UInt128 SerializationVariantElementNullMap::getHash(const String & variant_eleme
 SerializationPtr SerializationVariantElementNullMap::create(
     const String & variant_element_name_,
     ColumnVariant::Discriminator variant_discriminator_,
-    size_t num_variants_,
-    bool has_discriminators_mode_prefix_)
+    size_t num_variants_)
 {
-    return ISerialization::pooled(
-        getHash(variant_element_name_, variant_discriminator_, num_variants_, has_discriminators_mode_prefix_),
-        [&] { return new SerializationVariantElementNullMap(variant_element_name_, variant_discriminator_, num_variants_, has_discriminators_mode_prefix_); });
+    return ISerialization::pooled(getHash(variant_element_name_, variant_discriminator_, num_variants_), [&] { return new SerializationVariantElementNullMap(variant_element_name_, variant_discriminator_, num_variants_); });
 }
 
 void SerializationVariantElementNullMap::enumerateStreams(
@@ -58,7 +54,7 @@ void SerializationVariantElementNullMap::enumerateStreams(
     const DB::ISerialization::SubstreamData &) const
 {
     /// We will need stream for discriminators during deserialization.
-    if (settings.use_specialized_prefixes_and_suffixes_substreams && has_discriminators_mode_prefix)
+    if (settings.use_specialized_prefixes_and_suffixes_substreams)
     {
         settings.path.push_back(Substream::VariantDiscriminatorsPrefix);
         callback(settings.path);
@@ -86,10 +82,7 @@ void SerializationVariantElementNullMap::serializeBinaryBulkStateSuffix(Serializ
 void SerializationVariantElementNullMap::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
-    DeserializeBinaryBulkStatePtr discriminators_state = SerializationVariant::deserializeDiscriminatorsStatePrefix(
-        settings,
-        cache,
-        has_discriminators_mode_prefix ? SerializationVariant::DiscriminatorsModePrefix::Present : SerializationVariant::DiscriminatorsModePrefix::Absent);
+    DeserializeBinaryBulkStatePtr discriminators_state = SerializationVariant::deserializeDiscriminatorsStatePrefix(settings, cache);
     if (!discriminators_state)
         return;
 
@@ -195,14 +188,12 @@ SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::VariantNullM
     const String & variant_element_name_,
     ColumnVariant::Discriminator global_variant_discriminator_,
     ColumnVariant::Discriminator local_variant_discriminator_,
-    size_t num_variants_,
-    bool has_discriminators_mode_prefix_)
+    size_t num_variants_)
     : local_discriminators(local_discriminators_)
     , variant_element_name(variant_element_name_)
     , global_variant_discriminator(global_variant_discriminator_)
     , local_variant_discriminator(local_variant_discriminator_)
     , num_variants(num_variants_)
-    , has_discriminators_mode_prefix(has_discriminators_mode_prefix_)
 {
 }
 
@@ -213,7 +204,7 @@ DataTypePtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::
 
 SerializationPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::SerializationPtr &, const DataTypePtr &) const
 {
-    return SerializationVariantElementNullMap::create(variant_element_name, global_variant_discriminator, num_variants, has_discriminators_mode_prefix);
+    return SerializationVariantElementNullMap::create(variant_element_name, global_variant_discriminator, num_variants);
 }
 
 ColumnPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::ColumnPtr &, const DataTypePtr &) const

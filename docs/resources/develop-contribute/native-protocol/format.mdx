@@ -1097,26 +1097,28 @@ The geographic types alias to nested arrays and tuples:
 | `Ring`, `LineString`, `MultiPoint` | `Array(Point)`    |
 | `Polygon`, `MultiLineString` | `Array(Ring)`           |
 | `MultiPolygon`           | `Array(Polygon)`            |
-| `GeometryCollection`     | `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`, without the state prefix of the `Variant` (see below) |
+| `GeometryCollection`     | `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))` |
 
 So a `Point` column is decoded exactly as `Tuple(Float64, Float64)` (rendering as `(1,2)`), a `Ring` as `Array(Tuple(Float64, Float64))` (`[(0,0),(1,1)]`), and so on up the hierarchy.
 
-`Geometry` is also an alias, but to a [`Variant`](#variant) rather than a nested array: its payload is the variant of the eight geo types above. The column header carries just the type string `Geometry` — it does **not** spell out the variant — so a decoder must expand it itself. Unlike a user-spelled `Variant`, the discriminators of `Geometry` do **not** follow the name-sorted order: they are fixed for compatibility, and new geo types are only ever appended. The mapping is `0` = `LineString`, `1` = `MultiLineString`, `2` = `MultiPolygon`, `3` = `Point`, `4` = `Polygon`, `5` = `Ring`, `6` = `MultiPoint` (added in 26.7 — streams from older servers simply never contain discriminator `6`), `7` = `GeometryCollection` (added in 26.12 — likewise, streams from older servers never contain discriminator `7`). Each selected value is then decoded through its geo alias above (`NULL` uses the `Variant` `NULL` discriminator `255`).
+`Geometry` is also an alias, but to a [`Variant`](#variant) rather than a nested array: its payload is the variant of the eight geo types above. The column header carries just the type string `Geometry` — it does **not** spell out the variant — so a decoder must expand it itself. Unlike a user-spelled `Variant`, the discriminators of `Geometry` do **not** follow the name-sorted order: they are fixed for compatibility, and new geo types are only ever appended. The mapping is `0` = `LineString`, `1` = `MultiLineString`, `2` = `MultiPolygon`, `3` = `Point`, `4` = `Polygon`, `5` = `Ring`, `6` = `MultiPoint` (added in 26.7 — streams from older servers simply never contain discriminator `6`), `7` = `GeometryCollection` (added in 26.12, and it changed the state prefix of every `Geometry` column, see below). Each selected value is then decoded through its geo alias above (`NULL` uses the `Variant` `NULL` discriminator `255`).
 
-`GeometryCollection` (added in 26.12) holds geometries of different types. It is decoded as an [`Array`](#array) of a [`Variant`](#variant) of the six geo types `LineString`, `MultiLineString`, `MultiPoint`, `MultiPolygon`, `Point` and `Polygon`, whose discriminators are `0` to `5` in this order (it is the name-sorted order, and new types are only ever appended), with one difference from a column spelled as `Array(Variant(...))`: the `Variant` of the members has **no state prefix**. The `UInt64` discriminators mode is not written, and the mode is always BASIC. So the payload of `num_rows` collections is the `num_rows` array offsets, then one discriminator byte per member, then the dense runs of the six member types:
+`GeometryCollection` (added in 26.12) holds geometries of different types. It is an alias like the other geo types: a column is decoded exactly as an [`Array`](#array) of a [`Variant`](#variant) of the six geo types `LineString`, `MultiLineString`, `MultiPoint`, `MultiPolygon`, `Point` and `Polygon`. The discriminators of the members are `0` to `5` in this order (it is the name-sorted order, and new types are only ever appended). As for every [composite](#composite-types) that wraps a stateful type, the state prefix of the `Variant` (the `UInt64` discriminators mode) comes first, ahead of the array offsets:
 
 ```text
+[8 bytes:  UInt64 LE discriminators mode = 0]      ← state prefix of the Variant of the members
 [num_rows × 8 bytes: UInt64 LE offsets]            ← cumulative number of members, as in Array
-[num_members bytes: UInt8 discriminators]          ← one per member, 0 to 5; no UInt64 mode before them
+[num_members bytes: UInt8 discriminators]          ← one per member, 0 to 5
 [for each member type i, in the order above]:
   [values of the members whose discriminator == i] ← dense encoding in type i
 ```
 
-A column of collections with zero rows therefore takes no bytes at all, like a column of every other geo type. This is what keeps `Geometry` compatible: its alternatives are written one after another, so a `Geometry` column without collections is byte-identical to what the servers before 26.12 write and read. A collection cannot contain another collection. The functions and formats that read geometries never produce a `NULL` member, but the type does not forbid one: such a member has the discriminator `255`, as in any `Variant`.
+A collection cannot contain another collection. The functions and formats that read geometries never produce a `NULL` member, but the type does not forbid one: such a member has the discriminator `255`, as in any `Variant`.
 
 `GeometryCollection` with the single value `GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 4,5 6))`:
 
 ```text
+00 00 00 00 00 00 00 00      state prefix: discriminators mode of the members = 0 (BASIC)
 02 00 00 00 00 00 00 00      offsets (1 row): the collection has 2 members
 04 00                        discriminators of the members: 4 (Point), 0 (LineString)
 02 00 00 00 00 00 00 00      LineString run (1 value): offsets - 2 points
@@ -1127,6 +1129,40 @@ A column of collections with zero rows therefore takes no bytes at all, like a c
 00 00 00 00 00 00 F0 3F      Point run (1 value): X = 1.0
 00 00 00 00 00 00 00 40                           Y = 2.0
 ```
+
+Since `GeometryCollection` is an alternative of `Geometry` and has a state prefix of its own, the state prefix of a `Geometry` column is **two** `UInt64` values since 26.12: the mode of its own discriminators, then the mode of the discriminators of the collection members (the other seven alternatives have empty state prefixes). Both are written in every block with rows > 0, whether the column contains a collection or not:
+
+```text
+[8 bytes:  UInt64 LE discriminators mode = 0]      ← state prefix of Geometry
+[8 bytes:  UInt64 LE discriminators mode = 0]      ← state prefix of the members of GeometryCollection; absent before 26.12
+[num_rows bytes: UInt8 discriminators]             ← 0 to 7; 255 = NULL
+[for each geo type i, in the order of the discriminators]:
+  [values for the rows whose discriminator == i]   ← for 7: the offsets, the discriminators of the members and their runs,
+                                                     as above but without the state prefix (it was already written)
+```
+
+`Geometry` with the two values `POINT(1 2)` and `GEOMETRYCOLLECTION(POINT(3 4),LINESTRING(0 0,1 1))`:
+
+```text
+00 00 00 00 00 00 00 00      state prefix: discriminators mode of Geometry = 0 (BASIC)
+00 00 00 00 00 00 00 00      state prefix: discriminators mode of the collection members = 0 (BASIC)
+03 07                        discriminators (2 rows): 3 (Point), 7 (GeometryCollection)
+00 00 00 00 00 00 F0 3F      Point run (1 value): X = 1.0
+00 00 00 00 00 00 00 40                           Y = 2.0
+02 00 00 00 00 00 00 00      GeometryCollection run (1 value): offsets - the collection has 2 members
+04 00                        discriminators of the members: 4 (Point), 0 (LineString)
+02 00 00 00 00 00 00 00      LineString run of the members (1 value): offsets - 2 points
+00 00 00 00 00 00 00 00      X of the points: 0.0,
+00 00 00 00 00 00 F0 3F                       1.0
+00 00 00 00 00 00 00 00      Y of the points: 0.0,
+00 00 00 00 00 00 F0 3F                       1.0
+00 00 00 00 00 00 08 40      Point run of the members (1 value): X = 3.0
+00 00 00 00 00 00 10 40                                          Y = 4.0
+```
+
+<Warning>
+A `Geometry` column (also inside another type, like `Array(Geometry)`) written by a server before 26.12 has a state prefix of one `UInt64`, so the two layouts are **not** compatible, and nothing in the stream tells them apart: the type string is `Geometry` in both, and the server does not gate the layout by the protocol revision. A reader of the two-value layout fails on a stream of an older writer. A reader of the one-value layout takes the second mode for the discriminators of the first eight rows: it usually fails as well, but it can also decode wrong values without an error (for example, when all the rows are `LineString`). A decoder has to know the version of its peer; a column that is not `Geometry` (`Point`, `Polygon`, and so on, and `GeometryCollection` itself) is not affected.
+</Warning>
 
 `SimpleAggregateFunction(func, T)` is an alias for its value type `T`. It stores an already-finalized aggregate value, so its wire form and rendering are exactly those of `T` (`SimpleAggregateFunction(sum, UInt64)` is decoded as `UInt64`). Only the single-value-type form is an alias this way; the underlying type may itself be a composite.
 

@@ -28,23 +28,20 @@ private:
     SerializationVariantElementNullMap(
         const String & variant_element_name_,
         ColumnVariant::Discriminator variant_discriminator_,
-        size_t num_variants_,
-        bool has_discriminators_mode_prefix_)
+        size_t num_variants_)
         : variant_element_name(variant_element_name_)
         , variant_discriminator(variant_discriminator_)
         , num_variants(num_variants_)
-        , has_discriminators_mode_prefix(has_discriminators_mode_prefix_)
     {
     }
 
 public:
-    static UInt128 getHash(const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool has_discriminators_mode_prefix_);
+    static UInt128 getHash(const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_);
 
     static SerializationPtr create(
         const String & variant_element_name_,
         ColumnVariant::Discriminator variant_discriminator_,
-        size_t num_variants_ = 0,
-        bool has_discriminators_mode_prefix_ = true);
+        size_t num_variants_ = 0);
 
     size_t allocatedBytes() const override;
 
@@ -96,15 +93,13 @@ public:
         const ColumnVariant::Discriminator global_variant_discriminator;
         const ColumnVariant::Discriminator local_variant_discriminator;
         size_t num_variants;
-        bool has_discriminators_mode_prefix;
 
         VariantNullMapSubcolumnCreator(
             const ColumnPtr & local_discriminators_,
             const String & variant_element_name_,
             ColumnVariant::Discriminator global_variant_discriminator_,
             ColumnVariant::Discriminator local_variant_discriminator_,
-            size_t num_variants_ = 0,
-            bool has_discriminators_mode_prefix_ = true);
+            size_t num_variants_ = 0);
 
         [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
         [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
@@ -126,9 +121,7 @@ private:
     /// Total number of variants in the Variant type; used for bounds-checking
     /// compact discriminators read from the wire.
     size_t num_variants;
-    /// False when the `Variant` is serialized without the mode of discriminators in the prefix,
-    /// see `SerializationVariant::DiscriminatorsModePrefix`.
-    bool has_discriminators_mode_prefix;
+
 };
 
 }

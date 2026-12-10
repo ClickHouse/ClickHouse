@@ -5,8 +5,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/Serializations/SerializationArray.h>
-#include <DataTypes/Serializations/SerializationVariant.h>
 #include <Common/typeid_cast.h>
 
 #include <array>
@@ -252,6 +250,16 @@ SELECT gc, toTypeName(gc), wkt(gc) FROM geo_collection;
 
 `Geometry` is a common type for all the types above. It is equivalent to a Variant of those types.
 
+<Note>
+`GeometryCollection` became a member of `Geometry` in version 26.12. It changed the representation of every `Geometry` column in the `Native` format, which is also the format of the native protocol (see the [format specification](/resources/develop-contribute/native-protocol/format#type-aliases)), whether the column contains collections or not.
+
+- Tables of the `MergeTree` family written by the versions before 26.12 are read, merged and mutated as before. The `RowBinary` format and the text formats did not change.
+- A version before 26.12 and a version since 26.12 cannot exchange `Geometry` columns in the `Native` format. It applies to the files in this format, to the tables with the `StripeLog` engine, and to the data sent between a client and a server or between the servers of a cluster with different versions (a `SELECT` or an `INSERT` of such a column, a distributed query that transfers it). The reader usually reports an error. A version before 26.12 can also read wrong values from the data of a newer version without an error, so do not let it read such data.
+- A version before 26.12 cannot read a data part in the compact format that has a `Geometry` column and was written by a version since 26.12 (it reports an error), and it cannot read a column that contains a collection. A part in the wide format without collections is read.
+
+If the tables have `Geometry` columns, upgrade the clients together with the servers, do not query these columns through a cluster while it runs different versions, and transfer the data between the versions in another format, such as `RowBinary` or `Parquet`.
+</Note>
+
 **Example**
 
 ```sql title="Query"
@@ -394,26 +402,13 @@ SELECT * FROM geo_dst;
 
         auto member_type = std::make_shared<DataTypeVariant>(member_types, DataTypeVariant::FixedDiscriminatorOrder{});
 
-        /// The serialization differs from the one of a plain `Array(Variant(...))` in one thing: the `Variant` of the members is
-        /// written without the mode of discriminators in the prefix. So an empty column of collections takes no bytes, like
-        /// a column of every other geo type. It matters for `Geometry`: in the `Native` format and in compact parts without marks
-        /// of substreams its alternatives are written one after another, and with a prefix every `Geometry` column would change
-        /// its binary representation: neither the data written before `GeometryCollection` was added could be read,
-        /// nor the older versions could read the columns without collections.
-        SerializationVariant::VariantSerializations member_serializations;
-        Names member_names;
-        for (const auto & type : member_types)
-        {
-            member_serializations.push_back(type->getDefaultSerialization());
-            member_names.push_back(type->getName());
-        }
-
-        auto member_serialization = SerializationVariant::create(
-            member_types, member_serializations, member_names, member_type->getName(), SerializationVariant::DiscriminatorsModePrefix::Absent);
-
+        /// The serialization is the one of a plain `Array(Variant(...))`: the `Variant` of the members has a prefix
+        /// (the mode of its discriminators), which is written also for a column without rows. So when this type was added
+        /// to `Geometry`, every `Geometry` column got eight more bytes in the `Native` format, and this format is not
+        /// compatible with the versions before that. The parts of `MergeTree` tables written before are read as they were
+        /// (a part lists its substreams), and the `RowBinary` format has no prefixes.
         return std::make_pair(DataTypePtr(std::make_shared<DataTypeArray>(member_type)),
-            std::make_unique<DataTypeCustomDesc>(
-                std::make_unique<DataTypeGeometryCollectionName>(), SerializationArray::create(member_serialization, member_type)));
+            std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryCollectionName>()));
     }, DataTypeFactory::Case::Sensitive, Documentation{
         .description = R"DOCS_MD(A `GeometryCollection` is a collection of geometries of different types, stored as an `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.)DOCS_MD",
         .syntax = "GeometryCollection",

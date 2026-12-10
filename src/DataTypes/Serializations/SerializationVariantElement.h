@@ -33,9 +33,6 @@ private:
     /// The type whose default fills the rows of other variants, set only when it is not the column default. Only whether
     /// it is set is part of the pool key: the key of the nested serialization already determines which type it is.
     DataTypePtr absent_element_type;
-    /// False when the `Variant` is serialized without the mode of discriminators in the prefix,
-    /// see `SerializationVariant::DiscriminatorsModePrefix`.
-    bool has_discriminators_mode_prefix;
 
     SerializationVariantElement(
         const SerializationPtr & nested_,
@@ -44,8 +41,7 @@ private:
         size_t num_variants_,
         bool nullable_added_by_extraction_,
         bool selected_subcolumn_is_null_map_,
-        const DataTypePtr & absent_element_type_,
-        bool has_discriminators_mode_prefix_)
+        const DataTypePtr & absent_element_type_)
         : SerializationWrapper(nested_)
         , variant_element_name(variant_element_name_)
         , variant_discriminator(variant_discriminator_)
@@ -53,7 +49,6 @@ private:
         , nullable_added_by_extraction(nullable_added_by_extraction_)
         , selected_subcolumn_is_null_map(selected_subcolumn_is_null_map_)
         , absent_element_type(absent_element_type_)
-        , has_discriminators_mode_prefix(has_discriminators_mode_prefix_)
     {
     }
 
@@ -61,7 +56,7 @@ private:
     void insertRowsForAbsentElement(IColumn & inner_column, size_t num_rows) const;
 
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, bool has_absent_element_type_, bool has_discriminators_mode_prefix_);
+    static UInt128 getHash(const SerializationPtr & nested_, const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, bool has_absent_element_type_);
     static SerializationPtr create(
         const SerializationPtr & nested_,
         const String & variant_element_name_,
@@ -69,8 +64,7 @@ public:
         size_t num_variants_,
         bool nullable_added_by_extraction_,
         bool selected_subcolumn_is_null_map_ = false,
-        const DataTypePtr & element_type_ = nullptr,
-        bool has_discriminators_mode_prefix_ = true);
+        const DataTypePtr & element_type_ = nullptr);
 
     /// The null-map substreams `hasSubcolumnForPath` accepts. `NullMapHidden` is deliberately excluded
     /// there and so is not one of them.
@@ -122,7 +116,6 @@ public:
         bool make_nullable;
         size_t num_variants;
         bool selected_subcolumn_is_null_map;
-        bool has_discriminators_mode_prefix;
 
         /// Absence of the element goes into the selection itself only when it is a null map and the
         /// extraction did not wrap the element in `Nullable`, where absence is already expressed as `NULL`.
@@ -138,8 +131,7 @@ public:
             bool make_nullable_,
             const ColumnPtr & null_map_ = nullptr,
             size_t num_variants_ = 0,
-            bool selected_subcolumn_is_null_map_ = false,
-            bool has_discriminators_mode_prefix_ = true);
+            bool selected_subcolumn_is_null_map_ = false);
 
         [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
         [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr & prev_type) const override;

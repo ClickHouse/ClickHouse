@@ -30,11 +30,10 @@ DataTypePtr getTypeForAbsentRows(const DataTypePtr & type, bool absent_rows_are_
 
 }
 
-UInt128 SerializationVariantElement::getHash(const SerializationPtr & nested_, const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, bool has_absent_element_type_, bool has_discriminators_mode_prefix_)
+UInt128 SerializationVariantElement::getHash(const SerializationPtr & nested_, const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, bool has_absent_element_type_)
 {
     SipHash hash;
-    /// A different tag rather than one more field, so that the hashes of the serializations with the prefix do not change.
-    hash.update(has_discriminators_mode_prefix_ ? "VariantElement" : "VariantElementWithoutDiscriminatorsModePrefix");
+    hash.update("VariantElement");
     hash.update(nested_->getHash());
     hash.update(variant_element_name_.size());
     hash.update(variant_element_name_);
@@ -53,13 +52,12 @@ SerializationPtr SerializationVariantElement::create(
     size_t num_variants_,
     bool nullable_added_by_extraction_,
     bool selected_subcolumn_is_null_map_,
-    const DataTypePtr & element_type_,
-    bool has_discriminators_mode_prefix_)
+    const DataTypePtr & element_type_)
 {
     const auto absent_element_type = getTypeForAbsentRows(element_type_, nullable_added_by_extraction_ || selected_subcolumn_is_null_map_);
     if (!nested_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type, has_discriminators_mode_prefix_));
-    return ISerialization::pooled(getHash(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type != nullptr, has_discriminators_mode_prefix_), [&] { return new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type, has_discriminators_mode_prefix_); });
+        return std::shared_ptr<ISerialization>(new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type));
+    return ISerialization::pooled(getHash(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type != nullptr), [&] { return new SerializationVariantElement(nested_, variant_element_name_, variant_discriminator_, num_variants_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, absent_element_type); });
 }
 
 bool SerializationVariantElement::isNullMapSubstream(Substream::Type type)
@@ -116,7 +114,7 @@ void SerializationVariantElement::enumerateStreams(
     const DB::ISerialization::SubstreamData & data) const
 {
     /// We will need stream for discriminators during deserialization.
-    if (settings.use_specialized_prefixes_and_suffixes_substreams && has_discriminators_mode_prefix)
+    if (settings.use_specialized_prefixes_and_suffixes_substreams)
     {
         settings.path.push_back(Substream::VariantDiscriminatorsPrefix);
         callback(settings.path);
@@ -173,10 +171,7 @@ void SerializationVariantElement::serializeBinaryBulkStateSuffix(SerializeBinary
 void SerializationVariantElement::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
-    DeserializeBinaryBulkStatePtr discriminators_state = SerializationVariant::deserializeDiscriminatorsStatePrefix(
-        settings,
-        cache,
-        has_discriminators_mode_prefix ? SerializationVariant::DiscriminatorsModePrefix::Present : SerializationVariant::DiscriminatorsModePrefix::Absent);
+    DeserializeBinaryBulkStatePtr discriminators_state = SerializationVariant::deserializeDiscriminatorsStatePrefix(settings, cache);
     if (!discriminators_state)
         return;
 
@@ -442,8 +437,7 @@ SerializationVariantElement::VariantSubcolumnCreator::VariantSubcolumnCreator(
     bool make_nullable_,
     const ColumnPtr & null_map_,
     size_t num_variants_,
-    bool selected_subcolumn_is_null_map_,
-    bool has_discriminators_mode_prefix_)
+    bool selected_subcolumn_is_null_map_)
     : local_discriminators(local_discriminators_)
     , null_map(null_map_)
     , variant_element_name(variant_element_name_)
@@ -452,7 +446,6 @@ SerializationVariantElement::VariantSubcolumnCreator::VariantSubcolumnCreator(
     , make_nullable(make_nullable_)
     , num_variants(num_variants_)
     , selected_subcolumn_is_null_map(selected_subcolumn_is_null_map_)
-    , has_discriminators_mode_prefix(has_discriminators_mode_prefix_)
 {
 }
 
@@ -470,8 +463,7 @@ SerializationVariantElement::VariantSubcolumnCreator::specializeForSelectedSubco
         make_nullable,
         null_map,
         num_variants,
-        /*selected_subcolumn_is_null_map_=*/true,
-        has_discriminators_mode_prefix);
+        /*selected_subcolumn_is_null_map_=*/true);
 }
 
 DataTypePtr SerializationVariantElement::VariantSubcolumnCreator::create(const DataTypePtr & prev) const
@@ -486,8 +478,7 @@ SerializationPtr SerializationVariantElement::VariantSubcolumnCreator::create(co
     const bool nullable_added = make_nullable && prev_type && !isNullableOrLowCardinalityNullable(prev_type);
     const bool absent_element_is_null = absenceGoesIntoNullMap() && prev_type && isUInt8(prev_type);
     return SerializationVariantElement::create(
-        prev, variant_element_name, global_variant_discriminator, num_variants, nullable_added, absent_element_is_null, prev_type,
-        has_discriminators_mode_prefix);
+        prev, variant_element_name, global_variant_discriminator, num_variants, nullable_added, absent_element_is_null, prev_type);
 }
 
 ColumnPtr SerializationVariantElement::VariantSubcolumnCreator::create(const DB::ColumnPtr & prev, const DataTypePtr & prev_type) const

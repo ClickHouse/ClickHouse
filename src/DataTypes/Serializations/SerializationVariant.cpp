@@ -49,12 +49,10 @@ static void checkDiscriminatorValue(ColumnVariant::Discriminator discr, size_t n
             static_cast<UInt32>(discr), num_variants);
 }
 
-UInt128 SerializationVariant::getHash(
-    const VariantSerializations & variant_serializations_, const String & variant_name_, DiscriminatorsModePrefix discriminators_mode_prefix_)
+UInt128 SerializationVariant::getHash(const VariantSerializations & variant_serializations_, const String & variant_name_)
 {
     SipHash hash;
-    /// A different tag rather than one more field, so that the hashes of the serializations with the prefix do not change.
-    hash.update(discriminators_mode_prefix_ == DiscriminatorsModePrefix::Present ? "Variant" : "VariantWithoutDiscriminatorsModePrefix");
+    hash.update("Variant");
     hash.update(variant_name_.size());
     hash.update(variant_name_);
     for (const auto & serialization : variant_serializations_)
@@ -90,22 +88,14 @@ struct DeserializeBinaryBulkStateVariant : public ISerialization::DeserializeBin
     }
 };
 
-SerializationPtr SerializationVariant::create(
-    const DataTypes & variant_types_,
-    const VariantSerializations & variant_serializations_,
-    const Names & variant_names_,
-    const String & variant_name_,
-    DiscriminatorsModePrefix discriminators_mode_prefix_)
+SerializationPtr SerializationVariant::create(const DataTypes & variant_types_, const VariantSerializations & variant_serializations_, const Names & variant_names_, const String & variant_name_)
 {
     for (const auto & serialization : variant_serializations_)
     {
         if (!serialization->supportsPooling())
-            return std::shared_ptr<ISerialization>(
-                new SerializationVariant(variant_types_, variant_serializations_, variant_names_, variant_name_, discriminators_mode_prefix_));
+            return std::shared_ptr<ISerialization>(new SerializationVariant(variant_types_, variant_serializations_, variant_names_, variant_name_));
     }
-    return ISerialization::pooled(
-        getHash(variant_serializations_, variant_name_, discriminators_mode_prefix_),
-        [&] { return new SerializationVariant(variant_types_, variant_serializations_, variant_names_, variant_name_, discriminators_mode_prefix_); });
+    return ISerialization::pooled(getHash(variant_serializations_, variant_name_), [&] { return new SerializationVariant(variant_types_, variant_serializations_, variant_names_, variant_name_); });
 }
 
 bool SerializationVariant::isElementSubcolumn(const SubstreamPath & path, const String & element_name)
@@ -117,14 +107,12 @@ SerializationVariant::SerializationVariant(
     const DataTypes & variant_types_,
     const VariantSerializations & variant_serializations_,
     const Names & variant_names_,
-    const String & variant_name_,
-    DiscriminatorsModePrefix discriminators_mode_prefix_)
+    const String & variant_name_)
     : variant_types(variant_types_.begin(), variant_types_.end())
     , variant_serializations(variant_serializations_)
     , variant_names(variant_names_)
     , deserialize_text_order(getVariantsDeserializeTextOrder(variant_types_))
     , variant_name(variant_name_)
-    , discriminators_mode_prefix(discriminators_mode_prefix_)
 {
 }
 
@@ -141,7 +129,7 @@ void SerializationVariant::enumerateStreams(
     auto discriminators_serialization = SerializationNamed::create(SerializationNumber<ColumnVariant::Discriminator>::create(), "discr", SubstreamType::NamedVariantDiscriminators);
     auto local_discriminators = column_variant ? column_variant->getLocalDiscriminatorsPtr() : nullptr;
 
-    if (settings.use_specialized_prefixes_and_suffixes_substreams && discriminators_mode_prefix == DiscriminatorsModePrefix::Present)
+    if (settings.use_specialized_prefixes_and_suffixes_substreams)
     {
         settings.path.push_back(Substream::VariantDiscriminatorsPrefix);
         callback(settings.path);
@@ -182,9 +170,7 @@ void SerializationVariant::enumerateStreams(
             column_variant ? column_variant->localDiscriminatorByGlobal(i) : i,
             make_subcolumn_nullable,
             nullptr,
-            variant_serializations.size(),
-            /*selected_subcolumn_is_null_map_=*/false,
-            discriminators_mode_prefix == DiscriminatorsModePrefix::Present);
+            variant_serializations.size());
 
         auto variant_data = SubstreamData(variant_serializations[i])
                              .withType(type)
@@ -213,8 +199,7 @@ void SerializationVariant::enumerateStreams(
             continue;
 
         settings.path.back().creator = std::make_shared<SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator>(
-            local_discriminators, variant_names[i], i, column_variant ? column_variant->localDiscriminatorByGlobal(i) : i, variant_serializations.size(),
-            discriminators_mode_prefix == DiscriminatorsModePrefix::Present);
+            local_discriminators, variant_names[i], i, column_variant ? column_variant->localDiscriminatorByGlobal(i) : i, variant_serializations.size());
         settings.path.push_back(Substream::VariantElementNullMap);
         settings.path.back().variant_element_name = variant_names[i];
         settings.path.back().data = null_map_data;
@@ -230,20 +215,15 @@ void SerializationVariant::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
-    UInt64 mode = DiscriminatorsSerializationMode::BASIC;
-    if (discriminators_mode_prefix == DiscriminatorsModePrefix::Present)
-    {
-        settings.path.push_back(settings.use_specialized_prefixes_and_suffixes_substreams ? Substream::VariantDiscriminatorsPrefix : Substream::VariantDiscriminators);
-        auto * discriminators_stream = settings.getter(settings.path);
-        settings.path.pop_back();
+    settings.path.push_back(settings.use_specialized_prefixes_and_suffixes_substreams ? Substream::VariantDiscriminatorsPrefix : Substream::VariantDiscriminators);
+    auto * discriminators_stream = settings.getter(settings.path);
+    settings.path.pop_back();
 
-        if (!discriminators_stream)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for VariantDiscriminators in SerializationVariant::serializeBinaryBulkStatePrefix");
+    if (!discriminators_stream)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for VariantDiscriminators in SerializationVariant::serializeBinaryBulkStatePrefix");
 
-        if (settings.use_compact_variant_discriminators_serialization)
-            mode = DiscriminatorsSerializationMode::COMPACT;
-        writeBinaryLittleEndian(mode, *discriminators_stream);
-    }
+    UInt64 mode = settings.use_compact_variant_discriminators_serialization ? DiscriminatorsSerializationMode::COMPACT : DiscriminatorsSerializationMode::BASIC;
+    writeBinaryLittleEndian(mode, *discriminators_stream);
 
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
     auto variant_state = std::make_shared<SerializeBinaryBulkStateVariant>(mode);
@@ -285,7 +265,7 @@ void SerializationVariant::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsDeserializeStatesCache * cache) const
 {
-    DeserializeBinaryBulkStatePtr discriminators_state = deserializeDiscriminatorsStatePrefix(settings, cache, discriminators_mode_prefix);
+    DeserializeBinaryBulkStatePtr discriminators_state = deserializeDiscriminatorsStatePrefix(settings, cache);
     if (!discriminators_state)
         return;
 
@@ -312,14 +292,8 @@ void SerializationVariant::deserializeBinaryBulkStatePrefix(
 
 ISerialization::DeserializeBinaryBulkStatePtr SerializationVariant::deserializeDiscriminatorsStatePrefix(
     DeserializeBinaryBulkSettings & settings,
-    SubstreamsDeserializeStatesCache * cache,
-    DiscriminatorsModePrefix discriminators_mode_prefix)
+    SubstreamsDeserializeStatesCache * cache)
 {
-    /// Nothing to read: the mode is known. The state is created even if there is no stream of discriminators,
-    /// the same way as for a missing column of any type without a prefix: nothing will be read with it.
-    if (discriminators_mode_prefix == DiscriminatorsModePrefix::Absent)
-        return std::make_shared<DeserializeBinaryBulkStateVariantDiscriminators>(DiscriminatorsSerializationMode::BASIC);
-
     settings.path.push_back(settings.use_specialized_prefixes_and_suffixes_substreams ? Substream::VariantDiscriminatorsPrefix : Substream::VariantDiscriminators);
 
     DeserializeBinaryBulkStatePtr discriminators_state = nullptr;
