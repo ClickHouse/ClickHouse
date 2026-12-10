@@ -2,6 +2,7 @@
 
 #include <Common/Allocator.h>
 #include <Common/PODArray.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 #include <base/getL2CacheSize.h>
 
@@ -153,11 +154,12 @@ public:
             {
                 if (prefetch && i + prefetch_distance < size)
                 {
-                    const UInt64 ahead = UInt64(values[i + prefetch_distance] - min_key);
+                    const UInt64 ahead = UInt64(common::subIgnoreOverflow(values[i + prefetch_distance], min_key));
                     __builtin_prefetch(words + std::min(ahead, last_bit) / 64);
                 }
-                /// A value outside the range reads the first word and gives 0.
-                const UInt64 bit = UInt64(values[i] - min_key);
+                /// A value outside the range reads the first word and gives 0. A value below the range wraps
+                /// around to a bit past it.
+                const UInt64 bit = UInt64(common::subIgnoreOverflow(values[i], min_key));
                 const bool inside = bit <= last_bit;
                 const UInt64 position = inside ? bit : 0;
                 result[i] = inside & ((words[position / 64] >> (position % 64)) & 1);

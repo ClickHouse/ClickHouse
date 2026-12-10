@@ -36,6 +36,8 @@ SELECT 'small empty', count() FROM numbers(10) WHERE number IN (SELECT number FR
 
 -- The subqueries below route their keys. Dense numbers take a bitmap.
 SELECT 'dense', count(), min(number), max(number) FROM numbers(400000) WHERE number IN (SELECT 1000 + number * 2 FROM numbers(150000));
+-- The largest key arrives first, so the filter of repeats compares it with another key that it makes up.
+SELECT 'largest key first', count() FROM numbers(10) WHERE number IN (SELECT 18446744073709551615 - number FROM numbers(300000));
 
 -- Dense numbers over more than 2^22 values take a bitmap of several slices, which threads fill one slice each. The
 -- probes lie on both sides of the edges of the slices, which start at the smallest key. Keys of 4 bytes too.

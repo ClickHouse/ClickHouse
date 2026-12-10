@@ -83,7 +83,7 @@ private:
 
     /// The key that the first key of an append is compared with: the last key of the stream if it holds that
     /// key, and otherwise a key different from the first one.
-    Key previousKeyBefore(const Key * keys) const { return has_previous_key ? previous_key : Key(keys[0] + 1); }
+    Key previousKeyBefore(const Key * keys) const { return has_previous_key ? previous_key : Key(~keys[0]); }
 
     void setPreviousKey(Key key)
     {
