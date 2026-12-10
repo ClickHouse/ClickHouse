@@ -54,7 +54,11 @@ struct RemoteReadContextTestAccess
               /*tls_sni_override_=*/"",
               /*bind_host_=*/"")
         , executor(connection, "SELECT 1", std::make_shared<const Block>(Block{}), query_context)
-        , context(executor, /*suspend_when_query_sent_=*/false, /*read_packet_type_separately_=*/false)
+        , context(
+              executor,
+              /*suspend_when_query_sent_=*/false,
+              /*read_packet_type_separately_=*/false,
+              /*fragment_trace_context_=*/{})
     {
     }
 
