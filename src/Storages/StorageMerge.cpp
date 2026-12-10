@@ -772,6 +772,8 @@ bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePt
 /// Whether the tree reads a column of `table_expression` named in `types`. Subqueries are other scopes.
 bool readsColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
+    checkStackSize();
+
     if (const auto * column = node->as<ColumnNode>())
         return column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName());
 
@@ -2064,6 +2066,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     SelectQueryInfo modified_query_info = query_info;
 
     modified_query_info.initial_storage_snapshot = merge_storage_snapshot;
+    /// `convertAndFilterSourceStream` materializes the columns of the child reads.
+    modified_query_info.trivial_count_without_arguments = false;
 
     if (modified_query_info.planner_context)
         modified_query_info.planner_context = std::make_shared<PlannerContext>(modified_context, modified_query_info.planner_context);
@@ -3868,7 +3872,8 @@ void registerStorageMerge(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(

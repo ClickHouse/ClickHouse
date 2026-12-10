@@ -1,0 +1,171 @@
+---
+title: '이름에 점이 포함된 컬럼의 이름을 변경하는 방법'
+sidebarTitle: '이름에 점이 포함된 컬럼 이름 변경'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name
+description: '이름에 점이 포함된 컬럼에서 RENAME COLUMN이 "Cannot rename column from nested struct to normal column and vice versa" 오류로 실패하는 이유와 데이터를 새 컬럼으로 옮기는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['RENAME COLUMN', 'Nested', '컬럼명의 점', 'BAD_ARGUMENTS', 'MATERIALIZE COLUMN', 'share_nested_offsets']
+---
+
+`ALTER TABLE ... RENAME COLUMN`으로는 컬럼명에 점을 추가하거나 제거할 수 없습니다. ClickHouse는 컬럼명에서 첫 번째 점 앞부분을 [`Nested`](/ko/reference/data-types/nested-data-structures/index) 구조의 이름으로 해석하며, 이름 변경으로는 컬럼을 이러한 구조 안으로 옮기거나 구조 밖으로 꺼낼 수 없습니다. 점을 없애려면 새 이름으로 컬럼을 추가하고 데이터를 해당 컬럼으로 복사한 다음 기존 컬럼을 삭제하십시오.
+
+## 오류 내용 {#the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES (1, 'new'), (2, 'paid'), (3, 'shipped');
+
+ALTER TABLE events RENAME COLUMN `payload.status` TO payload_status;
+```
+
+```text
+Code: 36. DB::Exception: Cannot rename column from nested struct to normal column and vice versa. (BAD_ARGUMENTS)
+```
+
+## 이 문제가 발생하는 이유 {#why-this-happens}
+
+점이 포함된 컬럼명은 유효합니다. `Nested` 컬럼의 원소가 바로 이런 방식으로 저장되며(`payload Nested(status String)`는 `Array(String)` 타입의 `payload.status` 컬럼이 됩니다), 중첩된 JSON을 평탄화하는 수집 도구도 이러한 이름을 생성하는 경우가 많습니다. 이 때문에 `RENAME COLUMN`은 컬럼 타입과 관계없이 `payload`를 중첩 구조의 이름으로 간주합니다.
+
+* 같은 접두사 안에서의 이름 변경은 정상적으로 동작합니다(예: `payload.status`를 `payload.state`로 변경).
+* 다른 접두사로 이름을 변경하면 `Cannot rename column from one nested name to another` 오류가 발생하며 실패합니다.
+* 점이 포함된 이름과 점이 없는 이름 사이에서 이름을 변경하면 위의 오류가 발생하며 실패합니다.
+
+이 내용은 [`ALTER TABLE ... COLUMN`의 제한 사항](/ko/reference/statements/alter/column#limitations)에 설명되어 있습니다.
+
+## 새 컬럼으로 데이터 복사 {#copy-the-data-to-a-new-column}
+
+기존 컬럼을 `DEFAULT` 표현식으로 지정하여 새 컬럼을 추가하십시오.
+
+```sql
+ALTER TABLE events ADD COLUMN payload_status String DEFAULT `payload.status`;
+```
+
+이 작업은 테이블 메타데이터만 변경합니다. 이제부터 `payload_status`를 읽으면 `payload.status`의 값이 반환되며, 여전히 `payload.status`에만 쓰는 `INSERT`는 두 컬럼 모두에 동일한 값을 저장합니다. 따라서 데이터를 읽는 쪽과 쓰는 쪽을 각자의 일정에 맞춰 새 이름으로 전환할 수 있습니다.
+
+그런 다음 새 컬럼의 값을 기존 데이터 파트에 기록하십시오:
+
+```sql
+ALTER TABLE events MATERIALIZE COLUMN payload_status SETTINGS mutations_sync = 2;
+```
+
+[`MATERIALIZE COLUMN`](/ko/reference/statements/alter/column#materialize-column)은 뮤테이션입니다. 모든 파트의 컬럼을 재작성하며, 기본적으로 백그라운드에서 실행됩니다. [`mutations_sync = 2`](/ko/reference/settings/session-settings/mutations#mutations_sync)를 지정하면 모든 레플리카에서 뮤테이션이 완료된 후에야 SQL 문이 반환됩니다. 이 설정 없이 실행했다면 [`system.mutations`](/ko/reference/system-tables/mutations)에 완료로 표시될 때까지 기다리십시오.
+
+```sql
+SELECT command, is_done
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'events';
+```
+
+```text
+   ┌─command─────────────────────────────┬─is_done─┐
+1. │ (MATERIALIZE COLUMN payload_status) │       1 │
+   └─────────────────────────────────────┴─────────┘
+```
+
+<Warning>
+  뮤테이션이 완료되기 전에는 다음 단계로 진행하지 마십시오. 데이터 파트(data part)가 재작성되기 전까지는 해당 파트의 `payload_status` 값이 `payload.status`에 대한 표현식으로만 존재합니다. 그 전에 `DEFAULT` 표현식을 제거하면 이러한 파트의 행(rows)에서는 `payload_status`가 비어 있게 됩니다.
+</Warning>
+
+뮤테이션이 완료되고 기존 컬럼에 더 이상 쓰기 작업이 발생하지 않으면, 두 컬럼 간의 의존 관계를 제거하고 기존 컬럼을 삭제하십시오:
+
+```sql
+ALTER TABLE events MODIFY COLUMN payload_status REMOVE DEFAULT;
+ALTER TABLE events DROP COLUMN `payload.status`;
+
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─payload_status─┐
+1. │  1 │ new            │
+2. │  2 │ paid           │
+3. │  3 │ shipped        │
+   └────┴────────────────┘
+```
+
+`REMOVE DEFAULT` 단계를 거치지 않으면 `payload_status`가 여전히 기존 컬럼에 의존하므로 `DROP COLUMN`이 거부됩니다(`ILLEGAL_COLUMN` 오류).
+
+## 컬럼이 정렬 키의 일부인 경우 {#if-the-column-is-part-of-the-sorting-key}
+
+`ORDER BY`, `PRIMARY KEY` 또는 `PARTITION BY` 표현식에 사용되는 컬럼은 삭제할 수 없으므로 위 절차의 마지막 단계가 실패합니다.
+
+```sql
+CREATE TABLE events_by_status
+(
+    `payload.status` String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (`payload.status`, id);
+
+INSERT INTO events_by_status VALUES ('new', 1), ('paid', 2), ('shipped', 3);
+
+ALTER TABLE events_by_status DROP COLUMN `payload.status`;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER DROP key `payload.status` column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+두 가지 방법이 있습니다.
+
+* 저장된 컬럼은 그대로 두고 `ALIAS` 컬럼으로 두 번째 이름을 부여합니다. 자세한 내용은 [정렬 키에 포함된 컬럼의 이름을 변경하는 방법](/ko/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column)을 참고하십시오.
+* 원하는 컬럼 이름(Column Names)으로 새 테이블을 생성하고 `INSERT INTO ... SELECT`로 데이터를 복사한 다음, [`EXCHANGE TABLES`](/ko/reference/statements/exchange)로 두 테이블을 스왑합니다.
+
+```sql
+CREATE TABLE events_by_status_new
+(
+    payload_status String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (payload_status, id);
+
+INSERT INTO events_by_status_new (payload_status, id)
+SELECT `payload.status`, id
+FROM events_by_status;
+
+EXCHANGE TABLES events_by_status AND events_by_status_new;
+
+SELECT * FROM events_by_status ORDER BY id;
+```
+
+```text
+   ┌─payload_status─┬─id─┐
+1. │ new            │  1 │
+2. │ paid           │  2 │
+3. │ shipped        │  3 │
+   └────────────────┴────┘
+```
+
+교환 후에는 `events_by_status_new`에 이전 데이터가 남으므로 이 테이블은 삭제해도 됩니다. `INSERT INTO ... SELECT`가 시작된 뒤 이전 테이블에 삽입된 행은 복사되지 않으며, 교환 후에는 곧 삭제할 테이블에만 남게 됩니다. 복사를 시작하기 전에 쓰기 작업을 중지하고, `EXCHANGE TABLES`를 실행한 후에 재개하십시오. 그 이후부터는 해당 컬럼을 지정하는 `INSERT`에서 `payload_status`를 사용해야 합니다.
+
+## 새 테이블에서 문제 방지하기 {#avoid-the-problem-in-new-tables}
+
+수집 파이프라인을 직접 제어할 수 있다면, 평탄화된 키를 `_`와 같은 다른 구분자로 연결하도록 구성하십시오.
+
+버전 26.4부터는 [`share_nested_offsets = 0`](/ko/reference/settings/merge-tree-settings/other#share_nested_offsets) 설정으로 `MergeTree` 테이블을 생성할 수도 있습니다. 이러한 테이블에서는 컬럼명에 포함된 점이 특별한 의미를 갖지 않으므로 이름 변경이 정상적으로 동작합니다:
+
+```sql
+CREATE TABLE events_plain_names
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS share_nested_offsets = 0;
+
+ALTER TABLE events_plain_names RENAME COLUMN `payload.status` TO payload_status;
+```
+
+이 설정은 테이블을 생성할 때만 지정할 수 있습니다. 기존 테이블에서 `ALTER TABLE ... MODIFY SETTING share_nested_offsets = 0`을 실행하면 `Setting 'share_nested_offsets' is readonly for storage 'MergeTree'` 오류가 발생하며 실패합니다.
