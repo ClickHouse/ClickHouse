@@ -246,7 +246,7 @@ protected:
     struct InactiveReplica
     {
         Coordination::Stat stat;
-        Int64 first_seen_seconds;
+        Int64 first_seen_seconds = 0;
     };
     UnorderedMapWithMemoryTracking<String, InactiveReplica> inactive_replicas;
 
