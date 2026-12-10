@@ -4,16 +4,21 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -717,6 +722,70 @@ TEST(Statistics, LikeSelectivity)
     EXPECT_EQ(notilike_direct_rows, 9000u);
 }
 
+/// A condition on a function of a column is decided by the column's bounds without metadata, as the Cascades
+/// optimizer calls the estimator.
+TEST(Statistics, FunctionOfColumnDecidedByBounds)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    const DataTypePtr int64 = std::make_shared<DataTypeInt64>();
+    const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    MutableColumnPtr i_column = int64->createColumn();
+    MutableColumnPtr f_column = float64->createColumn();
+    for (Int64 value = 100; value < 200; ++value)
+    {
+        i_column->insert(value);
+        f_column->insert(static_cast<Float64>(value));
+    }
+    auto i_stats = createTestStats({StatisticsType::Basic}, int64);
+    i_stats->build(std::move(i_column));
+    auto f_stats = createTestStats({StatisticsType::Basic}, float64);
+    f_stats->build(std::move(f_column));
+
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    builder.addStatistics("i", i_stats);
+    builder.addStatistics("f", f_stats);
+    builder.incrementRowCount(100);
+    auto estimator = builder.getEstimator();
+    NamesAndTypesList columns{{"i", int64}, {"f", float64}};
+
+    EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 0", columns), 100u);
+    EXPECT_EQ(estimateRowsFor(estimator, "i + 1 > 0", columns), 100u);
+    EXPECT_EQ(estimateRowsFor(estimator, "intDiv(i, 10) > 1000", columns), 0u);
+    /// The bounds of a float column do not show NaN, so no row matching is not claimed.
+    EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 1000", columns), 33u);
+
+    /// Statistics that predate a change of the column's type, as the Cascades optimizer sees them without metadata.
+    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", std::make_shared<DataTypeString>()}};
+    EXPECT_EQ(estimateRowsFor(estimator, "lower(f) = 'a'", columns_after_alter), 1u);
+
+    /// The same after a time zone change that left the statistics with the old zone.
+    const DataTypePtr utc = std::make_shared<DataTypeDateTime>("UTC");
+    MutableColumnPtr t_column = utc->createColumn();
+    for (UInt32 value = 1767297600; value < 1767297600 + 100 * 60; value += 60) /// 2026-01-01 20:00:00 UTC onwards
+        t_column->insert(value);
+    auto t_stats = createTestStats({StatisticsType::Basic}, utc);
+    t_stats->build(std::move(t_column));
+    ConditionSelectivityEstimatorBuilder tz_builder(getContext().context);
+    tz_builder.addStatistics("t", t_stats);
+    tz_builder.incrementRowCount(100);
+    NamesAndTypesList tokyo_columns{{"t", std::make_shared<DataTypeDateTime>("Asia/Tokyo")}};
+    EXPECT_EQ(estimateRowsFor(tz_builder.getEstimator(), "toDate(t) = '2026-01-02'", tokyo_columns), 100u);
+
+    /// Statistics of `Int64` values for a column now read as `UInt64` are not used: their bounds would say every row matches.
+    MutableColumnPtr n_column = int64->createColumn();
+    for (Int64 value = -50; value < 50; ++value)
+        n_column->insert(value);
+    auto n_stats = createTestStats({StatisticsType::Basic}, int64);
+    n_stats->build(std::move(n_column));
+    ConditionSelectivityEstimatorBuilder n_builder(getContext().context);
+    n_builder.addStatistics("n", n_stats);
+    n_builder.incrementRowCount(100);
+    NamesAndTypesList uint64_columns{{"n", std::make_shared<DataTypeUInt64>()}};
+    EXPECT_EQ(estimateRowsFor(n_builder.getEstimator(), "intDiv(n, 10) > 100", uint64_columns), 33u);
+}
+
 /// STID 3524-3a4b (nullability) and STID 2404-35eb (value type): a statistics collector is declared
 /// on one column type, then the block column reaching `build` has a different type (a pending MODIFY
 /// COLUMN mutation, or an asymmetric merge where `structureEquals` only compares statistics types and
@@ -1282,6 +1351,54 @@ TEST(Statistics, BasicDefaultCountArray)
     auto eq_empty = stats->estimateEqual(Field(Array{}));
     ASSERT_TRUE(eq_empty.has_value());
     EXPECT_DOUBLE_EQ(*eq_empty, 2.0);
+}
+
+/// The byte length of `Const`, `Sparse` and `LowCardinality` columns is summed without expanding them, and must be the
+/// same as of the full column.
+TEST(Statistics, BasicStringBytesOfConstSparseAndLowCardinality)
+{
+    auto string_bytes = [](const DataTypePtr & data_type, const ColumnPtr & column)
+    {
+        auto stats = createTestStats({StatisticsType::Basic}, data_type);
+        stats->build(column);
+        return assert_cast<const StatisticsBasic &>(*stats->getStats().at(StatisticsType::Basic)).getStringTotalBytes();
+    };
+
+    for (const auto * type_name : {"String", "Nullable(String)", "FixedString(5)"})
+    {
+        SCOPED_TRACE(type_name);
+        auto data_type = DataTypeFactory::instance().get(type_name);
+
+        MutableColumnPtr full = data_type->createColumn();
+        MutableColumnPtr values = data_type->createColumn();
+        MutableColumnPtr offsets = ColumnUInt64::create();
+        values->insertDefault();
+        for (size_t i = 0; i < 100; ++i)
+        {
+            if (i % 4 == 0)
+            {
+                full->insertDefault();
+                continue;
+            }
+            full->insert(Field(String(i % 3 + 1, 'x')));
+            values->insertFrom(*full, i);
+            assert_cast<ColumnUInt64 &>(*offsets).getData().push_back(i);
+        }
+
+        const UInt64 full_bytes = string_bytes(data_type, full->getPtr());
+        EXPECT_GT(full_bytes, 0u);
+
+        ColumnPtr sparse = ColumnSparse::create(std::move(values), std::move(offsets), full->size());
+        EXPECT_EQ(string_bytes(data_type, sparse), full_bytes);
+
+        ColumnPtr column_const = ColumnConst::create(full->cut(1, 1), 100);
+        EXPECT_EQ(string_bytes(data_type, column_const), string_bytes(data_type, column_const->convertToFullColumnIfConst()));
+
+        auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+        MutableColumnPtr low_cardinality = low_cardinality_type->createColumn();
+        assert_cast<ColumnLowCardinality &>(*low_cardinality).insertRangeFromFullColumn(*full, 0, full->size());
+        EXPECT_EQ(string_bytes(low_cardinality_type, std::move(low_cardinality)), full_bytes);
+    }
 }
 
 

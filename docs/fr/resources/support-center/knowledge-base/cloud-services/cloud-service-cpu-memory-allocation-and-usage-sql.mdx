@@ -1,0 +1,178 @@
+---
+title: 'Comment vérifier en SQL le CPU et la mémoire alloués à un service ClickHouse Cloud et utilisés par celui-ci'
+sidebarTitle: 'CPU et mémoire d''un service Cloud en SQL'
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql
+description: 'Requêtes SQL sur les tables système indiquant le CPU et la mémoire alloués à chaque réplique d''un service ClickHouse Cloud, ainsi que leur utilisation par le service au fil du temps.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Performance and Optimizations']
+keywords: ['utilisation du CPU', 'utilisation de la mémoire', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'metric_log', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+Le CPU et la mémoire alloués à une réplique d&#39;un service ClickHouse Cloud correspondent aux métriques `CGroupMaxCPU` et `CGroupMemoryTotal` de `system.asynchronous_metrics`. Le CPU utilisé par une réplique est enregistré dans `system.metric_log`, et la mémoire qu&#39;elle utilise dans `system.asynchronous_metric_log`. Ces tables étant propres à chaque réplique, les requêtes ci-dessous les lisent sur l&#39;ensemble des répliques à l&#39;aide de [`clusterAllReplicas`](/fr/reference/functions/table-functions/cluster).
+
+## CPU et mémoire actuellement alloués {#allocated-cpu-and-memory-now}
+
+Une ligne par réplique :
+
+```sql
+SELECT *
+FROM clusterAllReplicas('default', view(
+    SELECT
+        hostname() AS server,
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        formatReadableSize(anyIf(value, metric = 'CGroupMemoryTotal')) AS memory
+    FROM system.asynchronous_metrics
+))
+ORDER BY server ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+Le total pour le service :
+
+```sql
+SELECT
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM clusterAllReplicas('default', view(
+    SELECT
+        anyIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        anyIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM system.asynchronous_metrics
+))
+SETTINGS skip_unavailable_shards = 1;
+```
+
+Voici les métriques sur lesquelles reposent les graphiques **Allocated CPU** et **Allocated memory** de la [Console Cloud](/fr/products/cloud/features/monitoring/cloud-console#memory-and-cpu).
+
+## CPU utilisé par rapport au CPU alloué {#cpu-used-compared-with-cpu-allocated}
+
+Chaque ligne de `system.metric_log` contient, dans la colonne `ProfileEvent_OSCPUVirtualTimeMicroseconds`, le temps CPU en microsecondes enregistré par le serveur depuis la ligne précédente. La somme sur une minute pour l’ensemble des répliques, divisée par 60 secondes, donne le nombre moyen de cœurs CPU utilisés par le service au cours de cette minute. La seconde sous-requête renvoie la valeur `CGroupMaxCPU` de chaque réplique pour la même minute. Une réplique qui a démarré ou s’est arrêtée au cours de la minute n’est prise en compte que pour les secondes pendant lesquelles elle a écrit des lignes : le CPU utilisé est ainsi comparé au CPU réellement disponible au cours de cette minute.
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 3 HOUR AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    t,
+    round(sum(cpu_seconds) / 60, 2) AS cores_used,
+    round(sum(replica_cores * seconds_with_data) / 60, 2) AS cores_allocated,
+    round(sum(cpu_seconds) / sum(replica_cores * seconds_with_data), 2) AS utilization
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 AS cpu_seconds,
+        uniqExact(event_time) AS seconds_with_data
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS used
+INNER JOIN
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        avg(value) AS replica_cores
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric = 'CGroupMaxCPU'
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+) AS allocated USING (t, hostname)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+Le résultat contient une ligne par minute :
+
+* `cores_used` correspond au nombre moyen de cœurs CPU utilisés par l’ensemble des répliques.
+* `cores_allocated` correspond au nombre moyen de cœurs CPU alloués à l’ensemble des répliques. Une réplique dotée de 4 cœurs qui a fonctionné pendant 30 secondes au cours de la minute compte pour 2.
+* `utilization` est le ratio entre ces deux valeurs. Une valeur de 1 signifie que la totalité du CPU alloué était utilisée.
+
+`seconds_with_data` correspond au nombre de secondes de la minute pendant lesquelles la réplique a écrit une ligne dans `system.metric_log`. La requête part du principe qu’il y a une ligne par seconde, ce qui correspond à l’intervalle de collecte par défaut de [`metric_log`](/fr/reference/settings/server-settings/settings/other#metric_log).
+
+`cores_used` repose sur la même colonne que le graphique `CPU Usage (cores)` du tableau de bord `Cloud overview` dans [`system.dashboards`](/fr/reference/system-tables/dashboards). Le graphique **Utilisation du CPU** de la Console Cloud est construit à partir d’une autre métrique ; les deux valeurs ne correspondent donc pas forcément exactement.
+
+## Pics CPU par réplique {#cpu-peaks-per-replica}
+
+Une moyenne calculée sur l&#39;ensemble des répliques et sur une longue période masque les pics, ainsi que les répliques plus sollicitées que les autres. Cette requête renvoie, pour chaque réplique et par tranche de 30 minutes, le nombre moyen de cœurs CPU utilisés ainsi que le nombre de cœurs utilisés pendant la minute la plus chargée :
+
+```sql
+WITH
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE - INTERVAL 1 DAY AS start_time,
+    toStartOfMinute(now()) - INTERVAL 1 MINUTE AS end_time
+SELECT
+    replica,
+    toStartOfInterval(minute, INTERVAL 30 MINUTE) AS t,
+    round(avg(cores), 2) AS average_cores,
+    round(max(cores), 2) AS busiest_minute_cores
+FROM
+(
+    SELECT
+        splitByChar('.', hostname)[1] AS replica,
+        toStartOfMinute(event_time) AS minute,
+        sum(ProfileEvent_OSCPUVirtualTimeMicroseconds) / 1000000 / 60 AS cores
+    FROM clusterAllReplicas('default', merge('system', '^metric_log'))
+    WHERE event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY replica, minute
+)
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+Comparez le résultat avec la valeur `cpu_cores` de la même réplique obtenue par la première requête.
+
+La période commence et se termine sur une minute pleine, de sorte qu’aucune minute n’est comptée partiellement. La première et la dernière ligne d’une réplique peuvent couvrir moins de 30 minutes. Une minute au cours de laquelle la réplique a démarré ou s’est arrêtée ne comptabilise du temps CPU que sur une partie de sa durée ; sa valeur est donc inférieure à l’utilisation observée pendant le fonctionnement de la réplique.
+
+Ne retenez pas le maximum des lignes individuelles de `system.metric_log` comme pic. Un fil d’exécution ajoute son temps CPU au compteur de manière ponctuelle, par exemple après avoir traité un bloc de données, et non en continu. Ainsi, une requête qui traite un seul grand bloc dans un seul fil d’exécution pendant plusieurs secondes ne remonte presque rien pendant son exécution, puis la totalité de son temps CPU dans une seule ligne. Une telle ligne indique plus de cœurs qu’il n’y en avait réellement d’utilisés pendant cette seconde, et la valeur peut dépasser le nombre de cœurs de la réplique. Une somme sur une minute permet de lisser cet effet.
+
+## Mémoire utilisée par réplique {#memory-used-per-replica}
+
+`MemoryResident` correspond à la quantité de mémoire physique utilisée par le processus serveur. C&#39;est également la métrique sur laquelle repose le graphique **Utilisation de la mémoire** de la Console Cloud. La requête compare sa valeur maximale par tranche de 30 minutes à la mémoire allouée à la réplique :
+
+```sql
+WITH
+    now() - INTERVAL 1 DAY AS start_time,
+    now() AS end_time
+SELECT
+    splitByChar('.', hostname)[1] AS replica,
+    toStartOfInterval(event_time, INTERVAL 30 MINUTE) AS t,
+    formatReadableSize(maxIf(value, metric = 'MemoryResident')) AS max_memory_used,
+    formatReadableSize(maxIf(value, metric = 'CGroupMemoryTotal')) AS memory_allocated,
+    round(maxIf(value, metric = 'MemoryResident') / maxIf(value, metric = 'CGroupMemoryTotal'), 2) AS utilization
+FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal')
+    AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+    AND event_time BETWEEN start_time AND end_time
+GROUP BY replica, t
+ORDER BY replica ASC, t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+La quantité totale de mémoire suivie par le serveur figure dans la colonne `CurrentMetric_MemoryTracking` de [`system.metric_log`](/fr/reference/system-tables/metric_log). Le tableau de bord avancé l&#39;affiche sous le libellé **Memory (tracked, bytes)**.
+
+## Points à garder à l’esprit {#what-to-keep-in-mind}
+
+* La colonne `hostname` des tables de journaux contient le nom de domaine pleinement qualifié du serveur qui a écrit la ligne. Les requêtes conservent la partie précédant le premier point afin d’obtenir un nom de réplique court.
+* `merge('system', '^metric_log')` lit toutes les versions d’une table de journalisation. Après une mise à niveau qui modifie la structure d’une table de journal système, ClickHouse renomme l’ancienne table et en crée une nouvelle (voir [interroger plusieurs versions](/fr/reference/system-tables/overview#querying-multiple-versions)).
+* `skip_unavailable_shards = 1` ignore les répliques en cours d’ajout ou de suppression au moment de la requête (voir [interroger plusieurs nœuds](/fr/reference/system-tables/overview#querying-across-nodes)).
+* Lors de la mise à l’échelle d’un service, les nouvelles répliques sont ajoutées avant la suppression des anciennes (voir [établissement avant rupture](/fr/products/cloud/features/autoscaling/make-before-break)). Tant qu’elles coexistent, `cores_allocated` les inclut toutes, chacune pour les secondes pendant lesquelles elle a écrit des lignes.
+* Cette même page indique que 30 jours de données des tables système sont conservés lors du remplacement des répliques : ne vous attendez donc pas à disposer d’un historique plus ancien.
+* Les tables de journaux ne contiennent des lignes que pour les périodes pendant lesquelles une réplique était en cours d’exécution. Un service en veille ou arrêté laisse donc un trou dans les données.
+* Les périodes des deux requêtes CPU se terminent une minute avant le début de la minute en cours. Le serveur écrit les lignes dans les tables de journaux par batch, toutes les 7.5 secondes par défaut (`flush_interval_milliseconds`, voir [tables système](/fr/reference/system-tables/overview#system-tables-introduction)) ; les dernières lignes de la minute la plus récente peuvent donc manquer.
+* Les requêtes sur les tables système ajoutent de la charge au service et [empêchent sa mise en veille](/fr/products/cloud/features/monitoring/system-tables#system-considerations). Pour une supervision continue, utilisez la Console Cloud ou le [point de terminaison Prometheus](/fr/products/cloud/features/monitoring/prometheus).
+* ClickHouse Cloud prend ses décisions de mise à l’échelle à partir de ses propres mesures, comme décrit dans [recommandations de mise à l’échelle](/fr/products/cloud/features/autoscaling/scaling-recommendations). Utilisez ces requêtes pour comprendre votre charge de travail, et non pour reproduire ces décisions.
+
+## Pages associées {#related-pages}
+
+* [Comment obtenir l’historique de la taille d’un service ClickHouse Cloud à partir des tables système](/fr/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables)
+* [Interroger la base de données système de ClickHouse](/fr/products/cloud/features/monitoring/system-tables)
+* [`system.asynchronous_metrics`](/fr/reference/system-tables/asynchronous_metrics)
+* [Mise à l’échelle automatique](/fr/products/cloud/features/autoscaling/overview)

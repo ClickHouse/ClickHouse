@@ -304,7 +304,8 @@ void ColumnNullable::doInsertFrom(const IColumn & src, size_t n)
 {
     const ColumnNullable & src_concrete = assert_cast<const ColumnNullable &>(src);
     getNestedColumn().insertFrom(src_concrete.getNestedColumn(), n);
-    getNullMapData().push_back(src_concrete.getNullMapData()[n]);
+    const UInt8 is_null = src_concrete.getNullMapData()[n];
+    getNullMapData().push_back(is_null);
 }
 
 
@@ -381,27 +382,27 @@ void ColumnNullable::rollback(const ColumnCheckpoint & checkpoint)
     nested_column->rollback(*assert_cast<const ColumnCheckpointWithNested &>(checkpoint).nested);
 }
 
-ColumnPtr ColumnNullable::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnNullable::filter(FilterView filt, ssize_t result_size_hint) const
 {
     ColumnPtr filtered_data = getNestedColumn().filter(filt, result_size_hint);
     ColumnPtr filtered_null_map = getNullMapColumn().filter(filt, result_size_hint);
     return ColumnNullable::create(filtered_data, filtered_null_map);
 }
 
-void ColumnNullable::filter(const Filter & filt)
+void ColumnNullable::filter(FilterView filt)
 {
     getNestedColumn().filter(filt);
     getNullMapColumn().filter(filt);
 }
 
-void ColumnNullable::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     nested_column->expand(mask, inverted);
     /// Use 1 as default value so column will contain NULLs on rows where filter has 0.
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
 
-ColumnPtr ColumnNullable::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnNullable::permute(PermutationView perm, size_t limit) const
 {
     ColumnPtr permuted_data = getNestedColumn().permute(perm, limit);
     ColumnPtr permuted_null_map = getNullMapColumn().permute(perm, limit);
@@ -504,6 +505,80 @@ int ColumnNullable::doCompareAt(size_t n, size_t m, const IColumn & rhs_, int nu
 int ColumnNullable::compareAtWithCollation(size_t n, size_t m, const IColumn & rhs_, int null_direction_hint, const Collator & collator) const
 {
     return compareAtImpl(n, m, rhs_, null_direction_hint, &collator);
+}
+
+void ColumnNullable::compareColumn(
+    const IColumn & rhs,
+    size_t rhs_row_num,
+    PaddedPODArray<UInt64> * row_indexes,
+    PaddedPODArray<Int8> & compare_results,
+    int direction,
+    int nan_direction_hint) const
+{
+    const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
+    const bool rhs_is_null = rhs_nullable.isNullAt(rhs_row_num);
+
+    /// A zero hint makes NULL tie every value. The generic loop skips NULL rows, so it is cheaper unless the nested column
+    /// is a number of at most 8 bytes.
+    const IColumn & nested = getNestedColumn();
+    const bool compare_every_row = nested.isNumeric() && nested.sizeOfValueIfFixed() <= 8;
+    if (nan_direction_hint == 0 || (!row_indexes && !rhs_is_null && !compare_every_row))
+    {
+        IColumnHelper<ColumnNullable>::compareColumn(rhs, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
+    }
+
+    const size_t num_rows = size();
+    if (compare_results.empty())
+        compare_results.resize(num_rows);
+    else if (compare_results.size() != num_rows)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Size of compare_results: {} doesn't match rows_num: {}", compare_results.size(), num_rows);
+
+    const UInt8 * null_bytes = getNullMapData().data();
+    Int8 * results = compare_results.data();
+    /// The result of a NULL row against a value, as `compareAtImpl` returns the hint for it.
+    const Int8 null_result = static_cast<Int8>((nan_direction_hint > 0) == (direction >= 0) ? 1 : -1);
+
+    if (rhs_is_null)
+    {
+        if (!row_indexes)
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                results[row] = null_bytes[row] ? 0 : -null_result;
+            return;
+        }
+        UInt64 * next = row_indexes->data();
+        for (UInt64 row : *row_indexes)
+        {
+            const bool is_null = null_bytes[row] != 0;
+            results[row] = is_null ? 0 : -null_result;
+            *next = row;
+            next += is_null;
+        }
+        row_indexes->resize(next - row_indexes->data());
+        return;
+    }
+
+    const IColumn & rhs_nested = rhs_nullable.getNestedColumn();
+    if (!row_indexes)
+    {
+        getNestedColumn().compareColumn(rhs_nested, rhs_row_num, nullptr, compare_results, direction, nan_direction_hint);
+        for (size_t row = 0; row < num_rows; ++row)
+            results[row] = null_bytes[row] ? null_result : results[row];
+        return;
+    }
+
+    UInt64 * next = row_indexes->data();
+    for (UInt64 row : *row_indexes)
+    {
+        results[row] = null_result;
+        *next = row;
+        next += !null_bytes[row];
+    }
+    row_indexes->resize(next - row_indexes->data());
+    if (!row_indexes->empty())
+        getNestedColumn().compareColumn(rhs_nested, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
 }
 
 size_t ColumnNullable::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const
@@ -782,7 +857,7 @@ void ColumnNullable::updatePermutationWithCollation(const Collator & collator, I
 }
 
 
-size_t ColumnNullable::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnNullable::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -903,7 +978,7 @@ namespace
 /// The following function implements a slightly more general version
 /// of getExtremes() than the implementation from Not-Null IColumns.
 /// It takes into account the possible presence of nullable values.
-void getExtremesWithNulls(const IColumn & nested_column, const NullMap & null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
+void getExtremesWithNulls(const IColumn & nested_column, NullMapView null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
 {
     size_t number_of_nulls = 0;
     size_t n = end - start;
@@ -953,7 +1028,7 @@ void ColumnNullable::getExtremesNullLast(Field & min, Field & max, size_t start,
 }
 
 
-ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
+ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 {
     ColumnPtr replicated_data = getNestedColumn().replicate(offsets);
     ColumnPtr replicated_null_map = getNullMapColumn().replicate(offsets);
@@ -962,7 +1037,7 @@ ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
 
 
 template <bool negative>
-void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
+void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
     NullMap & arr = getNullMapData();
 
@@ -978,7 +1053,7 @@ void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
         arr[offset + i] |= negative ^ !!map[i];
 }
 
-void ColumnNullable::applyNullMap(const NullMap & map)
+void ColumnNullable::applyNullMap(NullMapView map)
 {
     applyNullMapImpl<false>(map);
 }
@@ -988,7 +1063,7 @@ void ColumnNullable::applyNullMap(const ColumnUInt8 & map)
     applyNullMapImpl<false>(map.getData());
 }
 
-void ColumnNullable::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnNullable::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     applyNullMapImpl<true>(map, offset);
 }
@@ -1014,7 +1089,7 @@ void ColumnNullable::checkConsistency() const
             getNestedColumn().size());
 }
 
-ColumnPtr ColumnNullable::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnNullable::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (empty())
         return cloneEmpty();

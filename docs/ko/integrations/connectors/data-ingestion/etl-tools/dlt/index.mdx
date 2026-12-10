@@ -1,0 +1,50 @@
+---
+sidebarTitle: '개요'
+slug: /integrations/dlt
+title: 'dltHub 및 ClickHouse'
+description: 'dlt와 dltHub를 사용하여 API, 데이터베이스, 파일, SaaS 소스의 데이터를 ClickHouse로 Load하십시오.'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'agents', 'ClickHouse Agents', 'MCP', 'clickhousectl', 'ontology', 'etl', 'data ingestion']
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/ko/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+## 개요 {#overview}
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a>는 API, 데이터베이스, 파일, SaaS 소스의 데이터를 ClickHouse와 같은 대상으로 Load하는 오픈 소스 Python 라이브러리입니다. 스키마(schema)를 추론하고 테이블을 생성하며 증분 Load를 처리합니다.
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a>는 데이터 웨어하우스(data warehouse)를 위한 관리형 인프라와 에이전트형 도구를 제공합니다. 에이전트 툴킷은 평이한 영어로 작성된 요청만으로 dlt 파이프라인을 빌드하며, 관리형 런타임이 이 파이프라인의 배포, 일정 관리, 모니터링을 담당합니다.
+
+ClickHouse는 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">dlt에서 지원하는 대상</a>이므로, ClickHouse Cloud와 자가 관리형 ClickHouse 모두에서 두 가지 옵션 중 어느 것이든 사용할 수 있습니다.
+
+## ClickHouse에서 dltHub를 사용하는 이유 {#why-dlthub}
+
+* **프롬프트 하나로 파이프라인 구축**: 툴킷이 ClickHouse로 데이터를 적재하는 REST API, SQL 데이터베이스, 파일 시스템 파이프라인을 구축합니다.
+* **노트북에서 운영 환경까지**: 로컬 ClickHouse에서 실행한 뒤 ClickHouse Cloud로 옮기고, 이후 dltHub 런타임에 배포합니다. `dlthub` CLI는 [`clickhousectl`](/ko/concepts/features/connect-to-clickhouse/native-tools/clickhousectl)과 동일한 패턴을 따릅니다.
+* **시크릿은 에이전트에 노출되지 않음**: 스킬이 one-time 토큰으로 ClickHouse 서비스를 프로비저닝하거나 기존 서비스를 재사용하고, 자격 증명을 파이프라인에 직접 전달합니다.
+* **ClickHouse Agents의 답변 품질 향상**: 툴킷은 데이터를 리포지토리에 저장된 온톨로지와 정규 데이터 모델에 매핑하고, 실행할 때마다 모든 테이블과 컬럼의 `COMMENT`에 이를 기록합니다. ClickHouse Agents는 쿼리를 작성하기 전에 이 주석을 참조합니다.
+* **공유되는 정의**: 주석은 ClickHouse에 저장되므로 모든 사용자와 도구가 읽을 수 있습니다. 원본 파일은 리포지토리에 남아 있으므로 테이블이 삭제되더라도 사라지지 않습니다.
+* **파이프라인 상태 검사**: 툴킷을 ClickHouse Agents에 스킬로 설치하고 dltHub MCP 서버를 사용하여 마지막 Load 결과와 실패한 실행 내역을 확인하세요.
+
+## 시작하기 {#get-started}
+
+<CardGroup cols={2}>
+  <Card title="튜토리얼: dltHub에 파이프라인 배포하기" href="/ko/integrations/connectors/data-ingestion/etl-tools/dlt/tutorial">
+    API 데이터를 ClickHouse Cloud에 Load한 다음, dltHub 런타임에서 실행 일정을 설정하고 실행합니다.
+  </Card>
+
+  <Card title="dlt OSS" href="/ko/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss">
+    오픈 소스 dlt Python 라이브러리를 사용하여 ClickHouse에 데이터를 Load합니다.
+  </Card>
+</CardGroup>
+
+## 관련 페이지 {#related-pages}
+
+* <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub 에이전트 툴킷</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">dlt ClickHouse 대상 참고 문서</a>
