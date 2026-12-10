@@ -1,0 +1,16 @@
+unterminated struct
+(CANNOT_PARSE_CAPN_PROTO_SCHEMA)
+recursive struct
+(CAPN_PROTO_BAD_TYPE)
+recursive struct in a list
+(CAPN_PROTO_BAD_TYPE)
+import with a parent directory
+(CANNOT_PARSE_CAPN_PROTO_SCHEMA)
+import with an absolute path
+(CANNOT_PARSE_CAPN_PROTO_SCHEMA)
+deeply nested structs
+(CANNOT_PARSE_CAPN_PROTO_SCHEMA)
+deeply nested lists
+(CANNOT_PARSE_CAPN_PROTO_SCHEMA)
+recursive struct with unsupported fields skipped
+x	Int64					

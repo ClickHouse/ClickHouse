@@ -10,6 +10,8 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Common/StringUtils.h>
+#include <base/scope_guard.h>
+#include <algorithm>
 #include <Common/checkStackSize.h>
 #include <Core/Defines.h>
 #include <IO/ReadBufferFromFile.h>
@@ -35,7 +37,6 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_CAPN_PROTO_SCHEMA;
     extern const int BAD_TYPE_OF_FIELD;
     extern const int FILE_DOESNT_EXIST;
-    extern const int UNKNOWN_EXCEPTION;
     extern const int CAPN_PROTO_BAD_TYPE;
     extern const int BAD_ARGUMENTS;
 }
@@ -213,8 +214,9 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
         if (description.contains("Parse error"))
             throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "Cannot parse CapnProto schema {}:{}", schema_info.schemaPath(), e.getLine());
 
-        throw Exception(ErrorCodes::UNKNOWN_EXCEPTION,
-                        "Unknown exception while parsing CapnProto schema: {}, schema dir and file: {}, {}",
+        /// Everything else the parser reports is a schema it cannot compile, such as a failed `import`.
+        throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
+                        "Cannot parse CapnProto schema: {}, schema dir and file: {}, {}",
                         description, schema_info.schemaDirectory(), schema_info.schemaPath());
     }
 
@@ -336,7 +338,9 @@ namespace
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "ClickHouse supports only 8 and 16-bit Enums");
     }
 
-    DataTypePtr getDataTypeFromCapnProtoType(const capnp::Type & capnp_type, bool skip_unsupported_fields)
+    /// `parent_structs` are the structs that contain the type, from the outermost one.
+    DataTypePtr getDataTypeFromCapnProtoType(
+        const capnp::Type & capnp_type, bool skip_unsupported_fields, VectorWithMemoryTracking<capnp::StructSchema> & parent_structs)
     {
         checkStackSize();
 
@@ -371,7 +375,7 @@ namespace
             case capnp::schema::Type::LIST:
             {
                 auto list_schema = capnp_type.asList();
-                auto nested_type = getDataTypeFromCapnProtoType(list_schema.getElementType(), skip_unsupported_fields);
+                auto nested_type = getDataTypeFromCapnProtoType(list_schema.getElementType(), skip_unsupported_fields, parent_structs);
                 if (!nested_type)
                     return nullptr;
                 return std::make_shared<DataTypeArray>(nested_type);
@@ -406,7 +410,7 @@ namespace
                         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Tuples and Lists cannot be inside Nullable");
                     }
 
-                    auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields);
+                    auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields, parent_structs);
                     if (!nested_type)
                         return nullptr;
                     return std::make_shared<DataTypeNullable>(nested_type);
@@ -415,12 +419,23 @@ namespace
                 if (checkIfStructContainsUnnamedUnion(struct_schema))
                     throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
 
+                /// A struct that contains itself would be an infinite Tuple.
+                if (std::find(parent_structs.begin(), parent_structs.end(), struct_schema) != parent_structs.end())
+                {
+                    if (skip_unsupported_fields)
+                        return nullptr;
+                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Recursive structs are not supported: {}", struct_schema.getShortDisplayName().cStr());
+                }
+
+                parent_structs.push_back(struct_schema);
+                SCOPE_EXIT(parent_structs.pop_back());
+
                 /// Treat Struct as Tuple.
                 DataTypes nested_types;
                 Names nested_names;
                 for (auto field : struct_schema.getNonUnionFields())
                 {
-                    auto nested_type = getDataTypeFromCapnProtoType(field.getType(), skip_unsupported_fields);
+                    auto nested_type = getDataTypeFromCapnProtoType(field.getType(), skip_unsupported_fields, parent_structs);
                     if (!nested_type)
                         continue;
                     nested_names.push_back(field.getProto().getName());
@@ -447,10 +462,11 @@ NamesAndTypesList capnProtoSchemaToCHSchema(const capnp::StructSchema & schema, 
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
 
     NamesAndTypesList names_and_types;
+    VectorWithMemoryTracking<capnp::StructSchema> parent_structs{schema};
     for (auto field : schema.getNonUnionFields())
     {
         auto name = field.getProto().getName();
-        auto type = getDataTypeFromCapnProtoType(field.getType(), skip_unsupported_fields);
+        auto type = getDataTypeFromCapnProtoType(field.getType(), skip_unsupported_fields, parent_structs);
         if (type)
             names_and_types.emplace_back(name, type);
     }
