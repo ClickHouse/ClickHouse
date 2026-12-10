@@ -109,6 +109,8 @@ size_t WorkerPool::grow(size_t threads_needed)
         return 0;
 
     std::lock_guard lock(spawn_mutex);
+    if (coordinator.isStopped())
+        return 0;
 
     const size_t target = std::min(max_threads, workers_count.load() + threads_needed);
     if (requested_threads < target)
@@ -248,7 +250,10 @@ void WorkerPool::join()
         poller_thread->join();
         poller_thread.reset();
     }
+}
 
+void WorkerPool::finish()
+{
     single_slot.reset();
     cpu_slots.reset();
 }

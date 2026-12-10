@@ -107,6 +107,7 @@ void PipelineExecutor::finish()
         case IProcessor::CancelReason::Unknown:
         case IProcessor::CancelReason::CancelledByUser:
         case IProcessor::CancelReason::Exception:
+            pool->finish();
             return;
     }
 
@@ -115,6 +116,7 @@ void PipelineExecutor::finish()
 
     syncMemoryReservation(options);
     pipeline->finish();
+    pool->finish();
 }
 
 void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)

@@ -61,6 +61,7 @@ public:
     bool isStopped() const;
 
     void join();
+    void finish();
     std::exception_ptr getException() const;
     WakeOutcome wakeWorker();
     PoolMetrics getMetrics() const;
