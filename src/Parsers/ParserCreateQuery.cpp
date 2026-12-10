@@ -30,6 +30,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Core/UUID.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -1840,7 +1841,7 @@ bool ParserCreateNamedCollectionQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
         return false;
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     while (true)
     {
@@ -2001,9 +2002,9 @@ bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || dictionary_p.parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserCreateQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE"] =
     {
@@ -3277,6 +3278,9 @@ This two-stage search reads fewer bytes than a normal full-precision scan at the
 For `Array(Int8)` and `Array(UInt8)` columns, the `int8` method and the `prefix` method with format `int8` are not supported.
 
 The codec can only be set in `CREATE TABLE`, it cannot be added, removed, or changed through `ALTER TABLE`, including with `ADD COLUMN ... CODEC(Quantized(...))`.
+Only tables of the `MergeTree` family store the codes.
+Since version 26.12, other table engines that store data, such as `Memory`, `StripeLog` or `File`, refuse the codec.
+`Log`, `TinyLog` and `Buffer` refuse it since version 26.11.
 It cannot be chained with any other codec (not even an encryption codec such as `AES_128_GCM_SIV`).
 For more details, see [Vector search with quantized codecs](/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 

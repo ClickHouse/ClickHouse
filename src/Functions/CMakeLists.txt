@@ -198,6 +198,10 @@ if (ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 3)
     set_source_files_properties(FunctionsHashingMisc.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
 endif()
 
+if (OPENSSL_SHA256_ASM_IS_EXTERNAL)
+    set_source_files_properties(FunctionSHA256.cpp PROPERTIES COMPILE_DEFINITIONS CLICKHOUSE_OPENSSL_SHA256_ASM=1)
+endif()
+
 if (USE_GPERF)
     # Only for regenerating
     add_custom_target(generate-html-char-ref-gperf ./HTMLCharacterReference.sh
