@@ -213,6 +213,8 @@ public:
     /// array `value_to_index`, indexed by `enum_value - min_value`, that maps each enum value to
     /// the row of its name in the deduplicated column. `min_value` receives the smallest enum value.
     /// Slots for undefined codes are filled with `enum_undefined_index` so the caller can reject them.
+    /// One more slot after the slot of `max_value` is also `enum_undefined_index`: indexing with
+    /// `min(enum_value - min_value, value_to_index.size() - 1)` maps the codes outside the range to it.
     /// A plain array is used instead of a hash map because `Enum` values are at most `Int16`.
     template <typename EnumType>
     static ColumnPtr buildEnumHaystackDictionary(
@@ -224,7 +226,7 @@ public:
         min_value = static_cast<Int64>(values.front().second);
         const Int64 max_value = static_cast<Int64>(values.back().second);
 
-        value_to_index.resize_fill(static_cast<size_t>(max_value - min_value) + 1, enum_undefined_index);
+        value_to_index.resize_fill(static_cast<size_t>(max_value - min_value) + 2, enum_undefined_index);
 
         auto distinct_names = ColumnString::create();
         distinct_names->reserve(values.size());
@@ -282,7 +284,7 @@ public:
                     /// `values` is sorted by numeric value, so the first and last elements give the min and max.
                     const Int64 min_value = static_cast<Int64>(values.front().second);
                     const Int64 max_value = static_cast<Int64>(values.back().second);
-                    /// `buildEnumHaystackDictionary` zero-fills a dense `value_to_index` array of this many slots.
+                    /// `buildEnumHaystackDictionary` fills a dense `value_to_index` array of this many slots plus one.
                     const size_t span = static_cast<size_t>(max_value - min_value) + 1;
                     const size_t num_names = values.size();
                     const size_t num_rows = column_haystack->size();
@@ -305,15 +307,30 @@ public:
                     /// Validate the stored codes eagerly, exactly where `castColumn(..., String)` would
                     /// have validated them (undefined codes can arrive through binary deserialization,
                     /// see `enum_undefined_index`).
-                    const Int64 enum_max_shifted = static_cast<Int64>(enum_value_to_index.size()) - 1;
-                    for (size_t i = 0; i < enum_data.size(); ++i)
+                    const UInt32 * value_to_index = enum_value_to_index.data();
+                    const UInt64 last_slot = enum_value_to_index.size() - 1;
+                    const auto index_of = [&](auto value)
                     {
-                        const Int64 shifted = static_cast<Int64>(enum_data[i]) - enum_min_value;
-                        if (shifted < 0 || shifted > enum_max_shifted
-                            || enum_value_to_index[static_cast<size_t>(shifted)] == enum_undefined_index)
+                        /// A code below `min_value` wraps around to a value above `last_slot`.
+                        const UInt64 shifted = static_cast<UInt64>(static_cast<Int64>(value) - min_value);
+                        return value_to_index[std::min(shifted, last_slot)];
+                    };
+
+                    /// The indices of the names are below 65536, so the bitwise OR of all of them is
+                    /// `enum_undefined_index` only if one of them is.
+                    UInt32 all_indices = 0;
+                    for (size_t i = 0; i < enum_data.size(); ++i)
+                        all_indices |= index_of(enum_data[i]);
+
+                    if (all_indices == enum_undefined_index)
+                    {
+                        for (size_t i = 0; i < enum_data.size(); ++i)
                         {
-                            /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
-                            (void)enum_type.getNameForValue(enum_data[i]);
+                            if (index_of(enum_data[i]) == enum_undefined_index)
+                            {
+                                /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
+                                (void)enum_type.getNameForValue(enum_data[i]);
+                            }
                         }
                     }
 
