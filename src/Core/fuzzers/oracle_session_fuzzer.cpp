@@ -71,7 +71,7 @@ public:
         {
             auto & nullable_column = assert_cast<ColumnNullable &>(*columns[column]);
             readers[column](nullable_column.getNestedColumn(), value);
-            nullable_column.getNullMapData().push_back(0);
+            nullable_column.getNullMapData().push_back(static_cast<UInt8>(0));
         }
         else
         {

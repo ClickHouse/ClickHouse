@@ -1,4 +1,5 @@
 #include <Core/Oracle/Connection.h>
+#include <Columns/IColumn.h>
 #include <Core/Oracle/TypeConversion.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Common/CurrentThread.h>
