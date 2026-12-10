@@ -10,3 +10,12 @@ if (USE_PULSAR)
     clickhouse_add_executable (pulsar_frame_fuzzer pulsar_frame_fuzzer.cpp)
     target_link_libraries (pulsar_frame_fuzzer PRIVATE dbms clickhouse_pulsar_proto)
 endif()
+
+# The Kafka protocol client is compiled everywhere except Windows, regardless of `USE_KAFKA` (see `src/CMakeLists.txt`).
+if (NOT OS_WINDOWS)
+    clickhouse_add_executable (kafka_response_fuzzer kafka_response_fuzzer.cpp)
+    target_link_libraries (kafka_response_fuzzer PRIVATE dbms)
+
+    clickhouse_add_executable (kafka_record_batch_fuzzer kafka_record_batch_fuzzer.cpp)
+    target_link_libraries (kafka_record_batch_fuzzer PRIVATE dbms)
+endif()
