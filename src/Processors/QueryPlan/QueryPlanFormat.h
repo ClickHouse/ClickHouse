@@ -7,6 +7,8 @@
 #include <Interpreters/PreparedSets.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 
+#include <boost/functional/hash.hpp>
+
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,6 +43,7 @@ struct PrettyColumnName
         : expression(std::move(expression_)), annotation(std::move(annotation_)) {}
 };
 
+using PrettyNodeCache = UnorderedMapWithMemoryTracking<std::pair<const ActionsDAG::Node *, int>, String, boost::hash<std::pair<const ActionsDAG::Node *, int>>>;
 using PrettyColumnNameMap = UnorderedMapWithMemoryTracking<String, PrettyColumnName>;
 using PrettyRuntimeFilterNameMap = UnorderedMapWithMemoryTracking<String, RuntimeFilterInfo>;
 using PrettySetNameMap = UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing>;
@@ -83,6 +86,8 @@ struct ExplainFormatSettings
 
 namespace QueryPlanFormat
 {
+    constexpr size_t MAX_PRETTY_EXPRESSION_LENGTH = 1000;
+
     String trimColumnIdentifier(std::string_view name);
     void formatOutputColumns(const PrettyColumnNameMap & pretty_names, WriteBuffer & out, const IQueryPlanStep & step, const String & prefix);
     /// Input column lists of a join as metric groups, appended to its EXPLAIN ANALYZE report.
@@ -95,6 +100,8 @@ namespace QueryPlanFormat
         const PrettyColumnNameMap & pretty_names,
         const PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
+        PrettyNodeCache & cache,
+        size_t max_length,
         int parent_precedence = 0);
     String formatColumnPretty(const String & column_name, const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names);
     std::string_view getColumnAnnotation(const String & column_name, const ExplainFormatSettings & settings);

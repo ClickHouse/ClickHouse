@@ -314,11 +314,14 @@ void BlockNestedLoopJoinStep::describeActions(FormatSettings & settings) const
         /// The condition is computed inside the operator, so its column name is not in the plan's
         /// pretty-name map; render the sub-DAG the way an `Expression` step's outputs are rendered.
         PrettySetNameMap subquery_set_names;
+        PrettyNodeCache cache;
         settings.out << QueryPlanFormat::formatNodePretty(
             predicate.actions->getActionsDAG().getOutputs().front(),
             settings.pretty_names,
             settings.runtime_filter_names,
-            subquery_set_names);
+            subquery_set_names,
+            cache,
+            QueryPlanFormat::MAX_PRETTY_EXPRESSION_LENGTH);
     }
     else
     {
