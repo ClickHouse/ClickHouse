@@ -189,8 +189,8 @@ private:
     bool hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) const;
     /// Estimated memory of a hash table built from `logical_bytes`, see `build_amplification`.
     size_t estimateBuildBytes(size_t logical_bytes) const;
-    /// Recalibrate `build_amplification` from the in-memory join before it splits.
-    void updateBuildAmplification(size_t build_bytes) TSA_REQUIRES(hash_join_mutex);
+    /// Measure growth at a split, or discount duplicate input that the resident table did not retain.
+    void updateBuildAmplification(size_t build_bytes, bool before_split) TSA_REQUIRES(hash_join_mutex);
 
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
@@ -257,10 +257,10 @@ private:
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
 
-    /// `Block::bytes` of the right-side blocks inserted into `hash_join`.
+    /// `Block::bytes` of the right-side blocks offered to `hash_join`, including blocks it discards.
     size_t resident_logical_bytes TSA_GUARDED_BY(hash_join_mutex) = 0;
-    /// Hash-table memory above `empty_build_bytes` per logical byte, measured on the in-memory bucket when it splits
-    /// and used to estimate the tables of spilled buckets. 1 until a large enough table splits. Written under
+    /// Hash-table memory above `empty_build_bytes` per logical byte offered to the resident bucket.
+    /// Initially 1; it can fall below 1 when duplicate-only blocks are discarded. Written under
     /// `hash_join_mutex`, read without it.
     std::atomic<double> build_amplification = 1.0;
 

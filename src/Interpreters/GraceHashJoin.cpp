@@ -750,7 +750,7 @@ size_t GraceHashJoin::estimateBuildBytes(size_t logical_bytes) const
     return static_cast<size_t>(estimate);
 }
 
-void GraceHashJoin::updateBuildAmplification(size_t build_bytes)
+void GraceHashJoin::updateBuildAmplification(size_t build_bytes, bool before_split)
 {
     /// Spilled buckets do not split during delayed loading, so there is nothing left to plan.
     if (reading_delayed_buckets)
@@ -762,16 +762,29 @@ void GraceHashJoin::updateBuildAmplification(size_t build_bytes)
     if (resident_logical_bytes < std::max<size_t>(64 * 1024, 16 * empty_build_bytes))
         return;
 
+    /// A first-match table can stop growing long before it splits. Its input bytes are then not a lower bound
+    /// on table size. Use the actual bytes (not the capped split sample) to detect this case.
+    const bool discount_input = table_join->strictness() != JoinStrictness::All && build_bytes < resident_logical_bytes;
+    if (!before_split && !discount_input)
+    {
+        /// Keep the split-time calibration unless the table has outgrown a previous discount.
+        if (build_amplification.load(std::memory_order_relaxed) < 1.0)
+            build_amplification.store(1.0, std::memory_order_relaxed);
+        return;
+    }
+
     /// The resize that crossed the threshold can overshoot it several times, but a table of these logical bytes
     /// does reach it. Counting no more than the threshold, a spilled bucket splits once it holds as many logical
     /// bytes as this table; counting the overshoot would split spilled buckets that fit.
     const size_t sample_bytes
         = external_join_threshold > 0 ? std::min(build_bytes, external_join_threshold / 2 + external_join_threshold % 2) : build_bytes;
     const size_t table_bytes = sample_bytes > empty_build_bytes ? sample_bytes - empty_build_bytes : 0;
-    /// The logical bytes are stored in the table as well, so the estimate never drops below them.
-    const double amplification = std::max(1.0, static_cast<double>(table_bytes) / static_cast<double>(resident_logical_bytes));
+    const double ratio = static_cast<double>(table_bytes) / static_cast<double>(resident_logical_bytes);
+    const double amplification = discount_input ? ratio : std::max(1.0, ratio);
     build_amplification.store(amplification, std::memory_order_relaxed);
 
+    if (!before_split)
+        return;
     LOG_TRACE(
         log,
         "Build amplification {:.2f} from {} logical bytes and {} build bytes ({} empty) before a split",
@@ -1483,7 +1496,7 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     auto sibling = splitBucket(bucket_index, false);
     /// Capture the peak before the split releases the old hash table.
     stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
-    updateBuildAmplification(hash_join->getTotalByteCount());
+    updateBuildAmplification(hash_join->getTotalByteCount(), /*before_split=*/true);
     /// `releaseJoinedBlocks` resets the join's data before it finishes allocating, so detach
     /// first: a throw must not leave `hash_join` pointing at a join whose data is gone.
     auto released_join = std::move(hash_join);
@@ -1699,7 +1712,11 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
             if (!hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes))
+            {
+                if (table_join->strictness() != JoinStrictness::All)
+                    updateBuildAmplification(hash_join_total_bytes, /*before_split=*/false);
                 return;
+            }
         }
 
         if (block_added)
