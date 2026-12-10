@@ -29,24 +29,13 @@ docs_autogen_job = Job.Config(
     enable_gh_auth=True,
 )
 
-# The changelog needs only Python and git, not reference-doc artifacts or Docker.
-changelog_sync_job = Job.Config(
-    name="Sync OSS changelog",
-    runs_on=RunnerLabels.ARM_TINY,
-    command="python3 ./ci/jobs/scripts/sync_oss_changelog.py",
-    enable_gh_auth=True,
-    wait_for_dockers=False,
-)
-
 workflow = Workflow.Config(
     name="NightlyDocsAutogenerate",
-    engine=Workflow.Engine.GH_ACTIONS,
     event=Workflow.Event.SCHEDULE,
     branches=[BASE_BRANCH],
     jobs=[
         arm_binary_build,
         docs_autogen_job,
-        changelog_sync_job,
     ],
     dockers=DOCKERS,
     secrets=SECRETS,

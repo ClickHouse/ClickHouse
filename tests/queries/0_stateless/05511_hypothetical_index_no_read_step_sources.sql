@@ -1,5 +1,8 @@
 -- with no read step in the plan, EXPLAIN WHATIF finds the table only when the query reads one MergeTree table, as the plan does
 
+-- the old analyzer finds the table only when it is the one table in FROM
+SET enable_analyzer = 1;
+
 DROP TABLE IF EXISTS t_empty;
 DROP TABLE IF EXISTS t_other;
 CREATE TABLE t_empty (a UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY a;
@@ -19,7 +22,7 @@ SELECT 'a subquery';
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM (SELECT a FROM t_empty) WHERE a = 1) WHERE explain LIKE '  reason:%';
 
 SELECT 'a join with a table function';
-SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty, numbers(10) WHERE a = 1) WHERE explain LIKE '  reason:%';
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty, numbers(10) AS n WHERE a = 1) WHERE explain LIKE '  reason:%';
 
 SELECT 'a union with a constant';
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_empty WHERE a = 1 UNION ALL SELECT 1) WHERE explain LIKE '  reason:%';
