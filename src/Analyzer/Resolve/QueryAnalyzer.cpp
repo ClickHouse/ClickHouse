@@ -3363,8 +3363,8 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
 namespace
 {
 
-/// Whether the expression or anything inside of it has an alias.
-bool hasNodeWithAlias(const QueryTreeNodePtr & expression)
+/// Collects the aliases of the expression and of everything inside of it.
+void collectAliases(const QueryTreeNodePtr & expression, std::unordered_set<std::string> & aliases)
 {
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression.get()};
     while (!nodes_to_visit.empty())
@@ -3373,12 +3373,55 @@ bool hasNodeWithAlias(const QueryTreeNodePtr & expression)
         nodes_to_visit.pop_back();
 
         if (node->hasAlias())
-            return true;
+            aliases.insert(node->getAlias());
 
         for (const auto & child : node->getChildren())
             if (child)
                 nodes_to_visit.push_back(child.get());
     }
+}
+
+/// Collects the names that the expression can refer to: the first parts of the identifiers and the names of the functions,
+/// which can be aliases of lambdas.
+void collectReferencedNames(const IQueryTreeNode * expression, std::unordered_set<std::string> & names)
+{
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (const auto * identifier_node = node->as<IdentifierNode>())
+            names.insert(identifier_node->getIdentifier().getParts().front());
+        else if (const auto * function_node = node->as<FunctionNode>())
+            names.insert(function_node->getFunctionName());
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_visit.push_back(child.get());
+    }
+}
+
+/// Whether the element refers to an alias that is defined inside of one of its siblings and not inside of the element itself.
+/// The names inside of the expressions of the aliases of the element are its names too.
+bool usesAliasOfSibling(const QueryTreeNodePtr & element, const QueryTreeNodes & siblings)
+{
+    std::unordered_set<std::string> aliases_of_siblings;
+    for (const auto & sibling : siblings)
+        collectAliases(sibling, aliases_of_siblings);
+
+    if (aliases_of_siblings.empty())
+        return false;
+
+    std::unordered_set<std::string> names;
+    collectReferencedNames(element.get(), names);
+
+    std::unordered_set<std::string> aliases_of_element;
+    collectAliases(element, aliases_of_element);
+
+    for (const auto & name : names)
+        if (!aliases_of_element.contains(name) && aliases_of_siblings.contains(name))
+            return true;
 
     return false;
 }
@@ -3433,15 +3476,19 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
         return transformer;
 
     /** The aliases of the lambda are collected from its body, so the element must not use an alias of another element,
-      * which is not in the body that is left. If the siblings have no aliases, the element cannot use one of them:
+      * which is not in the body that is left. The aliases of the siblings that the element does not refer to do not matter:
       *
       * WITH 1000 AS a, ((x, y) -> sum(y)) AS f SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_'))
       * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
     const auto & elements = lambda.getExpression()->as<FunctionNode &>().getArguments().getNodes().front()->as<FunctionNode &>().getArguments().getNodes();
+    QueryTreeNodes siblings;
     for (size_t element_index = 0; element_index < elements.size(); ++element_index)
-        if (element_index != node_to_resolve->node && hasNodeWithAlias(elements[element_index]))
-            return transformer;
+        if (element_index != node_to_resolve->node)
+            siblings.push_back(elements[element_index]);
+
+    if (usesAliasOfSibling(element, siblings))
+        return transformer;
 
     auto lambda_of_element = apply_transformer->getExpressionNode()->clone();
     lambda_of_element->as<LambdaNode &>().getExpression() = std::move(element);

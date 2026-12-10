@@ -26,3 +26,17 @@ FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH ((x, y) -> sum(y)) AS f
 SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_')) AS r
 FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of another element that the element does not use in a named APPLY lambda';
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')) AS a)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n) AS b, '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH ((x, y, z) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')), n + 1 AS c)), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f
+SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')) AS a)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
