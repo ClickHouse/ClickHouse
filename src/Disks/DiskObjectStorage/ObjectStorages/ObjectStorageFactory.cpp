@@ -153,6 +153,15 @@ ObjectStoragePtr ObjectStorageFactory::create(
             fmt::join(disks, ", ")));
 }
 
+/// The endpoint of a disk from the server configuration (`RemoteHostFilterCheck::None`) is not subject to
+/// `remote_url_allow_hosts`, and with `check_name_resolution` its host is not checked at the name resolution
+/// either, for the whole life of the disk. A disk created in SQL is not registered. The hosts that the storage
+/// tells the server to go to, such as a redirect to another region, are checked as before.
+[[maybe_unused]] static void addInternalHostOfDisk(const Poco::URI & uri)
+{
+    NameResolutionFilter::addInternalHost(uri.getHost());
+}
+
 #if USE_AWS_S3
 namespace
 {
@@ -181,15 +190,6 @@ static std::string getEndpoint(
         const ContextPtr & context)
 {
     return context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
-}
-
-/// The endpoint of a disk from the server configuration (`RemoteHostFilterCheck::None`) is not subject to
-/// `remote_url_allow_hosts`, and with `check_name_resolution` its host is not checked at the name resolution
-/// either, for the whole life of the disk. A disk created in SQL is not registered. The hosts that the storage
-/// tells the server to go to, such as a redirect to another region, are checked as before.
-[[maybe_unused]] static void addInternalHostOfDisk(const Poco::URI & uri)
-{
-    NameResolutionFilter::addInternalHost(uri.getHost());
 }
 
 /// host[:port]/bucket of an S3 endpoint, as in an <s3_bucket> entry.
