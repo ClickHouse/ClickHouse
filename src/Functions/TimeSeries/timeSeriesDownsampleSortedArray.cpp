@@ -3,7 +3,6 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
@@ -38,7 +37,9 @@ namespace
 }
 
 /// Function timeSeriesDownsampleSortedArray(sorted_samples, interval) keeps the last sample of each interval
-/// [k * interval, (k + 1) * interval) counted from the Unix epoch. The samples are passed as for timeSeriesSliceSortedArray.
+/// (k * interval, (k + 1) * interval] counted from the Unix epoch, so a sample at exactly (k + 1) * interval is kept,
+/// as in VictoriaMetrics: https://github.com/VictoriaMetrics/VictoriaMetrics/blob/eeff96204e1a26f5a797f8b4523fa2ec30ccfd96/lib/storage/dedup.go#L35-L41
+/// The samples are passed as for timeSeriesSliceSortedArray.
 /// The TTL rules generated for the `samples_downsampling_periods` setting of a TimeSeries table use it.
 class FunctionTimeSeriesDownsampleSortedArray final : public IFunction
 {
@@ -143,7 +144,14 @@ private:
         const auto & source_tuples = samples_column.getData();
         const auto & offsets = samples_column.getOffsets();
 
-        auto interval_start = [&](size_t i) { return DateLUTImpl::roundDownToMultiple(toTicks(timestamps_data[i]), interval_ticks); };
+        /// The end of the interval of a sample in units of the interval: the timestamp divided by the interval and rounded up.
+        /// The division rounds towards zero, which is up for a negative timestamp. The end in ticks could overflow `Int64`.
+        auto interval_end = [&](size_t i)
+        {
+            const Int64 ticks = toTicks(timestamps_data[i]);
+            const Int64 quotient = ticks / interval_ticks;
+            return quotient + static_cast<Int64>((ticks > 0) && (quotient * interval_ticks != ticks));
+        };
 
         /// A sample is kept if the next sample of the array belongs to another interval, or there is no next sample.
         IColumn::Filter filter(source_tuples.size(), static_cast<UInt8>(0));
@@ -159,10 +167,10 @@ private:
             const size_t end = offsets[i];
             if (begin < end)
             {
-                Int64 current = interval_start(begin);
+                Int64 current = interval_end(begin);
                 for (size_t j = begin; j + 1 < end; ++j)
                 {
-                    const Int64 next = interval_start(j + 1);
+                    const Int64 next = interval_end(j + 1);
                     const bool keep = (next != current);
                     filter[j] = keep;
                     res_size += keep;
@@ -226,7 +234,8 @@ REGISTER_FUNCTION(TimeSeriesDownsampleSortedArray)
     FunctionDocumentation::Description description = R"(
 Keeps the last sample of each interval of a time series and removes the other samples.
 
-The intervals are `[k * interval, (k + 1) * interval)` counted from the Unix epoch, whatever the timezone of the timestamps is.
+The intervals are `(k * interval, (k + 1) * interval]` counted from the Unix epoch, whatever the timezone of the timestamps is,
+as in the deduplication of VictoriaMetrics: a sample at exactly `(k + 1) * interval` is the last sample of its interval and is kept.
 A kept sample keeps its timestamp.
 
 The samples are passed as an array of tuples sorted by timestamp whose first element is the timestamp, as for `timeSeriesSliceSortedArray`.
@@ -254,9 +263,9 @@ This function is in private preview, enable it by setting `enable_time_series_ta
 SELECT timeSeriesDownsampleSortedArray([(100, 1.), (110, 2.), (119, 3.), (120, 4.), (130, 5.)]::Array(Tuple(UInt32, Float64)), 20) AS result
         )",
         R"(
-┌─result────────────┐
-│ [(119,3),(130,5)] │
-└───────────────────┘
+┌─result────────────────────┐
+│ [(100,1),(120,4),(130,5)] │
+└───────────────────────────┘
         )"
     }
     };

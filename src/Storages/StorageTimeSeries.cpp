@@ -1236,6 +1236,8 @@ TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset + samples_bucket_st
 ```
 
 A row is reduced when a merge rewrites it; until then queries read the raw samples, and `min_time` stays a lower bound.
+The intervals are `(k * interval, (k + 1) * interval]`, and a row holds the samples of `[bucket, bucket + samples_bucket_step_seconds)`,
+so a sample at exactly `bucket` ends an interval which starts in the previous row: that row keeps its last sample of the interval too.
 The inner table gets the `MergeTree` setting `ttl_group_by_only_fully_expired_parts = 1`, so a part is rewritten once per level,
 when all its rows have expired for it. The recent samples table is not reduced. PromQL queries are not changed:
 a window shorter than the interval of a reduced range can find no sample.

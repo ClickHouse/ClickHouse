@@ -1,5 +1,7 @@
 -- The levels of `samples_downsampling_periods` become TTL GROUP BY rules of the inner samples table: a row whose samples are all
--- older than the offset keeps the last float and histogram sample of each interval. OPTIMIZE reduces every row that has expired.
+-- older than the offset keeps the last float and histogram sample of each interval (k * interval, (k + 1) * interval].
+-- A row holds the samples of [bucket, bucket + step), so a sample at exactly `bucket` ends an interval of the previous row
+-- and is kept as well. OPTIMIZE reduces every row that has expired.
 
 SET enable_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -26,7 +28,7 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LI
 SELECT create_table_query LIKE '%samples_downsampling_periods%', create_table_query LIKE '%ttl_group_by_only_fully_expired_parts%' FROM system.tables WHERE database = currentDatabase() AND name = 'ts_copy';
 DROP TABLE ts_copy;
 
-SELECT '-- the rows past both levels keep the last sample of each 60 second interval';
+SELECT '-- the rows past both levels keep the last sample of each 60 second interval, and the sample at the start of the row';
 
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(0, 3), 1.), (toDateTime64(10, 3), 2.), (toDateTime64(19, 3), 3.), (toDateTime64(20, 3), 4.), (toDateTime64(45, 3), 5.), (toDateTime64(59, 3), 6.)]),
@@ -42,7 +44,7 @@ OPTIMIZE TABLE ts FINAL;
 SELECT bucket, samples FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY bucket;
 DROP TABLE ts;
 
-SELECT '-- the rows past the first level only keep the last sample of each 20 second interval';
+SELECT '-- the rows past the first level only keep the last sample of each 20 second interval, and the sample at the start of the row';
 
 CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '120:20,36500d:60';

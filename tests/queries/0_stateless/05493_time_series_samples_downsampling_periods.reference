@@ -5,23 +5,23 @@ AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (
 -- a copy pinned to a version without the downsampling setting does not inherit it
 1
 0	0
--- the rows past both levels keep the last sample of each 60 second interval
-1970-01-01 00:00:00.000	[('1970-01-01 00:00:59.000',6)]	1970-01-01 00:00:00.000	1970-01-01 00:00:59.000
-1970-01-01 00:01:00.000	[('1970-01-01 00:01:30.000',8)]	1970-01-01 00:01:00.000	1970-01-01 00:01:30.000
+-- the rows past both levels keep the last sample of each 60 second interval, and the sample at the start of the row
+1970-01-01 00:00:00.000	[('1970-01-01 00:00:00.000',1),('1970-01-01 00:00:59.000',6)]	1970-01-01 00:00:00.000	1970-01-01 00:00:59.000
+1970-01-01 00:01:00.000	[('1970-01-01 00:01:00.000',7),('1970-01-01 00:01:30.000',8)]	1970-01-01 00:01:00.000	1970-01-01 00:01:30.000
 1970-01-01 00:02:00.000	[('1970-01-01 00:02:11.000',10)]	1970-01-01 00:02:10.000	1970-01-01 00:02:11.000
 -- a late sample in a reduced interval is reduced by the next merge
-1970-01-01 00:00:00.000	[('1970-01-01 00:00:59.000',6)]
-1970-01-01 00:01:00.000	[('1970-01-01 00:01:40.000',0)]
+1970-01-01 00:00:00.000	[('1970-01-01 00:00:00.000',1),('1970-01-01 00:00:59.000',6)]
+1970-01-01 00:01:00.000	[('1970-01-01 00:01:00.000',7),('1970-01-01 00:01:40.000',0)]
 1970-01-01 00:02:00.000	[('1970-01-01 00:02:11.000',10)]
--- the rows past the first level only keep the last sample of each 20 second interval
-[(19,19),(20,20),(59,59)]
+-- the rows past the first level only keep the last sample of each 20 second interval, and the sample at the start of the row
+[(0,0),(20,20),(59,59)]
 -- a row expires at the start of its bucket + the bucket step + the offset: a row which is not old enough is kept as is
 ['2000-01-02 00:01:00']
-2000-01-01 00:00:00.000	3
+2000-01-01 00:00:00.000	4
 in an hour	60
 -- the intervals count from the Unix epoch for any type and timezone of the timestamps
-[6,13,20,27,34,41,48,55,62,69]
-[6,13,20,27,34,41,48,55,62,69]
+[0,7,14,21,28,35,42,49,56,63,69]
+[0,7,14,21,28,35,42,49,56,63,69]
 -- a bucket after 2106 is not expired
 2110-01-01 00:00:00.000	60
 -- the histogram samples are reduced the same way, the float samples of the same row independently

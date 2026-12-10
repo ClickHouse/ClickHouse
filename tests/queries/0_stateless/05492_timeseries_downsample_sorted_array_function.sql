@@ -1,4 +1,5 @@
--- Function `timeSeriesDownsampleSortedArray` keeps the last sample of each interval counted from the Unix epoch.
+-- Function `timeSeriesDownsampleSortedArray` keeps the last sample of each interval (k * interval, (k + 1) * interval]
+-- counted from the Unix epoch.
 
 SET session_timezone = 'UTC';
 SET enable_time_series_table = 1;
@@ -13,8 +14,14 @@ SELECT timeSeriesDownsampleSortedArray(samples, 20) AS interval_20,
        timeSeriesDownsampleSortedArray([]::Array(Tuple(UInt32, Float64)), 20) AS empty_array
 FORMAT Vertical;
 
+SELECT '-- a sample at exactly the end of an interval belongs to that interval and is kept';
+WITH arrayMap(i -> (toDateTime(i * 900, 'UTC'), toFloat64(i)), range(8)) AS samples
+SELECT arrayMap(x -> formatDateTime(x.1, '%H:%i'), timeSeriesDownsampleSortedArray(samples, 3600));
+SELECT timeSeriesDownsampleSortedArray([(99, 1.), (100, 2.), (101, 3.)]::Array(Tuple(UInt32, Float64)), 20);
+SELECT timeSeriesDownsampleSortedArray([(0, 1.), (1, 2.)]::Array(Tuple(UInt32, Float64)), 20);
+
 SELECT '-- duplicate timestamps belong to the same interval: the last one is kept';
-SELECT timeSeriesDownsampleSortedArray([(100, 1.), (110, 2.), (110, 3.), (120, 4.)]::Array(Tuple(UInt32, Float64)), 20);
+SELECT timeSeriesDownsampleSortedArray([(101, 1.), (110, 2.), (120, 3.), (120, 4.), (130, 5.)]::Array(Tuple(UInt32, Float64)), 20);
 
 SELECT '-- DateTime and DateTime64 timestamps';
 SELECT timeSeriesDownsampleSortedArray([(toDateTime(100), 1.), (toDateTime(110), 2.), (toDateTime(120), 3.)], 20);
@@ -23,9 +30,9 @@ SELECT timeSeriesDownsampleSortedArray([('2025-06-01 00:00:15'::DateTime64(3), 1
 SELECT '-- the intervals count from the Unix epoch in UTC for any timezone of the timestamps';
 SELECT arrayMap(x -> toUnixTimestamp(x.1), timeSeriesDownsampleSortedArray(arrayMap(i -> (toDateTime64(i, 3, 'Asia/Kolkata'), toFloat64(i)), range(70)), 7));
 
-SELECT '-- the timestamps before the epoch are rounded down, at any precision';
+SELECT '-- the intervals before the epoch are left-open and right-closed too, at any precision';
 SELECT arrayMap(x -> toUnixTimestamp64Second(x.1), timeSeriesDownsampleSortedArray(arrayMap(i -> (toDateTime64(i - 60, 3), toFloat64(i)), range(60)), 20));
-SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray([(fromUnixTimestamp64Micro(-20000001), 1.), (fromUnixTimestamp64Micro(-19999999), 2.)], 20));
+SELECT arrayMap(x -> x.2, timeSeriesDownsampleSortedArray([(fromUnixTimestamp64Micro(-20000001), 1.), (fromUnixTimestamp64Micro(-20000000), 2.), (fromUnixTimestamp64Micro(-19999999), 3.)], 20));
 
 SELECT '-- one array per row, a constant array';
 SELECT number, arrayMap(x -> x.2, timeSeriesDownsampleSortedArray(arrayMap(i -> (toUInt32(i), i), range(number)), 3)) FROM numbers(8);
@@ -38,7 +45,7 @@ SELECT timeSeriesDownsampleSortedArray(timeSeriesDownsampleSortedArray(samples, 
        length(timeSeriesDownsampleSortedArray(samples, 300));
 
 SELECT '-- the array is not checked to be sorted: a sample followed by a sample of another interval is kept';
-SELECT timeSeriesDownsampleSortedArray([(150, 1.), (100, 2.), (110, 3.), (30, 4.)]::Array(Tuple(UInt32, Float64)), 20);
+SELECT timeSeriesDownsampleSortedArray([(150, 1.), (101, 2.), (110, 3.), (30, 4.)]::Array(Tuple(UInt32, Float64)), 20);
 
 SELECT '-- the type of the result: the names of the tuple elements are kept, the `SimpleAggregateFunction` wrapper is not';
 DROP TABLE IF EXISTS downsample_samples;
