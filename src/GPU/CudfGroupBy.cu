@@ -519,7 +519,7 @@ public:
         }
 
         /// The originals are freed in the order of `other`'s stream, which waits for the copies, on an exception too.
-        waitFor(stream, other.stream);
+        stream.wait(other.stream);
         std::vector<std::unique_ptr<cudf::table>> copies;
         try
         {
@@ -527,10 +527,10 @@ public:
         }
         catch (...)
         {
-            waitFor(other.stream, stream);
+            other.stream.wait(stream);
             throw;
         }
-        waitFor(other.stream, stream);
+        other.stream.wait(stream);
 
         for (auto & copy : copies)
             parts.add(std::move(copy));
@@ -899,7 +899,7 @@ public:
             return 0;
 
         for (const auto & of_lanes : streams)
-            waitFor(stream, of_lanes);
+            stream.wait(of_lanes);
         std::unique_ptr<cudf::table> merged;
         try
         {
@@ -910,11 +910,11 @@ public:
         {
             /// The open groups are freed in the order of the streams of their lanes, after what the merge queued.
             for (const auto & of_lanes : streams)
-                waitFor(of_lanes, stream);
+                of_lanes.wait(stream);
             throw;
         }
         for (const auto & of_lanes : streams)
-            waitFor(of_lanes, stream);
+            of_lanes.wait(stream);
         for (auto & lane : lanes)
             lane.open_groups.clear();
         final_groups = std::make_unique<FinishedGroups>(std::move(merged), group_types, keys.size(), stream);
