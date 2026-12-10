@@ -52,7 +52,7 @@ enum class QuantileSecondArgument : uint8_t
   */
 
 /// Checks the number of the levels and the arguments.
-/// Returns true if the second argument is a weight of the type `UInt128` or `UInt256`.
+/// Returns true if the second argument is a weight of the type `UInt128`, `UInt256` or `UInt512`.
 bool checkQuantileFunctionArguments(
     const char * name, bool returns_many, size_t num_levels, const DataTypes & argument_types, QuantileSecondArgument second_argument);
 
@@ -135,7 +135,7 @@ private:
 
     DataTypePtr & argument_type;
 
-    /// The weight is `UInt128` or `UInt256`, see `getWeight`.
+    /// The weight is `UInt128`, `UInt256` or `UInt512`, see `getWeight`.
     bool weight_is_wide = false;
 
 public:

@@ -113,45 +113,33 @@ File/S3 引擎/表函数会将包含 &#39;::&#39; 的路径解析为 `<archive> 
 
 ## allow_database_glue_catalog {#allow_database_glue_catalog}
 
-<BetaBadge />
-
 **别名**：`allow_experimental_database_glue_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_glue_catalog` 添加了别名"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'glue' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_glue_catalog`，该名称现已成为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Glue 目录的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_glue_catalog`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_glue_catalog` 添加了别名"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'glue' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_glue_catalog`，该名称现已成为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'glue'` 的数据库引擎 `DataLakeCatalog`
 
-Cloud 默认值：`1`。
-
 ## allow_database_iceberg {#allow_database_iceberg}
-
-<BetaBadge />
 
 **别名**：`allow_experimental_database_iceberg`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_iceberg` 添加了别名"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。该设置最初名为 `allow_experimental_database_iceberg`，该名称现为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Iceberg 目录的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_iceberg`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_iceberg` 添加了别名"}]}, {"id": "row-3","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。该设置最初名为 `allow_experimental_database_iceberg`，该名称现为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'iceberg'` 的 数据库引擎 `DataLakeCatalog`
 
-Cloud 默认值：`1`。
-
 ## allow_database_unity_catalog {#allow_database_unity_catalog}
-
-<BetaBadge />
 
 **别名**: `allow_experimental_database_unity_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_unity_catalog` 添加了别名"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'unity' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_unity_catalog`，该名称现已成为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Unity catalog 的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_unity_catalog`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_unity_catalog` 添加了别名"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'unity' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_unity_catalog`，该名称现已成为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'unity'` 的 数据库引擎 `DataLakeCatalog`
-
-Cloud 默认值: `1`。
 
 ## allow_ddl {#allow_ddl}
 
@@ -225,7 +213,9 @@ Cloud 默认值: `1`。
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-允许以列式方式执行 multiIf 函数
+允许 `multiIf` 函数一次性对整列计算结果，而不是逐行计算，从而提升执行速度。
+
+仅当结果类型为数值、`Decimal`、日期或日期时间类型、`Enum`、`IPv4` 或 `IPv6`，且该函数的分支数不超过 255 个时，才会使用列式执行。其他情况下，无论此设置的值如何，均使用逐行执行。
 
 ## allow_expire_snapshots {#allow_expire_snapshots}
 

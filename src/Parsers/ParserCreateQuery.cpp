@@ -30,6 +30,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Core/UUID.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -1840,7 +1841,7 @@ bool ParserCreateNamedCollectionQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
         return false;
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     while (true)
     {
@@ -2001,9 +2002,9 @@ bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || dictionary_p.parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserCreateQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE"] =
     {
@@ -2971,6 +2972,54 @@ The codec keeps no memory between blocks. The tables of the compressor are alloc
 This codec is experimental and requires `SET enable_minlz_codec = 1` to use.
 </Note>
 
+### MISA77 {#misa77}
+
+<ExperimentalBadge/>
+
+`MISA77[(level)]` — [`misa77` compression algorithm](https://github.com/welcome-to-the-sunny-side/misa77) with configurable `level`. Possible levels: \[1, 6\] and \[11, 13\]. Default level: 3.
+
+`MISA77` is a codec for the compress-once, decompress-many pattern, like `ZXC`: it spends more CPU time on compression to decompress faster. The two ranges of levels are two kinds of compressors, and within a range a higher level compresses better and slower:
+
+- Levels 1 to 6 are pure LZ, like `LZ4`, `LZ4HC` and `ZXC`. Levels 1 to 5 write a format of ClickHouse: the light format of the library, changed for columns of repeated values. A match is as long as the repeated data is (in the library it is at most 32 bytes long, so its data cannot become more than about 10 times smaller), and its source can be as near as 16 bytes behind (in the library, 33 bytes), so a run of equal numbers is a single match. Level 6 writes the heavy format of the library, and it is the slowest one to compress.
+- Levels 11 to 13 add entropy coding, like `ZSTD`. They also find values of a fixed width that change slowly and encode their differences, like the `Delta` codec. A column of equal values cannot become more than 150 to 230 times smaller.
+
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, on AWS Graviton4, with the speed in MB of uncompressed data per second on one CPU core:
+
+| Codec | Compression ratio | Compression speed | Decompression speed |
+|---|---:|---:|---:|
+| `LZ4` | 3.10 | 1107 | 3981 |
+| `LZ4HC` | 4.16 | 42.5 | 4280 |
+| `ZXC(3)` | 3.21 | 399 | 9483 |
+| `ZXC(4)` | 3.40 | 299 | 9137 |
+| `ZXC(5)` | 3.84 | 153 | 9311 |
+| `ZXC(6)` | 4.56 | 18.1 | 7293 |
+| `ZXC(7)` | 5.28 | 11.6 | 5800 |
+| `ZSTD(1)` | 5.16 | 649 | 2032 |
+| `ZSTD(3)` | 5.44 | 536 | 2266 |
+| `ZSTD(12)` | 5.83 | 33.2 | 2542 |
+| `ZSTD(22)` | 6.48 | 5.45 | 2221 |
+| `MISA77(1)` | 3.35 | 521 | 11481 |
+| `MISA77(2)` | 3.53 | 359 | 10653 |
+| `MISA77(3)` | 3.66 | 186 | 11241 |
+| `MISA77(4)` | 3.82 | 71.7 | 10317 |
+| `MISA77(5)` | 4.13 | 15.1 | 10115 |
+| `MISA77(6)` | 4.47 | 3.47 | 7401 |
+| `MISA77(11)` | 6.07 | 40.3 | 3458 |
+| `MISA77(12)` | 6.31 | 7.31 | 3727 |
+| `MISA77(13)` | 6.74 | 3.12 | 3926 |
+
+- The pure LZ levels are decompressed 2.5 to 2.9 times faster than `LZ4`, and faster than the level of `ZXC` with the nearest compression ratio. `MISA77(1)` is ahead of `ZXC(3)` in all three numbers: the data is 4% smaller, compression is 1.3 times faster and decompression is 1.2 times faster. `MISA77(3)` makes the data 7% smaller than `ZXC(4)` and is decompressed 1.2 times faster, at 0.62 of its compression speed. `MISA77(5)` makes the data 7% smaller than `ZXC(5)` and is decompressed 1.09 times faster, but compresses 10 times slower; it has the compression ratio of `LZ4HC`, is decompressed 2.4 times faster and compresses 2.8 times slower.
+- On x86-64 (Intel Sapphire Rapids, with AVX2) the margins are wider: levels 1 to 5 are decompressed at 11.6 to 12.9 GB/s, which is 2.8 to 3.1 times faster than `LZ4` and 1.4 to 1.6 times faster than the level of `ZXC` with the nearest compression ratio.
+- The advantage in the decompression speed over the level of `ZXC` with the nearest compression ratio depends on the data: on AWS Graviton4 it is from 1.15 to 1.8 times on NOAA, `hits` and OnTime, and up to 1.2 times on text (Amazon reviews). On `JSON` (Bluesky) only levels 1 and 2 have it: `ZXC(5)` is decompressed 1.4 times faster than `MISA77(4)` and `MISA77(5)` there, with the data 1 to 3% larger.
+- A match cannot be nearer than 16 bytes, so columns of integers with short runs of equal values are compressed worse than with `LZ4`: `UserID` of `hits` becomes 3.3 times smaller with `MISA77(3)` and 5.3 times smaller with `LZ4`.
+- The levels with entropy coding compress as slow as the high levels of `ZSTD` (level 11 is close to `ZSTD(12)`), and decompress about 1.5 times faster than `ZSTD`: from 0.9 to 2 times, depending on the table. With level 11, a table is from 6% larger to 39% smaller than with `ZSTD(3)`. The gain is the largest on columns of numbers that change slowly. `ZSTD` compresses such columns better still after the `Delta` codec: `CODEC(Delta, ZSTD)`.
+
+Compression allocates its working memory for every block. For a block of 1 MiB, it is from 0.3 to 2.7 MiB with levels 1 to 4, from 28 to 35 MiB with levels 5, 6 and 11, and from 50 to 65 MiB with levels 12 and 13. With levels 1, 2 and 4, most of this memory does not depend on the size of the block (0.13, 0.25 and 2.6 MiB), which makes them slow on small blocks. The levels with entropy coding are made for large blocks: level 11 compresses blocks of 64 KiB and less worse than `ZSTD(1)`.
+
+<Note>
+This codec is experimental and requires `SET enable_misa77_codec = 1` to use. The format of levels 1 to 5 is defined in ClickHouse, and other programs that use the `misa77` library do not read it. For the other levels, the `misa77` library does not promise a stable format of the compressed data before its version 1.0. The codec is not available in builds for big-endian platforms.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>
@@ -3311,9 +3360,7 @@ When the data type is not known, as for marks, the first alternative that is app
 
 ## Adaptive Codec Selection {#adaptive-codec-selection}
 
-<BetaBadge/>
-
-The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) enabled, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
+The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
 
 <Note>
 Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
@@ -3328,8 +3375,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;
@@ -3766,6 +3812,7 @@ Available refresh settings:
 * `refresh_retry_max_backoff_ms` - Limit on the exponential growth of delay between refresh attempts. Default: 60000 ms (1 minute).
 * `all_replicas` - In a [Replicated database](/reference/engines/database-engines/replicated) with `APPEND`, controls whether all replicas refresh independently or only one replica refreshes at each scheduled time. Cannot be changed after the view is created. Default: `false`.
 * `refresh_coordination_jitter_ms` - If refreshes are coordinated across replicas, each replica waits a random delay of up to this long before starting a due refresh, so that refreshes are spread across replicas even without `RANDOMIZE FOR`. The delay is not reflected in `next_refresh_time`. 0 disables the delay. Default: 1000 ms.
+* `allow_refresh` - Whether this replica starts refreshes. If `false`, the replica does not start new refreshes, a refresh that is already running finishes, and [`system.view_refreshes`](/reference/system-tables/view_refreshes) shows the status `RefreshNotAllowed`. In ClickHouse Cloud it can be changed for one service with [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group), for example to refresh a view only on one service of a warehouse. Default: `true`.
 
 ### Changing Refresh Parameters {#changing-refresh-parameters}
 
