@@ -6634,6 +6634,12 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 if (const_value.isNull())
                     return std::nullopt;
                 const_type = key_expr_type_not_null;
+                /// `tryConvertFieldToType` keeps a string longer than `FixedString(N)` as is (its tail is
+                /// not all zero bytes, see above). Such a bound is not a value of the key type, so label it
+                /// as `String`: the comparison of `FixedString` with `String` zero-pads the shorter operand.
+                if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get());
+                    fixed_key && const_value.safeGet<String>().size() > fixed_key->getN())
+                    const_type = std::make_shared<DataTypeString>();
                 /// This exact conversion preserves the candidate's relaxation state.
             }
         }
