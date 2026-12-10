@@ -110,7 +110,7 @@ struct AggregateFunctionIntervalLengthSumData
     }
 
     /// A segment with a NaN end has no place in the order of the segments, and the length of the union is undefined.
-    bool hasNaN() const
+    [[nodiscard]] bool hasNaN() const
     {
         if constexpr (is_floating_point<T>)
             return std::any_of(segments.begin(), segments.end(), [](const Segment & s) { return isNaN(s.first) || isNaN(s.second); });
