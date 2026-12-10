@@ -15,6 +15,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <fmt/format.h>
@@ -269,6 +270,9 @@ class Translator
 public:
     ASTPtr translate(const KQLTabularExpression & query)
     {
+        /// A chain of `let` bindings nests tabular expressions deeper than the parser ever recursed.
+        checkStackSize();
+
         SelectBuilder builder;
         buildSource(builder, *query.source);
 

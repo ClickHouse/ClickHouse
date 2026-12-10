@@ -19,13 +19,7 @@ namespace DB::CoreSettings
 /// Rewrites the value in place and returns whether anything was masked.
 using ValueMaskingFunc = std::function<bool(String &)>;
 
-/// A URL carries its credential either as `user:password@` userinfo or, when it is presigned, in the
-/// query parameters, and either form can appear in the same setting.
-///
-/// Scanning for a presigned parameter is only sound on a value that is one whole URL: such a value
-/// ends at `&`, at `#` or at the end of the text, so on a URL embedded in a longer string it would
-/// run past the end of the URL. Every setting masked with this holds one whole URL, so the
-/// precondition holds by construction and needs no check.
+/// `maskURICredentials` for a setting that holds one whole URL.
 inline bool maskURLCredentials(String & value)
 {
     /// A statement is masked for logging before its settings are validated, so a value that no URI
@@ -36,11 +30,7 @@ inline bool maskURLCredentials(String & value)
         return true;
     }
 
-    /// `maskURIUserinfo` ends the authority where the RFC does, but the consumer of the value may read a
-    /// wider userinfo, as the MongoDB driver does in `mongodb://u:1?pw@1@host`.
-    bool masked = maskURIUserinfo(value) || maskURIPassword(&value);
-    masked |= maskPresignedURLParameters(value);
-    return masked;
+    return maskURICredentials(value);
 }
 
 /// The settings of the query-level `Settings` collection whose value can carry a credential, and how

@@ -25,6 +25,7 @@ extern const Event AutoParallelReplicasNoStatistics;
 extern const Event RuntimeDataflowStatisticsInputBytes;
 extern const Event RuntimeDataflowStatisticsOutputBytes;
 extern const Event RuntimeDataflowStatisticsOutputNanoseconds;
+extern const Event RuntimeDataflowStatisticsCountedRangesLimitReached;
 }
 
 namespace DB
@@ -73,6 +74,39 @@ void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistic
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsInputBytes, stats.input_bytes);
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsOutputBytes, stats.output_bytes);
     stats_cache->set(key, std::make_shared<RuntimeDataflowStatistics>(stats));
+}
+
+void RuntimeDataflowStatisticsBlock::addReadRangesRegistry(ReadRangesRegistry * registry)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    read_ranges_registries.push_back(registry);
+}
+
+void RuntimeDataflowStatisticsBlock::removeReadRangesRegistry(ReadRangesRegistry * registry)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    std::erase(read_ranges_registries, registry);
+}
+
+bool RuntimeDataflowStatisticsBlock::readRangesOverLimit(size_t growth) const
+{
+    const size_t grown = read_ranges.load(std::memory_order_relaxed) + growth;
+    return max_counted_ranges && grown > max_counted_ranges
+        && (!sweeping_read_ranges.load(std::memory_order_relaxed) || grown - max_counted_ranges > max_counted_ranges);
+}
+
+void RuntimeDataflowStatisticsBlock::countAndFreeReadRanges(size_t growth)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    /// Another thread past the limit has freed the ranges meanwhile.
+    if (!readRangesOverLimit(growth))
+        return;
+
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
+    sweeping_read_ranges.store(true, std::memory_order_relaxed);
+    for (auto * registry : read_ranges_registries)
+        registry->countAndFree();
+    sweeping_read_ranges.store(false, std::memory_order_relaxed);
 }
 
 RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()

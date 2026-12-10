@@ -1097,8 +1097,12 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Stri
     auto stream = factory();
 
     std::lock_guard lock(mutex);
+    /// Before the stream, so that a stream is never left without its sink.
+    CompressedBlockRanges * sink = ranges_part_hash ? getRangesSink(stream_name) : nullptr;
     auto [it, inserted] = streams.try_emplace(stream_name, std::move(stream));
     chassert(inserted);
+    if (sink)
+        it->second->setRangesReadSink(sink);
     return *it->second;
 }
 
@@ -1140,10 +1144,32 @@ void MergeTreeReaderWide::FileStreams::forEach(const std::function<void(const St
         callback(stream_name, *stream);
 }
 
-CompressedBlockRanges & MergeTreeReaderWide::getRangesRead(const String & stream_name)
+void MergeTreeReaderWide::FileStreams::attachRangesSinks(UInt64 part_hash)
 {
-    std::lock_guard lock(ranges_read_mutex);
-    return ranges_read[stream_name].ranges;
+    std::lock_guard lock(mutex);
+    ranges_part_hash = part_hash;
+    for (const auto & [stream_name, stream] : streams)
+        stream->setRangesReadSink(getRangesSink(stream_name));
+}
+
+CompressedBlockRanges * MergeTreeReaderWide::FileStreams::getRangesSink(const String & stream_name)
+{
+    /// Room for the new sink first: a sink in the map but not in the list would never be registered.
+    if (ranges_read_list.size() == ranges_read_list.capacity())
+        ranges_read_list.reserve(std::max<size_t>(16, 2 * ranges_read_list.size()));
+    auto [it, inserted] = ranges_read.try_emplace(stream_name);
+    if (inserted)
+    {
+        it->second.file = ReadRangesRegistry::getFileKey(*ranges_part_hash, stream_name);
+        ranges_read_list.push_back(&it->second);
+    }
+    return &it->second.ranges;
+}
+
+std::span<MergeTreeReaderWide::FileStreams::RangesRead * const> MergeTreeReaderWide::FileStreams::getRangesRead() const
+{
+    std::lock_guard lock(mutex);
+    return ranges_read_list;
 }
 
 void MergeTreeReaderWide::setReadRangesRegistry(ReadRangesRegistryPtr registry)
@@ -1152,8 +1178,8 @@ void MergeTreeReaderWide::setReadRangesRegistry(ReadRangesRegistryPtr registry)
     /// A granule served from the columns cache loads nothing from the part and could not be measured, so the reader stops
     /// reading from the cache; it still writes to it.
     columns_cache_reads_possible = false;
-    /// The streams created later get their sink in `getOrAddStream`.
-    streams.forEach([&](const String & stream_name, MergeTreeReaderStream & stream) { stream.setRangesReadSink(&getRangesRead(stream_name)); });
+    if (read_ranges_registry)
+        streams.attachRangesSinks(getReadRangesPartHash());
 }
 
 void MergeTreeReaderWide::registerReadRanges()
@@ -1162,16 +1188,8 @@ void MergeTreeReaderWide::registerReadRanges()
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    std::lock_guard lock(ranges_read_mutex);
-    for (auto & [stream_name, stream_ranges] : ranges_read)
-    {
-        if (stream_ranges.ranges.empty())
-            continue;
-        if (!stream_ranges.read_ranges)
-            stream_ranges.read_ranges = &read_ranges_registry->getReadRanges(
-                data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + stream_name);
-        read_ranges_registry->registerRanges(*stream_ranges.read_ranges, stream_ranges.ranges);
-    }
+    /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the ranges do not change.
+    read_ranges_registry->registerRanges(streams.getRangesRead());
 }
 
 bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) const
@@ -1234,8 +1252,6 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(const ISerialization
                 std::move(marks_loader), profile_callback, clock_type);
             /// Streams of `Dynamic` subcolumns are created while a task reads, after the map was announced.
             stream->updateReadRequestMap(read_request_map);
-            if (read_ranges_registry)
-                stream->setRangesReadSink(&getRangesRead(stream_name));
             return stream;
         };
 

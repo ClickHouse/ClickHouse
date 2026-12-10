@@ -227,6 +227,17 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     if (is_projection)
         context->checkAccess(
             AccessType::ALTER_ADD_PROJECTION, context->resolveDatabase(query.getDatabase()), query.getTable());
+    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
+    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
+    /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
+    else
+    {
+        context->checkAccess(
+            AccessType::SHOW_TABLES, context->resolveDatabase(query.getDatabase()), query.getTable());
+        /// the `ADD INDEX` checks validate the whole table, so their errors can name any column
+        if (query.kind == ASTHypotheticalObjectQuery::Create)
+            context->checkAccess(AccessType::SHOW_COLUMNS, context->resolveDatabase(query.getDatabase()), query.getTable());
+    }
 
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
