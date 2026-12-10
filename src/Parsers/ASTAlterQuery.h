@@ -215,6 +215,8 @@ public:
 
     bool first = false;         /// option for ADD_COLUMN, MODIFY_COLUMN
 
+    bool on_local_group = false; /// for `MODIFY SETTING ... ON LOCAL GROUP`
+
     /// To distinguish REPLACE and ATTACH PARTITION partition FROM db.table
     bool replace = true;
 
