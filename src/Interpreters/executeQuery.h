@@ -52,6 +52,7 @@ using QueryFinishCallback = std::function<void()>;
 /// resolves its table. The HTTP handler uses it to send a deferred HTTP 100 Continue response, so that a request
 /// rejected by a quota does not transfer its body, and to create the destination table of a path upload.
 using HTTPContinueCallback = std::function<void()>;
+using QuerySettingsAppliedCallback = std::function<void()>;
 
 
 /// Parse and execute a query.
@@ -97,7 +98,7 @@ void executeQuery(
 
 
 /// More low-level function for server-to-server interaction.
-/// Prepares a query for execution but doesn't execute it.
+/// Prepares a query's pipeline. Interpreters may execute synchronous work before returning.
 /// Returns a pair of parsed query and BlockIO which, when used, will result in query execution.
 /// This means that the caller can to the extent control the query execution pipeline.
 ///
@@ -115,7 +116,8 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     ContextMutablePtr context,       /// DB, tables, data types, storage engines, functions, aggregate functions...
     QueryFlags flags = {},
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,    /// To which stage the query must be executed.
-    QueryResultDetails * result_details = nullptr    /// If not null, filled with the details of the result.
+    QueryResultDetails * result_details = nullptr,    /// If not null, filled with the details of the result.
+    const QuerySettingsAppliedCallback & on_query_settings_applied = {} /// Called synchronously after SQL settings, before interpreter work.
 );
 
 /// Schedules the query on the background query pool. The returned future becomes ready once the query
