@@ -17,6 +17,7 @@
 #include <pcg_random.hpp>
 
 #include <base/types.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <Core/Field.h>
 #include <Common/Exception.h>
@@ -51,6 +52,9 @@ namespace CurrentMetrics
     extern const Metric TablesLoaderBackgroundThreads;
     extern const Metric TablesLoaderBackgroundThreadsActive;
     extern const Metric TablesLoaderBackgroundThreadsScheduled;
+    extern const Metric LocalThread;
+    extern const Metric LocalThreadActive;
+    extern const Metric LocalThreadScheduled;
 }
 
 namespace DB::ErrorCodes
@@ -1935,6 +1939,62 @@ TEST(AsyncLoader, MandatorySpawnHandoffBetweenPrioritiesOnOneFreeThread)
     limits.restore();
 
     ASSERT_EQ(jobs_done, 2);
+}
+
+// A loader job that schedules a long-lived thread makes its worker take a slot of the global pool for
+// itself, because it may wait for that thread. Once the job has finished, the worker must give that slot
+// back before it hands off to the next priority, or the mandatory spawn finds no slot left and throws.
+TEST(AsyncLoader, MandatorySpawnHandoffAfterJobScheduledLongLivedThread)
+{
+    GlobalThreadPoolLimits limits;
+    limits.pool.setMaxThreads(2);
+    limits.pool.setMaxFreeThreads(0);
+    limits.pool.setQueueSize(1000);
+
+    std::atomic<bool> persistent_started = false;
+    std::atomic<bool> release_persistent = false;
+    ThreadPool persistent_pool(
+        CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled,
+        /* max_threads = */ 1, /* max_free_threads = */ 0, /* queue_size = */ 0);
+    persistent_pool.setJobsAreLongLived();
+    SCOPE_EXIT({
+        release_persistent = true;
+        persistent_pool.wait();
+    });
+
+    {
+        AsyncLoaderTest t({
+            {.max_threads = 1, .priority = Priority{0}},
+            {.max_threads = 1, .priority = Priority{1}},
+        });
+
+        std::atomic<size_t> jobs_done{0};
+        auto job0_func = [&] (AsyncLoader &, const LoadJobPtr &)
+        {
+            persistent_pool.scheduleOrThrowOnError([&]
+            {
+                persistent_started = true;
+                while (!release_persistent.load())
+                    std::this_thread::yield();
+            });
+            jobs_done++;
+        };
+        auto job1_func = [&] (AsyncLoader &, const LoadJobPtr &) { jobs_done++; };
+        auto task0 = t.schedule({makeLoadJob({}, 0, "job0", job0_func)});
+        auto task1 = t.schedule({makeLoadJob({}, 1, "job1", job1_func)});
+        t.loader.unpause();
+
+        waitLoad(task0);
+        waitLoad(task1);
+        t.loader.wait();
+
+        ASSERT_EQ(jobs_done, 2);
+    }
+
+    // The persistent thread holds its slot, so it runs even while the loader keeps the other thread.
+    while (!persistent_started)
+        std::this_thread::yield();
+    limits.restore();
 }
 
 // A worker blocked in `wait()` cannot take a job from its own pool's ready queue even when it waits

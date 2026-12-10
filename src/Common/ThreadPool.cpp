@@ -384,6 +384,10 @@ namespace
     /// back before `join` can return, see `releaseCurrentGlobalThreadJobSlot`.
     thread_local std::optional<ScopedDecrement> * current_global_thread_job_slot = nullptr;
 
+    /// Set while `current_global_thread_job_slot` holds a slot that the current worker took for itself in
+    /// `takeSlotForCurrentGlobalWorker`, as opposed to the slot that its job was scheduled with.
+    thread_local bool current_global_worker_took_slot_for_itself = false;
+
     /// Gives back the slot of the job that runs on the current worker of the global pool right away, instead
     /// of when the worker destroys the job after it returns. `startThreadFromGlobalPool` calls it right before
     /// it signals that the thread is finished: a caller that has joined a long-lived thread may schedule a
@@ -394,6 +398,19 @@ namespace
     {
         if (current_global_thread_job_slot)
             current_global_thread_job_slot->reset();
+        current_global_worker_took_slot_for_itself = false;
+    }
+
+    /// Gives back the slot that the current worker took for itself in `takeSlotForCurrentGlobalWorker`, if any.
+    /// Called when the worker no longer waits for the threads that it has scheduled, see
+    /// `CurrentThreadDoesNotWaitForScheduledThreads`.
+    void releaseSlotTakenForCurrentGlobalWorker()
+    {
+        if (!current_global_worker_took_slot_for_itself)
+            return;
+        if (current_global_thread_job_slot)
+            current_global_thread_job_slot->reset();
+        current_global_worker_took_slot_for_itself = false;
     }
 
     /// Whether the current thread is a worker of the global pool whose job holds no slot, and so is counted on
@@ -421,6 +438,7 @@ namespace
             current_global_thread_job_slot->reset();
             return false;
         }
+        current_global_worker_took_slot_for_itself = true;
         return true;
     }
 }
@@ -1994,7 +2012,10 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 const bool global_worker_had_slot = !current_global_thread_job_slot || current_global_thread_job_slot->has_value();
                 SCOPE_EXIT(
                     if (!global_worker_had_slot && current_global_thread_job_slot)
+                    {
                         current_global_thread_job_slot->reset();
+                        current_global_worker_took_slot_for_itself = false;
+                    }
                 );
 
                 Stopwatch watch;
@@ -2014,6 +2035,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 SCOPE_EXIT(
                     current_global_worker_holds_no_slot = false;
                     current_global_thread_job_slot = nullptr;
+                    current_global_worker_took_slot_for_itself = false;
                 );
                 job_data->job();
             }
@@ -2211,6 +2233,11 @@ CurrentThreadDoesNotWaitForScheduledThreads::CurrentThreadDoesNotWaitForSchedule
     : previous_value(current_global_worker_holds_no_slot)
 {
     current_global_worker_holds_no_slot = false;
+    /// The worker no longer waits for the threads it scheduled before, so it gives back the slot that it took
+    /// for itself when it scheduled them. Otherwise, a worker of a local pool that runs a number of jobs, such
+    /// as a worker of `AsyncLoader`, keeps that slot until it returns, and the threads that it schedules for
+    /// its successors are rejected as if all the slots were taken by long-lived threads.
+    releaseSlotTakenForCurrentGlobalWorker();
 }
 
 CurrentThreadDoesNotWaitForScheduledThreads::~CurrentThreadDoesNotWaitForScheduledThreads()
