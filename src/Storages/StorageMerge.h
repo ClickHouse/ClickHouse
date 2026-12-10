@@ -14,6 +14,9 @@
 namespace DB
 {
 
+class FutureSetFromSubquery;
+using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
+
 struct QueryPlanResourceHolder;
 
 class ReadFromMergeTree;
@@ -65,6 +68,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
@@ -234,6 +238,11 @@ public:
     bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
+    /// Forwards `ReadFromMergeTree::setPreferMultipleStreams` to the child reading steps of the ordered
+    /// pipeline (not to the build side of a join or the source of a set), so that
+    /// per-stream work installed above a `Merge` table is not serialized by the child reads.
+    void setPreferMultipleStreams();
+
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
     [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
     /// Drops the child plans, so that they are created again when they are needed next. For a first-pass
@@ -243,6 +252,7 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     QueryPlanRawPtrs getChildPlans(bool /*for_explain*/) override;
     QueryPlanRawPtrs getBuiltChildPlans() override;
@@ -301,7 +311,8 @@ private:
         Names required_column_names,
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
-        Aliases & aliases) const;
+        Aliases & aliases,
+        bool cast_drifted_columns) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -336,8 +347,8 @@ private:
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;
         StorageMetadataPtr storage_metadata_snapshot;
-        /// Owns the policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
-        PreparedSetsPtr prepared_sets;
+        /// The policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
+        std::vector<FutureSetFromSubqueryPtr> subquery_sets;
     };
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;

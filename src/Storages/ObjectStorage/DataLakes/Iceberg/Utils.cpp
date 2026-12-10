@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -23,13 +24,13 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStateSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -39,15 +40,19 @@
 #include <Common/DateLUT.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
+#include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/IStoragePolicy.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/sortBlock.h>
 #include <Poco/String.h>
+#include <Planner/AnalyzeExpression.h>
 
 #if USE_AVRO
 
@@ -91,6 +96,8 @@ extern const int NOT_IMPLEMENTED;
 extern const int FILE_ALREADY_EXISTS;
 extern const int STALE_VERSION;
 extern const int S3_ERROR;
+extern const int CANNOT_WRITE_TO_FILE;
+extern const int ICEBERG_COMMIT_REJECTED;
 }
 
 namespace DB::DataLakeStorageSetting
@@ -123,6 +130,7 @@ namespace DB::Setting
 {
     extern const SettingsBool iceberg_list_only_v_prefixed_metadata_files;
     extern const SettingsUInt64 iceberg_metadata_staleness_ms;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 output_format_compression_level;
 }
 
@@ -134,6 +142,12 @@ static constexpr size_t MAX_LIST_RETRIES = 5;
 
 namespace DB::Iceberg
 {
+
+void useUTCForORCTimestamps(FormatSettings & settings)
+{
+    settings.orc.reader_time_zone_name = "UTC";
+    settings.orc.writer_time_zone_name = "UTC";
+}
 
 using namespace DB;
 
@@ -218,20 +232,36 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
     return String(std::filesystem::path(named).filename());
 }
 
-/// Parse an all-digit version string into Int32, mapping overflow/garbage to BAD_ARGUMENTS.
-/// std::stoi throws std::out_of_range for values above INT_MAX, which would surface as an
-/// opaque STD_EXCEPTION (see issue #109612) instead of a clean BAD_ARGUMENTS.
-static Int32 parseMetadataVersion(const String & version_str, const String & file_name)
+/// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
+    String version_str;
+    /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
+    /// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs
+    /// write when committing a new metadata file).
+    if (file_name.starts_with('v'))
+    {
+        auto end_pos = file_name.find_first_of(".-");
+        if (end_pos == String::npos || end_pos <= 1)
+            return {};
+        version_str = String(file_name.begin() + 1, file_name.begin() + end_pos);
+    }
+    /// <V>-<random-uuid>.metadata.json
+    else
+    {
+        auto dash_pos = file_name.find_first_of('-');
+        if (dash_pos == String::npos || dash_pos == 0)
+            return {};
+        version_str = String(file_name.begin(), file_name.begin() + dash_pos);
+    }
+
+    if (!std::all_of(version_str.begin(), version_str.end(), isdigit))
+        return {};
     Int32 version = 0;
-    const char * begin = version_str.data();
-    const char * end = begin + version_str.size();
-    auto [ptr, ec] = std::from_chars(begin, end, version);
+    const char * end = version_str.data() + version_str.size();
+    auto [ptr, ec] = std::from_chars(version_str.data(), end, version);
     if (ec != std::errc{} || ptr != end)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Version number is not a valid 32-bit integer",
-            file_name);
+        return {};
     return version;
 }
 
@@ -245,40 +275,9 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
             "Temporary metadata file '{}' should not be used for reading. It is created during commit operation and should be ignored",
             path);
     }
-    String version_str;
-    /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
-    /// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs
-    /// write when committing a new metadata file).
-    if (file_name.starts_with('v'))
-    {
-        auto end_pos = file_name.find_first_of(".-");
-        if (end_pos == String::npos || end_pos <= 1)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin() + 1, file_name.begin() + end_pos);
-    }
-    /// <V>-<random-uuid>.metadata.json
-    else
-    {
-        auto dash_pos = file_name.find_first_of('-');
-        if (dash_pos == String::npos || dash_pos == 0)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin(), file_name.begin() + dash_pos);
-    }
-
-    if (!std::all_of(version_str.begin(), version_str.end(), isdigit))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Expected `vN.metadata.json`, `vN-<uuid>.metadata.json`, or `N-<uuid>.metadata.json` where N is a version number",
-            file_name);
 
     return MetadataFileWithInfo{
-        .version = parseMetadataVersion(version_str, file_name),
+        .version = tryGetMetadataFileVersion(file_name).value_or(-1),
         .path = path,
         .compression_method = getCompressionMethodFromMetadataFile(path)};
 }
@@ -366,7 +365,8 @@ void writeMessageToFile(
             static_cast<int>(settings[Setting::output_format_compression_level]),
             /*zstd_window_log=*/ 0,
             SnappyMode::Basic,
-            buf_size);
+            buf_size, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            settings[Setting::max_generic_compression_threads]);
         compressed_buffer_metadata->write(data.data(), data.size());
         compressed_buffer_metadata->finalize();
     }
@@ -481,26 +481,46 @@ bool tryWriteVersionHintFile(
         std::string version_hint_value;
         std::string etag;
         std::string write_if_none_match = "*";
-        Int32 old_version = 0;
+        Int32 old_version = -1;
 
         /// first, let's resolve an existing hint and the version it points to
-        if (object_storage->exists(object_info))
+        try
         {
-            auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
-            version_hint_value = object_data;
-            boost::algorithm::trim(version_hint_value);
-            etag = object_metadata.etag;
-            write_if_none_match.clear();
-        }
-        else if (!create)
-            return true;
+            if (object_storage->exists(object_info))
+            {
+                auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
+                /// As the readers take it: `readString` stops at the first tab or line feed, and nothing is trimmed.
+                ReadBufferFromString object_data_buf(object_data);
+                readString(version_hint_value, object_data_buf);
+                etag = object_metadata.etag;
+                write_if_none_match.clear();
+            }
+            else if (!create)
+                return true;
 
-        if (!version_hint_value.empty())
+            /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+            if (auto target = metadataPointerTargetName(version_hint_value))
+            {
+                /// The name of a temporary file starts with a UUID, whose first group can be all digits.
+                auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
+                if (version)
+                    old_version = *version;
+                else
+                    LOG_WARNING(
+                        getLogger("IcebergWrites"),
+                        "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
+                        storage_version_hint_path,
+                        version_hint_value,
+                        metadata_file_info.version);
+            }
+        }
+        catch (...)
         {
-            if (std::all_of(version_hint_value.begin(), version_hint_value.end(), isdigit))
-                old_version = parseMetadataVersion(version_hint_value, version_hint_value);
-            else
-                old_version = getMetadataFileAndVersion(version_hint_value).version;
+            /// A hint that cannot be read is not overwritten: without its ETag the write cannot be conditional.
+            LockMemoryExceptionInThread lock(VariableContext::Global);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
+            return false;
         }
 
         /// second, let's check exit conditions on the hint's state
@@ -586,6 +606,178 @@ void removeRejectedMetadataFile(
     object_storage->removeObjectIfExists(StoredObject(resolver.resolve(metadata_file_info.path)));
 }
 
+bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
+{
+    if (!metadata->has(f_snapshots))
+        return false;
+    auto snapshots = metadata->getArray(f_snapshots);
+    for (UInt32 i = 0; i < snapshots->size(); ++i)
+        if (snapshots->getObject(i)->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
+            return true;
+    return false;
+}
+
+bool commitMetadataFile(
+    const IcebergPathResolver & resolver,
+    const GeneratedMetadataFileWithInfo & metadata_file_info,
+    const IcebergPathFromMetadata & version_hint_path,
+    const Poco::JSON::Object::Ptr & metadata,
+    const Poco::JSON::Object::Ptr & new_snapshot,
+    const String & base_catalog_metadata_location,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const StorageID & table_id,
+    bool create_version_hint,
+    const std::function<Poco::JSON::Object::Ptr()> & read_latest_metadata,
+    const MetadataCommitFailPoints & fail_points,
+    std::string_view operation,
+    bool & commit_outcome_unknown,
+    ObjectStoragePtr object_storage,
+    ContextPtr context,
+    LoggerPtr log)
+{
+    /// There are three cases:
+    /// 1. Without a catalog: write `v<N>.metadata.json`, which is the commit, and update the version hint.
+    /// 2. With a catalog that writes the metadata file itself (REST): update the catalog.
+    /// 3. With a catalog that does not write the metadata file (Glue): write `<N>-<uuid>.metadata.json` and update the catalog.
+    ///
+    /// The main complexity comes from network failures: a failed write of the metadata file or a failed update of the
+    /// catalog does not mean that it did not happen. Even a later GET/HEAD of the attempted file does not prove it: the
+    /// write request may be stuck in a slow proxy while the GET/HEAD request goes through a fast one.
+    ///
+    /// `commit_outcome_unknown` marks this uncertainty: while it is set, the caller does not remove the files of the
+    /// attempt, although the commit was not confirmed. Such situations are rare, so we only check for the positive outcome:
+    /// 1. The attempted file exists (GET/HEAD succeeds), but that alone does not mean that it is our write.
+    /// 2. If it holds our snapshot, it is our write, and the commit succeeded.
+    ///
+    /// Overall, the Iceberg commit protocol is complex and may leave garbage behind.
+    const Int64 snapshot_id = new_snapshot->getValue<Int64>(f_metadata_snapshot_id);
+    const String json_representation = stringifyJSON(metadata, 4);
+    const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
+
+    const auto check_fail_point = [](const char * name)
+    {
+        bool hit = false;
+        if (name)
+            fiu_do_on(name, { hit = true; });
+        return hit;
+    };
+    const auto pause_before_reconciliation = [&]
+    {
+        if (fail_points.pause_before_reconciliation)
+            FailPointInjection::pauseFailPoint(fail_points.pause_before_reconciliation);
+    };
+
+    LOG_DEBUG(log, "Committing metadata file {} with snapshot {}", metadata_file_info.path, snapshot_id);
+    bool committed = false;
+    if (!catalog) /// Without a catalog the write of the metadata file is the commit.
+    {
+        /// The request was lost, so nothing was written, but the writer cannot know it.
+        const bool request_lost = check_fail_point(fail_points.lose_request);
+        /// The name of the metadata file is the commit lock. Throws only if nothing was written.
+        committed = !request_lost && writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context);
+        /// The write landed, but its response was lost.
+        if (check_fail_point(fail_points.lose_response))
+            committed = false;
+
+        if (!committed)
+        {
+            /// From here on the outcome is unknown, and the files are kept: `exists` and reading the metadata file may throw.
+            commit_outcome_unknown = true;
+
+            pause_before_reconciliation();
+            const auto attempted_path = resolver.resolve(metadata_file_info.path);
+            if (!object_storage->exists(StoredObject(attempted_path)))
+                throw Exception(
+                    ErrorCodes::CANNOT_WRITE_TO_FILE,
+                    "The outcome of the {} commit of the Iceberg table {} is unknown: the write of {} was not "
+                    "confirmed, and the file may still appear. Keeping the files of the commit, "
+                    "`ALTER TABLE ... EXECUTE remove_orphan_files` removes them if it does not",
+                    operation,
+                    table_id.getNameForLogs(),
+                    attempted_path);
+
+            committed = hasSnapshot(
+                getMetadataJSONObject(
+                    attempted_path, object_storage, nullptr, context, log, metadata_file_info.compression_method, std::nullopt),
+                snapshot_id);
+            if (committed)
+                LOG_INFO(log, "Commit of snapshot {} reported a failure, but {} holds it", snapshot_id, attempted_path);
+        }
+    }
+    else
+    {
+        /// A catalog that does not write the metadata file itself (Glue) needs it before the update. If its write is not
+        /// confirmed, the catalog is not updated, and nothing references the files of the attempt.
+        const bool metadata_file_written = catalog_writes_metadata_file
+            || writeMetadataFile(resolver, metadata_file_info, json_representation, object_storage, context);
+        if (metadata_file_written)
+        {
+            /// From here on the outcome is unknown, and the files are kept.
+            commit_outcome_unknown = true;
+
+            const auto catalog_filename = resolver.resolveForCatalog(metadata_file_info.path);
+            const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
+            try
+            {
+                committed = catalog->updateMetadata(
+                    namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                {
+                    commit_outcome_unknown = false;
+                    if (!catalog_writes_metadata_file)
+                        removeRejectedMetadataFile(resolver, metadata_file_info, object_storage);
+                }
+                throw;
+            }
+
+            if (!committed)
+            {
+                pause_before_reconciliation();
+                /// The catalog keeps no file per attempt: its pointer tells whether one landed.
+                committed = hasSnapshot(read_latest_metadata(), snapshot_id);
+                if (committed)
+                    LOG_INFO(log, "Commit of snapshot {} reported a failure, but the catalog holds it", snapshot_id);
+                else if (!catalog_writes_metadata_file)
+                    removeRejectedMetadataFile(resolver, metadata_file_info, object_storage);
+            }
+        }
+    }
+
+    if (!committed)
+    {
+        /// The attempt was refused.
+        commit_outcome_unknown = false;
+        LOG_DEBUG(log, "Commit of metadata file {} was refused", metadata_file_info.path);
+        return false;
+    }
+
+    /// The commit succeeded, so its files stay referenced even if advancing the version hint throws.
+    commit_outcome_unknown = true;
+    /// The version hint is not a part of the commit: if writing it fails, the next writer advances it.
+    if (!catalog_writes_metadata_file
+        && !tryWriteVersionHintFile(
+            resolver,
+            metadata_file_info,
+            version_hint_path,
+            object_storage,
+            context,
+            create_version_hint,
+            /* assert_version_exactly */ false))
+    {
+        LOG_WARNING(
+            log,
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+            "until the hint is advanced",
+            metadata_file_info.path,
+            metadata_file_info.version);
+    }
+    commit_outcome_unknown = false;
+    LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
+    return true;
+}
 
 String normalizeIcebergTransformFunctionName(const String & function_name)
 {
@@ -998,7 +1190,18 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object)
     return result;
 }
 
-static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot)
+{
+    if (!snapshot->has(f_manifest_list))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Writing to an Iceberg table is not supported when its snapshot {} lists its manifests in '{}' instead of a manifest list",
+            snapshot->getValue<Int64>(f_metadata_snapshot_id),
+            f_manifests);
+    return snapshot->getValue<String>(f_manifest_list);
+}
+
+static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
@@ -1015,13 +1218,15 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
 
     if (!metadata_cache || !table_uuid.has_value())
     {
-        auto metadata_object = parseMetadataJSONString(read_fn(), metadata_file_path);
+        auto metadata_json_str = read_fn();
+        auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
+            parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         if (validate)
         {
-            validateTableMetadata(*metadata_object, metadata_file_path);
-            IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
+            validateTableMetadata(*cell->getMetadataObject(), metadata_file_path);
+            IcebergSchemaProcessor::checkTableSchemas(*cell->getMetadataObject());
         }
-        return metadata_object;
+        return cell;
     }
 
     std::function<void(const Poco::JSON::Object &)> validate_fn;
@@ -1031,7 +1236,7 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
             validateTableMetadata(metadata, metadata_file_path);
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
-    return metadata_cache->getOrSetTableMetadata(
+    return metadata_cache->getOrSetTableMetadataCell(
         IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
         [&]()
         {
@@ -1040,6 +1245,20 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
                 parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
         },
         validate_fn);
+}
+
+static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid,
+    bool validate)
+{
+    return getMetadataJSONManagedObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1055,20 +1274,17 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
         metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
-/// Iceberg stores a decimal as its unscaled value in two's-complement big-endian form, in the
-/// minimum number of bytes that can hold every value of the declared precision. One bit of that
-/// space is taken by the sign, hence `8 * bytes - 1`.
-static size_t icebergDecimalRequiredBytes(UInt32 precision)
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid)
 {
-    UInt256 max_value = 1;
-    for (UInt32 i = 0; i < precision; ++i)
-        max_value *= 10;
-    max_value -= 1;
-
-    size_t bytes = 1;
-    while (bytes < sizeof(UInt256) && (max_value >> (8 * bytes - 1)) != 0)
-        ++bytes;
-    return bytes;
+    return getMetadataJSONManagedObjectImpl(
+        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
 /// Returns type and required
@@ -1186,6 +1402,41 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
     }
 }
 
+bool canGetAvroType(const DataTypePtr & type)
+{
+    /// Must agree with `getAvroType`.
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::Int8:
+        case TypeIndex::UInt16:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::Int64:
+        case TypeIndex::DateTime:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64:
+        case TypeIndex::String:
+        case TypeIndex::UUID:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+            return true;
+        case TypeIndex::DateTime64:
+            return getDecimalScale(*type) == 6;
+        case TypeIndex::Nullable:
+            return canGetAvroType(assert_cast<const DataTypeNullable &>(*type).getNestedType());
+        default:
+            return false;
+    }
+}
+
 bool isIcebergVariantType(const DataTypePtr & type)
 {
     return type->getTypeId() == TypeIndex::Dynamic || (type->getTypeId() == TypeIndex::Variant && !type->getCustomName());
@@ -1272,7 +1523,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
 
             Poco::JSON::Object::Ptr decimal_type = new Poco::JSON::Object;
             decimal_type->set("type", "fixed");
-            decimal_type->set("size", icebergDecimalRequiredBytes(precision));
+            decimal_type->set("size", getDecimalMinimalByteSize(precision));
             /// `fixed` is a named Avro type, so the name must be unique within the manifest schema:
             /// two partition fields of the same decimal shape must not both define `decimal_P_S`.
             decimal_type->set("name", fmt::format("decimal_{}_{}_{}", precision, scale, field_id));
@@ -1776,6 +2027,47 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
     return compression_method;
 }
 
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata)
+{
+    const auto specs = tryGetPartitionSpecs(metadata);
+    if (!specs)
+    {
+        if (tryGetInt32Value(metadata, f_format_version) == 1)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: neither '{}' nor '{}' field is present",
+                f_partition_specs,
+                f_partition_spec);
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+            f_partition_specs);
+    }
+
+    Int32 default_spec_id = 0;
+    if (metadata->has(f_partition_specs))
+    {
+        if (!metadata->has(f_default_spec_id))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+                f_default_spec_id);
+        default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
+    }
+
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        if (spec && spec->has(f_spec_id) && spec->getValue<Int32>(f_spec_id) == default_spec_id && spec->getArray(f_fields))
+            return spec;
+    }
+    throw Exception(
+        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "Cannot resolve the partition spec of Iceberg table metadata: there is no partition spec with '{}' {}",
+        f_spec_id,
+        default_spec_id);
+}
+
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 {
     if (metadata->getValue<Int32>(f_format_version) != 1)
@@ -1783,27 +2075,15 @@ void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 
     metadata->set(f_schema, deepCopy(parseTableSchemaV2Method(metadata).first));
 
-    for (const auto * field : {f_default_spec_id, f_partition_specs})
-        if (!metadata->has(field))
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Cannot write Iceberg table metadata: '{}' field is missing", field);
-
-    const auto default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
-    const auto partition_specs = metadata->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>();
-    for (UInt32 i = 0; i < partition_specs->size(); ++i)
+    const auto default_spec = getDefaultPartitionSpec(metadata);
+    if (!metadata->has(f_partition_specs))
     {
-        const auto spec = partition_specs->getObject(i);
-        if (spec->getValue<Int32>(f_spec_id) == default_spec_id)
-        {
-            metadata->set(f_partition_spec, deepCopy(spec->get(f_fields).extract<Poco::JSON::Array::Ptr>()));
-            return;
-        }
+        Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+        specs->add(deepCopy(default_spec));
+        metadata->set(f_partition_specs, specs);
+        metadata->set(f_default_spec_id, default_spec->getValue<Int32>(f_spec_id));
     }
-    throw Exception(
-        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Cannot write Iceberg table metadata: there is no partition spec with '{}' {}",
-        f_spec_id,
-        default_spec_id);
+    metadata->set(f_partition_spec, deepCopy(default_spec->getArray(f_fields)));
 }
 
 template <typename LoadFunc>
@@ -1838,6 +2118,7 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
  * has one of 2 formats:
  *   1) v<V>.metadata.json, where V - metadata version.
  *   2) <V>-<random-uuid>.metadata.json, where V - metadata version
+ *   Any other name has no version: it is skipped when ranking by version.
 
 On S3 and Azure, with `iceberg_list_only_v_prefixed_metadata_files`, a read with no pointer setting takes the files named `v...` as the only candidates whenever any exist.
 
@@ -1999,6 +2280,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
         std::vector<ShortMetadataFileInfo> metadata_files_with_versions;
         metadata_files_with_versions.reserve(metadata_files.size());
         size_t temporary_candidates = 0;
+        String unversioned_metadata_file;
+        bool has_versioned_candidate = false;
         for (const auto & path : metadata_files)
         {
             String filename = std::filesystem::path(path).filename();
@@ -2009,6 +2292,25 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             }
             if (own_scheme_is_version_numbered && isVersionNumberedCommitScheme(filename) != *own_scheme_is_version_numbered)
                 continue;
+            if (!tryGetMetadataFileVersion(filename))
+            {
+                if (ignore_metadata_pointer_overrides)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Iceberg table with path {} has metadata file '{}', whose name has no version number, so it "
+                        "cannot be ordered against the other metadata files. Refusing, because this operation deletes "
+                        "or rewrites metadata. Remove or rename it",
+                        table_path,
+                        path);
+                if (selection_way == MostRecentMetadataFileSelectionWay::BY_METADATA_FILE_VERSION)
+                {
+                    LOG_DEBUG(log, "Skipping metadata file {}, its name has no version number", path);
+                    unversioned_metadata_file = path;
+                    continue;
+                }
+            }
+            else
+                has_versioned_candidate = true;
             auto [version, metadata_file_path, compression_method, _] = getMetadataFileAndVersion(path);
 
             if (need_all_metadata_files_parsing)
@@ -2046,6 +2348,16 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                 metadata_files_with_versions.emplace_back(version, 0, metadata_file_path);
             }
         }
+
+        if (!has_versioned_candidate && !unversioned_metadata_file.empty())
+            throw Exception(
+                ErrorCodes::FILE_DOESNT_EXIST,
+                "Iceberg table with path {} has no metadata file named `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` "
+                "or `<N>-<uuid>.metadata.json`, so the latest one cannot be found by its version number. Read one of the "
+                "other metadata files, such as '{}', with `iceberg_metadata_file_path`, or select the latest by "
+                "`iceberg_recent_metadata_file_by_last_updated_ms_field`",
+                table_path,
+                unversioned_metadata_file);
 
         if (metadata_files_with_versions.empty())
         {
@@ -2380,16 +2692,25 @@ std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::J
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object)
 {
-    /// we have two ways to get current schema id
-    /// 1. check field schema, which is required in V1 format, and there is schema-id in schema
-    /// 2. check "schemas" and "current-schema-id", which is required in V2 format, but can also exist in V1.
     if (!metadata_object->has(f_schema))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse Iceberg table schema: '{}' field is missing in metadata", f_schema);
     Poco::JSON::Object::Ptr schema = metadata_object->getObject(f_schema);
-    if (!schema->has(f_schema_id))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse Iceberg table schema: '{}' field is missing in schema", f_schema_id);
-    auto current_schema_id = schema->getValue<int>(f_schema_id);
-    return {schema, current_schema_id};
+    /// `schema-id` of the legacy `schema` is optional, the schema is then the schema 0 (as in Java).
+    if (!schema->has(f_schema_id) || schema->isNull(f_schema_id))
+    {
+        /// A copy: the metadata object is shared through the metadata files cache.
+        schema = deepCopy(schema);
+        schema->set(f_schema_id, 0);
+    }
+    return {schema, schema->getValue<Int32>(f_schema_id)};
+}
+
+std::pair<Poco::JSON::Object::Ptr, Int32> parseCurrentTableSchema(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    /// `schema` is deprecated and may be stale (a writer that evolved the schema only via `schemas`), so `schemas` wins when present.
+    if (metadata_object->has(f_schemas) || metadata_object->getValue<Int32>(f_format_version) >= 2)
+        return parseTableSchemaV2Method(metadata_object);
+    return parseTableSchemaV1Method(metadata_object);
 }
 
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object)
@@ -2406,6 +2727,37 @@ Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr &
     return nullptr;
 }
 
+/// ClickHouse orders floats and UUIDs differently from Iceberg, truncates `binary` by characters, not bytes, and
+/// truncates `int` in 64 bits, where Iceberg wraps around in 32.
+static bool isOrderedAsInIceberg(const String & transform, const String & type)
+{
+    if (transform == "icebergBucket" || transform == "icebergYear" || transform == "icebergMonth" || transform == "icebergDay"
+        || transform == "icebergHour")
+        return true;
+    if (transform != "identity" && transform != "icebergTruncate")
+        return false;
+    if (type == Iceberg::f_binary || type == Iceberg::f_int)
+        return transform == "identity";
+    return type == Iceberg::f_boolean || type == Iceberg::f_long || type == Iceberg::f_bigint
+        || type == Iceberg::f_date || type == Iceberg::f_time || type.starts_with("timestamp") || type == Iceberg::f_string
+        || type.starts_with("decimal(") || type.starts_with("fixed[");
+}
+
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
+    auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata_object);
+    for (UInt32 i = 0; i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
+        auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
+        if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
+            return false;
+    }
+    return true;
+}
+
 KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
 {
     auto fields = getDefaultSortOrderFields(metadata_object);
@@ -2413,7 +2765,7 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
         return KeyDescription{};
 
     std::unordered_map<Int64, String> source_id_to_column_name;
-    auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
 
     auto mapper = createColumnMapper(schema)->getStorageColumnEncoding();
     for (const auto & [col_name, source_id] : mapper)
@@ -2489,34 +2841,42 @@ DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTyp
     return std::make_shared<DataTypeInt32>();
 }
 
-void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, const SortDescription & result_sort_description, ContextPtr context)
+void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context)
 {
-    std::vector<String> initial_column_names;
-    std::unordered_set<String> initial_column_names_set;
-    for (const auto & column_name : block.getNames())
-    {
-        initial_column_names.push_back(column_name);
-        initial_column_names_set.insert(column_name);
-    }
-    /// A struct field in the key, e.g. `t.a`, is a subcolumn of a block column.
+    Block source_block;
     for (const auto & required_column : sort_description.expression->getRequiredColumns())
-        if (!block.has(required_column))
-            if (auto subcolumn = block.findSubcolumnByName(required_column))
-                block.insert(std::move(*subcolumn));
-    ASTPtr combined_expr_list = sort_description.expression_list_ast;
+    {
+        if (block.has(required_column))
+            source_block.insert(block.getByName(required_column));
+        /// A struct field in the key, e.g. `t.a`, is a subcolumn of a block column.
+        else if (auto subcolumn = block.findSubcolumnByName(required_column))
+            source_block.insert(std::move(*subcolumn));
+    }
 
-    auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, block.getNamesAndTypesList());
-    auto analyzer = ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActions(false);
-    analyzer->execute(block);
+    const auto & keys = sort_description.expression_list_ast->children;
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        String sort_column_name = sort_description.column_names[i];
+        const bool is_identifier = keys[i]->as<ASTIdentifier>();
+        if (!is_identifier || !block.has(sort_column_name))
+        {
+            /// Each key is evaluated alone on its own inputs, so a column named like the key is never taken for it.
+            /// A computed key is not named like a source column, which a later identity key may denote.
+            ASTPtr key_ast = keys[i];
+            auto key_actions = analyzeExpressionToActions(key_ast, source_block.getNamesAndTypesList(), context);
+            Block key_block;
+            for (const auto & column_name : key_actions->getRequiredColumns())
+                key_block.insert(source_block.getByName(column_name));
+            key_actions->execute(key_block);
 
-    ColumnsWithTypeAndName reordered_columns;
-    for (const auto & column_name : initial_column_names)
-        reordered_columns.push_back(block.getByName(column_name));
-    for (const auto & column : block.getColumnsWithTypeAndName())
-        if (!initial_column_names_set.contains(column.name))
-            reordered_columns.push_back(column);
-
-    block = Block(reordered_columns);
+            auto key_column = key_block.getByName(sort_column_name);
+            while (block.has(key_column.name) || (!is_identifier && source_block.has(key_column.name)))
+                key_column.name = "_" + key_column.name;
+            sort_column_name = key_column.name;
+            block.insert(std::move(key_column));
+        }
+        result_sort_description[i].column_name = sort_column_name;
+    }
     sortBlock(block, result_sort_description);
 }
 
@@ -2610,6 +2970,12 @@ Field normalizePartitionValue(const Field & value, const DataTypePtr & type)
 
     if (value.getType() == Field::Types::String && WhichDataType(value_type).isDecimal())
         return decodePartitionDecimalByType(value.safeGet<String>(), *value_type);
+
+    if (value.getType() == Field::Types::String && WhichDataType(value_type).isUUID())
+    {
+        if (auto uuid = deserializeUUIDFromBinaryRepr(value.safeGet<String>()))
+            return *uuid;
+    }
 
     /// A decimal that a manifest already carried in a decoded form: bring it to the canonical carrier
     /// too, so that it matches the value decoded from the raw `fixed` of another manifest.

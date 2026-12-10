@@ -14,6 +14,7 @@
 #include <Common/SipHash.h>
 #include <Common/HashTable/Hash.h>
 #include <Columns/MaskOperations.h>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -75,20 +76,21 @@ void ColumnVariant::constructOffsetsFromDiscriminators()
     /// so the non-const access there is safe.
     const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(std::as_const(local_discriminators).get());
     Offsets & offsets_data = typeid_cast<ColumnOffsets *>(offsets.get())->getData();
+    const size_t num_rows = discriminators_concrete->size();
     offsets_data.clear();
-    offsets_data.reserve(discriminators_concrete->size());
+    offsets_data.reserve(num_rows);
     /// If we have only NULLs, offsets column will not contain any real offsets.
     if (hasOnlyNulls())
     {
         /// Offsets of NULL rows are never read for their value, but compression reads the whole buffer.
-        offsets_data.resize_fill(discriminators_concrete->size(), 0);
+        offsets_data.resize_fill(num_rows, 0);
     }
     /// If we have only one non empty variant and no NULLs,
     /// offsets column will contain just sequential offsets 0, 1, 2, ...
     else if (getLocalDiscriminatorOfOneNoneEmptyVariantNoNulls())
     {
-        for (size_t i = 0; i != discriminators_concrete->size(); ++i)
-            offsets_data.push_back(i);
+        offsets_data.resize(num_rows);
+        iota(offsets_data.data(), num_rows, Offset{0});
     }
     /// Otherwise we should iterate through discriminators and
     /// remember current offset for each variant column.
@@ -376,7 +378,7 @@ MutableColumnPtr ColumnVariant::cloneResized(size_t new_size) const
     /// [0, new_size)
     if (2 * new_size <= size)
     {
-        for (ssize_t i = new_size - 1; i > -1; --i)
+        for (ssize_t i = static_cast<ssize_t>(new_size) - 1; i > -1; --i)
         {
             Discriminator discr = local_discriminators_data[i];
             if (discr != NULL_DISCRIMINATOR)
@@ -1032,7 +1034,7 @@ void ColumnVariant::updateHashFast(SipHash & hash) const
         variant->updateHashFast(hash);
 }
 
-ColumnPtr ColumnVariant::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnVariant::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1108,7 +1110,7 @@ ColumnPtr ColumnVariant::filter(const Filter & filt, ssize_t result_size_hint) c
     return ColumnVariant::create(local_discriminators->filter(filt, result_size_hint), new_variants, local_to_global_discriminators);
 }
 
-void ColumnVariant::filter(const Filter & filt)
+void ColumnVariant::filter(FilterView filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1172,14 +1174,14 @@ void ColumnVariant::filter(const Filter & filt)
     constructOffsetsFromDiscriminators();
 }
 
-void ColumnVariant::expand(const Filter & mask, bool inverted)
+void ColumnVariant::expand(FilterView mask, bool inverted)
 {
     /// Expand local_discriminators using NULL_DISCRIMINATOR for 0-rows.
     expandDataByMask(getLocalDiscriminators(), mask, inverted, NULL_DISCRIMINATOR);
     expandDataByMask(getOffsets(), mask, inverted);
 }
 
-ColumnPtr ColumnVariant::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnVariant::permute(PermutationView perm, size_t limit) const
 {
     /// If we have only NULLs, permutation will take no effect, just return resized column.
     if (hasOnlyNulls())
@@ -1256,7 +1258,7 @@ ColumnPtr ColumnVariant::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnVariant::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnVariant::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -1296,7 +1298,7 @@ ColumnPtr ColumnVariant::indexImpl(const PaddedPODArray<Type> & indexes, size_t 
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnVariant::replicate(OffsetsView replicate_offsets) const
 {
     if (size() != replicate_offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets {} doesn't match size of column {}", replicate_offsets.size(), size());
@@ -1360,7 +1362,7 @@ ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
         Discriminator discr = local_discriminators_data[i];
         if (discr != NULL_DISCRIMINATOR)
         {
-            size_t repeat_count = replicate_offsets[i] - replicate_offsets[i - 1];
+            size_t repeat_count = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
             nested_replicated_offsets[discr].push_back(nested_replicated_offsets[discr].back() + repeat_count);
         }
     }
@@ -1375,7 +1377,7 @@ ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, SelectorView selector) const
 {
     const size_t num_variants = variants.size();
 
@@ -1811,12 +1813,12 @@ std::optional<ColumnVariant::Discriminator> ColumnVariant::getGlobalDiscriminato
     return discr;
 }
 
-void ColumnVariant::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
+void ColumnVariant::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
 {
     applyNullMapImpl<false>(null_map);
 }
 
-void ColumnVariant::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnVariant::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     applyNullMapImpl<true>(null_map, offset);
 }
@@ -1832,7 +1834,7 @@ ColumnPtr ColumnVariant::createNullMap() const
 }
 
 template <bool inverted>
-void ColumnVariant::applyNullMapImpl(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(
