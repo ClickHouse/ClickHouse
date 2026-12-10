@@ -38,28 +38,6 @@ Local MODIFY QUERY
 ACCESS_DENIED
 ADD COLUMN IF NOT EXISTS on an existing column
 ACCESS_DENIED
-Distributed sharding key dictGet
-ACCESS_DENIED
-ALTER ON CLUSTER ADD COLUMN dictGet
-ACCESS_DENIED
-ALTER ON CLUSTER ADD COLUMN joinGet
-ACCESS_DENIED
-ALTER ON CLUSTER ADD COLUMN naiveBayesClassifier
-ACCESS_DENIED
-ALTER ON CLUSTER ADD COLUMN predictXGBoost
-ACCESS_DENIED
-ALTER ON CLUSTER ADD COLUMN assignCentroid
-ACCESS_DENIED
-assignCentroid with centroids
-OK
-Unqualified joinGet
-Code: 36
-Unqualified predictXGBoost
-Code: 36
-Unqualified assignCentroid
-Code: 36
-Dictionary name computed by an expression
-ACCESS_DENIED
 Unprivileged functions
 OK
 Unprivileged ALTER ON CLUSTER
@@ -70,33 +48,15 @@ Replicated database ALTER ADD COLUMN
 ACCESS_DENIED
 Replicated database unprivileged functions
 OK
-Replicated database unqualified dictionary
-OK
-ON CLUSTER unqualified dictionary
-OK
-0	dictGet(\'db.dict\', \'value\', toUInt64(1))
-1	dictGet(\'db.dict\', \'value\', toUInt64(1))
 ON CLUSTER MODIFY QUERY of a refreshable view
 ACCESS_DENIED
 Local MODIFY QUERY of a refreshable view
 ACCESS_DENIED
 ON CLUSTER MODIFY QUERY of a view
 ACCESS_DENIED
-ON CLUSTER sharding key with an unqualified dictionary
-OK
-dictGet(\'db.dict\'
 Stored definition replay
 OK
 With the privilege
 OK
-With the dictGet privilege
-OK
 MODIFY QUERY dictGet through WITH with the privilege
 OK
-joinGet with column grants
-ACCESS_DENIED
-joinGet with the privilege
-OK
-Computed joinGet name
-OK
-joinGet(\'db.j\'

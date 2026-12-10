@@ -135,19 +135,6 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
-    /// Only qualifies the dictionary names of the dictionary functions with the current database of the context.
-    /// It is used for `ALTER` before `ON CLUSTER` or a `Replicated` database hands the query off: a host or a replica
-    /// would qualify them with the current database of its own context.
-    void qualifyDictionaryNames(IAST & ast) const
-    {
-        if (auto * function = ast.as<ASTFunction>();
-            function && function->arguments && !function->arguments->children.empty() && functionIsDictGet(function->name))
-            qualifyDictionaryName(function->arguments->children[0]);
-
-        for (auto & child : ast.children)
-            qualifyDictionaryNames(*child);
-    }
-
 private:
 
     ContextPtr context;
@@ -467,35 +454,6 @@ private:
         ast = qualified_identifier;
     }
 
-    void qualifyDictionaryName(ASTPtr & argument) const
-    {
-        if (auto * identifier = argument->as<ASTIdentifier>())
-        {
-            /// Identifier already qualified
-            if (identifier->compound())
-                return;
-
-            /// A parameterized name is only known when the view is called, and it
-            /// has no resolvable name to qualify here.
-            if (identifier->isParam())
-                return;
-
-            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-            argument = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
-        }
-        else if (auto * literal = argument->as<ASTLiteral>())
-        {
-            auto & literal_value = literal->value;
-
-            if (literal_value.getType() != Field::Types::String)
-                return;
-
-            auto dictionary_name = literal_value.safeGet<String>();
-            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
-            literal_value = qualified_dictionary_name.getFullName();
-        }
-    }
-
     void visit(ASTFunction & function, ASTPtr &) const
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
@@ -509,7 +467,31 @@ private:
                 {
                     if (is_dict_get && i == 0)
                     {
-                        qualifyDictionaryName(child->children[i]);
+                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        {
+                            /// Identifier already qualified
+                            if (identifier->compound())
+                                continue;
+
+                            /// A parameterized name is only known when the view is called, and it
+                            /// has no resolvable name to qualify here.
+                            if (identifier->isParam())
+                                continue;
+
+                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
+                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                        }
+                        else if (auto * literal = child->children[i]->as<ASTLiteral>())
+                        {
+                            auto & literal_value = literal->value;
+
+                            if (literal_value.getType() != Field::Types::String)
+                                continue;
+
+                            auto dictionary_name = literal_value.safeGet<String>();
+                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
+                            literal_value = qualified_dictionary_name.getFullName();
+                        }
                     }
                     else if (is_operator_in && i == 1)
                     {

@@ -33,7 +33,7 @@ function run()
 {
     echo "$1"
     local output
-    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 --enable_xgboost 1 -q "$2" 2>&1)
+    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
     then
         echo 'OK'
     elif grep -q -E 'necessary to have the grant (demangle|dictGet|SELECT)(\([^)]*\))? ON' <<< "$output"
@@ -69,21 +69,6 @@ run "ALTER ON CLUSTER MODIFY QUERY source table" "ALTER TABLE $db.mv_dst ON CLUS
 run "Local MODIFY QUERY" "ALTER TABLE $db.mv_dst MODIFY QUERY SELECT demangle(s) AS s FROM $db.dst"
 # Checked also when `IF NOT EXISTS` makes the command a no-op.
 run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD COLUMN IF NOT EXISTS s String DEFAULT demangle(s)"
-# The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
-run "Distributed sharding key dictGet" "CREATE TABLE $db.t_dict1 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
-run "ALTER ON CLUSTER ADD COLUMN dictGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN y UInt64 DEFAULT dictGet($db.dict, 'value', toUInt64(1))"
-run "ALTER ON CLUSTER ADD COLUMN joinGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
-run "ALTER ON CLUSTER ADD COLUMN naiveBayesClassifier" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cls UInt32 DEFAULT naiveBayesClassifier('$db.nb', s)"
-run "ALTER ON CLUSTER ADD COLUMN predictXGBoost" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN score Float64 DEFAULT predictXGBoost('$db.model', toFloat64(1))"
-# The second argument of `assignCentroid` is a dictionary name or the centroids.
-run "ALTER ON CLUSTER ADD COLUMN assignCentroid" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), '$db.centroids')"
-run "assignCentroid with centroids" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid2 UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), [[0., 0.], [1., 2.]]::Array(Array(Float32)))"
-# These names are stored as written and resolved with the current database of whatever evaluates the expression.
-run "Unqualified joinGet" "ALTER TABLE $db.dst ADD COLUMN uj UInt64 DEFAULT joinGet('j', 'v', toUInt64(1))"
-run "Unqualified predictXGBoost" "ALTER TABLE $db.dst ADD COLUMN ux Float64 DEFAULT predictXGBoost('model', toFloat64(1))"
-run "Unqualified assignCentroid" "ALTER TABLE $db.dst ADD COLUMN uc UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), 'centroids')"
-run "Dictionary name computed by an expression" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
-
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
 
@@ -95,18 +80,7 @@ run "Replicated database CREATE" "CREATE TABLE ${db}_repl.t (s String) ENGINE = 
 run "Replicated database ALTER ADD COLUMN" "ALTER TABLE ${db}_repl.dst ADD COLUMN x String DEFAULT demangle(s)"
 run "Replicated database unprivileged functions" "ALTER TABLE ${db}_repl.dst ADD COLUMN y String DEFAULT lower(s)"
 
-# An unqualified dictionary name is qualified with the current database of the session before the handoff, so the
-# stored definition refers to the dictionary that was checked, as for `ALTER` without `ON CLUSTER` and for `CREATE`.
-$CLICKHOUSE_CLIENT -q "
-    CREATE DATABASE ${db}_other;
-    CREATE TABLE ${db}_other.dst (s String) ENGINE = MergeTree ORDER BY s;
-    GRANT ALTER ON ${db}_other.* TO $user;
-    GRANT dictGet ON $db.dict TO $user;
-"
-run "Replicated database unqualified dictionary" "ALTER TABLE ${db}_repl.dst ADD COLUMN z UInt64 DEFAULT dictGet('dict', 'value', toUInt64(1))"
-run "ON CLUSTER unqualified dictionary" "ALTER TABLE ${db}_other.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT dictGet('dict', 'value', toUInt64(1))"
-$CLICKHOUSE_CLIENT -q "SELECT database = '$db' || '_repl', default_expression FROM system.columns WHERE database IN ('${db}_repl', '${db}_other') AND name = 'z' ORDER BY ALL" | sed "s/$CLICKHOUSE_DATABASE/db/g"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC; DROP DATABASE ${db}_other SYNC;"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC"
 
 # The unqualified names of the query of `MODIFY QUERY` are stored resolved in the database of the view, so they are
 # checked against the tables of that database, not of the session.
@@ -124,15 +98,6 @@ run "Local MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv MODIFY 
 run "ON CLUSTER MODIFY QUERY of a view" "ALTER TABLE ${db}_rv.mv ON CLUSTER test_shard_localhost MODIFY QUERY SELECT s FROM rsrc"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_rv SYNC"
 
-# The dictionary names of the storage clauses of `CREATE` are qualified with the current database of the session too.
-$CLICKHOUSE_CLIENT -q "
-    CREATE DATABASE ${db}_sk;
-    GRANT CREATE TABLE ON ${db}_sk.* TO $user;
-"
-run "ON CLUSTER sharding key with an unqualified dictionary" "CREATE TABLE ${db}_sk.d ON CLUSTER test_shard_localhost (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('dict', 'value', toUInt64(1)))"
-$CLICKHOUSE_CLIENT -q "SELECT extract(engine_full, 'dictGet[(][^,]*') FROM system.tables WHERE database = '${db}_sk' AND name = 'd'" | sed "s/$CLICKHOUSE_DATABASE/db/g"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_sk SYNC"
-
 # A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
 # the tables stored in Keeper. The replica `s1|r9` is a stub without a database.
 path="/test/${CLICKHOUSE_DATABASE}/rdb"
@@ -148,16 +113,6 @@ run "Stored definition replay" "SYSTEM DROP DATABASE REPLICA 's1|r9' FROM ZKPATH
 $CLICKHOUSE_CLIENT -q "GRANT INTROSPECTION ON *.* TO $user"
 run "With the privilege" "CREATE TABLE $db.t2 (s String) ENGINE = MergeTree ORDER BY demangle(s)"
 $CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
-run "With the dictGet privilege" "CREATE TABLE $db.t_dict3 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
 run "MODIFY QUERY dictGet through WITH with the privilege" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY WITH '$db.dict' AS n SELECT toString(dictGet(n, 'value', toUInt64(1))) AS s FROM $db.dst"
-# `joinGet` requires `SELECT` on the whole `Join` table: its key columns can differ between the hosts.
-$CLICKHOUSE_CLIENT -q "GRANT SELECT(k, v) ON $db.j TO $user"
-run "joinGet with column grants" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
-$CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.j TO $user"
-run "joinGet with the privilege" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
-# A computed name is stored as the name that was checked: `currentDatabase()` gives another database in the global
-# context that evaluates the sharding key later.
-run "Computed joinGet name" "CREATE TABLE $db.t_cd (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, joinGet(currentDatabase() || '.j', 'v', toUInt64(1)))"
-$CLICKHOUSE_CLIENT -q "SELECT extract(engine_full, 'joinGet[(][^,]*') FROM system.tables WHERE database = '$db' AND name = 't_cd'" | sed "s/$CLICKHOUSE_DATABASE/db/g"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"

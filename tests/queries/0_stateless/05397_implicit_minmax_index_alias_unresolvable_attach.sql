@@ -42,7 +42,7 @@ DROP TABLE IF EXISTS t_implicit_alias_join;
 DROP TABLE IF EXISTS j_implicit_alias_join;
 CREATE TABLE j_implicit_alias_join (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
 INSERT INTO j_implicit_alias_join VALUES (1, 'x');
-CREATE TABLE t_implicit_alias_join (id UInt64, a_join String ALIAS joinGet({CLICKHOUSE_DATABASE:String} || '.j_implicit_alias_join', 'v', id))
+CREATE TABLE t_implicit_alias_join (id UInt64, a_join String ALIAS joinGet('j_implicit_alias_join', 'v', id))
 ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1;
 INSERT INTO t_implicit_alias_join VALUES (1);
 DROP TABLE j_implicit_alias_join SETTINGS check_table_dependencies = 0;

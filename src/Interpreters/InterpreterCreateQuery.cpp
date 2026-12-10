@@ -2838,18 +2838,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         visitor.visit(*create.columns_list);
     }
 
-    /// Add the current database to unqualified dictionary names in the storage clauses (keys, TTL, engine arguments),
-    /// before the access check and the handoff to other hosts or replicas.
-    {
-        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        if (create.storage)
-            visitor.qualifyDictionaryNames(*create.storage);
-        if (create.targets)
-            for (const auto & target : create.targets->targets)
-                if (target.inner_engine)
-                    visitor.qualifyDictionaryNames(*target.inner_engine);
-    }
-
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
