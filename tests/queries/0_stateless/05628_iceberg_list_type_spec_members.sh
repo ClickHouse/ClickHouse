@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: `icebergLocal` needs the USE_AVRO build option.
 # Tag no-replicated-database: IcebergLocal is not replicated.
+# Tag no-random-detach: `ICEBERG_SPECIFICATION_VIOLATION` for a metadata version that changes a schema under the same
+#   schema-id is detected against the schemas the table registered in memory, and a reattached table has none
 
 # Iceberg `list` and `map` types are written with only the members the spec defines, and two copies of one schema-id
 # that differ only in a member the spec does not define are the same schema: https://github.com/ClickHouse/ClickHouse/issues/131156

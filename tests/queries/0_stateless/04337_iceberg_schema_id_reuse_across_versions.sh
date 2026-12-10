@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-replicated-database: IcebergLocal is non-replicated.
+# Tag no-random-detach: the conflict is detected against schema 0 cached in the in-memory schema processor of the
+#   table by the warm read, and a reattached `IcebergLocal` table sees only the new metadata version, so nothing is
+#   rejected
 
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/107316
 # A metadata version that re-binds an existing schema-id to different fields

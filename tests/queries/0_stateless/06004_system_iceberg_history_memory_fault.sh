@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Iceberg needs Avro.
+# Tag no-random-detach: the test runs queries with `memory_tracker_fault_probability`, and when `ATTACH` fails under
+#   an injected fault the table stays detached
 
 # A memory limit hit while `system.iceberg_history` builds its rows fails the query with MEMORY_LIMIT_EXCEEDED,
 # instead of leaving the columns of a row with different sizes (LOGICAL_ERROR in `Chunk`).

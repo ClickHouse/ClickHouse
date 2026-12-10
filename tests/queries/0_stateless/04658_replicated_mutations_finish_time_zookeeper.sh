@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-replicated-database: creates two local ReplicatedMergeTree replicas with explicit arguments.
 # no-shared-merge-tree: checks per-replica mutation finalization of ReplicatedMergeTree.
+# Tag no-random-detach: `finish_time` in `system.mutations` of `ReplicatedMergeTree` is kept in memory, and a reloaded
+#   replica restores it only for the mutation at the mutation pointer, so the wait for all finish times never ends
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

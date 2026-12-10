@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: deadlock, replica
+# Tags: deadlock, replica, no-random-detach
+# Tag no-random-detach: another client's reattach has `replica_01108_3` detached in the middle of the four-table
+#   `RENAME`, which fails with `UNKNOWN_TABLE` after renaming two tables and is not rolled back, so all later renames
+#   fail
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

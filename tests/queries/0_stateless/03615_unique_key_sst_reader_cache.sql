@@ -1,4 +1,6 @@
--- Tags: no-ordinary-database, no-async-insert, no-fasttest, no-replicated-database, no-shared-merge-tree
+-- Tags: no-ordinary-database, no-async-insert, no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
+-- Tag no-random-detach: the second and third `INSERT` must hit the SST reader that the first probe opened and cached
+--   (`UniqueKeySSTReaderCacheHits`), and a reattached table starts with no cached readers
 -- The SST reader cache: a repeated dedup probe of the same part reuses the opened reader
 -- instead of reopening the SST. Each probe reads through a temporary buffer with the probing
 -- query's own settings, so a probe that sets a read limit shares the cached reader too.

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database
+# Tags: no-ordinary-database, no-replicated-database, no-random-detach
 # no-ordinary-database: EXCHANGE TABLES needs an Atomic database.
 # no-replicated-database: the refreshable views are not replicated, but their tables would be.
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

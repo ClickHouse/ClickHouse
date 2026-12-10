@@ -1,4 +1,6 @@
--- Tags: long, no-object-storage
+-- Tags: long, no-object-storage, no-random-detach
+-- Tag no-random-detach: a reloaded replica marks the finished mutation of `MATERIALIZE PROJECTION pp` as done only in
+--   a background task, so `ALTER TABLE tp_1 DROP PROJECTION pp` right after the reattach fails with `BAD_ARGUMENTS`
 
 drop table if exists tp_1;
 drop table if exists tp_2;

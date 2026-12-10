@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: race
+# Tags: race, no-random-detach
+# Tag no-random-detach: the test starts and cancels queries on the same table from several clients at once, and a
+#   query does not find the table while the query of another client has it detached
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the tables are created under `--session_timezone UTC` to pin the zone of the `DateTime64(6)`
+#   column, and `ATTACH` under the `session_timezone` of a later query makes `timeZoneOf` return `Asia/Tokyo`
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 #
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/119173: an Iceberg `timestamp`

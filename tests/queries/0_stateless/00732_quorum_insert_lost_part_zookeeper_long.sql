@@ -1,7 +1,10 @@
--- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert, no-random-detach
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- Tag no-shared-merge-tree: no-shared-merge-tree: No quorum
 -- Tag no-async-insert: async inserts with quorum inserts are only have sence with enabled quorum_parallel setting
+-- Tag no-random-detach: after `SYSTEM START FETCHES quorum1` the fetch of the only part runs while `quorum2`, the
+--   replica that has it, is detached, so the quorum is marked as failed and `quorum2` moves the part to
+--   `detached/noquorum_*`
 
 SET send_logs_level = 'fatal';
 

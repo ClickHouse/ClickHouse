@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: long, no-replicated-database, no-ordinary-database, zookeeper, no-msan
+# Tags: long, no-replicated-database, no-ordinary-database, zookeeper, no-msan, no-random-detach
 # no-msan: hundreds of transactional clients take over the 600 s timeout under MSan with `meta in keeper`
+# Tag no-random-detach: `BEGIN TRANSACTION` of one client reattaches `src` and `dst` under the transactions of the
+#   others, so their statements fail with `UNKNOWN_TABLE` and `merge(currentDatabase(), '')` misses a table, which
+#   fires `throwIf`
 # and `s3 storage`. The test checks the isolation of transactions, MSan does not help to find violations.
 
 # shellcheck disable=SC2015

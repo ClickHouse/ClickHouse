@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the test reads the table from several clients while another one runs
+#   `ALTER TABLE ... MODIFY SETTING`, and a query does not find the table while the query of another client has it
+#   detached
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

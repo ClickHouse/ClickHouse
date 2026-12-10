@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: needs Azure Blob Storage support.
+# Tag no-random-detach: the tables use a disk with a `from_env` value and are created with
+#   `dynamic_disk_allow_from_env = 1`, and `ATTACH` of `t_named_2` under a later query without the setting is refused
+#   with `ACCESS_DENIED`
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

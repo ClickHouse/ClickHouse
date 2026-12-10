@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the check that the `no_push` `INSERT` has no child queries in `system.query_log` also counts
+--   the internal `ATTACH TABLE` queries, logged with its `log_comment` and `is_initial_query = 0`
+
 -- What a SQL SECURITY DEFINER materialized view runs under its identity (its query on INSERT, an insert into it, a read
 -- through it) is logged as a child row of the caller's query, together with the tables it writes and the views it triggers.
 

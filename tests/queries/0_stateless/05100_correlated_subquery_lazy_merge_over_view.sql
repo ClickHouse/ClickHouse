@@ -1,6 +1,8 @@
--- Tags: shard, no-replicated-database
+-- Tags: shard, no-replicated-database, no-random-detach
 --       no-replicated-database: `DETACH DATABASE` / `ATTACH DATABASE` of an `Atomic` database
 --       with the `lazy_load_tables` setting.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 
 -- https://github.com/ClickHouse/ClickHouse/issues/116090
 -- In a database with `lazy_load_tables = 1`, a table is attached as a `StorageTableProxy` around the

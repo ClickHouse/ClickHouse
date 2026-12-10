@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+--   its source table is detached at that moment
 -- An incremental refreshable materialized view over an aggregate: each refresh must count only the
 -- rows committed since the previous one, not the whole source table.
 

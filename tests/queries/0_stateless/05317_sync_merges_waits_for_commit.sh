@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas
+# Tags: no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-parallel-replicas, no-random-detach
+# Tag no-random-detach: `SYSTEM SCHEDULE MERGE` from another session detaches the table while the transaction of
+#   `tx 1` holds its uncommitted `OPTIMIZE`, and the `DETACH` waits for that transaction, which is committed only
+#   later in the test
 # SYSTEM SYNC MERGES returns only once a transaction started afterwards sees the merged part.
 # A merge run inside a transaction makes its part active at once but visible to other transactions
 # only from COMMIT.

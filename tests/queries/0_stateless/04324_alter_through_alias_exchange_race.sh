@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: race
+# Tags: race, no-random-detach
+# Tag no-random-detach: the four background clients detach `a_04324`, `t1_04324` or `t2_04324` under each other, and
+#   `ALTER` through the alias fails with `UNKNOWN_TABLE`, `TABLE_IS_DROPPED` or `NOT_FOUND_COLUMN_IN_BLOCK`, which the
+#   test forbids
 
 set -e
 

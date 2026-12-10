@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: a table attached with `table_readonly = 1` does not load its outdated parts, so `system.parts`
+#   does not show the two inactive parts that the test expects the stopped cleanup to keep
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,4 +1,7 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: `dependencies_table` of `system.tables` is printed unsorted, in the order the views were
+--   registered in the dependency graph in memory, and a reattached `mv1` or `mv2` is registered again, which swaps
+--   them
 {% macro show_dependencies(msg="") %}
     select '<<<', '{{msg}}';
     select dependencies_table, substr(name,1,10) from system.tables where database=currentDatabase() order by name;

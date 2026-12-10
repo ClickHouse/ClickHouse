@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test reads `DatabaseTablesEnumerated` of its queries from `system.query_log`, and the
+--   reattachment itself enumerates the tables of the current database inside the same query, which adds to the
+--   counter
+
 -- The system tables that enumerate tables narrow that enumeration with the query's condition on
 -- the table name, and `DatabaseTablesEnumerated` counts the tables the databases handed out, so
 -- the pruning is observable here and not only in the rows, which are the same with and without it.

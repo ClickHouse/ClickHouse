@@ -1,5 +1,7 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-random-detach
 -- Tag no-parallel-replicas: the replicas execute the `timeSeriesMetricFamilies` table function without coordinating
+-- Tag no-random-detach: the deduplication caches of metric families and tags of a `TimeSeries` table are kept in
+--   memory, so after a reattach a repeated `INSERT` writes its rows again and the counted rows differ
 -- with the initiator, so a `count()` answered from the primary key index alone is summed up once per replica,
 -- see https://github.com/ClickHouse/ClickHouse/issues/118130.
 
