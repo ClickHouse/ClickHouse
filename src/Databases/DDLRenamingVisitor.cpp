@@ -310,9 +310,12 @@ namespace
         }
         else if (storage.engine->name == "Merge")
         {
-            /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp)
+            /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp[, table_to_write])
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
             replaceDatabaseNameInArguments(*storage.engine, data, 0);
+            /// A qualified 'table_to_write' must follow the renamed database, otherwise it no longer matches 'db_name'.
+            /// An unqualified name and 'auto' are left as is.
+            replaceTableNameInArgument(*storage.engine, data, 2);
         }
         else if (storage.engine->name == "Overlay" && storage.engine->arguments)
         {
