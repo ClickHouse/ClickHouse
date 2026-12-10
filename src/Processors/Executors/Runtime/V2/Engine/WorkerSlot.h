@@ -1,13 +1,11 @@
 #pragma once
 
 #include <Common/ISlotControl.h>
-
-class MemoryTracker;
+#include <Common/MemoryTracker.h>
+#include <Common/Scheduler/MemoryReservation.h>
 
 namespace DB
 {
-
-struct MemoryReservation;
 
 namespace Runtime::V2
 {

@@ -49,7 +49,7 @@ class WorkerPool
     void resume(size_t worker_id);
 
 public:
-    WorkerPool(ExecutingPipeline & pipeline_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control);
+    WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control);
     ~WorkerPool();
 
     void run();
@@ -60,7 +60,7 @@ public:
     bool isStopped() const;
 
     void join();
-    void rethrowIfFailed();
+    std::exception_ptr getException() const;
     WakeOutcome wakeWorker();
     PoolMetrics getMetrics() const;
 

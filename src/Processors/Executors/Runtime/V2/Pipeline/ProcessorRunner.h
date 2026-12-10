@@ -3,12 +3,11 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsProfiler.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Mutex.h>
 
 #include <mutex>
-#include <optional>
 
 namespace DB
 {
@@ -29,23 +28,20 @@ class ProcessorRunner
     void visitNeighbour(PortT & neighbour);
     void notifyOwner(ExecutingProcessor & owner);
     void prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex> round_lock);
-    void profileWaits(IProcessor & processor, std::optional<IProcessor::Status> last_status, IProcessor::Status status) const;
 
 public:
-    ProcessorRunner(ExecutingPipeline & pipeline_, const ExecutionOptions & options_, size_t worker_id_);
+    ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t worker_id_);
 
     void run(ExecutingProcessor & picked);
     const VectorWithMemoryTracking<ExecutingProcessor *> & getRunnable() const;
     const VectorWithMemoryTracking<PollRequest> & getPollRequests() const;
     const VectorWithMemoryTracking<IProcessor *> & getFinishedProcessors() const;
-    WorkIntervals extractWorkIntervals();
 
 private:
     ExecutingPipeline & pipeline;
+    ProcessorsProfiler & profiler;
     const ExecutionOptions & options;
     const size_t worker_id;
-    const bool collect_work_intervals;
-    WorkIntervals work_intervals;
 
     /// Graph prepare temporary data.
     VectorWithMemoryTracking<ExecutingProcessor *> runnable;

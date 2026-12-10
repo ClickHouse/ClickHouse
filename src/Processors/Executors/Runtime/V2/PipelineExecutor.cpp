@@ -12,6 +12,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace Runtime::V2
 {
 
@@ -53,15 +58,20 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
 
     try
     {
+        profiler.emplace(options, num_threads);
+        profiler->startExecution();
         pipeline.emplace(processors);
-        pool.emplace(*pipeline, options, num_threads, concurrency_control);
+        pool.emplace(*pipeline, *profiler, options, num_threads, concurrency_control);
     }
     catch (Exception & exception)
     {
-        WriteBufferFromOwnString buf;
-        printPipeline(*processors, buf);
-        buf.finalize();
-        exception.addMessage("Query pipeline:\n" + buf.str());
+        if (exception.code() == ErrorCodes::LOGICAL_ERROR)
+        {
+            WriteBufferFromOwnString buf;
+            printPipeline(*processors, buf);
+            buf.finalize();
+            exception.addMessage("Query pipeline:\n" + buf.str());
+        }
         throw;
     }
 
@@ -74,6 +84,13 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
 
 void PipelineExecutor::finish()
 {
+    is_finished = true;
+
+    const auto exception = pool->getException();
+    profiler->finishExecution(*processors, exception);
+    if (exception)
+        std::rethrow_exception(exception);
+
     if (!checkTimeLimit(options))
         cancel(IProcessor::CancelReason::CancelledByTimeout);
 
@@ -109,23 +126,18 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
-    try
-    {
-        start(num_threads, concurrency_control);
-        pool->run();
-        pool->join();
-        pool->rethrowIfFailed();
-        finish();
-    }
-    catch (...)
-    {
-        span.addAttribute(ExecutionStatus::fromCurrentException());
-        throw;
-    }
+    start(num_threads, concurrency_control);
+    pool->run();
+    pool->join();
+    span.addAttribute(pool->getException());
+    finish();
 }
 
 bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
 {
+    if (is_finished)
+        return false;
+
     if (!pool)
         start(1, true);
 
@@ -135,7 +147,6 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
         return true;
 
     pool->join();
-    pool->rethrowIfFailed();
     finish();
     return false;
 }

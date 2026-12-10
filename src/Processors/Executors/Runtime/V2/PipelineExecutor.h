@@ -4,6 +4,7 @@
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsProfiler.h>
 #include <Common/Wyrd/Facade/Mutex.h>
 
 #include <atomic>
@@ -47,8 +48,10 @@ private:
     /// Built by start, when the thread count is known; the mutex orders that against cancel from another thread
     Wyrd::Mutex mutex;
     std::optional<IProcessor::CancelReason> cancel_before_start;
+    std::optional<ProcessorsProfiler> profiler;
     std::optional<ExecutingPipeline> pipeline;
     std::optional<WorkerPool> pool;
+    bool is_finished = false;
 };
 
 }

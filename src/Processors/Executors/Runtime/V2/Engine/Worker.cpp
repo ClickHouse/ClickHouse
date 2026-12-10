@@ -1,6 +1,5 @@
 #include <Processors/Executors/Runtime/V2/Engine/Worker.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
-#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Common/Wyrd/Facade/Enabled.h>
 #include <Common/Wyrd/Facade/Futex.h>
 #include <Common/Wyrd/Facade/Random.h>
@@ -56,10 +55,11 @@ size_t injectEarlyOffload(size_t room)
 
 }
 
-Worker::Worker(WorkerPool & pool_, size_t worker_id_)
+Worker::Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, size_t worker_id_)
     : pool(pool_)
+    , profiler(profiler_)
     , worker_id(worker_id_)
-    , runner(pool.pipeline, pool.options, worker_id)
+    , runner(pool.pipeline, profiler, pool.options, worker_id)
     , local_tasks(fmt::format("worker[{}].local_tasks", worker_id))
 {
     Wyrd::setName(wakeups, "worker[{}].wakeups", worker_id);
@@ -94,7 +94,7 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
             return picked;
 
         if (pool.pipeline.hasReadyForRemoval())
-            pool.pipeline.removeReady();
+            profiler.reportRemoved(pool.pipeline.removeReady());
 
         /// Parking logic
         {
@@ -244,15 +244,7 @@ void Worker::run(WorkerSlot & slot, std::atomic_bool * yield_flag)
     while (auto * picked = pick(slot, yield_flag))
         execute(*picked);
 
-    finishRun();
-}
-
-void Worker::finishRun()
-{
     handOver();
-
-    if (pool.options.step_profiler)
-        pool.options.step_profiler->addWorkIntervals(runner.extractWorkIntervals());
 }
 
 UInt32 Worker::steal(std::span<ExecutingProcessor *> out)

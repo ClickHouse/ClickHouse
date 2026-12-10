@@ -1,0 +1,53 @@
+#pragma once
+
+#include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
+#include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
+#include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
+#include <Processors/IProcessor.h>
+
+#include <Common/CacheLine.h>
+#include <Common/OpenTelemetryTraceContext.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <exception>
+#include <memory>
+
+namespace DB
+{
+
+namespace Runtime::V2
+{
+
+class ProcessorsProfiler
+{
+    struct alignas(CH_CACHE_LINE_SIZE) ThreadState
+    {
+        WorkIntervals intervals;
+        std::unique_ptr<OpenTelemetry::SpanHolder> span;
+        StepWallClock * clock = nullptr;
+        UInt64 work_started_ns = 0;
+    };
+
+public:
+    ProcessorsProfiler(const ExecutionOptions & options_, size_t threads_);
+
+    /// Pipeline
+    void startExecution();
+    void finishExecution(const Processors & left, std::exception_ptr exception) noexcept;
+
+    /// Processors
+    void startWork(size_t thread, IProcessor & processor);
+    void finishWork(size_t thread, IProcessor & processor);
+    void recordInputWait(IProcessor & processor, bool was_waiting, bool is_waiting) const;
+    void recordOutputWait(IProcessor & processor, bool was_waiting, bool is_waiting) const;
+    void reportRemoved(const Processors & group);
+
+private:
+    const ExecutionOptions & options;
+    const bool collect_work_intervals;
+    VectorWithMemoryTracking<ThreadState> threads;
+};
+
+}
+
+}

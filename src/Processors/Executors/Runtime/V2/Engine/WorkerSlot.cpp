@@ -1,5 +1,4 @@
 #include <Processors/Executors/Runtime/V2/Engine/WorkerSlot.h>
-#include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Stopwatch.h>
 
 namespace DB

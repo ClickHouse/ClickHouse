@@ -136,7 +136,7 @@ void WorkerPool::resume(size_t worker_id)
     coordinator.enter(worker_id);
 }
 
-WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control)
+WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control)
     : pipeline(pipeline_)
     , options(options_)
     , max_threads(max_threads_)
@@ -153,7 +153,7 @@ WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, const ExecutionOptions & o
     Wyrd::setName(poller_spawned, "pool.poller_spawned");
 
     for (size_t worker_id = 0; worker_id < max_threads; ++worker_id)
-        workers.emplace_back(*this, worker_id);
+        workers.emplace_back(*this, profiler_, worker_id);
 }
 
 WorkerPool::~WorkerPool()
@@ -247,10 +247,9 @@ void WorkerPool::join()
     cpu_slots.reset();
 }
 
-void WorkerPool::rethrowIfFailed()
+std::exception_ptr WorkerPool::getException() const
 {
-    if (exception)
-        std::rethrow_exception(exception);
+    return exception;
 }
 
 WakeOutcome WorkerPool::wakeWorker()

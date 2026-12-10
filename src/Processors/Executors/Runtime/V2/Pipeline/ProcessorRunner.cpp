@@ -1,12 +1,7 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorRunner.h>
 #include <Processors/Port.h>
-#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
-#include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Common/Exception.h>
-#include <Common/OpenTelemetryTraceContext.h>
-#include <Common/Stopwatch.h>
-#include <Common/Wyrd/Facade/Clock.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
 
@@ -56,50 +51,13 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
 {
     IProcessor & processor = *picked.processor;
 
-    std::unique_ptr<OpenTelemetry::SpanHolder> span;
-    if (options.trace_processors)
-    {
-        span = std::make_unique<OpenTelemetry::SpanHolder>(processor.getUniqID());
-        span->addAttribute("thread_number", worker_id);
-    }
-
-    const auto * step = processor.getQueryPlanStep();
-    StepWallClock * clock = nullptr;
-    if (options.step_profiler && step)
-    {
-        auto & cached_clock = processor.query_plan_step_wall_clock_ptr;
-        if (!cached_clock)
-            cached_clock = options.step_profiler->findClockForStep(processor.getQueryPlanStepIndex(), processor.getQueryPlanStepGroup());
-
-        clock = cached_clock;
-        if (clock)
-            clock->onEnter();
-    }
-
-    const UInt64 work_started_ns = Wyrd::monotonicNanoseconds();
-
-    SCOPE_EXIT({
-        const UInt64 elapsed_ns = Wyrd::monotonicNanoseconds() - work_started_ns;
-        picked.work_ns = picked.work_ns == 0 ? elapsed_ns : (picked.work_ns * 3 + elapsed_ns) / 4;
-
-        if (options.profile_processors || options.trace_processors || options.step_profiler)
-        {
-            processor.elapsed_ns += elapsed_ns;
-            if (span)
-                span->addAttribute("execution_time_ms", elapsed_ns / 1000U);
-            if (collect_work_intervals)
-                work_intervals.emplace_back(work_started_ns, elapsed_ns, processor.getQueryPlanStepIndex());
-        }
-
-        if (clock)
-            clock->onLeave();
-    });
+    profiler.startWork(worker_id, processor);
+    SCOPE_EXIT({ profiler.finishWork(worker_id, processor); });
 
     processor.work();
     ++processor.num_executed_jobs;
 
-    const bool is_source = processor.getInputs().empty();
-    if (is_source && options.read_progress_callback)
+    if (options.read_progress_callback)
     {
         if (auto progress = processor.getReadProgress())
         {
@@ -196,9 +154,8 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
     const auto last_status = owner.last_status;
     const auto new_status = processor.prepare(hint_inputs, hint_outputs);
     owner.last_status = new_status;
-
-    if (options.profile_processors)
-        profileWaits(processor, last_status, new_status);
+    profiler.recordInputWait(processor, last_status == IProcessor::Status::NeedData, new_status == IProcessor::Status::NeedData);
+    profiler.recordOutputWait(processor, last_status == IProcessor::Status::PortFull, new_status == IProcessor::Status::PortFull);
 
     owner.round_updates.drain(changed_inputs, changed_outputs);
     for (auto * output : changed_outputs)
@@ -241,24 +198,11 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
     }
 }
 
-void ProcessorRunner::profileWaits(IProcessor & processor, std::optional<IProcessor::Status> last_status, IProcessor::Status status) const
-{
-    if (last_status != IProcessor::Status::NeedData && status == IProcessor::Status::NeedData)
-        processor.input_wait_watch.restart();
-    else if (last_status == IProcessor::Status::NeedData && status != IProcessor::Status::NeedData)
-        processor.input_wait_elapsed_ns += processor.input_wait_watch.elapsedNanoseconds();
-
-    if (last_status != IProcessor::Status::PortFull && status == IProcessor::Status::PortFull)
-        processor.output_wait_watch.restart();
-    else if (last_status == IProcessor::Status::PortFull && status != IProcessor::Status::PortFull)
-        processor.output_wait_elapsed_ns += processor.output_wait_watch.elapsedNanoseconds();
-}
-
-ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, const ExecutionOptions & options_, size_t worker_id_)
+ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t worker_id_)
     : pipeline(pipeline_)
+    , profiler(profiler_)
     , options(options_)
     , worker_id(worker_id_)
-    , collect_work_intervals(options.step_profiler && options.step_profiler->needCollectWorkIntervals())
 {
 }
 
@@ -306,11 +250,6 @@ const VectorWithMemoryTracking<PollRequest> & ProcessorRunner::getPollRequests()
 const VectorWithMemoryTracking<IProcessor *> & ProcessorRunner::getFinishedProcessors() const
 {
     return finished_processors;
-}
-
-WorkIntervals ProcessorRunner::extractWorkIntervals()
-{
-    return std::exchange(work_intervals, {});
 }
 
 }

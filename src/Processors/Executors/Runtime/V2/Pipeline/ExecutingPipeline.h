@@ -3,6 +3,7 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/RemovalGroups.h>
 #include <Processors/IProcessor.h>
+#include <QueryPipeline/ReadProgressCallback.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Atomic.h>
@@ -12,8 +13,6 @@
 
 namespace DB
 {
-
-class ReadProgressCallback;
 
 namespace Runtime::V2
 {
@@ -29,7 +28,7 @@ public:
     void submitForRemoval(const Processors & group);
     void recordAsFinished(const VectorWithMemoryTracking<IProcessor *> & finished);
     bool hasReadyForRemoval() const;
-    void removeReady();
+    Processors removeReady();
 
     void cancel(IProcessor::CancelReason reason);
     bool cancelled() const;

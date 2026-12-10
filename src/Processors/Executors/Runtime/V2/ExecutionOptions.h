@@ -1,20 +1,17 @@
 #pragma once
 
+#include <Processors/Executors/Runtime/IExecutor.h>
+#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Interpreters/ProcessList.h>
+#include <QueryPipeline/ReadProgressCallback.h>
+#include <Common/MemoryTracker.h>
+#include <Common/Scheduler/MemoryReservation.h>
+
 #include <functional>
 #include <memory>
 
-class MemoryTracker;
-
 namespace DB
 {
-
-class QueryStatus;
-using QueryStatusPtr = std::shared_ptr<QueryStatus>;
-class ReadProgressCallback;
-using ReadProgressCallbackPtr = std::unique_ptr<ReadProgressCallback>;
-class StepProfiler;
-using StepProfilerPtr = std::shared_ptr<StepProfiler>;
-struct MemoryReservation;
 
 namespace Runtime::V2
 {

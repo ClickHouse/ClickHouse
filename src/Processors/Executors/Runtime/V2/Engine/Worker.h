@@ -32,10 +32,9 @@ class Worker
     void pushMany(std::span<ExecutingProcessor * const> many);
     void wakeWorker();
     void execute(ExecutingProcessor & executing);
-    void finishRun();
 
 public:
-    Worker(WorkerPool & pool_, size_t worker_id_);
+    Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, size_t worker_id_);
 
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
     const WorkerMetrics & getMetrics() const;
@@ -46,6 +45,7 @@ public:
 
 private:
     WorkerPool & pool;
+    ProcessorsProfiler & profiler;
     const size_t worker_id;
     ProcessorRunner runner;
 

@@ -1,8 +1,6 @@
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
-#include <QueryPipeline/ReadProgressCallback.h>
 
 namespace DB
 {
