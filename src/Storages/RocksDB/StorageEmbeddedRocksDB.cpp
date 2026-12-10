@@ -807,9 +807,8 @@ void StorageEmbeddedRocksDB::restoreDataFromBackup(RestorerFromBackup & restorer
     auto backup = restorer.getBackup();
 
     /// A backup that keeps the data of the table has data.bin (even for an empty table), one that leaves it out has
-    /// a `.no_data` file next to the data folder. Having neither means a structure_only backup, a metadata-only backup
-    /// made before #109213 was fixed, or a corrupted backup: restoring it as data would silently recreate an empty
-    /// table, so fail closed.
+    /// a `.no_data` file next to the data folder. Neither means structure_only, a metadata-only backup made before
+    /// #109213 was fixed, or corruption: restoring it as data would silently recreate an empty table, so fail closed.
     String data_file = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
     if (!backup->fileExists(data_file))
     {

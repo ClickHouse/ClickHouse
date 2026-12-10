@@ -870,7 +870,6 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
     if (!hasInnerTables())
         return;
 
-    /// See backupWithoutData().
     if (restorer.getBackup()->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
         return;
 
