@@ -67,6 +67,38 @@ It's important to note that if neither a primary key nor a replica identity is d
 
 Yes, partitioned tables are supported out of the box, as long as they have a PRIMARY KEY or REPLICA IDENTITY defined. The PRIMARY KEY and REPLICA IDENTITY must be present on both the parent table and its partitions. You can read more about it [here](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
+### Can ClickPipes refresh data from a Postgres view on a schedule? {#refresh-from-postgres-view}
+
+No. A Postgres ClickPipe streams changes (CDC), copies the selected tables once (`Initial Load Only`), or does both. It doesn't re-read a source on a schedule.
+
+CDC can't capture a view either. Postgres logical replication only publishes changes to tables, and a [publication](https://www.postgresql.org/docs/current/sql-createpublication.html) can't contain views or materialized views.
+
+Instead, you can:
+
+- Replicate the tables that the view reads from, and rebuild the view in ClickHouse on top of the destination tables.
+- Re-read the view on a schedule with a [refreshable materialized view](/concepts/features/materialized-views/refreshable-materialized-view) that queries it through the [`postgresql` table function](/reference/functions/table-functions/postgresql). Your ClickHouse service then connects to Postgres directly, so Postgres must accept connections from it.
+
+For example, to reload the view `public.orders_summary` every hour:
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### Can a ClickPipe replicate tables from more than one schema? {#multiple-schemas}
+
+Yes. A ClickPipe can include tables from any schema of the source database. With the [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), each table mapping sets its own `sourceSchemaName`.
+
+Keep in mind:
+
+- The ClickPipes user needs `USAGE` and `SELECT` on every schema you replicate from. Repeat the permission steps of your [source setup guide](/integrations/clickpipes/postgres#prerequisites) for each schema.
+- If you create the publication yourself, add the tables from every schema, for example `CREATE PUBLICATION clickpipes FOR TABLE sales.orders, billing.invoices;`.
+- All tables of a ClickPipe go to its destination database. Give tables with the same name in different schemas different destination table names.
+- A ClickPipe reads from one Postgres database. To replicate several databases, create one ClickPipe per database.
+
 ### Can I connect Postgres databases that don't have a public IP or are in private networks? {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 
 Yes. See [ClickPipes networking](/integrations/clickpipes/networking) for the ways ClickPipes can reach a data source that isn't exposed to the public internet.
@@ -315,6 +347,14 @@ If your database generates 100 GB of WAL per day, set:
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### Do I need to set `wal_sender_timeout` to `0`? {#wal-sender-timeout}
+
+No. ClickPipes sets [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) to 120 seconds on its own replication connection. This overrides the value on your Postgres server, so you can leave the server setting as it is.
+
+A running ClickPipe sends status updates to Postgres more often than every 120 seconds, so the timeout doesn't affect a healthy pipe.
+
+The timeout matters after a network interruption. Postgres then ends the broken connection that still holds the replication slot, so the ClickPipe can reconnect. With `0`, the broken connection can keep the slot busy for several minutes, and the ClickPipe can't resume until Postgres releases it.
 
 ### I'm seeing a ReceiveMessage EOF error in the logs. What does it mean? {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 
