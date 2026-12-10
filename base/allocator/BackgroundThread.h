@@ -51,7 +51,7 @@ enum class BackgroundThreadState : int
     Stopped,
     /// jemalloc: background_thread_started
     Started,
-    /// The thread waits on the global lock when paused (for `arena_reset`). jemalloc: background_thread_paused
+    /// The thread waits on its condition variable when paused (for `arena_reset`). jemalloc: background_thread_paused
     Paused,
 };
 

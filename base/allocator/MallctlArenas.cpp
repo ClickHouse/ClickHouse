@@ -109,8 +109,8 @@ void arenaResetPrepareBackgroundThread(ThreadState & thread_state, unsigned aren
         if (backgroundThreadEnabled())
         {
             BackgroundThreadInfo * info = backgroundThreadInfoGet(arena_idx);
-            ALLOCATOR_ASSERT(info->state == BackgroundThreadState::Started);
             MutexLock lock(&thread_state, info->mutex);
+            ALLOCATOR_ASSERT(info->state == BackgroundThreadState::Started);
             info->state = BackgroundThreadState::Paused;
         }
     }
@@ -124,9 +124,11 @@ void arenaResetFinishBackgroundThread(ThreadState & thread_state, unsigned arena
         if (backgroundThreadEnabled())
         {
             BackgroundThreadInfo * info = backgroundThreadInfoGet(arena_idx);
-            ALLOCATOR_ASSERT(info->state == BackgroundThreadState::Paused);
             MutexLock lock(&thread_state, info->mutex);
+            ALLOCATOR_ASSERT(info->state == BackgroundThreadState::Paused);
             info->state = BackgroundThreadState::Started;
+            /// Wake up the thread waiting in `backgroundThreadPauseCheck`.
+            pthread_cond_signal(&info->condition);
         }
         background_thread_lock.unlock(&thread_state);
     }

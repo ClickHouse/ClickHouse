@@ -219,17 +219,19 @@ void backgroundThreadSleep(ThreadState * thread_state, BackgroundThreadInfo * in
     }
 }
 
-/// Returns true if the thread was paused (and has waited for the global lock).
+/// Returns true if the thread was paused (and has waited until the arena reset finished).
+/// Waits on the condition variable of the thread rather than on `background_thread_lock`: a thread that disables
+/// background threads joins this one while holding `background_thread_lock`, so waiting for that lock would deadlock.
 /// jemalloc: background_thread_pause_check
-bool backgroundThreadPauseCheck(ThreadState * thread_state, BackgroundThreadInfo * info)
+bool backgroundThreadPauseCheck([[maybe_unused]] ThreadState * thread_state, BackgroundThreadInfo * info)
 {
     if (ALLOCATOR_UNLIKELY(info->state == BackgroundThreadState::Paused))
     {
-        info->mutex.unlock(thread_state);
-        /// Wait on global lock to update status.
-        background_thread_lock.lock(thread_state);
-        background_thread_lock.unlock(thread_state);
-        info->mutex.lock(thread_state);
+        while (info->state == BackgroundThreadState::Paused)
+        {
+            [[maybe_unused]] int result = backgroundThreadConditionWait(info, nullptr);
+            ALLOCATOR_ASSERT(result == 0);
+        }
         return true;
     }
 
