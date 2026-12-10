@@ -871,9 +871,13 @@ namespace
 /// connects. Other names are checked as every resolution: they would make a DNS request.
 Poco::Net::SocketAddress resolveClickHouseDictionarySourceAddress(const String & host, UInt16 port)
 {
+    /// `DNSResolver` accepts an IPv6 address in brackets as well.
+    std::string_view unbracketed = host;
+    if (unbracketed.size() >= 2 && unbracketed.front() == '[' && unbracketed.back() == ']')
+        unbracketed = unbracketed.substr(1, unbracketed.size() - 2);
     Poco::Net::IPAddress literal;
     std::optional<NameResolutionFilter::InternalScope> internal_scope;
-    if (Poco::Net::IPAddress::tryParse(host, literal) || Poco::icompare(host, "localhost") == 0)
+    if (Poco::Net::IPAddress::tryParse(std::string(unbracketed), literal) || Poco::icompare(host, "localhost") == 0)
         internal_scope.emplace();
     return DNSResolver::instance().resolveAddress(host, port);
 }
