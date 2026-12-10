@@ -109,9 +109,9 @@ ORDER BY name, table
 
 ## Choosing the right column compression codec {#choosing-the-right-column-compression-codec}
 
-In most cases you don't have to choose. A column without a `CODEC` clause gets the default codec. [Adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) then tries a specialized codec on every block and keeps the smallest result.
+In most cases you don't have to choose. A column without a `CODEC` clause gets the default codec. [Adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) then tries a lightweight codec on every block and keeps the smallest result.
 
-General-purpose codecs, such as `LZ4` and `ZSTD`, compress any bytes. Specialized codecs, such as `Delta`, `T64` and `ALP`, use properties of the data type and are usually followed by a general-purpose codec.
+General-purpose codecs, such as `LZ4` and `ZSTD`, compress any bytes. Lightweight codecs, such as `Delta`, `T64` and `ALP`, use properties of the data type and are usually followed by a general-purpose codec. The [`CODEC` reference](/reference/statements/create/table/codec#specialized-codecs) lists these codecs, with others, as specialized codecs.
 
 The following recommendations are in order of importance:
 

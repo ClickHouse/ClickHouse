@@ -9,10 +9,10 @@ doc_type: 'guide'
 
 ClickHouse chooses a compression codec for every block of a column by itself. This is adaptive codec selection. It is on by default since ClickHouse 26.12 and needs no change to your tables.
 
-Specialized codecs such as `T64` and `ALP` can make the right column many times smaller. Choosing them by hand takes knowledge of the data and no single choice fits a column whose data changes over time. Selection tries them on your data, block by block:
+Lightweight codecs, such as `T64` and `ALP`, use the type of the data and can make the right column many times smaller. Choosing them by hand takes knowledge of the data and no single choice fits a column whose data changes over time. Selection tries them on your data, block by block:
 
-- Columns get smaller where a specialized codec helps and stay as they are where it doesn't. The [Cell Towers table below](#worked-example) is 15.7% smaller.
-- Queries often get faster. A smaller block is less to read and the specialized codecs are usually cheaper to decode than the default `LZ4` or `ZSTD`.
+- Columns get smaller where a lightweight codec helps and stay as they are where it doesn't. The [Cell Towers table below](#worked-example) is 15.7% smaller.
+- Queries often get faster. A smaller block is less to read and the lightweight codecs are usually cheaper to decode than the default `LZ4` or `ZSTD`.
 - Inserts stay as fast as before.
 - You can turn it off at any time and all data stays readable.
 
@@ -58,16 +58,18 @@ Selection applies to columns that use the default codec: columns with no `CODEC`
 For a block of such a column, ClickHouse tries up to three codecs and keeps the smallest result:
 
 1. The table's default codec, such as `LZ4` or `ZSTD(3)`.
-2. The specialized codec for the column type.
-3. The specialized codec followed by the default codec.
+2. The lightweight codec for the column type.
+3. The lightweight codec followed by the default codec.
 
 A block that none of them makes smaller is stored raw, which shows as `NONE`.
 
-The specialized codec depends on the column type:
+The lightweight codec depends on the column type:
 
 - `T64` for integers up to 64 bits, enums, dates and times, `Decimal32`, `Decimal64` and `IPv4`.
 - `ALP` for `Float32` and `Float64`.
-- Other types, such as `String`, have no specialized codec, so only the default codec is tried. The fallback to `NONE` applies to them too.
+- Other types, such as `String`, have no lightweight codec, so only the default codec is tried. The fallback to `NONE` applies to them too.
+
+The [`CODEC` reference](/reference/statements/create/table/codec#specialized-codecs) lists `T64` and `ALP` under specialized codecs.
 
 To keep merges fast, not every block is tried with every codec. In each run of [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks, 8 by default, one block is sampled and its winner is remembered for the others. A block on which the winner stops doing well is sampled too. With the period set to 1, every block is tried with every codec. Each block then gets the smallest result and merges take longer.
 
@@ -254,7 +256,7 @@ Encryption wins. When the table's default codec includes an encryption codec, su
 
 ### Can it make a query slower? {#can-it-make-a-query-slower}
 
-Rarely. Most columns get smaller and faster to read at the same time. Data that nothing can compress is stored raw, which is the fastest form to read. The one exception is a column that is almost incompressible, where a specialized codec saves only a few percent. Reading it then includes a decoding step that a plain copy would not need. If a query on such a column matters more than those few percent, give the column `CODEC(NONE)`.
+Rarely. Most columns get smaller and faster to read at the same time. Data that nothing can compress is stored raw, which is the fastest form to read. The one exception is a column that is almost incompressible, where a lightweight codec saves only a few percent. Reading it then includes a decoding step that a plain copy would not need. If a query on such a column matters more than those few percent, give the column `CODEC(NONE)`.
 
 ## Related content {#related-content}
 
