@@ -29,7 +29,7 @@ import re
 import subprocess
 
 ENGINES = {
-    "iceberg_local": "IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg/{path}/'))",
+    "iceberg_local": "IcebergLocal(concat((SELECT value FROM system.server_settings WHERE name = 'user_files_path'), '/perf_iceberg/{path}/'))",
     "iceberg_s3": "IcebergS3(perf_s3, filename = 'perf_iceberg/{path}/')",
 }
 

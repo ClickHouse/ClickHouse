@@ -23,7 +23,7 @@
     <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
 </settings>
 
-<create_query>CREATE TABLE icp_opt (l_orderkey Int32, l_partkey Int32, l_quantity Float64, l_extendedprice Float64, l_shipdate Date, l_tag Int32) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_compaction_opt_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')</create_query>
+<create_query>CREATE TABLE icp_opt (l_orderkey Int32, l_partkey Int32, l_quantity Float64, l_extendedprice Float64, l_shipdate Date, l_tag Int32) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_compaction_opt_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11'</create_query>
 <fill_query>INSERT INTO icp_opt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, 0 FROM tpch10.lineitem WHERE l_orderkey % 10 = 0 SETTINGS max_insert_threads = 1</fill_query>
 <fill_query>INSERT INTO icp_opt SELECT l_orderkey, l_partkey, l_quantity, l_extendedprice, l_shipdate, 1 FROM tpch10.lineitem WHERE l_orderkey % 100 = 1 SETTINGS max_insert_threads = 1</fill_query>
 <fill_query>DELETE FROM icp_opt WHERE l_tag = 1</fill_query>
