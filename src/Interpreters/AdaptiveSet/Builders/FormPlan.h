@@ -2,7 +2,8 @@
 
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
-#include <Interpreters/AdaptiveSet/Prefilter/StringTagFilter.h>
+#include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
+#include <Common/HashTable/HashBitFilter.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/HashTable/RegionHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -66,6 +67,9 @@ struct FormPlan
     /// The layout of the hash table.
     RegionHashLayout layout;
 
+    /// The bits of the filter of hashes in front of the hash table, 0 for none (see `FilteredKeys`).
+    size_t hash_filter_bits = 0;
+
     /// The most bytes that the build of the form takes.
     size_t build_bytes = 0;
 };
@@ -113,15 +117,22 @@ FormPlan planForm(const BufferedFingerprintsWithStats<Key, Hashes> & buffered)
     }
     withCell<Key, Hashes>(plan.narrow, [&]<typename Cell>()
     {
-        /// Strings keep the filter of their tags in front of the table instead of its own filter.
         using Table = RegionHashSet<Key, Cell, Hashes>;
-        plan.layout = Table::chooseLayout(buffered.estimated_distinct, route_bucket_bits, /*with_filter=*/!Hashes::has_tags);
+        plan.layout = Table::chooseLayout(buffered.estimated_distinct, route_bucket_bits);
         plan.build_bytes = Table::estimateBuildBytes(plan.layout);
 
-        /// Strings also take the filter of their tags and, between the fill of the buckets and the fill of
-        /// the filter, the notes of the tags.
+        /// Keys with tags also take the filter of their tags and, between the fill of the buckets and the
+        /// fill of the filter, the notes of the tags. When some keys have no tag, the table takes a filter of
+        /// their hashes, which the threads fill with the buckets: with at least a word per region, the words
+        /// of the keys of a bucket are their own, so the threads fill different buckets without atomics.
+        /// Strings take both filters, because the short ones have no tag.
         if constexpr (Hashes::has_tags)
-            plan.build_bytes += StringTagFilter::bytesFor(plan.layout.numCells()) + buffered.estimated_distinct * sizeof(UInt32);
+            plan.build_bytes += TagFilter::bytesFor(plan.layout.numCells()) + buffered.estimated_distinct * sizeof(UInt32);
+        if constexpr (Hashes::has_untagged_keys)
+        {
+            plan.hash_filter_bits = HashBitFilter::chooseBits(plan.layout.numCells(), 64 * plan.layout.num_regions);
+            plan.build_bytes += plan.hash_filter_bits / 8;
+        }
     });
     return plan;
 }

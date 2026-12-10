@@ -111,7 +111,8 @@ SELECT 'transform_null_in', countIf(x IN keys), countIf(x NOT IN keys) FROM (SEL
 SETTINGS transform_null_in = 1;
 
 -- `max_rows_in_set` counts distinct keys. A stream throws once its own set of repeated keys exceeds the limit,
--- and the published set throws otherwise. `max_bytes_in_set` counts the memory of the published form.
+-- and the published set throws otherwise. `max_bytes_in_set` counts the table of the published form, without
+-- the filters in front of it.
 SELECT 'rows limit reached', count() FROM numbers(10) WHERE number IN (SELECT number % 200000 FROM numbers(400000)) SETTINGS max_rows_in_set = 200000;
 SELECT 'rows limit in a stream', count() FROM numbers(10) WHERE number IN (SELECT intHash64(number % 3000) FROM numbers(300000))
 SETTINGS max_rows_in_set = 1000; -- { serverError SET_SIZE_LIMIT_EXCEEDED }

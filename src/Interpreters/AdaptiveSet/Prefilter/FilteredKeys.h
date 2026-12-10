@@ -1,0 +1,156 @@
+#pragma once
+
+#include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
+#include <Common/HashTable/HashBitFilter.h>
+#include <Common/PODArray.h>
+
+#include <algorithm>
+#include <memory>
+#include <span>
+
+
+namespace DB
+{
+
+/// The keys of a set in `Table`, a `HashSet` or a `RegionHashSet`, behind the filters of its keys, which
+/// settle most probes of absent keys before the table. Each key is in the filter of its kind (see `hasTag`):
+/// - a key with a tag, in the filter of tags (`TagFilter`), which probes test before they compute their
+///   fingerprints (see `FingerprintEncoding::containsTagged`); only hash policies with tags have one;
+/// - any other key, in the filter of hashes (`HashBitFilter`) by its region hash, when the build gives one. A
+///   probe with a tag passes this filter without reading it.
+///
+/// The table alone answers every probe. A batch goes through the filter of hashes only when the filter
+/// settles most of a sample of the batch (see `pays`), because when most lookups find their key, the filter
+/// only adds its test. The build fills the filters with the table: a small set in passes over a table of a
+/// few MiB, a set of regions while its threads fill the regions (see `planForm`).
+template <typename Table, typename Hashes>
+class FilteredKeys
+{
+public:
+    using key_type = typename Table::key_type;
+
+    /// The keys of `table` behind `hash_filter` and `tag_filter`, either null when the build gives none. The
+    /// caller guarantees that each filter holds the keys of `table` of its kind, added with `addToHashFilter`
+    /// or noted with their tags, and that the filter of tags finished its fill.
+    FilteredKeys(std::unique_ptr<Table> table_, std::unique_ptr<HashBitFilter> hash_filter_, std::unique_ptr<TagFilter> tag_filter_)
+        : table(std::move(table_))
+        , hash_filter(std::move(hash_filter_))
+        , tag_filter(std::move(tag_filter_))
+    {
+    }
+
+    /// Whether `key` has a tag, so that it belongs to the filter of tags rather than to the filter of hashes.
+    static bool hasTag(key_type key)
+    {
+        if constexpr (Hashes::has_tags)
+            return Hashes::hasTag(key);
+        else
+            return false;
+    }
+
+    /// Sets the bit of `key`, a key without a tag, in `filter`. Threads may add keys at the same time only to
+    /// different words of the filter (see `HashBitFilter::set`).
+    static void addToHashFilter(HashBitFilter & filter, key_type key) { filter.set(Hashes::regionHash(key)); }
+
+    void containsBatch(std::span<const key_type> keys, std::span<UInt8> found) const
+    {
+        if (hash_filter && pays(keys))
+            lookUpPassed(keys, found);
+        else
+            table->containsBatch(keys, found);
+    }
+
+    /// The filter of the tags of the keys.
+    [[nodiscard]] const TagFilter & tagFilter() const
+        requires(Hashes::has_tags)
+    {
+        return *tag_filter;
+    }
+
+    [[nodiscard]] size_t size() const { return table->size(); }
+
+    /// Returns the bytes of the table, without the filters.
+    [[nodiscard]] size_t getBufferSizeInBytes() const { return table->getBufferSizeInBytes(); }
+
+    /// Returns the bytes of the table and of the filters.
+    [[nodiscard]] size_t allocatedBytes() const
+    {
+        return getBufferSizeInBytes() + (hash_filter ? hash_filter->allocatedBytes() : 0)
+            + (tag_filter ? tag_filter->allocatedBytes() : 0);
+    }
+
+    template <typename Function>
+    void forEachValue(Function && function) const
+    {
+        table->forEachValue(function);
+    }
+
+private:
+    /// The keys that `pays` samples: enough to tell a filter that settles most keys from one that passes
+    /// most, and few, because sets of strings call `containsBatch` for every block of rows of a probe.
+    static constexpr size_t samples = 16;
+    /// `lookUpPassed` tests the filter for blocks of this many keys before it looks up the keys that it
+    /// passes.
+    static constexpr size_t block_rows = 4096;
+
+    /// Whether `key` may be a key of the table: it has a tag, or the filter of hashes has its bit.
+    [[nodiscard]] bool passes(key_type key) const { return hasTag(key) || hash_filter->passes(Hashes::regionHash(key)); }
+
+    /// Returns whether the filter of hashes settles more than half of `samples` keys spread over `keys`.
+    [[nodiscard]] bool pays(std::span<const key_type> keys) const
+    {
+        const size_t step = std::max<size_t>(1, keys.size() / samples);
+        size_t sampled = 0;
+        size_t passed = 0;
+        for (size_t i = 0; i < keys.size(); i += step, ++sampled)
+            passed += passes(keys[i]);
+        return 2 * passed < sampled;
+    }
+
+    /// Sets `found[i]` to whether `keys[i]` is a key of the table, in blocks of `block_rows` keys and two
+    /// passes: the first tests the filter of hashes for every key and lists the keys that it passes, the
+    /// second looks them up in the table. A key that the filter settles costs a hash and a read of the filter
+    /// in the cache.
+    void lookUpPassed(std::span<const key_type> keys, std::span<UInt8> found) const
+    {
+        PaddedPODArray<UInt32> candidate_rows(std::min(keys.size(), block_rows));
+        PaddedPODArray<key_type> candidates;
+        PaddedPODArray<UInt8> candidate_found;
+        candidates.reserve(candidate_rows.size());
+        candidate_found.reserve(candidate_rows.size());
+        for (size_t begin = 0; begin < keys.size(); begin += block_rows)
+        {
+            const size_t count = std::min(block_rows, keys.size() - begin);
+            const auto found_block = found.subspan(begin, count);
+            std::fill(found_block.begin(), found_block.end(), UInt8(0));
+            UInt32 * __restrict rows = candidate_rows.data();
+            const key_type * __restrict block = keys.data() + begin;
+            size_t num_candidates = 0;
+            for (size_t i = 0; i < count; ++i)
+            {
+                rows[num_candidates] = static_cast<UInt32>(i);
+                num_candidates += passes(block[i]);
+            }
+            candidates.resize_assume_reserved(num_candidates);
+            candidate_found.resize_assume_reserved(num_candidates);
+            for (size_t j = 0; j < num_candidates; ++j)
+                candidates[j] = block[rows[j]];
+            table->containsBatch({candidates.data(), candidates.size()}, {candidate_found.data(), candidate_found.size()});
+            for (size_t j = 0; j < num_candidates; ++j)
+                found_block[rows[j]] = candidate_found[j];
+        }
+    }
+
+    std::unique_ptr<Table> table;
+    std::unique_ptr<HashBitFilter> hash_filter;
+    std::unique_ptr<TagFilter> tag_filter;
+};
+
+/// Whether the form `T` holds a filter of tags that probes test before they compute fingerprints.
+template <typename T>
+inline constexpr bool has_tag_filter = false;
+
+template <typename Table, typename Hashes>
+inline constexpr bool has_tag_filter<FilteredKeys<Table, Hashes>> = Hashes::has_tags;
+
+}

@@ -324,7 +324,7 @@ private:
         {
             LOG_TRACE(log, "The hash table has {} regions of {} cells", plan.layout.num_regions, plan.layout.region_cells);
             build = std::make_unique<RegionHashSetBuild<Key, Cell, Hashes>>(
-                std::move(buffered.streams), plan.layout, buffered.min, buffered.max, buffered.bytes);
+                std::move(buffered.streams), plan.layout, plan.hash_filter_bits, buffered.min, buffered.max, buffered.bytes);
         });
         return build;
     }

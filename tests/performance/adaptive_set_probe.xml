@@ -17,4 +17,15 @@
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(intHash64(number) + 1) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
     <!-- Short strings: 5,000 probe values against a set of 1M. -->
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number % 5000 * 400) IN (SELECT toString(number) FROM numbers_mt(1000000)) FORMAT Null</query>
+    <!-- A small set of 100,000 keys whose table cannot grow to 8 cells per key, probed by keys that it does not have: a
+         filter that the set fills with its table settles them in the cache. -->
+    <query>SELECT count() FROM numbers_mt(300000000) WHERE intHash64(number) IN (SELECT intHash64(number * 1000) FROM numbers(100000)) FORMAT Null</query>
+    <!-- A set of regions with cells of 4 bytes, about the size of the second-level cache, probed by keys that it does not
+         have: a filter that the threads fill with the regions settles them in the cache. -->
+    <query>SELECT count() FROM numbers_mt(300000000) WHERE toUInt64(intHash32(number)) IN (SELECT toUInt64(intHash32(number * 1000)) FROM numbers(200000)) FORMAT Null</query>
+    <!-- Strings of up to 15 bytes carry no tag, so a filter of their hashes settles the probes that a set of strings does
+         not have: a small set of 50,000 strings fills it with its table, a set of regions of 200,000 strings while its
+         threads fill the regions. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(50000)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(200000)) FORMAT Null</query>
 </test>

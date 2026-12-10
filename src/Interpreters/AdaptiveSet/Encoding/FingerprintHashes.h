@@ -31,6 +31,9 @@ struct FixedSizeFingerprintHashes
 {
     static constexpr bool prehashed = false;
     static constexpr bool has_tags = false;
+    /// Whether some fingerprints have no tag, so that only a filter of hashes settles their probes before the
+    /// table (see `FilteredKeys`).
+    static constexpr bool has_untagged_keys = true;
 
     using KeyHash = FingerprintCellHash<Key>;
 
@@ -49,6 +52,7 @@ struct PrehashedFingerprintHashes
 {
     static constexpr bool prehashed = true;
     static constexpr bool has_tags = false;
+    static constexpr bool has_untagged_keys = true;
 
     /// The hash of a whole fingerprint for a `HashSet`, as `cellHash`.
     struct KeyHash

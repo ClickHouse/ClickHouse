@@ -2,7 +2,7 @@
 
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintEncoding.h>
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintHashes.h>
-#include <Interpreters/AdaptiveSet/Prefilter/TaggedStrings.h>
+#include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/HashTable/FixedHashSet.h>
@@ -18,34 +18,46 @@ namespace DB
 
 class DiskSetBuilder;
 
+/// The two forms of hash tables behind the filters of their keys (see `KeysInMemory`).
+template <typename Key, typename Hashes>
+using SmallSetKeys = FilteredKeys<HashSet<Key, typename Hashes::KeyHash>, Hashes>;
+template <typename Key, typename Cell, typename Hashes>
+using RegionSetKeys = FilteredKeys<RegionHashSet<Key, Cell, Hashes>, Hashes>;
+
 /// The fingerprints of an adaptive set in memory, in the form that the builder chose (see
 /// `IAdaptiveSetBuilder`):
 /// - `FixedHashSet<UInt8>`: keys of 1 byte, a byte for every possible value;
 /// - `BitmapSet`: a bit for every possible value of keys of 2 bytes, or for every value between the bounds of
 ///   dense fingerprints of 4 or 8 bytes;
-/// - `HashSet`: a small set, in one table that the hash of whole fingerprints places (see `KeyHash`);
-/// - `RegionHashSet`: any other set, in a table of regions, with cells of 4 bytes when they can hold the
+/// - `SmallSetKeys`: a small set, in one `HashSet` that the hash of whole fingerprints places (see
+///   `KeyHash`);
+/// - `RegionSetKeys`: any other set, in a `RegionHashSet`, with cells of 4 bytes when they can hold the
 ///   distance from the smallest fingerprint.
-/// The tables of strings keep the filter of their tags next to them (see `TaggedStrings`). Every form has
-/// `key_type`, `containsBatch`, `size`, `getBufferSizeInBytes` and `forEachValue`, as `HashSet` names them.
+/// The hash tables stand behind the filters of their keys (see `FilteredKeys`): the filter of the tags of
+/// long strings and of rows that carry tags, and a filter of the hashes of the other keys, short strings
+/// among them, when the build gives one. Every form has `key_type`, `containsBatch`, `size`,
+/// `getBufferSizeInBytes` and `forEachValue`, as `HashSet` names them. `FilteredKeys` also has
+/// `allocatedBytes`, which adds the bytes of its filters.
 using KeysInMemory = std::variant<
     std::unique_ptr<FixedHashSet<UInt8>>,
     std::unique_ptr<BitmapSet<UInt16>>,
     std::unique_ptr<BitmapSet<UInt32>>,
     std::unique_ptr<BitmapSet<UInt64>>,
-    std::unique_ptr<HashSet<UInt32, FixedSizeFingerprintHashes<UInt32>::KeyHash>>,
-    std::unique_ptr<HashSet<UInt64, FixedSizeFingerprintHashes<UInt64>::KeyHash>>,
-    std::unique_ptr<HashSet<UInt128, FixedSizeFingerprintHashes<UInt128>::KeyHash>>,
-    std::unique_ptr<HashSet<UInt256, FixedSizeFingerprintHashes<UInt256>::KeyHash>>,
-    std::unique_ptr<HashSet<UInt128, PrehashedFingerprintHashes::KeyHash>>,
-    std::unique_ptr<TaggedStrings<HashSet<UInt128, PrehashedStringFingerprintHashes::KeyHash>>>,
-    std::unique_ptr<RegionHashSet<UInt32, UInt32, FixedSizeFingerprintHashes<UInt32>>>,
-    std::unique_ptr<RegionHashSet<UInt64, UInt32, FixedSizeFingerprintHashes<UInt64>>>,
-    std::unique_ptr<RegionHashSet<UInt64, UInt64, FixedSizeFingerprintHashes<UInt64>>>,
-    std::unique_ptr<RegionHashSet<UInt128, UInt128, FixedSizeFingerprintHashes<UInt128>>>,
-    std::unique_ptr<RegionHashSet<UInt256, UInt256, FixedSizeFingerprintHashes<UInt256>>>,
-    std::unique_ptr<RegionHashSet<UInt128, UInt128, PrehashedFingerprintHashes>>,
-    std::unique_ptr<TaggedStrings<RegionHashSet<UInt128, UInt128, PrehashedStringFingerprintHashes>>>>;
+    std::unique_ptr<SmallSetKeys<UInt32, FixedSizeFingerprintHashes<UInt32>>>,
+    std::unique_ptr<SmallSetKeys<UInt64, FixedSizeFingerprintHashes<UInt64>>>,
+    std::unique_ptr<SmallSetKeys<UInt128, FixedSizeFingerprintHashes<UInt128>>>,
+    std::unique_ptr<SmallSetKeys<UInt256, FixedSizeFingerprintHashes<UInt256>>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedFingerprintHashes>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedStringFingerprintHashes>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedTaggedRowFingerprintHashes>>,
+    std::unique_ptr<RegionSetKeys<UInt32, UInt32, FixedSizeFingerprintHashes<UInt32>>>,
+    std::unique_ptr<RegionSetKeys<UInt64, UInt32, FixedSizeFingerprintHashes<UInt64>>>,
+    std::unique_ptr<RegionSetKeys<UInt64, UInt64, FixedSizeFingerprintHashes<UInt64>>>,
+    std::unique_ptr<RegionSetKeys<UInt128, UInt128, FixedSizeFingerprintHashes<UInt128>>>,
+    std::unique_ptr<RegionSetKeys<UInt256, UInt256, FixedSizeFingerprintHashes<UInt256>>>,
+    std::unique_ptr<RegionSetKeys<UInt128, UInt128, PrehashedFingerprintHashes>>,
+    std::unique_ptr<RegionSetKeys<UInt128, UInt128, PrehashedStringFingerprintHashes>>,
+    std::unique_ptr<RegionSetKeys<UInt128, UInt128, PrehashedTaggedRowFingerprintHashes>>>;
 
 /// Where the fingerprints of an adaptive set are: in memory, in one of the forms, or in a `DiskSet`.
 using AdaptiveSetKeys = std::variant<KeysInMemory, std::unique_ptr<DiskSet>>;
@@ -64,8 +76,13 @@ public:
 
     [[nodiscard]] size_t getTotalRowCount() const;
 
-    /// Returns the bytes of memory or disk that hold the fingerprints.
+    /// Returns the bytes of memory or disk that hold the fingerprints, which `max_bytes_in_set` limits. The
+    /// filters in front of a table do not count, as the Bloom filters of a set on disk do not.
     [[nodiscard]] size_t getTotalByteCount() const;
+
+    /// Returns the bytes of memory that the set takes: its fingerprints and the filters in front of them. The
+    /// caller guarantees that the set is in memory.
+    [[nodiscard]] size_t allocatedBytes() const;
 
     /// Returns the width of a fingerprint in bytes.
     [[nodiscard]] size_t getKeyBytes() const { return encoding.getBytes(); }

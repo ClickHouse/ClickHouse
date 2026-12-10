@@ -323,7 +323,8 @@ private:
     ProcessorMemoryStats getMemoryStatsUnlocked() const;
 
     /// The keys in memory are in the table (`data`) or, after an adaptive build, in `adaptive_set`. These
-    /// return their number and the bytes that they take. Call them only while the keys are in memory.
+    /// return their number and the bytes of memory that a spill frees: for an adaptive set, its filters too.
+    /// Call them only while the keys are in memory.
     size_t getKeysInMemoryCount() const;
     size_t getKeysInMemoryBytes() const;
 

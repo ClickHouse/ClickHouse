@@ -16,17 +16,15 @@
 #include <memory>
 #include <span>
 
-
 /// The layout of a `RegionHashSet`, which `RegionHashSet::chooseLayout` gives: `num_regions` regions that
 /// start with `region_cells` cells each, a power of two. The regions are a whole number for each of the `1 <<
 /// bucket_bits` buckets that fill them (see `RegionHashSet::regionOf`), so their number need not be a power
-/// of two. A filter of `1 << filter_bits` bits stands in front of the cells, none when `filter_bits` is 0.
+/// of two.
 struct RegionHashLayout
 {
     size_t num_regions = 0;
     size_t region_cells = 0;
     size_t bucket_bits = 0;
-    size_t filter_bits = 0;
 
     /// The cells of all regions while no region has grown.
     [[nodiscard]] size_t numCells() const { return num_regions * region_cells; }
@@ -61,8 +59,6 @@ struct RegionHashLayout
 ///   outside reads no cell. Narrow cells need the check. Wide cells have it only when the keys span less than
 ///   half of the values of `Key`: the keys of hash values span them all, so probes of such values are inside
 ///   and the check only costs instructions.
-/// - A table larger than the second-level cache may have a filter in front of its cells, which settles most
-///   lookups of absent keys in the cache (see `chooseFilterBits`).
 /// - A batch of probes whose sampled neighbours repeat gives each run of equal keys the answer of its first
 ///   key (see `comesInRuns`).
 template <typename Key, typename Cell, typename Hashes>
@@ -86,10 +82,8 @@ public:
     /// - The regions are the largest whose cells exceed what the target asks by at most one part in
     ///   `excess_cells_divisor`, or the smallest allowed.
     /// For example, 70M keys of 8 bytes with a cache of 2 MiB give 2,304 regions of 65,536 cells, 46% full:
-    /// 2,048 regions of 131,072 cells, a power of two of each, would be 26% full. With `with_filter`, a table
-    /// larger than the second-level cache gets a filter in front of its cells (see `chooseFilterBits`): a
-    /// caller that keeps a filter of its own in front of the table passes false.
-    static Layout chooseLayout(size_t expected_keys, size_t bucket_bits, bool with_filter)
+    /// 2,048 regions of 131,072 cells, a power of two of each, would be 26% full.
+    static Layout chooseLayout(size_t expected_keys, size_t bucket_bits)
     {
         const size_t num_buckets = 1ULL << bucket_bits;
         const double keys = static_cast<double>(expected_keys);
@@ -105,10 +99,7 @@ public:
             layout.num_regions = num_buckets * regions_per_bucket;
             const double excess_cells = static_cast<double>(layout.numCells()) - wanted_cells;
             if (excess_cells * static_cast<double>(excess_cells_divisor) <= wanted_cells || layout.region_cells == min_region_cells)
-            {
-                layout.filter_bits = chooseFilterBits(layout, with_filter);
                 return layout;
-            }
         }
     }
 
@@ -122,11 +113,6 @@ public:
         , lookups_check_bounds(narrow || Key(max_key - min_key) < std::numeric_limits<Key>::max() / 2)
         , regions(layout.num_regions)
     {
-        if (layout.filter_bits)
-        {
-            filter_memory.resize_fill((1ULL << layout.filter_bits) / 64, 0);
-            filter_words = filter_memory.data();
-        }
         chassert(std::has_single_bit(layout.region_cells));
         chassert(min_key <= max_key && cellsHold(min_key, max_key));
     }
@@ -141,14 +127,8 @@ public:
             return true;
     }
 
-    /// Returns the most bytes that the build of a table with `layout` takes: its cells and its filter.
-    static size_t estimateBuildBytes(Layout layout)
-    {
-        size_t bytes = layout.numCells() * sizeof(Cell);
-        if (layout.filter_bits)
-            bytes += (1ULL << layout.filter_bits) / 8;
-        return bytes;
-    }
+    /// Returns the most bytes that the build of a table with `layout` takes: its cells.
+    static size_t estimateBuildBytes(Layout layout) { return layout.numCells() * sizeof(Cell); }
 
     /// Returns the region of `key` among `num_regions` regions: the top 32 bits of its region hash, scaled to
     /// the number of regions. When `num_regions` is `m` regions for each of `1 << bucket_bits` buckets, the
@@ -205,19 +185,24 @@ public:
         chassert(filled_regions.load(std::memory_order_relaxed) == layout.num_regions);
 #endif
         regions.finishFill();
-        const size_t cell_bytes = regions.getBufferSizeInBytes();
-        total_bytes = cell_bytes + filter_memory.allocated_bytes();
-        prefetch = cell_bytes > getL2CacheSize();
+        total_bytes = regions.getBufferSizeInBytes();
+        prefetch = total_bytes > getL2CacheSize();
     }
 
-    /// Sets `found[i]` to whether the set has `keys[i]`.
-    void containsBatch(std::span<const Key> keys, std::span<UInt8> found) const
+    /// Sets `found[i]` to whether the set has `data[i]`.
+    void containsBatch(std::span<const Key> data, std::span<UInt8> found) const
     {
-        chassert(found.size() == keys.size());
-        if (filter_words && filterPays(keys))
-            lookUpThroughFilter(keys, found);
-        else
-            lookUp(keys, found);
+        chassert(found.size() == data.size());
+        /// Narrow cells need the check of the bounds, so they have no lookup without it.
+        if constexpr (!narrow)
+        {
+            if (!lookups_check_bounds)
+            {
+                dispatchLookup</*check_bounds=*/false>(data, found);
+                return;
+            }
+        }
+        dispatchLookup</*check_bounds=*/true>(data, found);
     }
 
     [[nodiscard]] size_t size() const { return regions.size(); }
@@ -248,13 +233,6 @@ private:
     static constexpr size_t two_cell_lookup_max_bytes = 32 << 20;
     /// The neighbouring keys that `comesInRuns` compares.
     static constexpr size_t run_samples = 64;
-    /// The filter is tested for blocks of this many keys, and the ones that it passes are looked up in the
-    /// cells.
-    static constexpr size_t filter_block_rows = 4096;
-    /// The filter takes up to this many bits per cell, 8 per key in a table at the target fill.
-    static constexpr size_t filter_bits_per_cell = 4;
-    /// A filter of fewer bits per cell passes too many probes of absent keys.
-    static constexpr size_t min_filter_bits_per_cell = 2;
 
     /// The hash that names the cell of what a cell holds in the table of its region.
     struct CellHash
@@ -263,96 +241,12 @@ private:
     };
     using Regions = PartitionedHashSet<Cell, CellHash, max_region_fill_percent>;
 
-    /// Returns the bits of the filter in front of the cells of a table with `layout`, as a power of two, or 0
-    /// for no filter. With `with_filter`, a table larger than the second-level cache gets a filter that fits
-    /// half of it, when the filter has at least `min_filter_bits_per_cell` bits per cell: a lookup of an
-    /// absent key then mostly reads the filter in the cache instead of a cell in memory.
-    static size_t chooseFilterBits(Layout layout, bool with_filter)
-    {
-        if (!with_filter)
-            return 0;
-        const size_t cells_of_layout = layout.numCells();
-        if (cells_of_layout * sizeof(Cell) <= getL2CacheSize())
-            return 0;
-        const size_t bits = std::min(std::bit_floor(getL2CacheSize() / 2 * 8), std::bit_floor(cells_of_layout * filter_bits_per_cell));
-        /// With at least a word per region, the words of the keys of a bucket are its own, so threads fill
-        /// different buckets without atomics.
-        if (bits < cells_of_layout * min_filter_bits_per_cell || bits < 64 * layout.num_regions)
-            return 0;
-        return std::countr_zero(bits);
-    }
-
     /// Whether a region of `region_cells` cells holds `share` keys plus four standard deviations within
     /// `max_region_fill_percent` of its cells.
     static bool holdsPeak(double share, size_t region_cells)
     {
         const double peak = share + 4 * std::sqrt(share);
         return peak * 100 / static_cast<double>(max_region_fill_percent) + 1 <= static_cast<double>(region_cells);
-    }
-
-    /// Returns whether the filter settles more than half of `run_samples` keys spread over the batch.
-    [[nodiscard]] bool filterPays(std::span<const Key> data) const
-    {
-        const size_t step = std::max<size_t>(1, data.size() / run_samples);
-        size_t samples = 0;
-        size_t passed = 0;
-        for (size_t i = 0; i < data.size(); i += step, ++samples)
-            passed += filterPasses(Hashes::regionHash(data[i]));
-        return 2 * passed < samples;
-    }
-
-    /// Looks up the keys of `data` in blocks of `filter_block_rows`, in two passes: the first tests the
-    /// filter for every key and lists the rows that it passes, the second looks up their keys in the cells. A
-    /// key that the filter settles costs a hash and a read of the filter in the cache.
-    void lookUpThroughFilter(std::span<const Key> data, std::span<UInt8> found) const
-    {
-        DB::PaddedPODArray<UInt32> candidate_rows(std::min(data.size(), filter_block_rows));
-        DB::PaddedPODArray<Key> candidates;
-        DB::PaddedPODArray<UInt8> candidate_found;
-        candidates.reserve(candidate_rows.size());
-        candidate_found.reserve(candidate_rows.size());
-        for (size_t begin = 0; begin < data.size(); begin += filter_block_rows)
-        {
-            const size_t count = std::min(filter_block_rows, data.size() - begin);
-            const auto found_block = found.subspan(begin, count);
-            std::fill(found_block.begin(), found_block.end(), UInt8(0));
-            UInt32 * __restrict rows = candidate_rows.data();
-            const Key * __restrict keys = data.data() + begin;
-            size_t num_candidates = 0;
-            for (size_t i = 0; i < count; ++i)
-            {
-                rows[num_candidates] = static_cast<UInt32>(i);
-                num_candidates += filterPasses(Hashes::regionHash(keys[i]));
-            }
-            candidates.resize_assume_reserved(num_candidates);
-            candidate_found.resize_assume_reserved(num_candidates);
-            for (size_t j = 0; j < num_candidates; ++j)
-                candidates[j] = keys[rows[j]];
-            lookUp({candidates.data(), candidates.size()}, {candidate_found.data(), candidate_found.size()});
-            for (size_t j = 0; j < num_candidates; ++j)
-                found_block[rows[j]] = candidate_found[j];
-        }
-    }
-
-    void lookUp(std::span<const Key> data, std::span<UInt8> found) const
-    {
-        /// Narrow cells need the check of the bounds, so they have no lookup without it.
-        if constexpr (!narrow)
-        {
-            if (!lookups_check_bounds)
-            {
-                dispatchLookup</*check_bounds=*/false>(data, found);
-                return;
-            }
-        }
-        dispatchLookup</*check_bounds=*/true>(data, found);
-    }
-
-    /// Whether the filter has the bit of a key whose region hash is `region_hash`.
-    [[nodiscard]] bool filterPasses(UInt64 region_hash) const
-    {
-        const size_t bit = topHashBits(region_hash, layout.filter_bits);
-        return (filter_words[bit / 64] >> (bit % 64)) & 1;
     }
 
     /// Returns what a cell holds for `key` in a set whose smallest key is `smallest_key`. When the cells are
@@ -559,21 +453,12 @@ private:
             }
             table.template insertMany<prefetch_distance>(stored.data(), num_keys, [&](size_t i) ALWAYS_INLINE
             {
-                const Key key = unalignedLoad<Key>(keys + i * sizeof(Key));
-                if (filter_words)
-                    setFilterBit(key);
-                on_new_key(key);
+                on_new_key(unalignedLoad<Key>(keys + i * sizeof(Key)));
             });
         });
 #if defined(DEBUG_OR_SANITIZER_BUILD)
         filled_regions.fetch_add(1, std::memory_order_relaxed);
 #endif
-    }
-
-    void setFilterBit(Key key)
-    {
-        const size_t bit = topHashBits(Hashes::regionHash(key), layout.filter_bits);
-        filter_words[bit / 64] |= 1ULL << (bit % 64);
     }
 
     const Layout layout;
@@ -584,11 +469,6 @@ private:
     const bool lookups_check_bounds;
     /// The table of each region, filled by one thread. A table holds `toCell` of the keys of its region.
     Regions regions;
-    /// The filter in front of the tables: bit `topHashBits(regionHash(key), layout.filter_bits)` is set for
-    /// every key of the set, so the words of a bucket's keys are its own. Empty when `layout.filter_bits` is
-    /// 0. It is small, so it comes from the allocator of the process, which keeps its pages between queries.
-    DB::PODArray<UInt64> filter_memory;
-    UInt64 * filter_words = nullptr;
 #if defined(DEBUG_OR_SANITIZER_BUILD)
     /// The regions filled so far, which `finishFill` checks: a region left out would silently miss its keys.
     std::atomic<size_t> filled_regions{0};

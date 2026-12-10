@@ -153,7 +153,7 @@ size_t Set::getKeysInMemoryCount() const
 
 size_t Set::getKeysInMemoryBytes() const
 {
-    return adaptive_set ? adaptive_set->getTotalByteCount() : data->getTotalByteCount();
+    return adaptive_set ? adaptive_set->allocatedBytes() : data->getTotalByteCount();
 }
 
 bool Set::isSpillNeededBeforeInsert(const ColumnRawPtrs & key_columns, size_t rows) const

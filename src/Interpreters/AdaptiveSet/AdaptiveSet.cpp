@@ -34,6 +34,17 @@ size_t AdaptiveSet::getTotalByteCount() const
     return std::visit([](const auto & form) { return form->getBufferSizeInBytes(); }, std::get<KeysInMemory>(keys));
 }
 
+size_t AdaptiveSet::allocatedBytes() const
+{
+    return std::visit([](const auto & form) -> size_t
+    {
+        if constexpr (requires { form->allocatedBytes(); })
+            return form->allocatedBytes();
+        else
+            return form->getBufferSizeInBytes();
+    }, std::get<KeysInMemory>(keys));
+}
+
 void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UInt8> found) const
 {
     if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))

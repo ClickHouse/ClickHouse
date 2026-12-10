@@ -21,18 +21,19 @@
 namespace DB
 {
 
-/// A filter of the tags of the long strings among the keys of a set of strings, kept next to the table of
-/// their fingerprints (see `TaggedStrings`). It has `bits_per_cell` bits per cell of the table, and the tag
-/// of every key sets one of them. A probe whose bit is not set is of no key, so it needs no fingerprint (see
-/// `test`). When no key has a tag, the filter takes no memory.
+/// A filter of the tags of the keys of a set, kept next to the table of their fingerprints (see
+/// `FilteredKeys`): the tags of the long strings among keys of strings, or of every row that carries one. It
+/// has `bits_per_cell` bits per cell of the table, and the tag of every key sets one of them. A probe whose
+/// bit is not set is of no key, so it needs no fingerprint (see `test`). When no key has a tag, the filter
+/// takes no memory.
 ///
 /// It is filled in two steps, so that each thread writes one segment of the filter, in its cache:
 /// - the thread that fills a bucket of the table notes the tags of its new keys by segment (`note`, then
 ///   `keep`), at the same time as the threads of other buckets;
-/// - once every bucket is filled, threads set the bits of one segment at a time (`fillSegment`), at the
-///   same time for different segments; then `finishFill` runs once.
+/// - once every bucket is filled, threads set the bits of one segment at a time (`fillSegment`), at the same
+///   time for different segments; then `finishFill` runs once.
 /// After that, `test` may run on any number of threads.
-class StringTagFilter
+class TagFilter
 {
 public:
     /// The bits of the filter for each cell of the table.
@@ -51,7 +52,7 @@ public:
 
     /// A segment is a quarter of the second-level cache, so that the thread that fills it keeps it in its
     /// cache next to the tags that it reads.
-    explicit StringTagFilter(size_t num_cells)
+    explicit TagFilter(size_t num_cells)
         : filter_bytes(bytesFor(num_cells))
         , mask(filter_bytes * 8 - 1)
         , num_segments(std::bit_ceil(std::clamp<size_t>(filter_bytes / (getL2CacheSize() / 4), 1, max_segments)))

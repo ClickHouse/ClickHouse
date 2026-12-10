@@ -4,8 +4,8 @@
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/AdaptiveSet/Builders/FormPlan.h>
 #include <Interpreters/AdaptiveSet/Builders/Builds/IFormBuild.h>
-#include <Interpreters/AdaptiveSet/Prefilter/StringTagFilter.h>
-#include <Interpreters/AdaptiveSet/Prefilter/TaggedStrings.h>
+#include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
+#include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/PODArray.h>
 #include <base/getL2CacheSize.h>
@@ -28,33 +28,42 @@ namespace DB
 inline constexpr size_t small_set_cells_per_key = 8;
 
 /// Grows `table`, a `HashSet`, to `small_set_cells_per_key` cells per key, rounded up to a power of two, as
-/// far as its cells fit half of the L2 cache and take at most `max_bytes` together with the
-/// `extra_bytes(cells)` bytes that the caller keeps for a table of that many cells.
-template <typename Table, typename ExtraBytes>
-void growSmallSet(Table & table, size_t max_bytes, ExtraBytes && extra_bytes)
+/// far as its cells fit half of the L2 cache and `max_bytes`.
+template <typename Table>
+void growSmallSet(Table & table, size_t max_bytes)
 {
     const size_t cells = table.getBufferSizeInCells();
     const size_t cell_bytes = table.getBufferSizeInBytes() / cells;
-    const auto bytes_for = [&](size_t num_cells) { return num_cells * cell_bytes + extra_bytes(num_cells); };
-    size_t wanted = std::min(
+    const size_t wanted = std::min({
         std::bit_ceil(small_set_cells_per_key * std::max<size_t>(1, table.size())),
-        std::bit_floor(getL2CacheSize() / 2 / cell_bytes));
-    while (wanted > cells && bytes_for(wanted) > max_bytes)
-        wanted /= 2;
+        std::bit_floor(getL2CacheSize() / 2 / cell_bytes),
+        std::bit_floor(max_bytes / cell_bytes)});
     if (wanted > cells)
         table.reserveCells(wanted);
 }
 
-/// Returns the filter of the tags of the long strings among the keys of `table`, a `HashSet`, filled on this
-/// thread: the keys are one bucket of the filter (see `StringTagFilter`).
-template <typename Hashes, typename Table>
-std::unique_ptr<StringTagFilter> fillTagFilter(const Table & table)
+/// Returns the bits of the filter of hashes in front of `table`, a `HashSet`, or 0 for none (see
+/// `HashBitFilter`). A table of `small_set_cells_per_key` cells per key needs none, because absent keys
+/// mostly find their home cell empty. A table that could not grow so far gets one.
+template <typename Table>
+size_t chooseSmallSetFilterBits(const Table & table)
 {
-    auto tag_filter = std::make_unique<StringTagFilter>(table.getBufferSizeInCells());
-    StringTagFilter::BucketTags tags;
+    const size_t cells = table.getBufferSizeInCells();
+    if (cells >= small_set_cells_per_key * table.size())
+        return 0;
+    return HashBitFilter::chooseBits(cells, /*min_bits=*/0);
+}
+
+/// Returns the filter of the tags of the keys of `table`, a `HashSet`, filled on this thread: the keys are
+/// one bucket of the filter (see `TagFilter`).
+template <typename Hashes, typename Table>
+std::unique_ptr<TagFilter> fillTagFilter(const Table & table)
+{
+    auto tag_filter = std::make_unique<TagFilter>(table.getBufferSizeInCells());
+    TagFilter::BucketTags tags;
     table.forEachValue([&](typename Table::key_type fingerprint)
     {
-        if (Hashes::hasTag(fingerprint))
+        if (FilteredKeys<Table, Hashes>::hasTag(fingerprint))
             tag_filter->note(tags, Hashes::tag(fingerprint));
     });
     tag_filter->keep(std::move(tags));
@@ -64,14 +73,31 @@ std::unique_ptr<StringTagFilter> fillTagFilter(const Table & table)
     return tag_filter;
 }
 
+/// Returns the filter of hashes of `filter_bits` bits of the keys of `table`, a `HashSet`, that have no tag,
+/// filled on this thread.
+template <typename Hashes, typename Table>
+std::unique_ptr<HashBitFilter> fillHashFilter(const Table & table, size_t filter_bits)
+{
+    using Keys = FilteredKeys<Table, Hashes>;
+    auto hash_filter = std::make_unique<HashBitFilter>(filter_bits);
+    table.forEachValue([&](typename Table::key_type fingerprint)
+    {
+        if (!Keys::hasTag(fingerprint))
+            Keys::addToHashFilter(*hash_filter, fingerprint);
+    });
+    return hash_filter;
+}
+
 /// Builds a small set in one stage with one thread, because a table that fits the cache of one thread takes
 /// so few keys faster than routing them to buckets for several threads (see `AdaptiveSetBuilder`, phase
 /// `Held`). The stage fills the keys from the fingerprints that `for_each_column(consume)` passes as
 /// `consume(const PaddedPODArray<Key> &)`, with their repeats:
 /// - dense fingerprints take a bitmap, as `planForm` decides for a large set;
-/// - otherwise one `HashSet`, which grows to `small_set_cells_per_key` cells per key, as far as its cells
-///   fit half of the L2 cache and its memory fits `max_bytes`, the size limit of the set. Strings also get
-///   the filter of their tags, which counts towards that limit.
+/// - otherwise one `HashSet`, which grows to `small_set_cells_per_key` cells per key, as far as its cells fit
+///   half of the L2 cache and `max_bytes`, the size limit of the set. Keys with tags also get the filter of
+///   their tags. When some keys have no tag, a table that could not grow so far gets a filter of their
+///   hashes, filled with the table (see `chooseSmallSetFilterBits`). The filters do not count toward the
+///   limit (see `AdaptiveSet::getTotalByteCount`).
 /// When no row gave a key, `finish` returns null.
 template <typename Key, typename Hashes, typename ForEachColumn>
 class SmallSetBuild final : public IFormBuild
@@ -144,17 +170,22 @@ private:
             }
         }
 
+        growSmallSet(*table, max_bytes);
+
+        std::unique_ptr<TagFilter> tag_filter;
         if constexpr (Hashes::has_tags)
+            tag_filter = fillTagFilter<Hashes>(*table);
+
+        std::unique_ptr<HashBitFilter> hash_filter;
+        if constexpr (Hashes::has_untagged_keys)
         {
-            growSmallSet(*table, max_bytes, StringTagFilter::bytesFor);
-            auto tag_filter = fillTagFilter<Hashes>(*table);
-            keys = std::make_unique<TaggedStrings<Table>>(std::move(table), std::move(tag_filter));
+            if (const size_t filter_bits = chooseSmallSetFilterBits(*table))
+            {
+                hash_filter = fillHashFilter<Hashes>(*table, filter_bits);
+                form_name = "a small set behind a filter";
+            }
         }
-        else
-        {
-            growSmallSet(*table, max_bytes, [](size_t) { return size_t(0); });
-            keys = std::move(table);
-        }
+        keys = std::make_unique<SmallSetKeys<Key, Hashes>>(std::move(table), std::move(hash_filter), std::move(tag_filter));
     }
 
     ForEachColumn for_each_column;
