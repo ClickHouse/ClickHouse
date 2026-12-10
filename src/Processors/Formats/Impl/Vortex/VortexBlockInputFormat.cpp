@@ -7,6 +7,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
+#include <IO/CompressedReadBufferWrapper.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/Context.h>
@@ -1041,7 +1042,10 @@ void registerInputFormatVortex(FormatFactory & factory)
                 std::move(parser_shared_resources),
                 std::move(format_filter_info),
                 is_remote_fs);
-            if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache])
+            /// The version of the file identifies its bytes and not the bytes decompressed from them, which differ with
+            /// `compression_method`.
+            if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache]
+                && !dynamic_cast<const CompressedReadBufferWrapper *>(&buf))
             {
                 /// A zero-sized cache keeps nothing, so it is not even looked up.
                 auto cache = context->tryGetVortexMetadataCache();
