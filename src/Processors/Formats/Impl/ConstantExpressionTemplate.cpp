@@ -516,7 +516,7 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
     result_column_name = expression->getColumnName();
     /// The sets of `IN` subqueries are left unbuilt to be rejected below, as without a template the row is
     /// evaluated as a single expression, which does not allow them.
-    std::vector<FutureSetFromSubqueryPtr> unbuilt_subquery_sets;
+    std::vector<FutureSetFromSubqueryPtr> unbuilt_subquery_sets; // STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the out-parameter of `analyzeExpressionToActionsDAG`
     auto actions_dag = analyzeExpressionToActionsDAG(
         expression, literals.getNamesAndTypesList(), context,
         /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &unbuilt_subquery_sets);
