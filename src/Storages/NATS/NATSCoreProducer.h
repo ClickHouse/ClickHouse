@@ -11,7 +11,7 @@ public:
     using INATSProducer::INATSProducer;
 
 private:
-    PublishStatus publishMessage(const String & message, String & error) override;
+    natsStatus publishMessage(const String & message) override;
 };
 
 }
