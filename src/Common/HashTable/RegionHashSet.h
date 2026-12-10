@@ -90,7 +90,9 @@ public:
         const double wanted_cells = keys * 100 / static_cast<double>(target_region_fill_percent);
         Layout layout;
         layout.bucket_bits = bucket_bits;
-        for (layout.region_cells = std::bit_floor(getL2CacheSize() / 2 / sizeof(Cell));; layout.region_cells /= 2)
+        /// A small second-level cache still gives regions of the smallest size, where the search ends.
+        for (layout.region_cells = std::max(min_region_cells, std::bit_floor(getL2CacheSize() / 2 / sizeof(Cell)));;
+             layout.region_cells /= 2)
         {
             const double bucket_cells = static_cast<double>(num_buckets * layout.region_cells);
             size_t regions_per_bucket = std::max<size_t>(1, static_cast<size_t>(std::ceil(wanted_cells / bucket_cells)));
