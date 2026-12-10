@@ -2825,7 +2825,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
                 : 0);
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.setIsNewDefinition(is_new_definition);
+        visitor.setIsNewDefinition(is_new_definition, create);
         visitor.visit(*create.select);
     }
 
@@ -2838,7 +2838,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.columns_list)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.setIsNewDefinition(is_new_definition);
+        visitor.setIsNewDefinition(is_new_definition, create);
         visitor.visit(*create.columns_list);
     }
 

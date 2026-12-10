@@ -59,8 +59,12 @@ public:
         }
     }
 
-    /// Only a new definition, never replayed stored metadata, qualifies the dictionary name of `assignCentroid`.
-    void setIsNewDefinition(bool value) { is_new_definition = value; }
+    /// Only a new definition, never replayed stored metadata, qualifies the dictionary name of `assignCentroid`,
+    /// and only when no lambda of the definition can have that name.
+    void setIsNewDefinition(bool value, const IAST & definition)
+    {
+        qualify_assign_centroid = value && !mayResolveToLambda(definition, "assignCentroid");
+    }
 
     void visitDDL(ASTPtr & ast) const
     {
@@ -159,7 +163,7 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
-    bool is_new_definition = false;
+    bool qualify_assign_centroid = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -470,7 +474,7 @@ private:
             {
                 for (size_t i = 0; i < child->children.size(); ++i)
                 {
-                    if (dictionary_name_position == i && (is_dict_get || (is_new_definition && child->children[i]->as<ASTLiteral>())))
+                    if (dictionary_name_position == i && (is_dict_get || (qualify_assign_centroid && child->children[i]->as<ASTLiteral>())))
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {

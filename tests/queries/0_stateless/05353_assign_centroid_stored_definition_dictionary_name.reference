@@ -3,7 +3,10 @@
 mv	1
 t_default	2
 v_bound	1
+v_output_alias	1
 vectors	1
+centroids_dict
+centroids_dict
 1	0
 2	7
 1	0

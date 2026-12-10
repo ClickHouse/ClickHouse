@@ -339,9 +339,10 @@ namespace
         }
         else if (auto dictionary_name_position = getDictionaryNameArgumentPosition(function.name))
         {
-            /// Only a literal is a dictionary name here, an identifier is an expression.
+            /// Only a literal is a dictionary name here, an identifier is an expression, and the call may be a lambda.
             if (function.arguments && *dictionary_name_position < function.arguments->children.size()
-                && function.arguments->children[*dictionary_name_position]->as<ASTLiteral>())
+                && function.arguments->children[*dictionary_name_position]->as<ASTLiteral>()
+                && !mayResolveToLambda(*data.create_query, function.name))
                 replaceTableNameInArgument(function, data, *dictionary_name_position);
         }
         else if (Poco::toLower(function.name) == "in")

@@ -2,8 +2,10 @@
 
 #include <Common/StringUtils.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier_fwd.h>
 
 #include <optional>
+#include <string_view>
 
 namespace DB
 {
@@ -50,6 +52,23 @@ inline std::optional<size_t> getDictionaryNameArgumentPosition(const std::string
     if (name == "assignCentroid")
         return 1;
     return {};
+}
+
+/// Whether a call of `name` in `ast` may resolve to a lambda: `name` is the alias of a lambda, e.g. in `WITH`, or a lambda parameter.
+inline bool mayResolveToLambda(const IAST & ast, std::string_view name)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && isASTLambdaFunction(*function))
+    {
+        if (function->tryGetAlias() == name)
+            return true;
+        for (const auto & parameter : function->arguments->children[0]->as<ASTFunction &>().arguments->children)
+            if (tryGetIdentifierName(parameter) == name)
+                return true;
+    }
+    for (const auto & child : ast.children)
+        if (mayResolveToLambda(*child, name))
+            return true;
+    return false;
 }
 
 inline bool checkFunctionIsInOrGlobalInOperator(const ASTFunction & func)
