@@ -60,6 +60,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
@@ -108,6 +109,7 @@
 #include <Planner/PlannerSorting.h>
 #include <Planner/PlannerSteps.h>
 #include <Planner/PlannerStreaming.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Utils.h>
@@ -347,6 +349,17 @@ void Planner::markDistributedPlanContext()
         select_query_options.building_distributed_plan = true;
 }
 
+/// Whether the planned query runs a subquery, in its expressions or in a row policy or an additional filter,
+/// or ran a scalar subquery not exempt from quotas while it was analyzed.
+static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & planner_context)
+{
+    if (planner_context.getPreparedSets().hasSubqueries() || containsCorrelatedSubquery(query_tree))
+        return true;
+
+    auto process_list_element = planner_context.getQueryContext()->getProcessListElement();
+    return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
+}
+
 void Planner::buildQueryPlanIfNeeded()
 {
     if (query_plan.isInitialized())
@@ -373,6 +386,10 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The quota exemption of a system table does not cover the subqueries the query runs.
+    if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
+        select_query_options.ignore_quota = false;
 
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }
@@ -800,6 +817,7 @@ void Planner::buildPlanForUnionNode()
     SharedHeaders query_plans_headers;
     query_plans_headers.reserve(queries_size);
 
+    bool all_branches_ignore_quota = true;
     for (const auto & query_node : union_queries_nodes)
     {
         /// Every branch of a `UNION` has its own context with its own SETTINGS clause, so branches
@@ -823,10 +841,11 @@ void Planner::buildPlanForUnionNode()
 
         /// The quota and limit exemptions of the system tables are a property of the whole query -
         /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
-        /// built - so they keep propagating upwards out of the branch.
-        select_query_options.ignore_quota |= branch_select_query_options.ignore_quota;
+        /// built. The quota exemption holds only if every branch is exempt.
+        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
         select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
     }
+    select_query_options.ignore_quota |= all_branches_ignore_quota;
 
     bool has_unbounded_arm = std::ranges::any_of(query_plans, [](const auto & plan) { return hasUnboundedStream(*plan); });
     if (has_unbounded_arm && union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT)
@@ -1249,7 +1268,7 @@ void Planner::buildPlanForQueryNode()
     if (query_processing_info.isFirstStage())
     {
         if (expression_analysis_result.hasWhere())
-            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets);
+            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ true);
 
         if (expression_analysis_result.hasAggregation())
         {
@@ -1262,7 +1281,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before GROUP BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
             /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET`
             /// keys. The cap goes only into the parameters of this aggregation. It is not set with
@@ -1343,7 +1362,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before WINDOW",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
             }
             else
             {
@@ -1359,7 +1378,7 @@ void Planner::buildPlanForQueryNode()
                     projection_analysis_result.correlated_subtrees,
                     select_query_options,
                     "Projection",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
                 if (query_node.isDistinct())
                 {
@@ -1382,7 +1401,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before ORDER BY",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
                 }
             }
         }
@@ -1424,7 +1443,7 @@ void Planner::buildPlanForQueryNode()
             addCubeOrRollupStepIfNeeded(query_plan, aggregation_analysis_result, query_analysis_result, planner_context, query_node);
 
             if (!having_executed && expression_analysis_result.hasHaving())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ true);
         }
 
         if (query_processing_info.isFromAggregationState())
@@ -1446,13 +1465,13 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before window functions",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
 
                 addWindowSteps(query_plan, planner_context, window_analysis_result, select_query_options.max_step_description_length);
             }
 
             if (expression_analysis_result.hasQualify())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets, /*allow_in_to_join=*/ true);
 
             auto & projection_analysis_result = expression_analysis_result.getProjection();
             addExpressionStep(
@@ -1462,7 +1481,7 @@ void Planner::buildPlanForQueryNode()
                 projection_analysis_result.correlated_subtrees,
                 select_query_options,
                 "Projection",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ true);
 
             if (query_node.isDistinct())
             {
@@ -1485,7 +1504,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before ORDER BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
             }
         }
         else
@@ -1566,7 +1585,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Before LIMIT BY",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
             addLimitByStep(
                 query_plan,
                 limit_by_analysis_result,
@@ -1616,7 +1635,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before LIMIT range (AFTER/UNTIL)",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ false);
 
             addLimitRangeStep(
                 query_plan,
@@ -1642,7 +1661,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Project names",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ false);
         }
 
         // For additional_result_filter setting

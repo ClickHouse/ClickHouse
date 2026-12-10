@@ -47,6 +47,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
 #include <Functions/castTypeToEither.h>
+#include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <base/TypeList.h>
@@ -112,6 +113,8 @@ template <> inline constexpr bool IsExtended<DataTypeUInt128> = true;
 template <> inline constexpr bool IsExtended<DataTypeUInt256> = true;
 template <> inline constexpr bool IsExtended<DataTypeInt128> = true;
 template <> inline constexpr bool IsExtended<DataTypeInt256> = true;
+template <> inline constexpr bool IsExtended<DataTypeUInt512> = true;
+template <> inline constexpr bool IsExtended<DataTypeInt512> = true;
 
 template <typename DataType> constexpr bool IsIntegralOrExtended = IsIntegral<DataType> || IsExtended<DataType>;
 template <typename DataType> constexpr bool IsIntegralOrExtendedOrDecimal =
@@ -139,12 +142,56 @@ template <typename DataType> constexpr bool IsIPv4 = false;
 template <> inline constexpr bool IsIPv4<DataTypeIPv4> = true;
 
 template <typename T0, typename T1> constexpr bool UseLeftDecimal = false;
+template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal512>, DataTypeDecimal<Decimal256>> = true;
+template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal512>, DataTypeDecimal<Decimal128>> = true;
+template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal512>, DataTypeDecimal<Decimal64>> = true;
+template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal512>, DataTypeDecimal<Decimal32>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal128>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal64>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal256>, DataTypeDecimal<Decimal32>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal32>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal128>, DataTypeDecimal<Decimal64>> = true;
 template <> inline constexpr bool UseLeftDecimal<DataTypeDecimal<Decimal64>, DataTypeDecimal<Decimal32>> = true;
+
+/** A pair of `Decimal512` with a narrower decimal or with an integer of up to 256 bits has no kernel of its own:
+  * there would be many of them for a type that is rarely used. Instead, a narrower decimal is converted to `Decimal512`
+  * of the same scale, and an integer is converted to `Int512`, and the kernels of `Decimal512` with `Decimal512`
+  * and with `Int512` do the calculation (`widenArgumentForDecimal512`). The conversions keep the value, the scale,
+  * and whether the argument is a decimal, and the calculation depends on nothing else, so the result is identical.
+  */
+template <typename DataType> constexpr bool IsDecimalNarrowerThan512 = false;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal32>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal64>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal128>> = true;
+template <> inline constexpr bool IsDecimalNarrowerThan512<DataTypeDecimal<Decimal256>> = true;
+
+template <typename DataType> constexpr bool IsIntegerNarrowerThan512 = false;
+template <typename T> constexpr bool IsIntegerNarrowerThan512<DataTypeNumber<T>> = is_integer<T> && sizeof(T) < sizeof(Int512);
+
+template <typename DataType>
+using WidenedForDecimal512 = std::conditional_t<IsDecimalNarrowerThan512<DataType>, DataTypeDecimal<Decimal512>,
+    std::conditional_t<IsIntegerNarrowerThan512<DataType>, DataTypeInt512, DataType>>;
+
+template <typename LeftDataType, typename RightDataType>
+constexpr bool IsPairWidenedForDecimal512
+    = (std::is_same_v<LeftDataType, DataTypeDecimal<Decimal512>>
+        && (IsDecimalNarrowerThan512<RightDataType> || IsIntegerNarrowerThan512<RightDataType>))
+    || (std::is_same_v<RightDataType, DataTypeDecimal<Decimal512>>
+        && (IsDecimalNarrowerThan512<LeftDataType> || IsIntegerNarrowerThan512<LeftDataType>));
+
+/** A pair of a narrower decimal with a 512-bit integer has no kernel of its own either. The result of such a pair
+  * is of the type of the decimal, as with any other integer, so the integer has to fit into it anyway:
+  * it is converted to the 256-bit integer of the same signedness (`narrowIntegerFrom512`), and the kernel of
+  * the decimal with that integer does the calculation. A value that does not fit is an overflow in both.
+  */
+template <typename DataType>
+using NarrowedFrom512 = std::conditional_t<std::is_same_v<DataType, DataTypeInt512>, DataTypeInt256,
+    std::conditional_t<std::is_same_v<DataType, DataTypeUInt512>, DataTypeUInt256, DataType>>;
+
+template <typename LeftDataType, typename RightDataType>
+constexpr bool IsPairOfNarrowerDecimalAnd512BitInteger
+    = (IsDecimalNarrowerThan512<LeftDataType> && (std::is_same_v<RightDataType, DataTypeInt512> || std::is_same_v<RightDataType, DataTypeUInt512>))
+    || (IsDecimalNarrowerThan512<RightDataType> && (std::is_same_v<LeftDataType, DataTypeInt512> || std::is_same_v<LeftDataType, DataTypeUInt512>));
 
 template <typename DataType> constexpr bool IsFixedString = false;
 template <> inline constexpr bool IsFixedString<DataTypeFixedString> = true;
@@ -291,7 +338,7 @@ struct BinaryOperation
 
     /// The only caller is `numericKernel`, which is the out-of-line function, so the loop is inlined into it.
     template <OpCase op_case>
-    static void ALWAYS_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap = nullptr)
+    static void ALWAYS_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap = std::nullopt)
     {
         /// No mainstream ISA has SIMD integer division (see `DivideIntegralImpl`).
         /// The compiler "vectorizes" by extracting each element, doing scalar div,
@@ -563,10 +610,10 @@ template <typename Op>
 struct StringReduceOperationImpl
 {
     static void vectorVector(
-        const ColumnString::Chars & a,
-        const ColumnString::Offsets & offsets_a,
-        const ColumnString::Chars & b,
-        const ColumnString::Offsets & offsets_b,
+        ColumnString::CharsView a,
+        ColumnString::OffsetsView offsets_a,
+        ColumnString::CharsView b,
+        ColumnString::OffsetsView offsets_b,
         PaddedPODArray<UInt64> & res)
     {
         size_t size = res.size();
@@ -581,7 +628,7 @@ struct StringReduceOperationImpl
     }
 
     static void
-    vectorConstant(const ColumnString::Chars & a, const ColumnString::Offsets & offsets_a, std::string_view b, PaddedPODArray<UInt64> & res)
+    vectorConstant(ColumnString::CharsView a, ColumnString::OffsetsView offsets_a, std::string_view b, PaddedPODArray<UInt64> & res)
     {
         size_t size = res.size();
         for (size_t i = 0; i < size; ++i)
@@ -637,7 +684,7 @@ struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_divi
   */
 struct NumericKernels
 {
-    using Loop = void (*)(const void * a, const void * b, void * c, size_t size, const NullMap * right_nullmap);
+    using Loop = void (*)(const void * a, const void * b, void * c, size_t size, std::optional<NullMapView> right_nullmap);
 
     /// For the division functions returning `NULL` instead of throwing: marks the rows where the division is impossible.
     /// The step of an argument is zero if it is a constant and one otherwise.
@@ -656,7 +703,7 @@ struct NumericKernels
 };
 
 template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
-void numericKernel(const void * __restrict a, const void * __restrict b, void * __restrict c, size_t size, const NullMap * right_nullmap)
+void numericKernel(const void * __restrict a, const void * __restrict b, void * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
 {
     OpImpl::template process<op_case>(
         static_cast<const A *>(a), static_cast<const B *>(b), static_cast<ResultType *>(c), size, right_nullmap);
@@ -664,20 +711,20 @@ void numericKernel(const void * __restrict a, const void * __restrict b, void * 
 
 /// Returns nullptr if the columns are not the ones the kernels are for.
 ColumnPtr executeNumericKernels(
-    const NumericKernels & kernels, const IColumn & left, const IColumn & right, const NullMap * right_nullmap, NullMap * result_nullmap);
+    const NumericKernels & kernels, const IColumn & left, const IColumn & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
 /// Converts both arguments to the type of the arguments of the kernels (it is the same for both of them),
 /// runs the kernels and converts the result to the `result` type if the kernels return another one.
 ColumnPtr executeNumericKernelsViaCommonType(
-    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap);
+    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
 /// The data types of arguments that the numeric operations are dispatched on: there is a table with a function
 /// for every pair of them. The strings are not here, because only a few operations support them.
 using ArithmeticDataTypes = TypeList<
-    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
+    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512,
     DataTypeFloat32, DataTypeFloat64, DataTypeBFloat16,
-    DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256,
+    DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256, DataTypeDecimal512,
     DataTypeDate, DataTypeDateTime, DataTypeTime,
     DataTypeInterval>;
 
@@ -742,7 +789,7 @@ ColumnPtr executeDecimalKernels(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
     UInt32 result_scale, const void * scale_a, const void * scale_b,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap);
 
 /** The part of an operation with a `Decimal` result that depends on the data types of the arguments:
   * the type of the result and the scales of the arguments.
@@ -756,7 +803,7 @@ template <bool is_multiply, bool is_division, typename LeftDataType, typename Ri
 NO_INLINE ColumnPtr executeDecimalPair(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap)
 {
     using T0 = typename LeftDataType::FieldType;
     using T1 = typename RightDataType::FieldType;
@@ -803,7 +850,7 @@ template <bool is_multiply, bool is_division, typename LeftDataType, typename Ri
 NO_INLINE ColumnPtr executeDecimalPairToInteger(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap, const char * name)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap, const char * name)
 {
     DataTypePtr type_res;
     if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
@@ -859,7 +906,7 @@ private:
 public:
     template <OpCase op_case, bool is_decimal_a, bool is_decimal_b>
     static void NO_INLINE process(const auto & a, const auto & b, ResultContainerType & c,
-        NativeResultType scale_a, NativeResultType scale_b, const NullMap * right_nullmap = nullptr)
+        NativeResultType scale_a, NativeResultType scale_b, std::optional<NullMapView> right_nullmap = std::nullopt)
     {
         processImpl<op_case, is_decimal_a, is_decimal_b>(a, b, c, scale_a, scale_b, right_nullmap ? right_nullmap->data() : nullptr);
     }
@@ -1175,6 +1222,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// instantiate the entire class twice for every division-like operation.
     bool division_by_nullable = false;
 
+    /// Only `BinaryArithmeticOverloadResolver` creates the function for argument types. `least`, `greatest` and `midpoint`
+    /// create it without them through their own resolvers, which build it for other argument types differently.
+    bool created_for_argument_types = false;
+
     /// Date/Time overflow behavior, captured from the query context at construction time so that
     /// executeImpl does not have to consult the context (which may have been destroyed by the time a
     /// stored expression - e.g. a sorting key - is re-executed during a merge). See #54890.
@@ -1228,10 +1279,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     static bool castType(const IDataType * type, auto && f)
     {
         using IntegerTypes = TypeList<
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256>;
+            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
 
-        using DecimalTypes = TypeList<DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256>;
+        using DecimalTypes = TypeList<DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256, DataTypeDecimal512>;
 
         using Floats = TypeList<DataTypeFloat32, DataTypeFloat64, DataTypeBFloat16>;
 
@@ -1936,7 +1987,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         auto invoke = [&]<OpCase op_case>(const auto& col0, const auto& col1)
         {
             helperInvokeEither<op_case, /* left_is_decimal */ true, /* right_is_decimal */ true, OpImpl, OpImplCheck>(
-                col0, col1, vec_res, cols[0].scale, cols[1].scale, nullptr);
+                col0, col1, vec_res, cols[0].scale, cols[1].scale, std::nullopt);
         };
         /// Process based on whether the column is constant or not
         if (cols[0].is_const)
@@ -2035,7 +2086,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         auto invoke = [&]<OpCase op_case>(const auto& col0, const auto& col1)
         {
             helperInvokeEither<op_case, /* left_is_decimal */ true, /* right_is_decimal */ true, OpImpl, OpImplCheck>(
-                col0, col1, vec_res, cols[0].scale, cols[1].scale, nullptr);
+                col0, col1, vec_res, cols[0].scale, cols[1].scale, std::nullopt);
         };
         /// Process based on whether the column is constant or not
         if (cols[0].is_const)
@@ -2426,7 +2477,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     }
 
     template <OpCase op_case, bool left_decimal, bool right_decimal, typename OpImpl, typename OpImplCheck>
-    void helperInvokeEither(const auto& left, const auto& right, auto& vec_res, auto scale_a, auto scale_b, const NullMap * right_nullmap) const
+    void helperInvokeEither(const auto& left, const auto& right, auto& vec_res, auto scale_a, auto scale_b, std::optional<NullMapView> right_nullmap) const
     {
         if (check_decimal_overflow)
             OpImplCheck::template process<op_case, left_decimal, right_decimal>(left, right, vec_res, scale_a, scale_b, right_nullmap);
@@ -2487,8 +2538,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
     /// The result is a `Decimal` of `ResultDataType`. If `IntegerResultDataType` is given, it is converted to it.
     template <class LeftDataType, class RightDataType, class ResultDataType, class IntegerResultDataType = void>
-    ColumnPtr executeNumericWithDecimal(
-        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, const NullMap * right_nullmap) const
+    [[nodiscard]] ColumnPtr executeNumericWithDecimal(
+        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, std::optional<NullMapView> right_nullmap) const
     {
         using T0 = typename LeftDataType::FieldType;
         using T1 = typename RightDataType::FieldType;
@@ -2540,6 +2591,7 @@ public:
     :   WithContext(context_),
         check_decimal_overflow(decimalCheckArithmeticOverflow(context_)),
         division_by_nullable(division_by_nullable_),
+        created_for_argument_types(left_type && right_type),
         date_time_overflow_behavior(getDateTimeOverflowBehavior(context_))
     {
         /// Resolve the context-dependent builders for the interval/tuple special cases now, while the
@@ -2599,6 +2651,8 @@ public:
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
     }
+
+    [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
@@ -3279,7 +3333,7 @@ template <typename LeftColumnType, typename A, typename B>
         if (!col_left)
             return nullptr;
 
-        const typename LeftColumnType::Chars & in_vec = col_left->getChars();
+        typename LeftColumnType::CharsView in_vec = col_left->getChars();
 
         typename LeftColumnType::MutablePtr col_res;
         if constexpr (std::is_same_v<LeftDataType, DataTypeFixedString>)
@@ -3462,6 +3516,11 @@ template <typename LeftColumnType, typename A, typename B>
             Decimal,
             /// The result is calculated as a `Decimal` and converted to the integer type of the result.
             DecimalToInteger,
+            /// The arguments are converted in advance, and the plan of the converted pair is executed:
+            /// see `IsPairWidenedForDecimal512`.
+            WidenedForDecimal512,
+            /// The same, see `IsPairOfNarrowerDecimalAnd512BitInteger`.
+            NarrowedFrom512,
         };
 
         Kind kind = Kind::Unsupported;
@@ -3506,6 +3565,35 @@ template <typename LeftColumnType, typename A, typename B>
         {
             /// Big integers and BFloat16 are not supported together.
             return {};
+        }
+        else if constexpr (IsPairWidenedForDecimal512<LeftDataType, RightDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>::ResultDataType,
+                ResultDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>::DecimalResultDataType,
+                DecimalResultType>)
+        {
+            /// See `IsPairWidenedForDecimal512`. The pair keeps its own kernel if the result type depends on the width
+            /// of an argument, as it does for `intDiv` with a narrower dividend.
+            constexpr bool is_widened_pair_supported
+                = getNumericPairPlan<WidenedForDecimal512<LeftDataType>, WidenedForDecimal512<RightDataType>>().kind
+                    != NumericPairPlan::Kind::Unsupported;
+            return {.kind = is_widened_pair_supported ? NumericPairPlan::Kind::WidenedForDecimal512 : NumericPairPlan::Kind::Unsupported};
+        }
+        else if constexpr (IsPairOfNarrowerDecimalAnd512BitInteger<LeftDataType, RightDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>::ResultDataType,
+                ResultDataType>
+            && std::is_same_v<
+                typename BinaryOperationTraits<Op, NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>::DecimalResultDataType,
+                DecimalResultType>)
+        {
+            /// See `IsPairOfNarrowerDecimalAnd512BitInteger`.
+            constexpr bool is_narrowed_pair_supported
+                = getNumericPairPlan<NarrowedFrom512<LeftDataType>, NarrowedFrom512<RightDataType>>().kind
+                    != NumericPairPlan::Kind::Unsupported;
+            return {.kind = is_narrowed_pair_supported ? NumericPairPlan::Kind::NarrowedFrom512 : NumericPairPlan::Kind::Unsupported};
         }
         else // we can't avoid the else because otherwise the compiler may assume the ResultDataType may be Invalid
              // and that would produce the compile error.
@@ -3555,12 +3643,13 @@ template <typename LeftColumnType, typename A, typename B>
             /// `DivisionUtils.h`) for backward compatibility with existing MergeTree partition
             /// keys, so it is pruned via the plain wider-of-the-two-original-types rule below,
             /// unconditionally on width.
-            /// A `UInt256` operand cannot be widened to a signed type that holds its full range (no
-            /// 512-bit integer type exists), so a mixed-sign `modulo`/`moduloOrNull` pair with it is not
-            /// pruned: the direct kernel needs no such cast and stays exact for every width.
+            /// A `UInt256` or `UInt512` operand is not widened to a signed type that holds its full range
+            /// (there is none for `UInt512`, and `UInt256` keeps the kernel it always had), so a mixed-sign
+            /// `modulo`/`moduloOrNull` pair with it is not pruned: the direct kernel needs no such cast and
+            /// stays exact for every width.
             constexpr bool modulo_unsigned_operand_too_wide_to_prune = (is_modulo || IsOperation<Op>::modulo_or_null)
                 && (is_signed_v<T0> || is_signed_v<T1>)
-                && ((is_unsigned_v<T0> && sizeof(T0) == 32) || (is_unsigned_v<T1> && sizeof(T1) == 32));
+                && ((is_unsigned_v<T0> && sizeof(T0) >= 32) || (is_unsigned_v<T1> && sizeof(T1) >= 32));
             constexpr bool op_is_prunable_modulo = (is_modulo || IsOperation<Op>::modulo_or_null || IsOperation<Op>::modulo_legacy)
                 && is_integer<T0> && is_integer<T1>
                 && !modulo_unsigned_operand_too_wide_to_prune
@@ -3573,6 +3662,17 @@ template <typename LeftColumnType, typename A, typename B>
             /// arithmetic provably coincides.
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
+
+            /// The pairs of different types with a 512-bit integer are many, and the type is rarely used, so, unlike
+            /// the pairs of narrower integers, they get no kernel of `plus`, `minus` and `multiply` either, and no
+            /// kernel of an operation that declares `is_computed_in_result_type`. All of these convert both
+            /// arguments to the result type and only then calculate, so the kernel of the result type gives the same
+            /// on the columns converted in advance.
+            constexpr bool op_declares_computed_in_result_type = requires { requires Op<T0, T1>::is_computed_in_result_type; };
+            constexpr bool op_is_prunable_512_bit_integer_pair = is_wide_mixed_number_pair
+                && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512))
+                && is_integer<T0> && is_integer<T1>
+                && (is_plus || is_minus || is_multiply || op_declares_computed_in_result_type);
 
             if constexpr (IsDataTypeDecimal<ResultDataType>)
             {
@@ -3587,7 +3687,8 @@ template <typename LeftColumnType, typename A, typename B>
                     return {};
             }
             else if constexpr (is_wide_mixed_number_pair
-                && (op_computes_in_result_type || op_is_prunable_int_div || op_is_prunable_modulo || op_is_prunable_positive_modulo))
+                && (op_computes_in_result_type || op_is_prunable_int_div || op_is_prunable_modulo || op_is_prunable_positive_modulo
+                    || op_is_prunable_512_bit_integer_pair))
             {
                 /// Mixed-type pairs involving a 128/256-bit integer are rare, but their kernels are
                 /// the largest ones (wide multiplication and division do not vectorize and inline a
@@ -3596,7 +3697,7 @@ template <typename LeftColumnType, typename A, typename B>
                 /// arguments to a common type chosen so that the same-type kernel performs exactly
                 /// the same arithmetic as the fused kernel for the original pair would, and execute
                 /// the same-type kernel.
-                if constexpr (op_computes_in_result_type)
+                if constexpr (op_computes_in_result_type || op_is_prunable_512_bit_integer_pair)
                 {
                     return getNumericPairPlanViaCommonType<ResultDataType, ResultDataType>();
                 }
@@ -3642,8 +3743,8 @@ template <typename LeftColumnType, typename A, typename B>
                     /// `castColumn` below would then silently reinterpret it as negative before `%` ever
                     /// runs, changing what the value MEANS, not just how it is stored. `Int256` exists and
                     /// holds the full `UInt128` range, so widen up to it specifically for this pruning.
-                    /// (A `UInt256` operand has no such wider signed type to widen into - that case is
-                    /// excluded from `op_is_prunable_modulo` above and never reaches this branch.)
+                    /// (A `UInt256` or `UInt512` operand is excluded from `op_is_prunable_modulo` above
+                    /// and never reaches this branch.)
                     constexpr auto next_integer_size = [](size_t size) { return size < 32 ? size * 2 : size; };
                     using SafeSignedT0 = typename NumberTraits::Construct<true, false,
                         is_signed_v<T0> ? sizeof(T0) : next_integer_size(sizeof(T0))>::Type;
@@ -3669,7 +3770,7 @@ template <typename LeftColumnType, typename A, typename B>
     template <typename LeftDataType, typename RightDataType>
     ColumnPtr executeNumeric(
         const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
-        const NullMap * right_nullmap, NullMap * result_nullmap) const
+        std::optional<NullMapView> right_nullmap, NullMap * result_nullmap) const
     {
         static constexpr NumericPairPlan plan = getNumericPairPlan<LeftDataType, RightDataType>();
 
@@ -3698,6 +3799,28 @@ template <typename LeftColumnType, typename A, typename B>
             using DecimalResultType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::DecimalResultDataType;
             return executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType, ResultDataType>(arguments, left, right, right_nullmap);
         }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::WidenedForDecimal512)
+        {
+            const ColumnsWithTypeAndName widened_arguments{widenArgumentForDecimal512(arguments[0]), widenArgumentForDecimal512(arguments[1])};
+            return executeNumeric(
+                widened_arguments,
+                assert_cast<const WidenedForDecimal512<LeftDataType> &>(*widened_arguments[0].type),
+                assert_cast<const WidenedForDecimal512<RightDataType> &>(*widened_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::NarrowedFrom512)
+        {
+            const ColumnsWithTypeAndName narrowed_arguments{
+                narrowIntegerFrom512(arguments[0], check_decimal_overflow, right_nullmap),
+                narrowIntegerFrom512(arguments[1], check_decimal_overflow, right_nullmap)};
+            return executeNumeric(
+                narrowed_arguments,
+                assert_cast<const NarrowedFrom512<LeftDataType> &>(*narrowed_arguments[0].type),
+                assert_cast<const NarrowedFrom512<RightDataType> &>(*narrowed_arguments[1].type),
+                right_nullmap,
+                result_nullmap);
+        }
         else
         {
             return nullptr;
@@ -3710,12 +3833,12 @@ template <typename LeftColumnType, typename A, typename B>
       */
     using PairExecutor = ColumnPtr (*)(
         const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap);
+        const IDataType & left, const IDataType & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
     template <typename LeftDataType, typename RightDataType>
     static ColumnPtr executePair(
         const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap)
+        const IDataType & left, const IDataType & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
     {
         return function.executeNumeric(
             arguments, assert_cast<const LeftDataType &>(left), assert_cast<const RightDataType &>(right), right_nullmap, result_nullmap);
@@ -3944,7 +4067,7 @@ template <typename LeftColumnType, typename A, typename B>
         return executeImpl2(arguments, result_type, input_rows_count);
     }
 
-    ColumnPtr executeImpl2(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const NullMap * right_nullmap = nullptr, NullMap * result_nullmap = nullptr) const
+    ColumnPtr executeImpl2(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, std::optional<NullMapView> right_nullmap = std::nullopt, NullMap * result_nullmap = nullptr) const
     {
         const auto & left_argument = arguments[0];
         const auto & right_argument = arguments[1];
@@ -3979,7 +4102,7 @@ template <typename LeftColumnType, typename A, typename B>
                                                               : checkAndGetColumn<ColumnNullable>(right_argument.column.get());
 
             const auto & null_bytemap = nullable_column->getNullMapData();
-            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, &null_bytemap);
+            auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, null_bytemap);
             /// When the framework declared a non-Nullable result type (e.g. `Array` via `makeNullableSafe`),
             /// `wrapInNullable` would produce a `ColumnNullable` that disagrees with `result_type`.
             if (!result_type->isNullable())
@@ -4752,12 +4875,14 @@ public:
                     : which.isUInt64()  ? overflows(std::type_identity<UInt64>{})
                     : which.isUInt128() ? overflows(std::type_identity<UInt128>{})
                     : which.isUInt256() ? overflows(std::type_identity<UInt256>{})
+                    : which.isUInt512() ? overflows(std::type_identity<UInt512>{})
                     : which.isInt8()    ? overflows(std::type_identity<Int8>{})
                     : which.isInt16()   ? overflows(std::type_identity<Int16>{})
                     : which.isInt32()   ? overflows(std::type_identity<Int32>{})
                     : which.isInt64()   ? overflows(std::type_identity<Int64>{})
                     : which.isInt128()  ? overflows(std::type_identity<Int128>{})
                     : which.isInt256()  ? overflows(std::type_identity<Int256>{})
+                    : which.isInt512()  ? overflows(std::type_identity<Int512>{})
                     : true; /// unknown type — conservatively assume overflow
 
                 if (overflow)
@@ -4824,7 +4949,7 @@ public:
     {
         const size_t width_bytes = arg_type->getSizeOfValueInMemory();
         // `D = 2^(8 * width_bytes - 1)` is the first unsigned value that reinterprets as negative.
-        const UInt256 wrap_point = UInt256(1) << (8 * width_bytes - 1);
+        const UInt512 wrap_point = UInt512(1) << (8 * width_bytes - 1);
         const Field wrap_field(wrap_point);
 
         // left_point < D: a null left bound is -inf over the unsigned domain (== 0 < D), so it crosses.
@@ -4851,7 +4976,7 @@ public:
         if (arg_type->getSizeOfValueInMemory() > divisor_type->getSizeOfValueInMemory())
             return false;
         const size_t divisor_width_bytes = divisor_type->getSizeOfValueInMemory();
-        const Field wrap_field(UInt256(1) << (8 * divisor_width_bytes - 1));
+        const Field wrap_field(UInt512(1) << (8 * divisor_width_bytes - 1));
         return accurateLessOrEqual(wrap_field, constant);
     }
 
@@ -4867,7 +4992,7 @@ public:
         if (!isUInt(dividend_type) || !isInt(divisor_type))
             return false;
         const size_t width_bytes = dividend_type->getSizeOfValueInMemory();
-        const Field wrap_field(UInt256(1) << (8 * width_bytes - 1));
+        const Field wrap_field(UInt512(1) << (8 * width_bytes - 1));
         return accurateLessOrEqual(wrap_field, constant);
     }
 
@@ -5042,4 +5167,14 @@ public:
 private:
     ContextPtr context;
 };
+
+template <template <typename, typename> class Op, typename Name, bool valid_on_default_arguments, bool valid_on_float_arguments>
+FunctionOverloadResolverPtr FunctionBinaryArithmetic<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::recreateOverloadResolver() const
+{
+    const auto context_ptr = context.lock();
+    if (!created_for_argument_types || !context_ptr)
+        return nullptr;
+    return BinaryArithmeticOverloadResolver<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::create(context_ptr);
+}
+
 }

@@ -71,6 +71,16 @@ O cache também se aplica a arquivos `Parquet` lidos do sistema de arquivos loca
 
 Respeita o controle de concorrência do servidor (consulte as configurações globais do servidor `concurrent_threads_soft_limit_num` e `concurrent_threads_soft_limit_ratio_to_cores`). Se estiver desabilitado, permite usar um número maior de threads mesmo que o servidor esteja sobrecarregado (não recomendado para uso normal e necessário principalmente para testes).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para obter slots de CPU para as threads que analisam índices. Mantém o valor padrão independentemente de `compatibility`."}]}]} />
+
+Obtém slots de CPU do controle de concorrência do servidor (ou do scheduler de carga de trabalho, caso um recurso de CPU esteja definido) para as threads que analisam os índices de tabelas `MergeTree` (consulte `max_threads_for_indexes`). Cada thread só é iniciada mediante um slot de CPU concedido, de modo que a análise usa menos threads quando o servidor está sobrecarregado. Quando desabilitada, a análise sempre usa todas as suas threads.
+
+Aplica-se somente quando `use_concurrency_control` está habilitado.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -172,9 +182,9 @@ predicado determinístico para o lado de destino.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nova configuração para eliminar arquivos de dados Iceberg, grupos de linhas e páginas Parquet por meio de filtros de JOIN em tempo de execução."}]}]} />
 
-Ignora arquivos de dados Iceberg, bem como os grupos de linhas e as páginas Parquet dos arquivos lidos, que não podem conter nenhuma chave de um filtro de JOIN em tempo de execução (consulte [enable&#95;join&#95;runtime&#95;filters](/pt-BR/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). Assim que o lado de construção da junção é concluído, as chaves do filtro (ou seu intervalo mín./máx., se o conjunto for grande demais) são comparadas com os limites das colunas nos arquivos de manifesto, com as estatísticas dos grupos de linhas e com o índice de páginas. Arquivos de dados solicitados antes disso são lidos integralmente.
+Ignora os grupos de linhas e as páginas Parquet de qualquer leitura do armazenamento de objetos (`s3`, `azureBlobStorage`, `hdfs` e seus motores de tabela, `Iceberg`, `DeltaLake`, `Hudi`), bem como arquivos de dados inteiros de uma tabela Iceberg, que não podem conter nenhuma chave de um filtro de JOIN em tempo de execução (consulte [enable&#95;join&#95;runtime&#95;filters](/pt-BR/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). Assim que o lado de construção da junção é concluído, as chaves do filtro (ou seu intervalo mín./máx., se o conjunto for grande demais) são comparadas com os limites das colunas nos arquivos de manifesto do Iceberg, com as estatísticas dos grupos de linhas e com o índice de páginas. Arquivos solicitados antes disso são lidos integralmente. Grupos de linhas e páginas só são eliminados por uma chave que o arquivo armazena sob o próprio nome da coluna; portanto, isso não ocorre com uma coluna de partição Hive, uma coluna virtual, uma coluna Delta Lake armazenada sob outro nome ou uma coluna com uma expressão padrão.
 
-Requer [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/pt-BR/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis) e [use&#95;iceberg&#95;partition&#95;pruning](/pt-BR/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning). Para grupos de linhas, também é necessário [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/pt-BR/reference/settings/formats/input-format#input_format_parquet_filter_push_down); para páginas, são necessárias essa configuração e [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/pt-BR/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
+Requer [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/pt-BR/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis). Ignorar arquivos de dados Iceberg também requer [use&#95;iceberg&#95;partition&#95;pruning](/pt-BR/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning). Para grupos de linhas, também é necessário [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/pt-BR/reference/settings/formats/input-format#input_format_parquet_filter_push_down); para páginas, são necessárias essa configuração e [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/pt-BR/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 
 ## use_legacy_to_time {#use_legacy_to_time}
 
@@ -214,6 +224,18 @@ Valores possíveis:
 Usa a biblioteca upstream `LZ4` para descomprimir blocos nativos do ClickHouse, incluindo dados comprimidos com `LZ4HC` ou com uma cadeia de codecs que contenha `LZ4`.
 Desabilitado por padrão: nesse caso, é usado o decodificador adaptativo `LZ4` do ClickHouse. Ambos os decodificadores leem os mesmos dados armazenados; alterar esta configuração não exige regravar as partes de dados.
 A configuração se aplica à descompressão realizada no contexto da consulta. Fora de uma consulta, é usada a configuração do contexto global ou, se não houver contexto, o decodificador do ClickHouse.
+
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para usar o SDK nativo do Google Cloud (google-cloud-cpp) na função de tabela `gcs` e em discos GCS dinâmicos, em vez do caminho de compatibilidade com S3. O padrão `false` mantém o comportamento atual compatível com S3."}]}]} />
+
+Experimental. Usa o cliente nativo do Google Cloud Storage (google-cloud-cpp, a API JSON do GCS) na função de tabela `gcs` e em discos dinâmicos com `object_storage_type = gcs`, em vez do caminho padrão de compatibilidade com S3 (a API XML do GCS via AWS SDK). O motor de tabela `GCS` sempre usa o caminho de compatibilidade com S3.
+
+Na função de tabela `gcs`, o cliente nativo se autentica com Application Default Credentials, credenciais de refresh token `google_adc_*`, `NOSIGN` ou `use_environment_credentials = 0`, em vez de pares de access key/secret HMAC do S3. Chaves de conta de serviço estão disponíveis para discos GCS configurados no servidor. Habilite esta configuração para se comunicar com o GCS de forma nativa; mantenha-a desabilitada (o padrão) para preservar o comportamento atual compatível com S3, incluindo as credenciais HMAC posicionais.
 
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
@@ -259,7 +281,9 @@ Experimental. Direciona leituras pelo novo pipeline `ReaderExecutor` em vez da m
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Nova configuração"}]}]} />
 
-Usa bitmap roaring para exclusões posicionais do Iceberg.
+Define como os arquivos de exclusão por posição das tabelas Iceberg são aplicados. Se habilitada, as posições das linhas excluídas de um arquivo de dados são carregadas em um bitmap roaring, que é então usado para filtrar as linhas. Se desabilitada, os arquivos de exclusão são lidos em modo streaming junto com o arquivo de dados, sem carregar previamente todas as posições excluídas na memória.
+
+Os vetores de exclusão são sempre aplicados como bitmaps, independentemente desta configuração.
 
 ## use_streaming_marks_compression {#use_streaming_marks_compression}
 

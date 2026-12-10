@@ -13,6 +13,8 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace FailPoints
@@ -256,7 +258,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
         if (agg_info->is_overflows)
         {
-            mergeAggregateStates(overflow_aggregates, chunk.getColumns(), nullptr);
+            mergeAggregateStates(overflow_aggregates, chunk.getColumns(), std::nullopt);
             has_overflow_aggregates = true;
             chunk.clear();
             return;
@@ -281,7 +283,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
     if (filter_column_name.empty())
     {
-        addToTotals(chunk, nullptr);
+        addToTotals(chunk, std::nullopt);
         if (isCancelled())
         {
             FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -329,7 +331,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
         if (const_filter_description.always_true)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -345,7 +347,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         {
             if (totals_mode == TotalsMode::BEFORE_HAVING)
             {
-                addToTotals(chunk, nullptr);
+                addToTotals(chunk, std::nullopt);
                 if (isCancelled())
                 {
                     FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -364,7 +366,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         /// Add values to `totals` (if it was not already done).
         if (totals_mode == TotalsMode::BEFORE_HAVING)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -403,12 +405,12 @@ void TotalsHavingTransform::transform(Chunk & chunk)
     passed_keys += chunk.getNumRows();
 }
 
-void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filter * filter)
+void TotalsHavingTransform::addToTotals(const Chunk & chunk, std::optional<IColumn::FilterView> filter)
 {
     mergeAggregateStates(current_totals, chunk.getColumns(), filter);
 }
 
-void TotalsHavingTransform::mergeAggregateStates(MutableColumns & target, const Columns & columns, const IColumn::Filter * filter)
+void TotalsHavingTransform::mergeAggregateStates(MutableColumns & target, const Columns & columns, std::optional<IColumn::FilterView> filter)
 {
     auto num_columns = columns.size();
     for (size_t col = 0; col < num_columns; ++col)
@@ -422,7 +424,7 @@ void TotalsHavingTransform::mergeAggregateStates(MutableColumns & target, const 
 
             /// Accumulate all aggregate states from a column of a source chunk into
             /// the corresponding totals column.
-            const ColumnAggregateFunction::Container & vec = column->getData();
+            ColumnAggregateFunction::ContainerView vec = column->getData();
             size_t size = vec.size();
 
             if (filter && filter->size() != size)
@@ -489,7 +491,7 @@ void TotalsHavingTransform::prepareTotals()
             for (auto & column : overflow_aggregates)
                 overflow_columns.emplace_back(std::move(column));
             overflow_aggregates.clear();
-            mergeAggregateStates(current_totals, overflow_columns, nullptr);
+            mergeAggregateStates(current_totals, overflow_columns, std::nullopt);
         }
     }
 

@@ -1,0 +1,225 @@
+---
+sidebarTitle: '教程'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'connect', 'integrate', 'etl', 'data integration', 'data ingestion']
+slug: /integrations/dlt/tutorial
+description: '使用 dltHub 将数据加载到 ClickHouse：在 dltHub 平台上创建工作区，并部署、调度和运行管道'
+title: 'dltHub 与 ClickHouse Cloud'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/zh/components/PartnerBadge/PartnerBadge.jsx";
+import ConnectionDetails from '/snippets/zh/_gather_your_details_http.mdx';
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> 为包括 ClickHouse Cloud 在内的各类数据仓库提供智能体工具和托管式摄取基础设施。
+团队和智能体可以大规模构建并运维数据管道，产出可审计、值得整个组织信赖的数据。
+
+<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a> 是 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">`dlt` 支持的目标端</a>，因此您可以复制数据库、加载文件、从 SaaS 应用摄取数据，或从任意 REST API 加载数据。
+
+本教程介绍如何在 dltHub 上部署管道并为其配置调度计划，从而将数据加载到 ClickHouse Cloud 中。
+
+## 前置条件 {#prerequisites}
+
+* Python &gt;=3.11 和 <a href="https://docs.astral.sh/uv/" target="_blank">uv</a>
+* [ClickHouse Cloud](https://clickhouse.com/cloud) 账户
+* [dltHub](https://app.dlthub.com) 账户
+
+<Steps>
+  <Step title="准备 ClickHouse 连接详情" id="1-gather-your-connection-details">
+    <ConnectionDetails />
+
+    dlt 会同时使用原生协议和 HTTP(S) 进行连接，因此您还需要原生协议端口，即 `9440` (TLS) 。HTTPS 端口为 `8443`。
+  </Step>
+
+  <Step title="为 dltHub 创建数据库和用户" id="2-create-a-database-and-user">
+    通过 [SQL 控制台](/zh/integrations/connectors/sql-clients/sql-console) 连接到 ClickHouse，然后创建一个数据库和一个专用用户：
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED BY '<your-password>';
+    GRANT CREATE, ALTER, SELECT, INSERT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO dlt;
+    GRANT TABLE ENGINE ON * TO dlt;
+    ```
+  </Step>
+
+  <Step title="创建 dltHub 工作区" id="3-create-a-dlthub-workspace">
+    在一个空目录中运行：
+
+    ```bash
+    uvx dlthub-start@latest
+    ```
+
+    该命令会创建一个工作区，使用 `uv` 安装所需依赖项，帮您登录 dltHub，并配置一个编程智能体。出现提示时，请选择一个智能体。当系统询问是否启动它时，您可以选择不启动，因为本教程用不到它。
+
+    <Note>
+      如果要将 dltHub 添加到现有的 dlt 项目中，请改为运行 `uvx dlthub-init@latest`。请参阅 <a href="https://dlthub.com/docs/hub/getting-started/installation" target="_blank">安装 dltHub</a>。
+    </Note>
+
+    将 ClickHouse 依赖项添加到工作区：
+
+    ```bash
+    uv add "dlt[clickhouse]"
+    ```
+  </Step>
+
+  <Step title="添加管道" id="4-add-a-pipeline">
+    该工作区自带一个示例管道。请将 `pipeline.py` 的内容替换为以下管道，使其每小时从 <a href="https://docs.github.com/en/rest" target="_blank">GitHub REST API</a> 加载 `ClickHouse/ClickHouse` 代码仓库的议题和提交：
+
+    ```python
+    import dlt
+    from dlt.hub import run
+    from dlt.hub.run import trigger
+    from dlt.sources.rest_api import rest_api_source
+
+
+    @run.pipeline("github_pipeline", trigger=trigger.schedule("0 * * * *"))
+    def load_github():
+        source = rest_api_source(
+            {
+                "client": {
+                    "base_url": "https://api.github.com/repos/ClickHouse/ClickHouse/",
+                    "headers": {"Accept": "application/vnd.github+json"},
+                },
+                "resource_defaults": {"endpoint": {"params": {"per_page": 100}}},
+                "resources": [
+                    {
+                        "name": "issues",
+                        "primary_key": "id",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "issues",
+                            "params": {
+                                "state": "all",
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "updated_at",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                    {
+                        "name": "commits",
+                        "primary_key": "sha",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "commits",
+                            "params": {
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "commit.committer.date",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+
+        pipeline = dlt.pipeline(
+            pipeline_name="github_pipeline",
+            destination="clickhouse",
+            dataset_name="github_data",
+        )
+        print(pipeline.run(source))
+    ```
+
+    该管道仅加载自 `initial_value` 以来有更新的议题和提交，此后每次运行都从上一次的游标值继续。建议将 `initial_value` 设为较近的日期，以减少首次加载的数据量。GitHub API 对未经身份验证的请求限制为每小时 60 次，每页 100 条记录计为一次请求。参见 <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank">GitHub 速率限制</a>。
+
+    `trigger` 通过 cron 表达式来调度该作业。有关 cron、时间间隔和后续作业的详细信息，请参见 <a href="https://dlthub.com/docs/hub/pipeline-operations/triggers" target="_blank">触发器与调度</a>。
+
+    接着替换 `__deployment__.py` 的内容，将该管道注册为可由 dltHub 部署的作业：
+
+    ```python
+    """Loads GitHub issues and commits into ClickHouse."""
+
+    from pipeline import load_github
+
+    __all__ = ["load_github"]
+    ```
+  </Step>
+
+  <Step title="在 dltHub 中配置 ClickHouse 凭证" id="5-set-the-clickhouse-credentials">
+    dlt 从环境变量中读取目标端凭证。请在 dltHub 上将这些凭证存储为<a href="https://dlthub.com/docs/hub/command-line-interface" target="_blank">工作区变量</a>，dltHub 会在每次运行时自动注入。机密值为只写，保存后不会再次显示。
+
+    ```bash
+    # REPLACE <PLACEHOLDER> VALUES
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HOST --workspace --plain --value "<PLACEHOLDER>.clickhouse.cloud"
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PORT --workspace --plain --value 9440
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HTTP_PORT --workspace --plain --value 8443
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__SECURE --workspace --plain --value 1
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__DATABASE --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__USERNAME --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PASSWORD --workspace --secret
+    ```
+
+    最后一条命令从 stdin 读取密码，因此密码不会留在您的命令行环境历史记录中。
+  </Step>
+
+  <Step title="部署并运行管道" id="6-deploy-and-run-the-pipeline">
+    将工作区部署到 dltHub。此操作会同步您的代码、注册作业，并启动其按小时运行的调度计划：
+
+    ```bash
+    uv run dlthub deploy
+    ```
+
+    立即运行该 Job，并持续跟踪其日志，直至运行结束：
+
+    ```bash
+    uv run dlthub run load_github -f
+    ```
+
+    要在 dltHub Web 应用 <a href="https://app.dlthub.com/" target="_blank">app.dlthub.com</a> 中打开本次运行及其工作区，请运行：
+
+    ```bash
+    uv run dlthub show
+    ```
+  </Step>
+
+  <Step title="验证 ClickHouse 中的数据" id="7-verify-the-data">
+    您可以使用网页用户界面或 [`clickhousectl`](/zh/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) 命令行客户端检查已加载的数据。先运行 `clickhousectl cloud auth login` 完成一次性身份验证，然后列出表：
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    ```
+
+    ```response
+    github_data____dlt_loads
+    github_data____dlt_pipeline_state
+    github_data____dlt_version
+    github_data___commits
+    github_data___commits__parents
+    github_data___dlt_sentinel_table
+    github_data___issues
+    github_data___issues__assignees
+    github_data___issues__labels
+    ```
+
+    ClickHouse 中没有数据集的概念，因此 dlt 会在表名前加上数据集名称 (`github_data`) 和分隔符 `___` 作为前缀。dlt 会将嵌套对象扁平化为 `user__login`、`commit__author__name` 等列，并将嵌套列表拆分为 `issues__labels`、`commits__parents` 等子表。`_dlt_*` 表存储 dlt 自身的元数据，包括加载记录、管道状态和模式版本。详见 dlt 文档中的 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a>。
+
+    查看加载状态和行数：
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    ```
+
+    `status` 为 `0` 表示加载成功完成。
+  </Step>
+</Steps>
+
+恭喜！您已成功创建了一个将数据加载到 ClickHouse Cloud 的管道，并将其部署到了 dltHub。
+
+## 后续步骤 {#next-steps}
+
+* 将 GitHub 数据源替换为您自己的数据源。您可以让编程智能体使用 <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a> 构建一个数据源，或者使用 dlt 提供的 <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>、<a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a> 或 <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> 数据源。
+* 使用 <a href="https://dlthub.com/blog/dlthub-clickhouse-ontology-agents" target="_blank">dltHub Ontology</a> 在数据加载的同时生成业务上下文，供您的 ClickHouse 智能体使用。

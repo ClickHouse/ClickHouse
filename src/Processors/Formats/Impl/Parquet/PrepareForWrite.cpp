@@ -89,7 +89,7 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
 }
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
-void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
+void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, NullMapView null_map)
 {
     /// Increment definition levels for non-nulls.
     /// Filter the column to contain only non-null values.
@@ -156,7 +156,7 @@ void updateDefLevelsForAlwaysPresentOptionalGroup(ColumnChunkWriteState & s)
         ++x;
 }
 
-void updateRepDefLevelsForArray(ColumnChunkWriteState & s, const IColumn::Offsets & offsets)
+void updateRepDefLevelsForArray(ColumnChunkWriteState & s, IColumn::OffsetsView offsets)
 {
     /// Increment all definition levels.
     /// For non-first elements of arrays, increment repetition levels.
@@ -541,6 +541,10 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
+        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
+        /// so they are always written as raw bytes, like the narrower wide integers are by default.
+        case TypeIndex::UInt512: fixed_string(64); break;
+        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
@@ -548,6 +552,7 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             const UInt32 precision = getDecimalPrecision(*type);
             const UInt32 scale = getDecimalScale(*type);
@@ -577,7 +582,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap & null_map = column_nullable->getNullMapData();
+    NullMapView null_map = column_nullable->getNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -1163,25 +1168,28 @@ void prepareColumnForWrite(
 
     ColumnChunkWriteStates states;
     SchemaElements schemas;
-    bool is_geometry = false;
+    bool is_wkb = false;
     if (options.write_geometadata)
-        is_geometry = prepareGeoColumn(column, type) && options.write_geometry_logical_type;
+        is_wkb = prepareGeoColumn(column, type);
     prepareColumnRecursive(column, type, name, options, states, schemas, column_field_ids, name, iceberg_optionality);
 
-    if (is_geometry)
+    if (is_wkb)
     {
-        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). Replace the
-        /// `STRING` annotation that `output_format_parquet_string_as_string` may have put on it by
-        /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude), which has no
-        /// `ConvertedType` counterpart.
+        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). WKB is binary, so it must not
+        /// keep the `STRING` annotation that `output_format_parquet_string_as_string` puts on a `String` column.
         if (schemas.size() != 1 || schemas[0].type != parq::Type::BYTE_ARRAY)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Parquet schema for geo column '{}'", name);
-        parq::LogicalType logical_type;
-        logical_type.__set_GEOMETRY({});
-        schemas[0].__set_logicalType(logical_type);
+        schemas[0].__isset.logicalType = false;
         schemas[0].__isset.converted_type = false;
-        for (auto & s : states)
-            s.is_geometry = true;
+        if (options.write_geometry_logical_type)
+        {
+            /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude) has no `ConvertedType` counterpart.
+            parq::LogicalType logical_type;
+            logical_type.__set_GEOMETRY({});
+            schemas[0].__set_logicalType(logical_type);
+            for (auto & s : states)
+                s.is_geometry = true;
+        }
     }
 
     if (out_columns_to_write)
