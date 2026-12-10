@@ -40,10 +40,12 @@
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <type_traits>
 
 namespace DB
 {
@@ -415,6 +417,31 @@ public:
             sink_null_map[index] = 1;
             ++index;
         }
+    }
+
+    /// The same as `update` for every row in turn: a row at `default_position` has no source and is NULL,
+    /// any other row takes the flag of the source at its position.
+    template <typename Position>
+    void updateFromPositions(const Position * positions, size_t count, Position default_position)
+    {
+        if (!sink_null_map)
+            return;
+
+        UInt8 * sink = sink_null_map + index;
+        if (src_null_map)
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                const Position position = positions[i];
+                sink[i] = position == default_position || src_null_map[position];
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < count; ++i)
+                sink[i] = positions[i] == default_position;
+        }
+        index += count;
     }
 
     ColumnPtr getNullMapColumnPtr() && { return std::move(sink_null_map_holder); }
@@ -1631,6 +1658,59 @@ ColumnPtr FunctionArrayElement<mode>::executeGeneric(
     return col_res;
 }
 
+/// Which kinds of rows `fillPositionsInConstArray` has seen.
+struct PositionsInConstArray
+{
+    bool has_defaults = false;
+    bool has_values = false;
+};
+
+/// For the index of every row, the position of the element in a constant array of `array_size` elements, counted
+/// from zero, or `array_size` if the row has no element: the index is zero or out of range.
+///
+/// It is a function of its own that is not inlined, with a loop that has no branch on the data and writes nothing
+/// but the positions, so that it is vectorized whatever the code around the call is. As a part of `executeConst`,
+/// with a branch per row and the null map of the result filled in the same loop, it was 15 to 18 instructions per
+/// row, and how long they took depended on where the loop was in the binary.
+template <typename IndexType, typename Position>
+NO_INLINE PositionsInConstArray fillPositionsInConstArray(const IndexType * indices, size_t rows, size_t array_size, Position * positions)
+{
+    /// As unsigned numbers, `index - 1` is the distance from the first element and `~index` is the distance from
+    /// the last one. Zero and the indices of the other kind give numbers that are out of range, so one comparison
+    /// with a bound in the type of the index is enough for each. A type without a sign has no indices from the end.
+    using UnsignedIndex = std::make_unsigned_t<IndexType>;
+    const size_t max_index = std::numeric_limits<IndexType>::max();
+    const auto max_from_start = static_cast<UnsignedIndex>(std::min(array_size, max_index));
+    [[maybe_unused]] UnsignedIndex max_from_end = 0;
+    if constexpr (std::is_signed_v<IndexType>)
+        max_from_end = static_cast<UnsignedIndex>(std::min(array_size, max_index + 1));
+    const auto default_position = static_cast<Position>(array_size);
+
+    PositionsInConstArray res;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const auto index = static_cast<UnsignedIndex>(indices[i]);
+        const auto from_start = static_cast<UnsignedIndex>(common::subIgnoreOverflow(index, UnsignedIndex{1}));
+        bool has_value = from_start < max_from_start;
+        Position position = has_value ? static_cast<Position>(from_start) : default_position;
+
+        if constexpr (std::is_signed_v<IndexType>)
+        {
+            const auto from_end = static_cast<UnsignedIndex>(~index);
+            if (from_end < max_from_end)
+            {
+                position = static_cast<Position>(array_size - 1 - from_end);
+                has_value = true;
+            }
+        }
+
+        positions[i] = position;
+        res.has_values |= has_value;
+        res.has_defaults |= !has_value;
+    }
+    return res;
+}
+
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 NO_SANITIZE_UNSIGNED_OVERFLOW
@@ -1663,37 +1743,13 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
     {
         auto positions_column = ColumnVector<Position>::create(rows);
         auto & positions = positions_column->getData();
-        const auto default_marker = static_cast<Position>(array_size);
-        size_t num_defaults = 0;
+        const auto filled = fillPositionsInConstArray(index_column.getData().data(), rows, array_size, positions.data());
+        builder.updateFromPositions(positions.data(), rows, static_cast<Position>(array_size));
 
-        const auto & indices = index_column.getData();
-        for (size_t i = 0; i < rows; ++i)
-        {
-            IndexType index = indices[i];
-            if (index > 0 && static_cast<size_t>(index) <= array_size)
-            {
-                size_t j = index - 1;
-                positions[i] = static_cast<Position>(j);
-                builder.update(j);
-            }
-            else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
-            {
-                size_t j = array_size - common::negateIgnoreOverflow(static_cast<size_t>(index));
-                positions[i] = static_cast<Position>(j);
-                builder.update(j);
-            }
-            else
-            {
-                positions[i] = default_marker;
-                ++num_defaults;
-                builder.update();
-            }
-        }
-
-        if (num_defaults == 0)
+        if (!filled.has_defaults)
             return array_elements.index(*positions_column, rows);
 
-        if (num_defaults == rows)
+        if (!filled.has_values)
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(rows);
