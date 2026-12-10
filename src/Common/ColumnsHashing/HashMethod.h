@@ -1358,11 +1358,11 @@ private:
         return begin;
     }
 
-    /// A state that skips rows scans only if it knows which rows those are. If it skips no row of the block, it scans like a
-    /// state that skips none.
+    /// A state that skips rows scans only if it knows which rows those are and compares keys byte by byte. If it skips no row
+    /// of the block, it scans like a state that skips none.
     NO_INLINE void setSkippedRows(const RowRange & rows) requires (prepare_keys)
     {
-        if (!rows.skipped_rows)
+        if (!rows.skipped_rows || !key_slices.isUsable())
             prepared.scan_after = std::numeric_limits<size_t>::max();
         else if (prepared.rows_end > rows.begin && !memoryIsZero(rows.skipped_rows, rows.begin, prepared.rows_end))
             prepared.skipped_rows = rows.skipped_rows;
