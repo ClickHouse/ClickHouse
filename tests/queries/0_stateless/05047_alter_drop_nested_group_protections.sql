@@ -437,7 +437,10 @@ ALTER TABLE nested_drop_qualified_mutation
 
 ALTER TABLE nested_drop_qualified_mutation DROP COLUMN n SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'nested_drop_qualified_mutation'
+SYNC
+FORMAT Null;
+
 SYSTEM START MERGES nested_drop_qualified_mutation;
-SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'nested_drop_qualified_mutation' AND is_done = 0 AND sleepEachRow(0.1) = 0 FORMAT Null;
-KILL MUTATION WHERE database = currentDatabase() AND table = 'nested_drop_qualified_mutation' SYNC FORMAT Null;
 DROP TABLE nested_drop_qualified_mutation;
