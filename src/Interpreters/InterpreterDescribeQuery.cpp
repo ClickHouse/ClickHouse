@@ -14,6 +14,7 @@
 #include <Analyzer/TableNode.h>
 #include <Core/Settings.h>
 #include <Storages/StorageView.h>
+#include <Storages/SubcolumnCodecs.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -176,7 +177,8 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
     /// still produce the `UNKNOWN_FUNCTION` error (with hints) below, not a table-resolution or
     /// access-check exception.
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, current_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
+            table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
         StoragePtr table;
         if (!table_name.empty())
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
@@ -197,6 +199,10 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             /// `SHOW COLUMNS` on the view but without direct grants on the inner tables can still describe
             /// a `SQL SECURITY DEFINER` view.
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
+            /// The view body is stored SQL: read table names in it as written.
+            view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (current_context->hasQueryContext())
+                current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);
             return;
         }
@@ -333,8 +339,10 @@ void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, b
             res_columns[i++]->insertDefault();
             res_columns[i++]->insert(column.comment);
 
-            if (column.codec && ISerialization::isSpecialCompressionAllowed(path))
-                res_columns[i++]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
+            ASTPtr codec = ISerialization::isSpecialCompressionAllowed(path)
+                ? getSubstreamCodecDescription(path, column) : nullptr;
+            if (codec)
+                res_columns[i++]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
             else
                 res_columns[i++]->insertDefault();
 

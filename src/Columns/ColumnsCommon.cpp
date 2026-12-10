@@ -75,12 +75,12 @@ size_t countBytesInFilter(const UInt8 * filt, size_t start, size_t end)
     return count;
 }
 
-size_t countBytesInFilter(const IColumn::Filter & filt)
+size_t countBytesInFilter(IColumn::FilterView filt)
 {
     return countBytesInFilter(filt.data(), 0, filt.size());
 }
 
-size_t countBytesInFilterWithNull(const IColumn::Filter & filt, const UInt8 * null_map, size_t start, size_t end)
+size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_map, size_t start, size_t end)
 {
     if (start == end)
         return 0;
@@ -120,7 +120,7 @@ size_t countBytesInFilterWithNull(const IColumn::Filter & filt, const UInt8 * nu
     return count;
 }
 
-VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, const IColumn::Selector & selector)
+VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, IColumn::SelectorView selector)
 {
     VectorWithMemoryTracking<size_t> counts(num_columns);
     for (auto idx : selector)
@@ -146,6 +146,7 @@ bool memoryIsZero(const void * data, size_t start, size_t end)
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int PARAMETER_OUT_OF_BOUND;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
@@ -158,6 +159,13 @@ void throwIndexesSizeTooSmall(size_t indexes_size, size_t limit)
 void throwUnsupportedIndexesColumnType(const std::string & name)
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Indexes column for IColumn::select must be ColumnUInt, got {}", name);
+}
+
+NO_INLINE void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size)
+{
+    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+        "Parameters start = {}, length = {} are out of bound in {}::insertRangeFrom method (size = {})",
+        start, length, column_name, size);
 }
 
 
@@ -269,9 +277,9 @@ namespace
 
     template <typename T, typename ResultOffsetsBuilder>
     void filterArraysImplGeneric(
-        const PaddedPODArray<T> & src_elems, const IColumn::Offsets & src_offsets,
+        PaddedSpan<const T> src_elems, IColumn::OffsetsView src_offsets,
         PaddedPODArray<T> & res_elems, IColumn::Offsets * res_offsets,
-        const IColumn::Filter & filt, ssize_t result_size_hint)
+        IColumn::FilterView filt, ssize_t result_size_hint)
     {
         const size_t size = src_offsets.size();
         if (size != filt.size())
@@ -363,9 +371,9 @@ namespace
 
 template <typename T>
 void filterArraysImpl(
-    const PaddedPODArray<T> & src_elems, const IColumn::Offsets & src_offsets,
+    PaddedSpan<const T> src_elems, IColumn::OffsetsView src_offsets,
     PaddedPODArray<T> & res_elems, IColumn::Offsets & res_offsets,
-    const IColumn::Filter & filt, ssize_t result_size_hint)
+    IColumn::FilterView filt, ssize_t result_size_hint)
 {
     return filterArraysImplGeneric<T, ResultOffsetsBuilder>(src_elems, src_offsets, res_elems, &res_offsets, filt, result_size_hint);
 }
@@ -373,7 +381,7 @@ void filterArraysImpl(
 template <typename T>
 void filterArraysImplInPlace(
     PaddedPODArray<T> & elems, IColumn::Offsets & offsets,
-    const IColumn::Filter & filt)
+    IColumn::FilterView filt)
 {
     const size_t size = offsets.size();
     if (size != filt.size())
@@ -455,9 +463,9 @@ void filterArraysImplInPlace(
 
 template <typename T>
 void filterArraysImplOnlyData(
-    const PaddedPODArray<T> & src_elems, const IColumn::Offsets & src_offsets,
+    PaddedSpan<const T> src_elems, IColumn::OffsetsView src_offsets,
     PaddedPODArray<T> & res_elems,
-    const IColumn::Filter & filt, ssize_t result_size_hint)
+    IColumn::FilterView filt, ssize_t result_size_hint)
 {
     return filterArraysImplGeneric<T, NoResultOffsetsBuilder>(src_elems, src_offsets, res_elems, nullptr, filt, result_size_hint);
 }
@@ -466,16 +474,16 @@ void filterArraysImplOnlyData(
 /// Explicit instantiations - not to place the implementation of the function above in the header file.
 #define INSTANTIATE(TYPE) \
 template void filterArraysImpl<TYPE>( \
-    const PaddedPODArray<TYPE> &, const IColumn::Offsets &, \
+    PaddedSpan<const TYPE>, IColumn::OffsetsView, \
     PaddedPODArray<TYPE> &, IColumn::Offsets &, \
-    const IColumn::Filter &, ssize_t); \
+    IColumn::FilterView, ssize_t); \
 template void filterArraysImplOnlyData<TYPE>( \
-    const PaddedPODArray<TYPE> &, const IColumn::Offsets &, \
+    PaddedSpan<const TYPE>, IColumn::OffsetsView, \
     PaddedPODArray<TYPE> &, \
-    const IColumn::Filter &, ssize_t); \
+    IColumn::FilterView, ssize_t); \
 template void filterArraysImplInPlace<TYPE>( \
     PaddedPODArray<TYPE> &, IColumn::Offsets &, \
-    const IColumn::Filter &);
+    IColumn::FilterView);
 
 INSTANTIATE(UInt8)
 INSTANTIATE(UInt16)
@@ -483,12 +491,14 @@ INSTANTIATE(UInt32)
 INSTANTIATE(UInt64)
 INSTANTIATE(UInt128)
 INSTANTIATE(UInt256)
+INSTANTIATE(UInt512)
 INSTANTIATE(Int8)
 INSTANTIATE(Int16)
 INSTANTIATE(Int32)
 INSTANTIATE(Int64)
 INSTANTIATE(Int128)
 INSTANTIATE(Int256)
+INSTANTIATE(Int512)
 INSTANTIATE(BFloat16)
 INSTANTIATE(Float32)
 INSTANTIATE(Float64)
@@ -496,6 +506,7 @@ INSTANTIATE(Decimal32)
 INSTANTIATE(Decimal64)
 INSTANTIATE(Decimal128)
 INSTANTIATE(Decimal256)
+INSTANTIATE(Decimal512)
 
 #undef INSTANTIATE
 

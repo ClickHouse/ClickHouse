@@ -27,6 +27,7 @@ namespace Setting
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
     extern const SettingsBool compile_regular_expressions;
     extern const SettingsUInt64 min_count_to_compile_regular_expression;
+    extern const SettingsBool compile_regular_expressions_to_bitstreams;
 }
 
 /** Search and replace functions in strings:
@@ -73,8 +74,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 enum class ExecutionErrorPolicy : uint8_t
@@ -125,6 +124,8 @@ private:
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether `match` may use the bit stream matcher, see `getRegexpBitstreamMatcher`.
+    bool regexp_jit_bitstream = false;
 
 public:
     static constexpr auto name = Impl::name;
@@ -142,81 +143,59 @@ public:
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
         if (context && context->getSettingsRef()[Setting::compile_regular_expressions])
+        {
             regexp_jit_min_count = context->getSettingsRef()[Setting::min_count_to_compile_regular_expression];
+            regexp_jit_bitstream = context->getSettingsRef()[Setting::compile_regular_expressions_to_bitstreams];
+        }
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return Impl::supports_start_pos || ImplSupportsEscape<Impl>::value; }
+    [[nodiscard]] bool isVariadic() const override { return Impl::supports_start_pos || ImplSupportsEscape<Impl>::value; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (requires(const DataTypesWithConstInfo & a) { Impl::canThrowIfKnown(a); })
+            return Impl::canThrowIfKnown(arguments);
+        return {};
+    }
+
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         if (Impl::supports_start_pos || ImplSupportsEscape<Impl>::value)
             return 0;
         return 2;
     }
 
-    bool useDefaultImplementationForConstants() const override { return Impl::use_default_implementation_for_constants; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return Impl::use_default_implementation_for_constants; }
 
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
         return Impl::getArgumentsThatAreAlwaysConstant();
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (arguments.size() < 2 || 3 < arguments.size())
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "Number of arguments for function {} doesn't match: passed {}, should be 2 or 3",
-                getName(), arguments.size());
-
-        const auto & haystack_type = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];
-        const auto & needle_type = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[1] : arguments[0];
-
-        if (!(isStringOrFixedString(haystack_type) || isEnum(haystack_type)))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                haystack_type->getName(), getName());
-
-        if (!isString(needle_type))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                needle_type->getName(), getName());
-
-        if (arguments.size() >= 3)
-        {
-            if constexpr (ImplSupportsEscape<Impl>::value)
-            {
-                /// 3rd argument for LIKE / SIMILAR TO is the ESCAPE character (String)
-                if (!isString(arguments[2]))
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Illegal type {} of the ESCAPE argument of function {}",
-                        arguments[2]->getName(), getName());
-            }
-            else
-            {
-                if (!isUInt(arguments[2]))
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Illegal type {} of argument of function {}",
-                        arguments[2]->getName(), getName());
-            }
-        }
-
-        auto return_type = std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
-        if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
-            return makeNullable(return_type);
-
-        return return_type;
+        const String elem = DataTypeNumber<typename Impl::ResultType>{}.getName();
+        const String ret = (execution_error_policy == ExecutionErrorPolicy::Null)
+            ? ("Nullable(" + elem + ")")
+            : elem;
+        const String haystack = (argument_order == ArgumentOrder::HaystackNeedle)
+            ? "StringOrFixedString | Enum, String"
+            : "String, StringOrFixedString | Enum";
+        if constexpr (ImplSupportsEscape<Impl>::value)
+            /// The optional 3rd argument for LIKE / SIMILAR TO is the ESCAPE character. `executeImpl`
+            /// requires it to be a `ColumnConst`, so it is a constant option.
+            return "(" + haystack + ", [const String]) -> " + ret;
+        else if constexpr (Impl::supports_start_pos)
+            return "(" + haystack + ", [UInt]) -> " + ret;
+        else
+            return "(" + haystack + ") -> " + ret;
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
     }
@@ -258,7 +237,7 @@ public:
         return distinct_names;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto & haystack_argument = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];
         ColumnPtr column_haystack = haystack_argument.column;
@@ -334,7 +313,7 @@ public:
                             || enum_value_to_index[static_cast<size_t>(shifted)] == enum_undefined_index)
                         {
                             /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
-                            enum_type.getNameForValue(enum_data[i]);
+                            (void)enum_type.getNameForValue(enum_data[i]);
                         }
                     }
 
@@ -488,7 +467,11 @@ public:
             const auto & haystack_offsets = col_haystack_vector->getOffsets();
             /// Only impls that opt in (currently `MatchImpl`) take the JIT compile-count threshold;
             /// all others keep their original signature.
-            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
+            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream); })
+                Impl::vectorConstant(
+                    haystack_chars, haystack_offsets, needle, column_start_pos,
+                    vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream);
+            else if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
                 Impl::vectorConstant(
                     haystack_chars, haystack_offsets, needle, column_start_pos,
                     vec_res, null_map.get(), input_rows_count, regexp_jit_min_count);

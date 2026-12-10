@@ -20,6 +20,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -33,7 +34,6 @@ namespace ErrorCodes
     extern const int SYNTAX_ERROR;
     extern const int TOP_AND_LIMIT_TOGETHER;
     extern const int WITH_TIES_WITHOUT_ORDER_BY;
-    extern const int OFFSET_FETCH_WITHOUT_ORDER_BY;
 }
 
 
@@ -358,6 +358,7 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_rows(Keyword::ROWS);
     ParserKeyword s_first(Keyword::FIRST);
     ParserKeyword s_next(Keyword::NEXT);
+    ParserKeyword s_shuffle(Keyword::SHUFFLE);
 
     ParserNotEmptyExpressionList exp_list(false);
     ParserNotEmptyExpressionList exp_list_for_with_clause(false);
@@ -669,6 +670,11 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return false;
         select_query->order_by_all = order_by_all;
     }
+    /// SHUFFLE is used in place of ORDER BY
+    else if (s_shuffle.ignore(pos, expected))
+    {
+        select_query->shuffle = true;
+    }
 
     /// This is needed for TOP expression, because it can also use WITH TIES.
     bool limit_with_ties_occurred = false;
@@ -779,14 +785,10 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
     }
 
-    /// SQL standard FETCH (either following SQL standard OFFSET or following ORDER BY)
+    /// SQL standard FETCH. Only WITH TIES requires ORDER BY.
     if ((!has_offset_clause || offset_clause_has_sql_standard_row_or_rows)
         && s_fetch.ignore(pos, expected))
     {
-        /// FETCH clause must exist with "ORDER BY"
-        if (!order_expression_list)
-            throw Exception(ErrorCodes::OFFSET_FETCH_WITHOUT_ORDER_BY, "Can not use OFFSET FETCH clause without ORDER BY");
-
         if (s_first.ignore(pos, expected))
         {
             if (s_next.ignore(pos, expected))
@@ -905,9 +907,9 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SELECT"] =
     {
@@ -929,7 +931,7 @@ SELECT [DISTINCT [ON (column1, column2, ...)]] expr_list
 [HAVING expr]
 [WINDOW window_expr_list]
 [QUALIFY expr]
-[ORDER BY expr_list] [WITH FILL] [FROM expr] [TO expr] [STEP expr] [INTERPOLATE [(expr_list)]]
+[ORDER BY expr_list] [WITH FILL] [FROM expr] [TO expr] [STEP expr] [INTERPOLATE [(expr_list)]] | [SHUFFLE]
 [LIMIT [offset_value, ]n BY columns]
 [LIMIT [n, ]m] [WITH TIES]
 [LIMIT [n] AFTER start_expr [ALL] [UNTIL end_expr] | LIMIT [n] UNTIL end_expr]
@@ -958,6 +960,7 @@ The expression list immediately after `SELECT` is required; all other clauses ar
 - [WINDOW clause](/reference/functions/window-functions/index)
 - [QUALIFY clause](/reference/statements/select/qualify)
 - [ORDER BY clause](/reference/statements/select/order-by)
+- [SHUFFLE clause](/reference/statements/select/shuffle)
 - [LIMIT BY clause](/reference/statements/select/limit-by)
 - [LIMIT clause](/reference/statements/select/limit)
 - [OFFSET clause](/reference/statements/select/offset)
@@ -1190,7 +1193,7 @@ SELECT [DISTINCT [ON (column1, column2, ...)]] expr_list
 [HAVING expr]
 [WINDOW window_expr_list]
 [QUALIFY expr]
-[ORDER BY expr_list] [WITH FILL] [FROM expr] [TO expr] [STEP expr] [INTERPOLATE [(expr_list)]]
+[ORDER BY expr_list] [WITH FILL] [FROM expr] [TO expr] [STEP expr] [INTERPOLATE [(expr_list)]] | [SHUFFLE]
 [LIMIT [offset_value, ]n BY columns]
 [LIMIT [n, ]m] [WITH TIES]
 [LIMIT [n] AFTER start_expr [ALL] [UNTIL end_expr] | LIMIT [n] UNTIL end_expr]
@@ -1319,24 +1322,14 @@ Two settings control when spilling starts:
 
 - `max_bytes_before_external_distinct` sets a threshold in bytes of total query memory. It defaults
   to `0` (disabled).
-- `max_bytes_ratio_before_external_distinct` sets a fraction of available memory under server or
-  user limits, measured at the start of execution. It defaults to `0.5` and has no effect when
-  neither limit applies.
+- `max_bytes_ratio_before_external_distinct` sets a fraction of available memory under the query's
+  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
+  to `0.5` and has no effect when no limit applies.
 
 When both thresholds apply, the smaller is used. Set both settings to `0` to disable spilling.
 
-`max_memory_usage` does not affect the ratio. To configure spilling relative to a query memory limit,
-set an absolute threshold below that limit. For example, this query uses a 16 MiB spill threshold
-with a 256 MiB query memory limit:
-
-```sql
-SELECT DISTINCT number % 1000000 AS id
-FROM numbers(2000000)
-SETTINGS
-    max_bytes_before_external_distinct = 16777216,
-    max_bytes_ratio_before_external_distinct = 0,
-    max_memory_usage = 268435456;
-```
+A threshold starts spilling only once `DISTINCT` itself holds the smaller of the threshold and about 16 MiB.
+When other parts of the query hold the memory, spilling less would free little and only delay the results.
 
 These thresholds do not cap memory usage. Leave room for other query processing and the spill
 itself. Spilling may also start earlier under memory pressure.
@@ -1347,6 +1340,12 @@ If the query includes `ORDER BY`, those results are returned in the requested or
 
 When `DISTINCT` uses input sorted by a prefix of its keys, it does not spill. A large group of rows
 with the same prefix can still use substantial memory.
+
+A `DISTINCT` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
+`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
+only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
+when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
+return fewer rows than the limit, so the source can be read forever.
 
 As with `optimize_distinct_in_order`, spilling may deduplicate floating-point values that have
 different binary representations but compare equal, including `0.0` and `-0.0`, or `NaN` values
@@ -1479,6 +1478,8 @@ ORDER BY table_1.id;
 ## Limitations {#limitations}
 
 `PREWHERE` is only supported by tables from the [*MergeTree](/reference/engines/table-engines/mergetree-family/index) family.
+
+It can also be used with a view: the table that the view reads from executes the condition as its own `PREWHERE`. The query fails if the condition cannot be moved to the read of that table as a whole, for example for a view with aggregation, a join, `ORDER BY`, `LIMIT`, `FINAL` or `arrayJoin`, or for a view of a `Distributed` table.
 
 ## Example {#example}
 
@@ -2377,6 +2378,8 @@ You can enable dumping temporary data to the disk to restrict memory usage durin
 The [max_bytes_before_external_group_by](/reference/settings/session-settings/max-bytes#max_bytes_before_external_group_by) setting determines the threshold RAM consumption for dumping `GROUP BY` temporary data to the file system. If set to 0 (the default), it is disabled.
 Alternatively, you can set [max_bytes_ratio_before_external_group_by](/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_group_by), which allows to use `GROUP BY` in external memory only once the query reaches certain threshold of used memory.
 
+If the query is over the threshold because of other operators, for example a hash join that holds a large table, each thread writes every block it aggregates to disk as a separate small file, and reading many small files back costs more memory than the writes saved. The [min_bytes_before_external_group_by](/reference/settings/session-settings/min-bytes#min_bytes_before_external_group_by) setting makes a thread keep aggregating until its own state reaches the given size before it is written out.
+
 When using `max_bytes_before_external_group_by`, we recommend that you set `max_memory_usage` about twice as high (or `max_bytes_ratio_before_external_group_by=0.5`). This is necessary because there are two stages to aggregation: reading the data and forming intermediate data (1) and merging the intermediate data (2). Dumping data to the file system can only occur during stage 1. If the temporary data wasn't dumped, then stage 2 might require up to the same amount of memory as in stage 1.
 
 For example, if [max_memory_usage](/reference/settings/session-settings/max-memory-usage#max_memory_usage) was set to 10000000000 and you want to use external aggregation, it makes sense to set `max_bytes_before_external_group_by` to 10000000000, and `max_memory_usage` to 20000000000. When external aggregation is triggered (if there was at least one dump of temporary data), maximum consumption of RAM is only slightly more than `max_bytes_before_external_group_by`.
@@ -2712,7 +2715,7 @@ SELECT * FROM collate_test ORDER BY s ASC COLLATE 'en';
 
 Less RAM is used if a small enough [LIMIT](/reference/statements/select/limit) is specified in addition to `ORDER BY`. Otherwise, the amount of memory spent is proportional to the volume of data for sorting. A [`LIMIT ... AFTER ... UNTIL`](/reference/statements/select/limit#limit-after-until) range does not reduce it, because the size of the range is unknown until the data is sorted. For distributed query processing, if [GROUP BY](/reference/statements/select/group-by) is omitted, sorting is partially done on remote servers, and the results are merged on the requestor server. This means that for distributed sorting, the volume of data to sort can be greater than the amount of memory on a single server.
 
-If there is not enough RAM, it is possible to perform sorting in external memory (creating temporary files on a disk). Use the setting `max_bytes_before_external_sort` for this purpose. If it is set to 0 (the default), external sorting is disabled. If it is enabled, when the volume of data to sort reaches the specified number of bytes, the collected data is sorted and dumped into a temporary file. After all data is read, all the sorted files are merged and the results are output. Files are written to the `/var/lib/clickhouse/tmp/` directory in the config (by default, but you can use the `tmp_path` parameter to change this setting). You can also use spilling to disk only if query exceeds memory limits, i.e. `max_bytes_ratio_before_external_sort=0.6` will enable spilling to disk only once the query hits `60%` memory limit (user/sever).
+If there is not enough RAM, it is possible to perform sorting in external memory (creating temporary files on a disk). Use the setting `max_bytes_before_external_sort` for this purpose. If it is set to 0 (the default), external sorting is disabled. If it is enabled, when the volume of data to sort reaches the specified number of bytes, the collected data is sorted and dumped into a temporary file. After all data is read, all the sorted files are merged and the results are output. Files are written to the `/var/lib/clickhouse/tmp/` directory in the config (by default, but you can use the `tmp_path` parameter to change this setting). You can also use spilling to disk only if query exceeds memory limits, i.e. `max_bytes_ratio_before_external_sort=0.6` will enable spilling to disk only once the query uses `60%` of the memory available under its `max_memory_usage` and the user and server limits.
 
 Running a query may use more memory than `max_bytes_before_external_sort`. For this reason, this setting must have a value significantly smaller than `max_memory_usage`. As an example, if your server has 128 GB of RAM and you need to run a single query, set `max_memory_usage` to 100 GB, and `max_bytes_before_external_sort` to 80 GB.
 
@@ -2724,7 +2727,7 @@ External sorting works much less effectively than sorting in RAM.
 
  When the `optimize_read_in_order` setting is enabled, the ClickHouse server uses the table index and reads the data in order of the `ORDER BY` key. This allows to avoid reading all data in case of specified [LIMIT](/reference/statements/select/limit). The same holds for a [`LIMIT ... AFTER ... UNTIL`](/reference/statements/select/limit#limit-after-until) range without `ALL`, which stops reading once its range has ended. So queries on big data with small limit are processed faster.
 
-Optimization works with both `ASC` and `DESC` and does not work together with the [GROUP BY](/reference/statements/select/group-by) clause. With the [FINAL](/reference/statements/select/from#final-modifier) modifier, the optimization works in the direct order of the sorting key, and for [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) tables also in the reverse order, controlled by the `optimize_read_in_reverse_order_final` setting.
+Optimization works with both `ASC` and `DESC` and does not work together with the [GROUP BY](/reference/statements/select/group-by) clause. With the [FINAL](/reference/statements/select/from#final-modifier) modifier, the optimization works in the direct order of the sorting key, and for [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) tables - as well as [Merge](/reference/engines/table-engines/special/merge) tables over them - also in the reverse order, controlled by the `optimize_read_in_reverse_order_final` setting.
 
 When the `optimize_read_in_order` setting is disabled, the ClickHouse server does not use the table index while processing `SELECT` queries.
 
@@ -3112,6 +3115,68 @@ SELECT ... ORDER BY expr [ASC | DESC] [NULLS FIRST | NULLS LAST] [COLLATE 'local
 )",
         .parent = "SELECT",
         .related = {"SELECT", "LIMIT", "GROUP BY", "ALTER TABLE ... MODIFY ORDER BY"},
+    };
+
+    documentation["SHUFFLE"] =
+    {
+        .description = R"DOCS_MD(
+The `SHUFFLE` clause returns the rows of the query result in a uniformly random order. It is used in place of the [ORDER BY](/reference/statements/select/order-by) clause and cannot be combined with it.
+
+It returns the same result as `ORDER BY rand()`, but works in O(n) time instead of O(n * log(n)).
+
+`SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
+
+<Note>
+This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
+</Note>
+
+## Implementation details {#implementation-details}
+
+The random choices are made just in time: no random values are generated or stored for the rows in advance. Without `LIMIT`, every row is sent to a random one of `max_threads` streams, every stream is shuffled in parallel with the Fisher-Yates algorithm (in parts that fit in the CPU cache), and the streams are concatenated. With `LIMIT n`, every stream keeps a uniformly random sample of `n` rows by reservoir sampling, which skips the rows that cannot get into the sample without looking at them, and the samples are merged: the number of rows taken from every stream is drawn as sampling without replacement from the numbers of rows of the streams. In a distributed query, the remote servers shuffle their data and attach sorted random keys to the rows, and the initiator merges the shuffled streams by the keys, which takes O(1) memory.
+
+Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does not spill data to disk.
+
+`ORDER BY rand()` and `ORDER BY rand64()` can be executed the same way as `SHUFFLE` (the setting `query_plan_use_shuffle_for_order_by_rand`) when the random value is not used anywhere else in the query and external sorting is disabled. When external sorting is configured, this optimization is disabled even with a finite `LIMIT`, because the sample may still exceed memory and `SHUFFLE` cannot spill to disk. `ORDER BY rand64()` with a finite limit retains sorting to preserve all bits of the random values.
+
+## Examples {#examples}
+
+```sql
+SET allow_experimental_shuffle_query = 1;
+
+SELECT number FROM numbers(5) SHUFFLE;
+```
+
+```text
+┌─number─┐
+│      3 │
+│      0 │
+│      4 │
+│      1 │
+│      2 │
+└────────┘
+```
+
+A random sample of three rows:
+
+```sql
+SELECT number FROM numbers(1000000) SHUFFLE LIMIT 3;
+```
+
+```text
+┌─number─┐
+│ 493721 │
+│  20857 │
+│ 871324 │
+└────────┘
+```
+
+`SHUFFLE` is a keyword after the `FROM` clause. To use `shuffle` as a table alias, write `AS shuffle`.
+)DOCS_MD",
+        .syntax = R"(
+SELECT ... SHUFFLE [LIMIT [n, ]m] ...
+)",
+        .parent = "SELECT",
+        .related = {"SELECT", "ORDER BY", "LIMIT", "SAMPLE"},
     };
 
     documentation["LIMIT"] =
@@ -3694,6 +3759,63 @@ This is equivalent to:
 ```sql
 SELECT id, val FROM limit_by ORDER BY id, val LIMIT 2 BY id, val;
 ```
+
+## LIMIT BY in External Memory {#limit-by-in-external-memory}
+
+`LIMIT BY` can write temporary data to disk to process more distinct keys than fit in memory. This requires
+additional disk I/O and can make queries slower.
+
+Two settings control when spilling starts:
+
+- `max_bytes_before_external_limit_by` sets a threshold in bytes of total query memory. It defaults
+  to `0` (disabled).
+- `max_bytes_ratio_before_external_limit_by` sets a fraction of available memory under the query's
+  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
+  to `0.5` and has no effect when no limit applies.
+
+When both thresholds apply, the smaller is used. Set both settings to `0` to turn off spilling at a threshold.
+A query in a workload that reserves memory can still spill, because the workload can ask it to free memory.
+
+A threshold starts spilling only once `LIMIT BY` itself holds the smaller of the threshold and about 16 MiB.
+When other parts of the query hold the memory, spilling less would free little and only delay the results.
+
+For example, this query keeps the two largest values of each of one million keys and starts spilling
+once the query uses 16 MiB:
+
+```sql
+SELECT number % 1000000 AS id, number AS val
+FROM numbers(3000000)
+ORDER BY val DESC
+LIMIT 2 BY id
+SETTINGS
+    max_bytes_before_external_limit_by = 16777216,
+    max_bytes_ratio_before_external_limit_by = 0;
+```
+
+These thresholds do not cap memory usage. Leave room for other query processing and the spill
+itself. Spilling may also start earlier under memory pressure.
+
+Rows can be returned before spilling, and a `LIMIT` satisfied at this stage can finish the query early.
+Once spilling starts, the rest of the input must be read before the remaining results can be returned.
+If the query includes `ORDER BY` or `SHUFFLE`, spilling keeps the same rows of each key as processing in
+memory and returns the results in the requested order. Otherwise, as in memory, which rows of a key are kept
+is not defined, and the rows returned after spilling starts are grouped by the `LIMIT BY` keys.
+
+When `LIMIT BY` uses input sorted by its keys, it keeps the count of one group at a time and does not spill.
+But when the query reads several sorted streams in parallel, the rows of one group can be in more than one
+stream, so a final `LIMIT BY` with a hash table combines the streams, and this final step can spill.
+
+A `LIMIT BY` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
+`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
+only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
+when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
+return fewer rows than the limit, so the source can be read forever.
+
+A negative limit or offset does not spill: `LIMIT -n BY` keeps the rows it may still return in memory until
+the input ends. When a negative limit or offset is combined with a positive one, as in `LIMIT -n OFFSET m BY`
+or `LIMIT n OFFSET -m BY`, only the positive part can spill.
+
+Spilling may treat `NaN` keys with different payloads as the same key.
 )DOCS_MD",
         .syntax = R"(
 SELECT ... LIMIT [offset_value, ]n BY expressions ...
@@ -3734,6 +3856,8 @@ Example:
 > • If a fractional number of rows results from the calculation, it is rounded up to the next whole number.
 
 The `FETCH` specifies the maximum number of rows that can be in the result of a query.
+`FETCH ... ONLY` works without `ORDER BY`, like `LIMIT`, but the returned rows are not guaranteed to be deterministic.
+`FETCH ... WITH TIES` requires `ORDER BY` to identify rows tied with the last selected row.
 
 The `ONLY` option is used to return rows that immediately follow the rows omitted by the `OFFSET`. In this case the `FETCH` is an alternative to the [LIMIT](/reference/statements/select/limit) clause. For example, the following query
 

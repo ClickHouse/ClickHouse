@@ -2,12 +2,14 @@
 #include <Parsers/IAST_fwd.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/StorageID.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <span>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -24,6 +26,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+/// The `SecretArgumentsSpec` of the MySQL and PostgreSQL families (and `Remote` databases): `password` at
+/// `password_slot` of the explicit form, and as an override with the TLS credentials given as the contents
+/// of a certificate or a key file (see `credentialsPathKeyFor`).
+SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
+
 /// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
 /// Does not check privileges. Used where the override was already authorized when the object was created,
 /// for example when a dictionary source is loaded in the background.
@@ -33,7 +40,9 @@ void checkNamedCollectionOverrideLock(const NamedCollection & collection, const 
 /// Then, replacing a stored key (including an alias) requires `SHOW NAMED COLLECTIONS SECRETS` in `context`.
 /// Replacing a stored `'auto'` value of `format` or `structure` is exempt, because ClickHouse appends the inferred values itself.
 /// The context is required and must not be null: a caller that loads an already authorized object uses `checkNamedCollectionOverrideLock`.
-void checkNamedCollectionOverride(const NamedCollection & collection, const std::string & key, ContextPtr context);
+/// If `is_replayed_definition`, such a stored `'auto'` may be replaced even if it is `NOT OVERRIDABLE`.
+void checkNamedCollectionOverride(
+    const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition = false);
 
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
@@ -42,9 +51,16 @@ void checkNamedCollectionOverride(const NamedCollection & collection, const std:
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
 
+/// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
+/// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context);
+
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
-/// If `dependent_table_id` is provided, registers the table as a dependency of the named collection.
+/// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
+/// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
+/// evaluated to, so that loading the table again does not evaluate it again.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
@@ -52,7 +68,8 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     bool throw_unknown_collection = true,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args = nullptr,
     const StorageID * dependent_table_id = nullptr,
-    const ASTSetQuery * settings = nullptr);
+    const ASTSetQuery * settings = nullptr,
+    bool is_replayed_definition = false);
 
 /// Helper function to get named collection for dictionary source.
 /// Dictionaries have the collection name as the `name` argument of their configuration.
@@ -64,10 +81,12 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// The dictionary's identity is derived from config_prefix, which has the form
 /// "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"); the first
 /// component is used as the dictionary root to call StorageID::fromDictionaryConfig.
+/// `register_dependency` is disabled to look at the collection of a dictionary that is not created yet.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    ContextPtr context);
+    ContextPtr context,
+    bool register_dependency = true);
 
 /// Parses the ast as a key-value pair.
 /// Throws an exception if the key cannot be parsed as a string literal.

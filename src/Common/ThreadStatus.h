@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/LogsLevel.h>
+#include <Core/Types.h>
 #include <IO/Progress.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/IThrottler.h>
@@ -70,8 +71,6 @@ using ThrowIfQueryCanceledPredicate = std::function<void()>;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
-class MemorySpillScheduler;
-using MemorySpillSchedulerPtr = std::shared_ptr<MemorySpillScheduler>;
 
 class ThreadGroup
 {
@@ -79,6 +78,7 @@ class ThreadGroup
     /// - createForMaterializedView()
     /// - createForFlushAsyncInsertQueue()
     /// - createForExplainAnalyze()
+    /// - createForMergeMutate() of a merge that a query runs
     /// Required for raw pointers to memory_tracker/performance_counters
     ThreadGroupPtr parent;
 
@@ -87,6 +87,9 @@ public:
     ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_, FatalErrorCallback fatal_error_callback_ = {});
     ~ThreadGroup();
 
+    /// The group this one is nested in, if any (see `parent`).
+    ThreadGroupPtr getParent() const { return parent; }
+
     /// The first thread created this thread group
     const UInt64 master_thread_id;
 
@@ -94,11 +97,14 @@ public:
     const ContextWeakPtr query_context;
     const ContextWeakPtr global_context;
 
+    /// False for a group from `createWithoutQueryContext` and the groups nested in it: attaching them does not set up
+    /// query profilers, so detaching keeps the profilers of the thread (e.g. the global profiler of a pool thread).
+    const bool with_query_context = true;
+
     const FatalErrorCallback fatal_error_callback;
 
     const Int32 os_threads_nice_value;
 
-    MemorySpillSchedulerPtr memory_spill_scheduler;
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 
@@ -114,6 +120,9 @@ public:
 
         String query_for_logs;
         UInt64 normalized_query_hash = 0;
+
+        /// The values the query text hides (`IAST::hasSecretParts`), hidden in the messages of the query too.
+        std::shared_ptr<const Strings> query_secrets;
 
         // Since processors might be added on the fly within expand() function we use atomic_size_t.
         // These two fields are used for EXPLAIN PLAN / PIPELINE.
@@ -137,13 +146,16 @@ public:
     /// Mutation shared data
     void attachInternalTextLogsQueue(const InternalTextLogsQueuePtr & logs_queue, LogsLevel logs_level);
     void attachQueryForLog(const String & query_, UInt64 normalized_hash = 0);
+    void attachQuerySecrets(std::shared_ptr<const Strings> secrets);
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
 
     /// When new query starts, new thread group is created for it, current thread becomes master thread of the query
     static ThreadGroupPtr createForQuery(ContextPtr query_context_, FatalErrorCallback fatal_error_callback_ = {});
 
     /// NOTE: make sure that you are the only user of this shared_ptr (usually it is managed via ThreadGroupSwitcher)
-    static ThreadGroupPtr createForMergeMutate(ContextPtr storage_context);
+    /// If the merge or mutation runs for a query, pass the thread group of the query: the query then gets the counters
+    /// of the group as they happen. The memory stays in the background memory tracker.
+    static ThreadGroupPtr createForMergeMutate(ContextPtr storage_context, ThreadGroupPtr query_thread_group = nullptr);
 
     static ThreadGroupPtr createForMaterializedView(ContextPtr context);
     static ThreadGroupPtr createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group);
@@ -152,6 +164,10 @@ public:
     /// For work a query only triggers but that outlives it (e.g. loading a dictionary): memory is accounted in the
     /// server total, in every thread of the group, unlike `MemoryTrackerBlockerInThread`.
     static ThreadGroupPtr createWithoutQueryMemoryTracker(ThreadGroupPtr parent);
+
+    /// For background work outside of any query (e.g. a system log flush): the threads of the group share its memory
+    /// tracker, but get no query context and so none of the query settings (e.g. the profilers).
+    static ThreadGroupPtr createWithoutQueryContext(ContextPtr global_context_);
 
     /// Nested groups charge memory through the group above them; only a top-level one is attached to a user.
     bool isNested() const { return parent != nullptr; }
@@ -185,6 +201,7 @@ private:
 
     explicit ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent = true);
     ThreadGroup(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
+    explicit ThreadGroup(const ContextWeakPtr & global_context_);
 };
 
 /** Encapsulates all per-thread info (ProfileEvents, MemoryTracker, query_id, query context, etc.).
@@ -213,6 +230,10 @@ public:
     VariableContext untracked_memory_blocker_level = VariableContext::Max;
     /// Each thread could new/delete memory in range of (-untracked_memory_limit, untracked_memory_limit) without access to common counters.
     Int64 untracked_memory_limit = 4 * 1024 * 1024;
+    /// Bytes flushed by `flushUntrackedMemory` without a limit check (e.g. by `~MemoryTrackerSwitcher`, which cannot throw).
+    /// Once it exceeds `untracked_memory_limit`, the next allocation checks the limits. Not reset by `MemoryTrackerSwitcher`,
+    /// so allocations split over many short scopes are still checked.
+    Int64 untracked_memory_flushed_unchecked = 0;
     /// Per-CPU untracked memory
     PerCPUMemoryThreadState per_cpu_untracked_memory;
 
@@ -254,12 +275,12 @@ protected:
     struct TimePoint
     {
         void setUp();
-        UInt64 nanoseconds() const;
-        UInt64 microseconds() const;
-        UInt64 seconds() const;
+        [[nodiscard]] UInt64 nanoseconds() const;
+        [[nodiscard]] UInt64 microseconds() const;
+        [[nodiscard]] UInt64 seconds() const;
 
-        UInt64 elapsedMilliseconds() const;
-        UInt64 elapsedMilliseconds(const TimePoint & current) const;
+        [[nodiscard]] UInt64 elapsedMilliseconds() const;
+        [[nodiscard]] UInt64 elapsedMilliseconds(const TimePoint & current) const;
 
         std::chrono::time_point<std::chrono::system_clock> point;
     };
@@ -267,8 +288,13 @@ protected:
     TimePoint thread_attach_time{};
 
     // CPU and Real time query profilers
+#if !defined(OS_WINDOWS)
+    /// The sampling profilers are POSIX-timer and signal based; see Common/QueryProfiler.h,
+    /// which is not built on Windows. A `unique_ptr` to an incomplete type cannot be destroyed,
+    /// so the members go with it rather than lingering as unusable nulls.
     std::unique_ptr<QueryProfilerReal> query_profiler_real;
     std::unique_ptr<QueryProfilerCPU> query_profiler_cpu;
+#endif
 
     /// Use ptr not to add extra dependencies in the header
     std::unique_ptr<RUsageCounters> last_rusage;
@@ -285,17 +311,25 @@ protected:
 private:
     explicit ThreadStatus(UInt64 thread_id_);
 
+public:
     /// Whether this ThreadStatus owns a dedicated OS thread (as opposed to a fiber).
     bool boundToOSThread() const { return thread_id != NO_OS_THREAD; }
 
-public:
     struct NoOSThreadTag {};
 
     ThreadStatus();
     explicit ThreadStatus(NoOSThreadTag);
     ~ThreadStatus();
 
+#if defined(OS_DARWIN)
+    /// The ThreadStatus of another OS thread, or nullptr. The lock keeps it alive; its fields are
+    /// only safe to read while that thread is stopped (StackTrace::SuspendedThread), since this is
+    /// how `system.stack_trace` reads them without signalling the thread.
+    static std::pair<std::unique_lock<std::mutex>, ThreadStatus *> findByThreadId(UInt64 thread_id);
+#endif
+
     ThreadGroupPtr getThreadGroup() const;
+    bool hasThreadGroup() const;
 
     void setQueryId(std::string && new_query_id) noexcept;
     void clearQueryId() noexcept;
@@ -325,18 +359,25 @@ public:
     void attachQueryForLog(const String & query_);
     const String & getQueryForLog() const;
 
+    /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.
+    void attachQuerySecrets(const Strings & secrets);
+    const std::shared_ptr<const Strings> & getQuerySecrets() const { return local_data.query_secrets; }
+
     bool isQueryCanceled() const;
 
     /// Throws the real cancellation cause if the query has been cancelled. No-op if not attached to a query.
     void throwIfQueryCanceled() const;
 
-    /// While alive, `isQueryCanceled` returns false and `throwIfQueryCanceled` does nothing in the current thread.
+    /// While alive, `isQueryCanceled` returns false and `throwIfQueryCanceled` does nothing in the current thread or fiber.
     /// For code that must not be interrupted, like the finalization of a committed transaction.
     class QueryCancellationBlocker : private boost::noncopyable
     {
     public:
         QueryCancellationBlocker();
         ~QueryCancellationBlocker();
+
+        /// Whether a blocker is alive in the current thread or fiber. `ThreadPool` carries it into the jobs scheduled under it.
+        static bool isActive();
 
     private:
         bool previous;
@@ -394,9 +435,11 @@ private:
 
     void initPerformanceCounters();
 
+#if !defined(OS_WINDOWS)
     void initQueryProfiler();
 
     void finalizeQueryProfiler();
+#endif
 
     void logToQueryThreadLog(QueryThreadLog & thread_log, const String & current_database);
 

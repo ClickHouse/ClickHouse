@@ -2,6 +2,7 @@
 #include <Storages/StorageDistributed.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -17,6 +18,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Utils.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Disks/IVolume.h>
 
@@ -24,6 +26,7 @@
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/StorageDummy.h>
@@ -31,6 +34,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 
 #include <Common/CurrentMetrics.h>
 #include <Common/Macros.h>
@@ -43,7 +47,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -82,6 +85,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -90,14 +94,18 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
+#include <Interpreters/getTableExpressions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
+#include <Interpreters/PreparedSets.h>
 
-#include <TableFunctions/TableFunctionView.h>
-#include <TableFunctions/TableFunctionFactory.h>
+#include <Common/KnownObjectNames.h>
+#include <Core/QualifiedTableName.h>
+#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 
 #include <Storages/buildQueryTreeForShard.h>
@@ -161,6 +169,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool async_query_sending_for_remote;
@@ -185,10 +195,10 @@ namespace Setting
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
-    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
+    extern const SettingsMap additional_table_filters;
 }
 
 namespace DistributedSetting
@@ -285,7 +295,7 @@ struct KeyColumns
     /// The query relies neither on the shards' order nor on their reductions: it has none of the keys
     /// above, or they read no column of this table (a constant such as `ORDER BY tuple()`, or a joined
     /// table's column).
-    bool none() const { return !unknown && names.empty(); }
+    [[nodiscard]] bool none() const { return !unknown && names.empty(); }
 };
 
 KeyColumns getKeyColumns(const SelectQueryInfo & query_info, bool shards_finalize_reductions)
@@ -405,6 +415,12 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
+    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
+    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
+    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
+    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
+    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
+    /// subquery source is unavailable.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -438,6 +454,20 @@ bool isExpressionActionsDeterministic(const ExpressionActionsPtr & actions)
             return false;
     }
     return true;
+}
+
+template <typename Predicate>
+bool expressionActionsContainSet(const ExpressionActionsPtr & actions, Predicate && predicate)
+{
+    for (const auto & node : actions->getActionsDAG().getNodes())
+    {
+        if (!node.column || !WhichDataType(node.result_type).isSet())
+            continue;
+        const auto * column_set = typeid_cast<const ColumnSet *>(node.column->getDataColumnPtr().get());
+        if (column_set && column_set->getData() && predicate(*column_set->getData()))
+            return true;
+    }
+    return false;
 }
 
 /// Weaker than `isExpressionActionsDeterministic`: it also accepts a function whose result can change
@@ -499,12 +529,12 @@ const ActionsDAG::Node * tryFindShardingKeyOutput(const ActionsDAG & sharding_ke
     return result;
 }
 
-size_t getClusterQueriedNodes(const Settings & settings, const ClusterPtr & cluster)
+size_t getClusterQueriedNodes(const ContextPtr & context, const ClusterPtr & cluster)
 {
     size_t num_local_shards = cluster->getLocalShardCount();
     size_t num_remote_shards = cluster->getRemoteShardCount();
-    UInt64 max_parallel_replicas = settings[Setting::allow_experimental_parallel_reading_from_replicas]
-        ? settings[Setting::max_parallel_replicas] : 1;
+    UInt64 max_parallel_replicas = context->isParallelReplicasEnabled()
+        ? context->getSettingsRef()[Setting::max_parallel_replicas] : 1;
 
     return (num_remote_shards + num_local_shards) * max_parallel_replicas;
 }
@@ -586,7 +616,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -604,6 +634,10 @@ StorageDistributed::StorageDistributed(
         /// Check that sharding_key exists in the table and has numeric type.
         checkShardingKeyExistsAndIsNumeric(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical());
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
+        sharding_key_has_unbuilt_set = expressionActionsContainSet(
+            sharding_key_expr, [](const FutureSet & future_set) { return typeid_cast<const FutureSetFromSubquery *>(&future_set) != nullptr; });
+        if (is_fresh_definition)
+            checkShardingKeySetsAreBuilt();
         sharding_key_column_name = sharding_key_->getColumnName();
         /// Building the expression analyzes (and may rewrite) the sharding key: e.g. the analyzer const-folds
         /// `if(2, toInt32(id), t0)` down to `toInt32(id)`, so the raw AST name is absent from the expression
@@ -611,7 +645,9 @@ StorageDistributed::StorageDistributed(
         /// expression's result (shard skipping, sharding key IN rewrite, DistributedSink selector) finds it.
         if (const ActionsDAG::Node * node = tryFindShardingKeyOutput(sharding_key_expr->getActionsDAG(), sharding_key_column_name))
             sharding_key_column_name = node->result_name;
-        sharding_key_is_deterministic = isExpressionActionsDeterministic(sharding_key_expr);
+        /// A `Set` table can change after rows are placed by it, as a `Join` table read by `joinGet` can.
+        sharding_key_is_deterministic = isExpressionActionsDeterministic(sharding_key_expr)
+            && !expressionActionsContainSet(sharding_key_expr, [](const FutureSet & future_set) { return future_set.isMutableDuringQuery(); });
         sharding_key_is_deterministic_in_scope_of_query = isExpressionActionsDeterministicInScopeOfQuery(sharding_key_expr);
     }
 
@@ -624,8 +660,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check if the table is already created to allow the server to start.
-    if (mode <= LoadingStrictnessLevel::CREATE)
+    /// Sanity check. Skip check for a stored definition to allow the server to start.
+    if (isFreshDefinition(mode))
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -648,7 +684,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
     const auto & settings = local_context->getSettingsRef();
     ClusterPtr cluster = getCluster();
 
-    size_t nodes = getClusterQueriedNodes(settings, cluster);
+    size_t nodes = getClusterQueriedNodes(local_context, cluster);
 
     query_info.cluster = cluster;
 
@@ -667,7 +703,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
                 cluster = optimized_cluster;
                 query_info.optimized_cluster = cluster;
 
-                nodes = getClusterQueriedNodes(settings, cluster);
+                nodes = getClusterQueriedNodes(local_context, cluster);
             }
             else
             {
@@ -778,51 +814,55 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
-    /// A shard that is this server reads `remote_database.remote_table` from here, whatever
-    /// `prefer_localhost_replica` says, so that table's types are the ones a shard sorts by. Nothing
-    /// is known about the tables behind remote-only shards, and a local table that merely shares
-    /// their name would be unrelated to them.
-    if (cluster->getLocalShardCount() == 0)
-        return;
-
-    /// An empty remote database means the shard's default database, which for this server is the
-    /// query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    const String & remote_database_name = remote_database.empty() ? local_context->getCurrentDatabase() : remote_database;
-    StorageID remote_table_id{remote_database_name, remote_table};
-    auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-    if (!remote_table_storage)
-        return;
+    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
+    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
+    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    NameOrderedSet remote_database_names;
+    if (cluster->getLocalShardCount() > 0)
+        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+    for (const auto & replicas : cluster->getShardsAddresses())
+        for (const auto & replica : replicas)
+            if (replica.is_this_server && !replica.default_database.empty())
+                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-    for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+    for (const auto & remote_database_name : remote_database_names)
     {
-        /// A column no key reads is converted above the shards' sort and reductions like any other
-        /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
-        /// there is none of this check's business. `std::nullopt` means the key columns are unknown
-        /// and every column has to be checked.
-        if (key_columns && !key_columns->contains(remote_column.name))
+        StorageID remote_table_id{remote_database_name, remote_table};
+        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
+        if (!remote_table_storage)
             continue;
 
-        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
-        if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-            throw Exception(
-                ErrorCodes::INCOMPATIBLE_COLUMNS,
-                "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                "cannot be processed. Declare the column with "
-                "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                "a Nullable of it",
-                backQuoteIfNeed(remote_column.name),
-                remote_column.type->getName(),
-                remote_table_id.getNameForLogs(),
-                declared_column->type->getName(),
-                getStorageID().getNameForLogs(),
-                remote_column.type->getName(),
-                declared_column->type->getName());
+        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
+        for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+        {
+            /// A column no key reads is converted above the shards' sort and reductions like any other
+            /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
+            /// there is none of this check's business. `std::nullopt` means the key columns are unknown
+            /// and every column has to be checked.
+            if (key_columns && !key_columns->contains(remote_column.name))
+                continue;
+
+            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
+            if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+                throw Exception(
+                    ErrorCodes::INCOMPATIBLE_COLUMNS,
+                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                    "cannot be processed. Declare the column with "
+                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                    "a Nullable of it",
+                    backQuoteIfNeed(remote_column.name),
+                    remote_column.type->getName(),
+                    remote_table_id.getNameForLogs(),
+                    declared_column->type->getName(),
+                    getStorageID().getNameForLogs(),
+                    remote_column.type->getName(),
+                    declared_column->type->getName());
+        }
     }
 }
 
@@ -864,6 +904,14 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     for (const auto & col : sharding_key_dag.getRequiredColumnsNames())
     {
         if (std::ranges::find(expr_key_required_columns, col) == expr_key_required_columns.end())
+            return false;
+    }
+
+    /// `-0.` and `0.` are the same key of `GROUP BY`, `DISTINCT` and `LIMIT BY`, but a sharding key can send them
+    /// to different shards (e.g. `cityHash64(f)` hashes the binary representation), so a group can span shards.
+    for (const auto * input : sharding_key_dag.getInputs())
+    {
+        if (hasTypeThatCanContainFloat(input->result_type))
             return false;
     }
 
@@ -932,8 +980,8 @@ std::optional<QueryProcessingStage::Enum> StorageDistributed::getOptimizedQueryP
             return {};
     }
 
-    // ORDER BY
-    if (query_node.hasOrderBy())
+    // ORDER BY, SHUFFLE
+    if (query_node.hasOrderBy() || query_node.isShuffle())
         return default_stage;
 
     // LIMIT
@@ -980,10 +1028,9 @@ public:
             if (no_replace)
                 return;
 
-            auto result_function = std::make_shared<FunctionNode>(getGlobalInFunctionNameForLocalInFunctionName(function_node->getFunctionName()));
-            result_function->getArguments().getNodes() = std::move(function_node->getArguments().getNodes());
-            resolveOrdinaryFunctionNodeByName(*result_function, result_function->getFunctionName(), getContext());
-            node = result_function;
+            /// A single `IN` node is reached once per referencing parent, so the rewrite must be in place.
+            resolveOrdinaryFunctionNodeByName(
+                *function_node, getGlobalInFunctionNameForLocalInFunctionName(function_node->getFunctionName()), getContext());
         }
     }
 
@@ -1331,45 +1378,31 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 {
     const auto & settings = local_context->getSettingsRef();
     auto new_query = boost::dynamic_pointer_cast<ASTInsertQuery>(query.clone());
+    /// Set when the source below is named by the configured database and table, not by the user.
+    bool source_table_name_is_generated = false;
+
+    const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+
+    auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
+    auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
+    select_with_union_query->list_of_selects->children.push_back(new_select_query);
 
     if (src_distributed.remote_table_function_ptr)
     {
-        const TableFunctionPtr src_table_function =
-            TableFunctionFactory::instance().get(src_distributed.remote_table_function_ptr, local_context);
-        if (const TableFunctionView * view_function = typeid_cast<const TableFunctionView *>(src_table_function.get()))
-        {
-            new_query->setOrReplace(new_query->select, view_function->getSelectQuery().clone());
-        }
-        else
-        {
-            const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-            select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-            const auto select = make_intrusive<ASTSelectQuery>();
-
-            auto expression_list = make_intrusive<ASTExpressionList>();
-            expression_list->children.push_back(make_intrusive<ASTAsterisk>());
-            select->setExpression(ASTSelectQuery::Expression::SELECT, expression_list->clone());
-            select->addTableFunction(src_distributed.remote_table_function_ptr);
-
-            select_with_union_query->list_of_selects->children.push_back(select->clone());
-
-            new_query->setOrReplace(new_query->select, select_with_union_query);
-        }
+        /// A table function has no name, so it takes the one the query refers to the source by.
+        auto table_function = src_distributed.remote_table_function_ptr->clone();
+        if (const auto * source = getTableExpression(*select, 0))
+            table_function->setAlias(DatabaseAndTableWithAlias(*source).table);
+        new_select_query->addTableFunction(table_function);
     }
     else
     {
-        const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-        auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
-        auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
-        select_with_union_query->list_of_selects->children.push_back(new_select_query);
-
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
-
-        new_query->setOrReplace(new_query->select, select_with_union_query);
+        source_table_name_is_generated = true;
     }
+
+    new_query->setOrReplace(new_query->select, select_with_union_query);
 
     const auto src_cluster = src_distributed.getCluster();
     const auto dst_cluster = getCluster();
@@ -1421,6 +1454,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// Read the generated name as written, not also as a table path of the current database.
+    if (source_table_name_is_generated)
+        query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
@@ -1581,7 +1617,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     src_storage_cluster.updateExternalDynamicMetadataIfExists(local_context);
     const auto storage_metadata = src_storage_cluster.getInMemoryMetadataPtr(local_context, false);
     const auto src_snapshot = src_storage_cluster.getStorageSnapshot(storage_metadata, local_context);
-    src_storage_cluster.updateQueryToSendIfNeeded(source_to_send, src_snapshot, local_context, cluster_name);
+    /// The other arguments stay as written, so that the shards take the structure from the insertion table with its
+    /// `DEFAULT` expressions unless the query gives one.
+    src_storage_cluster.updateQueryToSendIfNeeded(source_to_send, src_snapshot, local_context, cluster_name, /*add_structure_and_format=*/false);
 
     /// Drop the initiator-only settings from the query text forwarded to the shards (the settings
     /// packet is stripped separately, on `query_context` below).
@@ -1599,6 +1637,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
     /// settings) so the per-shard query forwarded by `RemoteQueryExecutor` does not carry them; this
@@ -1673,6 +1713,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
+    bool src_is_table_function = false;
 
     /// Distributed write only works in the most trivial case INSERT ... SELECT
     /// without any unions or joins on the right side
@@ -1680,15 +1721,16 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     {
         if (auto * select_query = select.list_of_selects->children.at(0)->as<ASTSelectQuery>())
         {
-            if (local_context->getSettingsRef()[Setting::enable_global_with_statement])
-                ApplyWithAliasVisitor::visit(select.list_of_selects->children.at(0));
-            ApplyWithSubqueryVisitor::visit(select.list_of_selects->children.at(0));
+            if (settings[Setting::enable_global_with_statement])
+                ApplyWithAliasVisitor::visit(select.list_of_selects->children.at(0), settings[Setting::max_expanded_ast_elements]);
+            ApplyWithSubqueryVisitor::visit(select.list_of_selects->children.at(0), settings[Setting::max_expanded_ast_elements]);
 
             JoinedTables joined_tables(Context::createCopy(local_context), *select_query);
 
             if (joined_tables.tablesCount() == 1)
             {
                 src_storage = joined_tables.getLeftTableStorage();
+                src_is_table_function = joined_tables.isLeftTableFunction();
             }
         }
     }
@@ -1696,8 +1738,21 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     if (!src_storage)
         return {};
 
+    /// This is the only place source SELECT access is enforced in this case
+    /// (table functions have been already checked in ITableFunction::execute)
+    const auto src_id = src_storage->getStorageID();
+    if (!src_is_table_function
+        && !local_context->getAccess()->isGranted(AccessType::SELECT, src_id.database_name, src_id.table_name))
+        return {};
+    if (getEffectiveRowPolicyFilter(*src_storage, local_context))
+        return {};
+    /// It is not easy to match this table only, analyzer also do not do it
+    if (!settings[Setting::additional_table_filters].value.empty())
+        return {};
+
     if (auto src_distributed = std::dynamic_pointer_cast<StorageDistributed>(src_storage))
     {
+        src_distributed->checkLocalShardAccess(AccessType::SELECT, local_context);
         return distributedWriteBetweenDistributedTables(*src_distributed, query, local_context);
     }
     if (auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage))
@@ -2002,7 +2057,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2122,6 +2179,11 @@ ClusterPtr StorageDistributed::getCluster() const
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
 }
 
+ClusterPtr StorageDistributed::tryGetCluster() const
+{
+    return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
+}
+
 ClusterPtr StorageDistributed::getOptimizedCluster(
     ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
@@ -2130,7 +2192,8 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
     ClusterPtr cluster = getCluster();
     const Settings & settings = local_context->getSettingsRef();
 
-    bool sharding_key_is_usable = settings[Setting::allow_nondeterministic_optimize_skip_unused_shards] || sharding_key_is_deterministic;
+    bool sharding_key_is_usable = !sharding_key_has_unbuilt_set
+        && (settings[Setting::allow_nondeterministic_optimize_skip_unused_shards] || sharding_key_is_deterministic);
 
     if (hasShardingKeyForReads() && sharding_key_is_usable)
     {
@@ -2144,12 +2207,20 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
     {
         if (!hasShardingKeyForReads())
             throw Exception(ErrorCodes::UNABLE_TO_SKIP_UNUSED_SHARDS, "No sharding key");
+        checkShardingKeySetsAreBuilt();
         if (!sharding_key_is_usable)
             throw Exception(ErrorCodes::UNABLE_TO_SKIP_UNUSED_SHARDS, "Sharding key is not deterministic");
         throw Exception(ErrorCodes::UNABLE_TO_SKIP_UNUSED_SHARDS, "Sharding key {} is not used", sharding_key_column_name);
     }
 
     return {};
+}
+
+void StorageDistributed::checkShardingKeySetsAreBuilt() const
+{
+    if (sharding_key_has_unbuilt_set)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Sharding expression cannot contain IN with a subquery or a non-Set table, because its set is never built");
 }
 
 IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, const ColumnWithTypeAndName & result)
@@ -2317,7 +2388,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
         res = std::uniform_int_distribution<size_t>(0, total_weight - 1)(rng);
     }
 
-    for (auto i = 0ul, s = shards.size(); i < s; ++i)
+    for (size_t i = 0, s = shards.size(); i < s; ++i)
     {
         if (shards[i].weight > res)
             return i;
@@ -2346,7 +2417,7 @@ void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
     relative_data_path = new_path_to_table_data;
 }
 
-void StorageDistributed::delayInsertOrThrowIfNeeded() const
+void StorageDistributed::delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const
 {
     if (!(*distributed_settings)[DistributedSetting::bytes_to_throw_insert] &&
         !(*distributed_settings)[DistributedSetting::bytes_to_delay_insert])
@@ -2354,7 +2425,9 @@ void StorageDistributed::delayInsertOrThrowIfNeeded() const
 
     UInt64 total_bytes = *totalBytes(getContext());
 
-    if ((*distributed_settings)[DistributedSetting::bytes_to_throw_insert] && total_bytes > (*distributed_settings)[DistributedSetting::bytes_to_throw_insert])
+    /// A rejection at shutdown would drop rows that a Buffer or an asynchronous insert flush has already acknowledged.
+    if ((*distributed_settings)[DistributedSetting::bytes_to_throw_insert] && total_bytes > (*distributed_settings)[DistributedSetting::bytes_to_throw_insert]
+        && !getContext()->isShutdownCalled())
     {
         ProfileEvents::increment(ProfileEvents::DistributedRejectedInserts);
         throw Exception(ErrorCodes::DISTRIBUTED_TOO_MANY_PENDING_BYTES,
@@ -2370,10 +2443,12 @@ void StorageDistributed::delayInsertOrThrowIfNeeded() const
         const size_t step_ms = static_cast<size_t>(std::min<double>(1., static_cast<double>((*distributed_settings)[DistributedSetting::max_delay_to_insert]) * 1'000 * 0.05));
         UInt64 delayed_ms = 0;
 
+        /// Nothing is left to throttle once the INSERT is cancelled or the server shuts down, and throwing then would
+        /// drop rows that a Buffer or an asynchronous insert flush has already acknowledged.
         do {
             delayed_ms += step_ms;
             std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
-        } while (*totalBytes(getContext()) > (*distributed_settings)[DistributedSetting::bytes_to_delay_insert] && delayed_ms < (*distributed_settings)[DistributedSetting::max_delay_to_insert]*1000);
+        } while (!is_cancelled() && !getContext()->isShutdownCalled() && *totalBytes(getContext()) > (*distributed_settings)[DistributedSetting::bytes_to_delay_insert] && delayed_ms < (*distributed_settings)[DistributedSetting::max_delay_to_insert]*1000);
 
         ProfileEvents::increment(ProfileEvents::DistributedDelayedInserts);
         ProfileEvents::increment(ProfileEvents::DistributedDelayedInsertsMilliseconds, delayed_ms);
@@ -2384,7 +2459,7 @@ void StorageDistributed::delayInsertOrThrowIfNeeded() const
             formatReadableSizeWithBinarySuffix(new_total_bytes),
             delayed_ms);
 
-        if (new_total_bytes > (*distributed_settings)[DistributedSetting::bytes_to_delay_insert])
+        if (new_total_bytes > (*distributed_settings)[DistributedSetting::bytes_to_delay_insert] && !is_cancelled() && !getContext()->isShutdownCalled())
         {
             ProfileEvents::increment(ProfileEvents::DistributedRejectedInserts);
             throw Exception(ErrorCodes::DISTRIBUTED_TOO_MANY_PENDING_BYTES,
@@ -2424,6 +2499,120 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
     if (!distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms].changed)
         distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms]
             = context->getSettingsRef()[Setting::distributed_background_insert_max_sleep_time_ms];
+}
+
+namespace
+{
+
+bool tryGetDatabaseNameOrQualifiedTableName(
+    const FunctionSecretArgumentsFinder & finder,
+    size_t arg_idx,
+    std::optional<String> & res_database,
+    std::optional<QualifiedTableName> & res_qualified_table_name)
+{
+    res_database.reset();
+    res_qualified_table_name.reset();
+
+    String str;
+    if (!finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
+        return false;
+
+    if (str.empty())
+    {
+        res_database = "";
+        return true;
+    }
+
+    auto qualified_table_name = QualifiedTableName::tryParseFromString(str);
+    if (!qualified_table_name)
+        return false;
+
+    if (qualified_table_name->database.empty())
+        res_database = std::move(qualified_table_name->table);
+    else
+        res_qualified_table_name = std::move(qualified_table_name);
+    return true;
+}
+
+void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
+{
+    /// We're going to replace 'password' with '[HIDDEN'] for the following signatures:
+    /// remote('addresses_expr', db.table, 'user' [, 'password'] [, sharding_key])
+    /// remote('addresses_expr', 'db', 'table', 'user' [, 'password'] [, sharding_key])
+    /// remote('addresses_expr', table_function(), 'user' [, 'password'] [, sharding_key])
+
+    /// remote('addresses_expr', table_function(...)), remote(named_collection, database = table_function(...))
+    finder.maskUnknownTableFunction(1);
+    for (std::string_view key : {"database", "db"})
+        for (ssize_t i = finder.findNamedArgument(nullptr, key, 1); i >= 0; i = finder.findNamedArgument(nullptr, key, static_cast<size_t>(i) + 1))
+            finder.maskUnknownTableFunction(static_cast<size_t>(i), /*argument_is_named=*/ true);
+
+    /// But we should check the number of arguments first because we don't need to do any replacements in case of
+    /// remote('addresses_expr', db.table)
+    if (finder.function->arguments->size() < 3)
+        return;
+
+    size_t arg_num = 1;
+
+    /// Skip 1 or 2 arguments with table_function() or db.table or 'db', 'table'.
+    auto table_function = finder.function->arguments->at(arg_num)->getFunction();
+    if (table_function && KnownTableFunctionNames::instance().exists(table_function->name()))
+    {
+        ++arg_num;
+    }
+    else
+    {
+        std::optional<String> database;
+        std::optional<QualifiedTableName> qualified_table_name;
+        if (!tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name))
+        {
+            /// We couldn't evaluate the argument so we don't know whether it is 'db.table' or just 'db'.
+            /// Hence we can't figure out whether we should skip one argument 'user' or two arguments 'table', 'user'
+            /// before the argument 'password'. So it's safer to wipe two arguments just in case.
+            /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
+            /// before wiping it (because the `password` argument is always a literal string).
+            if (finder.tryGetStringFromArgument(arg_num + 2, nullptr, /* allow_identifier= */ false))
+            {
+                /// Wipe either `password` or `user`.
+                finder.markSecretArgument(arg_num + 2);
+            }
+            if (finder.tryGetStringFromArgument(arg_num + 3, nullptr, /* allow_identifier= */ false))
+            {
+                /// Wipe either `password` or `sharding_key`.
+                finder.markSecretArgument(arg_num + 3);
+            }
+            return;
+        }
+
+        /// Skip the current argument (which is either a database name or a qualified table name).
+        ++arg_num;
+        if (database)
+        {
+            /// Skip the 'table' argument if the previous argument was a database name.
+            ++arg_num;
+        }
+    }
+
+    /// Skip username.
+    ++arg_num;
+
+    /// Do our replacement:
+    /// remote('addresses_expr', db.table, 'user', 'password', ...) -> remote('addresses_expr', db.table, 'user', '[HIDDEN]', ...)
+    /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
+    /// before wiping it (because the `password` argument is always a literal string).
+    bool can_be_password = finder.tryGetStringFromArgument(arg_num, nullptr, /* allow_identifier= */ false);
+    if (can_be_password)
+        finder.markSecretArgument(arg_num);
+}
+
+}
+
+SecretArgumentsSpec remoteSecretArguments()
+{
+    /// remote(named_collection, ..., password = 'password', ...), and a `password` written before the
+    /// positionals. An identifier is also a cluster name when no such collection exists, and that form
+    /// keeps the password in a positional slot, so the walk in `custom` has to run for it too.
+    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments};
 }
 
 void registerStorageDistributed(StorageFactory & factory);
@@ -2471,7 +2660,7 @@ void registerStorageDistributed(StorageFactory & factory)
         if (engine_args.size() >= 5)
         {
             engine_args[4] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[4], local_context);
-            storage_policy = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
+            storage_policy = args.getStoragePolicy(checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy"))->getName();
         }
 
         /// TODO: move some arguments from the arguments to the SETTINGS.
@@ -2516,14 +2705,16 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     },
+    SecretArgumentsSpec{},
     {
         .supports_settings = true,
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -2604,7 +2795,7 @@ The target may also be a table function, for example `Remote('127.0.0.1', number
 |--------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
 | `fsync_after_insert`                       | Do the `fsync` for the file data after background insert to Distributed. Guarantees that the OS flushed the whole inserted data to a file **on the initiator node** disk.                                                             | `false`       |
 | `fsync_directories`                        | Do the `fsync` for directories. Guarantees that the OS refreshed directory metadata after operations related to background inserts on Distributed table (after insert, after sending the data to shard, etc.).                        | `false`       |
-| `skip_unavailable_shards`                  | If true, ClickHouse silently skips unavailable shards. The behavior of this setting is controlled by the `skip_unavailable_shards_mode` parameter.                                                                                   | `false`       |
+| `skip_unavailable_shards`                  | If true, ClickHouse silently skips unavailable shards, unless a read skipped every shard before any of them returned data, in which case the query throws `ALL_CONNECTION_TRIES_FAILED`. Which errors count as unavailable is controlled by the `skip_unavailable_shards_mode` parameter.                                                                                   | `false`       |
 | `skip_unavailable_shards_mode`             | Controls which exceptions from a remote shard are ignored when `skip_unavailable_shards` is enabled: `unavailable` ignores only connection errors; `unavailable_or_table_missing` also ignores a missing table or database; `unavailable_or_exception_before_processing` also ignores any exception received before the shard returned data. | `unavailable_or_table_missing` |
 | `bytes_to_throw_insert`                    | If more than this number of compressed bytes will be pending for background `INSERT`, an exception will be thrown. `0` - do not throw.                                                                                                | `0`           |
 | `bytes_to_delay_insert`                    | If more than this number of compressed bytes will be pending for background INSERT, the query will be delayed. 0 - do not delay.                                                                                                      | `0`           |
@@ -2651,7 +2842,12 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 <remote_servers>
     <logs>
         <!-- Inter-server per-cluster secret for Distributed queries
-             default: no secret (no authentication will be performed)
+             default: no secret (no authentication will be performed). Shards will
+             execute Distributed queries received over a remote connection as the
+             user configured for the replica. The initiator checks only the
+             privileges on the Distributed table, and the shard checks the
+             privileges of the configured user. A local replica
+             (prefer_localhost_replica) executes the query as the querying user.
 
              If set, then Distributed queries will be validated on shards, so at least:
              - such cluster should exist on the shard,
@@ -2814,7 +3010,12 @@ void registerStorageRemote(StorageFactory & factory)
             /* is_cluster_function = */ false,
             secure,
             help_message,
-            /* dependent_table_id = */ &args.table_id);
+            /* dependent_table_id = */ &args.table_id,
+            RemoteDescriptionCaller{
+                fmt::format("Table engine '{}'", secure ? "RemoteSecure" : "Remote"),
+                TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
+                /*listing_alternative=*/ {}},
+            /* limit_total_addresses = */ !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
 
         DistributedSettings distributed_settings = args.getContext()->getDistributedSettings();
         if (args.storage_def->settings)
@@ -2865,7 +3066,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -2962,7 +3163,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+            isFreshDefinition(args.mode),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);
@@ -2975,6 +3176,7 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     };
 
     const String common_description = R"DOCS_MD(
@@ -3002,7 +3204,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
     factory.registerStorage("Remote", [create](const StorageFactory::Arguments & args)
     {
         return create(args, /* secure = */ false);
-    }, features,
+    }, remoteSecretArguments(), features,
     Documentation{
         .description = common_description + R"DOCS_MD(
 `Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) when the port is omitted.
@@ -3013,7 +3215,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
     factory.registerStorage("RemoteSecure", [create](const StorageFactory::Arguments & args)
     {
         return create(args, /* secure = */ true);
-    }, features,
+    }, remoteSecretArguments(), features,
     Documentation{
         .description = common_description + R"DOCS_MD(
 `RemoteSecure` connects over a secure TLS connection using the secure TCP port (`tcp_port_secure`, `9440` by default) when the port is omitted.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/unaligned.h>
+#include <boost/noncopyable.hpp>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnString.h>
@@ -32,6 +33,7 @@ namespace ErrorCodes
 {
     extern const int TYPE_MISMATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
 }
 
 class Arena;
@@ -50,9 +52,9 @@ public:
     {
     }
 
-    bool isConstant() const { return default_values_column == nullptr; }
+    [[nodiscard]] bool isConstant() const { return default_values_column == nullptr; }
 
-    Field getDefaultValue(size_t row) const
+    [[nodiscard]] Field getDefaultValue(size_t row) const
     {
         if (default_values_column)
             return (*default_values_column)[row];
@@ -138,35 +140,35 @@ public:
     DictionaryStorageFetchRequest() = default;
 
     /// Check requested attributes size
-    ALWAYS_INLINE size_t attributesSize() const
+    [[nodiscard]] ALWAYS_INLINE size_t attributesSize() const
     {
         return dictionary_attributes_names_and_types.size();
     }
 
     /// Check if attribute with attribute_name was requested to fetch
-    ALWAYS_INLINE bool containsAttribute(const String & attribute_name) const
+    [[nodiscard]] ALWAYS_INLINE bool containsAttribute(const String & attribute_name) const
     {
         return attributes_to_fetch_name_to_index.contains(attribute_name);
     }
 
     /// Check if attribute with attribute_index should be filled during fetch
-    ALWAYS_INLINE bool shouldFillResultColumnWithIndex(size_t attribute_index) const
+    [[nodiscard]] ALWAYS_INLINE bool shouldFillResultColumnWithIndex(size_t attribute_index) const
     {
         return attributes_to_fetch_filter[attribute_index];
     }
 
-    const DataTypePtr & dataTypeAtIndex(size_t attribute_index) const
+    [[nodiscard]] const DataTypePtr & dataTypeAtIndex(size_t attribute_index) const
     {
         return dictionary_attributes_names_and_types[attribute_index].type;
     }
 
-    const DefaultValueProvider & defaultValueProviderAtIndex(size_t attribute_index) const
+    [[nodiscard]] const DefaultValueProvider & defaultValueProviderAtIndex(size_t attribute_index) const
     {
         return attributes_default_value_providers[attribute_index];
     }
 
     /// Create columns for each of dictionary attributes
-    MutableColumns makeAttributesResultColumns() const
+    [[nodiscard]] MutableColumns makeAttributesResultColumns() const
     {
         MutableColumns result;
         result.reserve(dictionary_attributes_names_and_types.size());
@@ -177,7 +179,7 @@ public:
         return result;
     }
 
-    Columns makeAttributesResultColumnsNonMutable() const
+    [[nodiscard]] Columns makeAttributesResultColumnsNonMutable() const
     {
         Columns result;
         result.reserve(dictionary_attributes_names_and_types.size());
@@ -242,8 +244,12 @@ static inline void deserializeAndInsertIntoColumns( /// NOLINT
 
     /// The buffer is contiguous and never refills, so the header is read in
     /// place and stays addressable while the values are deserialized.
+    /// The data may be read from a file (`ssd_cache` dictionaries), so check that it has the header.
     size_t sizes_header_size = columns_size * sizeof(UInt32);
-    chassert(in.available() >= sizes_header_size);
+    if (in.available() < sizes_header_size)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Cache data corrupted. A record of {} bytes is shorter than the sizes of its {} columns ({} bytes)",
+            in.available(), columns_size, sizes_header_size);
     const char * sizes_header = in.position();
     in.ignore(sizes_header_size);
 
@@ -281,14 +287,31 @@ public:
 
     using ColumnPtr = typename ColumnType::MutablePtr;
 
-    static ColumnPtr getColumn(const DictionaryAttribute & dictionary_attribute, size_t size)
+    /// A dynamic path of `JSON` or a dynamic type of `Dynamic` has a value for every row, so rows with different paths
+    /// or types would cost rows x paths. Without them, all values go to the shared data, which keeps only the values of each row.
+    static void removeDynamicSubcolumns(IColumn & column)
+    {
+        auto remove = [](IColumn & subcolumn)
+        {
+            if (auto * object = typeid_cast<ColumnObject *>(&subcolumn))
+                object->setMaxDynamicPaths(0);
+            else if (auto * dynamic = typeid_cast<ColumnDynamic *>(&subcolumn))
+                dynamic->setMaxDynamicPaths(0);
+        };
+        remove(column);
+        column.forEachMutableSubcolumnRecursively(remove);
+    }
+
+    /// Not inline, for the same reason as the constructor of `DictionaryDefaultValueExtractor`.
+    static NO_INLINE ColumnPtr getColumn(const DictionaryAttribute & dictionary_attribute, size_t size)
     {
         if constexpr (std::is_same_v<DictionaryAttributeType, Array>)
         {
             if (const auto * array_type = typeid_cast<const DataTypeArray *>(dictionary_attribute.type.get()))
             {
-                auto nested_column = array_type->getNestedType()->createColumn();
-                return ColumnArray::create(std::move(nested_column));
+                auto column = ColumnArray::create(array_type->getNestedType()->createColumn());
+                removeDynamicSubcolumns(*column);
+                return column;
             }
 
             throw Exception(ErrorCodes::TYPE_MISMATCH, "Unsupported attribute type.");
@@ -296,7 +319,11 @@ public:
         if constexpr (std::is_same_v<DictionaryAttributeType, Map>)
         {
             if (const auto * map_type = typeid_cast<const DataTypeMap *>(dictionary_attribute.type.get()))
-                return ColumnMap::create(map_type->getNestedType()->createColumn());
+            {
+                auto column = ColumnMap::create(map_type->getNestedType()->createColumn());
+                removeDynamicSubcolumns(*column);
+                return column;
+            }
 
             throw Exception(ErrorCodes::TYPE_MISMATCH, "Unsupported Map attribute type.");
         }
@@ -310,7 +337,9 @@ public:
                 for (const auto & [path, type] : object_type->getTypedPaths())
                     typed_path_columns[path] = type->createColumn();
 
-                return ColumnObject::create(std::move(typed_path_columns), object_type->getMaxDynamicPaths(), object_type->getMaxDynamicTypes());
+                auto column = ColumnObject::create(std::move(typed_path_columns), object_type->getMaxDynamicPaths(), object_type->getMaxDynamicTypes());
+                removeDynamicSubcolumns(*column);
+                return column;
             }
 
             throw Exception(ErrorCodes::TYPE_MISMATCH, "Unsupported Object attribute type.");
@@ -346,6 +375,64 @@ public:
     }
 };
 
+template <typename Value>
+constexpr bool is_column_attribute_value = std::is_same_v<Value, Array> || std::is_same_v<Value, Map> || std::is_same_v<Value, Object>;
+
+/// Passed to lookup callbacks for `Array`, `Map` and `Object` attributes: a row of the stored column, or a default value.
+/// Copying the row with `insertFrom` avoids building a `Field` for every found key.
+template <typename Value>
+struct ColumnAttributeValue
+{
+    ColumnAttributeValue(const IColumn & column_, size_t row_) : column(&column_), row(row_) {}
+    ColumnAttributeValue(Value default_value_) : default_value(std::move(default_value_)) {} /// NOLINT(google-explicit-constructor)
+
+    void insertInto(IColumn & out) const
+    {
+        if (column)
+            out.insertFrom(*column, row);
+        else
+            out.insert(default_value);
+    }
+
+    const IColumn * column = nullptr;
+    size_t row = 0;
+    Value default_value;
+};
+
+template <typename Value>
+using AttributeLookupValue = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeValue<Value>, Value>;
+
+/// Stores `Array`, `Map` and `Object` attribute values in one column. Keeping one `Field` per row costs a heap
+/// allocation per row, and each jemalloc slab of such small allocations needs a metadata header that is never freed.
+template <typename Value>
+class ColumnAttributeContainer
+{
+public:
+    explicit ColumnAttributeContainer(const DictionaryAttribute & dictionary_attribute)
+        : column(DictionaryAttributeColumnProvider<Value>::getColumn(dictionary_attribute, 0))
+    {
+    }
+
+    [[nodiscard]] size_t size() const { return column->size(); }
+    [[nodiscard]] size_t capacity() const { return column->capacity(); }
+    ColumnAttributeValue<Value> operator[](size_t index) const { return {*column, index}; }
+    [[nodiscard]] const IColumn & getColumn() const { return *column; }
+    void filter(IColumn::FilterView mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
+    /// A `Null` still takes a row to keep row numbers aligned; nullability is tracked by the layout.
+    void insert(const Field & value)
+    {
+        if (value.isNull())
+            column->insertDefault();
+        else
+            column->insert(value);
+    }
+
+    [[nodiscard]] size_t allocatedBytes() const { return column->allocatedBytes(); }
+
+private:
+    IColumn::MutablePtr column;
+};
+
 /**
   * DictionaryDefaultValueExtractor used to simplify getting default value for IDictionary function `getColumn`.
   * Provides interface for getting default value with operator[];
@@ -363,25 +450,19 @@ class DictionaryDefaultValueExtractor
 public:
     using DefaultValueType = DictionaryValueType<DictionaryAttributeType>;
 
-    explicit DictionaryDefaultValueExtractor(
-        Field attribute_default_value,
-        ColumnPtr default_values_column_)
+    /// Not inline: every dictionary creates it in a function that has the code for all types of attributes,
+    /// so inlined it would be repeated for every type in every dictionary.
+    NO_INLINE explicit DictionaryDefaultValueExtractor(
+        const Field & attribute_default_value,
+        const ColumnPtr & default_values_column_)
     {
-        if (default_values_column_ != nullptr &&
-            isColumnConst(*default_values_column_))
+        if (default_values_column_ != nullptr && isColumnConst(*default_values_column_))
         {
-            attribute_default_value = (*default_values_column_)[0];
-            default_values_column_ = nullptr;
+            setDefaultValue((*default_values_column_)[0]);
         }
-
-        if (default_values_column_ == nullptr)
+        else if (default_values_column_ == nullptr)
         {
-            use_attribute_default_value = true;
-
-            if (attribute_default_value.isNull())
-                default_value_is_null = true;
-            else
-                default_value = static_cast<DictionaryAttributeType>(attribute_default_value.safeGet<DictionaryAttributeType>());
+            setDefaultValue(attribute_default_value);
         }
         else
         {
@@ -443,12 +524,131 @@ public:
     }
 
 private:
+    void setDefaultValue(const Field & value)
+    {
+        use_attribute_default_value = true;
+
+        if (value.isNull())
+            default_value_is_null = true;
+        else
+            default_value = static_cast<DictionaryAttributeType>(value.safeGet<DictionaryAttributeType>());
+    }
+
     DictionaryAttributeType default_value {};
     const DefaultColumnType * default_values_column = nullptr;
     const ColumnUInt8 * is_null_map = nullptr;
     bool use_attribute_default_value = false;
     bool default_value_is_null = false;
 };
+
+/** `IDictionary::getColumn` has a part that depends on the layout of the dictionary: the search of the keys and
+  * the reading of the stored values. The rest depends on the type of the attribute and on what the caller wants for
+  * the keys that are not in the dictionary: the default value of the attribute, a constant, the values of a column,
+  * or a mask for the short circuit evaluation. And the attribute may be `Nullable`. If one loop over the keys does
+  * all of it, a layout has a loop for every combination of these.
+  *
+  * So the loop of a layout only copies the values that it finds, as they are stored, and writes a state for every key
+  * (`DictionaryLookupState`). The code below does the rest. It is the same for every layout, and it depends on the size
+  * of the values, but not on the type of the attribute.
+  */
+
+/// The state of a key after the loop of a layout. The loop gets zeros, and it writes only the states of the keys
+/// that have no value.
+namespace DictionaryLookupState
+{
+    constexpr UInt8 found = 0;
+    /// The key is not in the dictionary.
+    constexpr UInt8 not_found = 1;
+    /// The key is in the dictionary, and the attribute is NULL for it.
+    constexpr UInt8 null = 2;
+}
+
+/// The column for the values of `getColumn`, without `Nullable`.
+struct DictionaryAttributeResultColumn
+{
+    DictionaryAttributeResultColumn(AttributeUnderlyingType type, const DictionaryAttribute & dictionary_attribute, size_t size);
+
+    MutableColumnPtr column;
+
+    /// If the values of the attribute have a fixed size, the column has a row for every key, and these are the values,
+    /// `value_size` bytes each. Otherwise (`String`, `Array`, `Map`, `Object`) the column is empty.
+    char * data = nullptr;
+    size_t value_size = 0;
+};
+
+/// The values of `getColumn` for the keys that are not in the dictionary, if there is no short circuit evaluation.
+/// It is `DictionaryDefaultValueExtractor` without the type of the attribute.
+class DictionaryDefaultValues : private boost::noncopyable
+{
+public:
+    /// `result_column` is the column of `DictionaryAttributeResultColumn`.
+    DictionaryDefaultValues(const IColumn & result_column, const Field & attribute_default_value, const ColumnPtr & default_values_column);
+
+    /// For the attributes with values of a fixed size: writes the default values over the values of the keys
+    /// whose state is not `found`.
+    void fillValues(char * values, size_t value_size, const UInt8 * states, size_t size) const;
+
+    /// For a `Nullable` attribute: fills the null map of the result for the keys whose state is not `found`.
+    void fillNullMap(UInt8 * result_null_map, const UInt8 * states, size_t size) const;
+
+    /// For `String`.
+    [[nodiscard]] std::string_view getString(size_t row) const;
+
+    /// For `Array`, `Map` and `Object`.
+    void insertInto(IColumn & out, size_t row) const;
+
+private:
+    void setConstant(const IColumn & result_column, const Field & value);
+
+    /// If the default value is the same for every key: the value, its bytes if the size of the values is fixed,
+    /// and the string if it is a `String`.
+    bool is_constant = false;
+    bool constant_is_null = false;
+    Field constant;
+    char constant_bytes[64]{};
+    std::string_view constant_string;
+
+    /// Otherwise the column with a default value for every key, without `Nullable`, and its null map.
+    const IColumn * column = nullptr;
+    const UInt8 * null_map = nullptr;
+};
+
+/// For the layouts that find the index of the element of a key first, and keep the values of an attribute in arrays,
+/// an array per shard. Copies the values of the found keys, `value_size` bytes each, and writes zero bytes for the keys
+/// that are not found, whose index is -1. `shards` are the numbers of the shards of the elements (nullptr if there is
+/// one shard).
+void gatherDictionaryValues(
+    char * values,
+    size_t value_size,
+    const char * const * data_of_shards,
+    const UInt32 * shards,
+    const ssize_t * element_indexes,
+    size_t size);
+
+/// For the short circuit evaluation and a `Nullable` attribute. `default_mask` has the states of the keys.
+/// Makes it the mask of the keys that are not in the dictionary, and fills the null map of the result.
+void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * null_map, size_t size);
+
+/// Inserts the values of a `String` attribute for all keys: the found values, and for the other keys
+/// the default values, or empty strings if there are no default values (the short circuit evaluation).
+void insertDictionaryStringValues(
+    ColumnString & out,
+    const std::string_view * values,
+    const UInt8 * states,
+    size_t size,
+    const DictionaryDefaultValues * default_values);
+
+/// The same for `Array`, `Map` and `Object`, whose values are rows of the columns of a dictionary, a column per shard.
+/// `rows` are the numbers of the rows of the found keys, and `shards` are the numbers of their shards
+/// (nullptr if there is one shard).
+void insertDictionaryColumnValues(
+    IColumn & out,
+    const IColumn * const * columns_of_shards,
+    const UInt32 * shards,
+    const UInt64 * rows,
+    const UInt8 * states,
+    size_t size,
+    const DictionaryDefaultValues * default_values);
 
 template <DictionaryKeyType key_type>
 class DictionaryKeysArenaHolder;
@@ -491,17 +691,19 @@ public:
             const auto * vector_col = checkAndGetColumn<ColumnVector<UInt64>>(key_columns[0].get());
             if (!vector_col)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Column type mismatch for simple key expected UInt64");
+
+            simple_keys = vector_col->getData().data();
         }
 
         keys_size = key_columns.front()->size();
     }
 
-    size_t getKeysSize() const
+    [[nodiscard]] size_t getKeysSize() const
     {
         return keys_size;
     }
 
-    size_t getCurrentKeyIndex() const
+    [[nodiscard]] size_t getCurrentKeyIndex() const
     {
         return current_key_index;
     }
@@ -512,10 +714,7 @@ public:
 
         if constexpr (key_type == DictionaryKeyType::Simple)
         {
-            const auto & column_vector = static_cast<const ColumnVector<UInt64> &>(*key_columns[0]);
-            const auto & data = column_vector.getData();
-
-            auto key = data[current_key_index];
+            auto key = simple_keys[current_key_index];
             ++current_key_index;
             return key;
         }
@@ -542,6 +741,71 @@ public:
             complex_key_arena->rollback(current_complex_key.size());
     }
 
+    /// Calls `callback(key_index, key)` for every key, in order, and leaves the extractor past the last key.
+    /// Hot loops use it instead of `extractCurrentKey` per key: the store of `current_key_index` for every
+    /// key keeps the compiler from hoisting loads out of the loop. It is inlined along with the callback, so that
+    /// what the callback captures by reference stays in registers.
+    template <typename Callback>
+    ALWAYS_INLINE void forEachKey(Callback && callback)
+    {
+        if constexpr (key_type == DictionaryKeyType::Simple)
+        {
+            const UInt64 * __restrict keys = simple_keys;
+            for (size_t key_index = current_key_index; key_index < keys_size; ++key_index)
+                callback(key_index, keys[key_index]);
+            current_key_index = keys_size;
+        }
+        else
+        {
+            while (current_key_index < keys_size)
+            {
+                size_t key_index = current_key_index;
+                callback(key_index, extractCurrentKey());
+                rollbackCurrentKey();
+            }
+        }
+    }
+
+    /// Like `forEachKey`, but if `prefetch_distance` is not zero, it also calls `prefetch(key)` for every simple key,
+    /// `prefetch_distance` keys before `callback` gets it. A lookup in a hash table that does not fit in the CPU caches
+    /// is a cache miss per key, and `prefetch` starts it in advance, so that the misses of several keys are in flight
+    /// at once whatever the callback does with a key. Complex keys are serialized one at a time, so they are not prefetched.
+    template <typename Callback, typename Prefetch>
+    ALWAYS_INLINE void forEachKeyWithPrefetch(size_t prefetch_distance, Callback && callback, Prefetch && prefetch)
+    {
+        if constexpr (key_type == DictionaryKeyType::Simple)
+        {
+            const UInt64 * __restrict keys = simple_keys;
+            size_t key_index = current_key_index;
+
+            /// A single key has nothing to overlap its cache miss with: the prefetch would be followed by the lookup at once.
+            if (keys_size - key_index < 2)
+                prefetch_distance = 0;
+
+            /// The first keys have no keys before them to be prefetched along with.
+            size_t prefetched_end = prefetch_distance ? std::min(key_index + prefetch_distance, keys_size) : key_index;
+            for (size_t i = key_index; i < prefetched_end; ++i)
+                prefetch(keys[i]);
+
+            /// The keys before this one have a key `prefetch_distance` keys after them. Without the prefetch it is zero.
+            /// It is one loop with a branch, which is predicted, and not a loop with the prefetch and a loop without it:
+            /// the callback is inlined, and two loops would be two copies of it for every hash table type.
+            size_t with_prefetch_end = prefetch_distance && keys_size > prefetch_distance ? keys_size - prefetch_distance : 0;
+            for (; key_index < keys_size; ++key_index)
+            {
+                if (key_index < with_prefetch_end)
+                    prefetch(keys[key_index + prefetch_distance]);
+                callback(key_index, keys[key_index]);
+            }
+
+            current_key_index = keys_size;
+        }
+        else
+        {
+            forEachKey(callback);
+        }
+    }
+
     PaddedPODArray<KeyType> extractAllKeys()
     {
         PaddedPODArray<KeyType> result;
@@ -562,6 +826,8 @@ public:
     }
 private:
     Columns key_columns;
+    /// Data of the simple key column, which is kept alive by `key_columns`.
+    const UInt64 * simple_keys = nullptr;
 
     size_t keys_size = 0;
     size_t current_key_index = 0;
@@ -573,14 +839,14 @@ private:
 /// Deserialize columns from keys array using dictionary structure
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
 /// Deserialize columns with type and name from keys array using dictionary structure
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
@@ -686,7 +952,9 @@ Block mergeBlockWithPipe(
     });
 
     size_t result_fetched_rows = result_fetched_columns.front()->size();
-    size_t filter_hint = filter.size() - indexes_to_remove_count;
+    /// `filter` takes an `ssize_t` hint where a negative value means "unknown". More indexes can be
+    /// removed than the filter has rows, so compute the shortfall signed rather than letting it wrap.
+    ssize_t filter_hint = static_cast<ssize_t>(filter.size()) - static_cast<ssize_t>(indexes_to_remove_count);
 
     Block result_block = block_to_update.cloneEmpty();
     for (size_t column_index = 0; column_index < block_to_update.columns(); ++column_index)

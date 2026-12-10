@@ -37,7 +37,7 @@ struct KeyMatcherGeneric
     const IColumn & keys_column;
     const IColumn & key;
 
-    bool match(size_t keys_row) const
+    [[nodiscard]] bool match(size_t keys_row) const
     {
         /// The direction hint must not be zero. When exactly one side is a `NaN`, or a NULL of a
         /// `Nullable` nested in the key, `compareAt` answers with the hint itself, so a zero hint
@@ -57,7 +57,7 @@ struct KeyMatcherVector
     const typename ColumnType::Container & data;
     T key_value;
 
-    bool match(size_t keys_row) const
+    [[nodiscard]] bool match(size_t keys_row) const
     {
         /// `CompareHelper` is a plain `==` for every type but the floating point ones, where it
         /// keeps the matcher in agreement with `KeyMatcherGeneric`: a `NaN` key is found by a
@@ -75,7 +75,7 @@ struct KeyMatcherString
     const char * key_data;
     size_t key_size;
 
-    bool match(size_t keys_row) const
+    [[nodiscard]] bool match(size_t keys_row) const
     {
         size_t offset = string_offsets[ssize_t(keys_row) - 1];
         size_t size = string_offsets[keys_row] - offset;
@@ -93,7 +93,7 @@ struct KeyMatcherFixedString
     size_t n;
     const UInt8 * key_data;
 
-    bool match(size_t keys_row) const
+    [[nodiscard]] bool match(size_t keys_row) const
     {
         return memcmpSmallAllowOverflow15(&chars[keys_row * n], key_data, n) == 0;
     }
@@ -107,7 +107,7 @@ struct KeyMatcherLowCardinality
     const IndexType * indexes;
     IndexType key_index;
 
-    bool match(size_t keys_row) const
+    [[nodiscard]] bool match(size_t keys_row) const
     {
         return indexes[keys_row] == key_index;
     }
@@ -126,7 +126,7 @@ struct KeyMatcherLowCardinality
 /// shortcut to prefer over the scan.
 template <typename Matcher>
 void findKeyPositions(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const Matcher & matcher,
     size_t start,
     size_t end,
@@ -171,7 +171,7 @@ std::optional<std::string_view> tryGetStringKey(const IColumn & key)
 /// Returns false if the key column types are not supported, leaving it to the generic matcher.
 bool tryFindKeyPositionsLowCardinality(
     const IColumn & keys_column,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -210,7 +210,7 @@ bool tryFindKeyPositionsLowCardinality(
 /// then calls findKeyPositions with that matcher.
 void findKeyPositionsDispatch(
     const IColumn & keys_column,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -303,7 +303,7 @@ void findKeyPositionsDispatch(
 void extractValuesGeneric(
     const IColumn & values_column,
     IColumn & result,
-    const PaddedPODArray<size_t> & matched_positions)
+    PaddedSpan<const size_t> matched_positions)
 {
     result.reserve(result.size() + matched_positions.size());
     for (size_t pos : matched_positions)
@@ -323,7 +323,7 @@ template <typename ColumnType>
 void extractValuesVector(
     const ColumnType & values_column,
     ColumnType & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -361,7 +361,7 @@ void extractValuesVector(
 void extractValuesString(
     const ColumnString & values_column,
     ColumnString & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -419,7 +419,7 @@ void extractValuesString(
 void extractValuesFixedString(
     const ColumnFixedString & values_column,
     ColumnFixedString & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -458,7 +458,7 @@ void extractValuesFixedString(
 void extractValuesDispatch(
     const IColumn & values_column,
     IColumn & result,
-    const PaddedPODArray<size_t> & matched_positions)
+    PaddedSpan<const size_t> matched_positions)
 {
     /// Unwrap Nullable if present to get the underlying data column and null maps.
     const IColumn * data_column = &values_column;
@@ -573,19 +573,14 @@ constexpr std::string_view map_key_marker = ".key_";
 
 }
 
-bool looksLikeMapSubcolumnName(const String & column_name)
-{
-    return column_name.contains(map_key_marker);
-}
-
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
-    const String & column_name, const NameSet & shadowing_columns)
+    const String & column_name, const IsShadowingColumn & is_shadowing_column)
 {
     auto pos = column_name.find(map_key_marker);
     if (pos == String::npos)
         return std::nullopt;
 
-    if (shadowing_columns.contains(column_name))
+    if (is_shadowing_column(column_name))
         return std::nullopt;
 
     auto map_column_name = column_name.substr(0, pos);
