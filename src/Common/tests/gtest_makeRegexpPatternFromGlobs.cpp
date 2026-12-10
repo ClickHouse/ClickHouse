@@ -47,6 +47,18 @@ TEST(Common, makeRegexpPatternFromGlobs)
     EXPECT_EQ(makeRegexpPatternFromGlobs("file{1,2,3}"), "file(1|2|3)");
     EXPECT_EQ(makeRegexpPatternFromGlobs("{1,2,3}blabla{a.x,b.x,c.x}smth[]_else{aa,bb}?*"), "(1|2|3)blabla(a\\.x|b\\.x|c\\.x)smth\\[\\]_else(aa|bb)[^/][^/]*");
 
+    /// `$` and `^` are ordinary characters in file names, not regexp anchors.
+    EXPECT_EQ(makeRegexpPatternFromGlobs("a$b_*"), "a\\$b_[^/]*");
+    {
+        re2::RE2 re(makeRegexpPatternFromGlobs("a$b_*"));
+        EXPECT_TRUE(RE2::FullMatch("a$b_1", re));
+    }
+    EXPECT_EQ(makeRegexpPatternFromGlobs("a^b_*"), "a\\^b_[^/]*");
+    {
+        re2::RE2 re(makeRegexpPatternFromGlobs("a^b_*"));
+        EXPECT_TRUE(RE2::FullMatch("a^b_1", re));
+    }
+
     /// Wildcards keep their meaning inside an alternation: `{csv,csv.*}` is `.csv` or `.csv.<anything>`,
     /// which no single wildcard can spell (`.csv*` is a prefix match and also takes `.csvwithnames`).
     EXPECT_EQ(makeRegexpPatternFromGlobs("{a,b*}"), "(a|b[^/]*)");

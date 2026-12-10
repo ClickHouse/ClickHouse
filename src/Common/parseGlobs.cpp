@@ -118,7 +118,7 @@ std::string makeRegexpPatternFromGlobs(const std::string & initial_str_with_glob
     /// Escaping only characters that not used in glob syntax
     for (const auto & letter : initial_str_with_globs)
     {
-        if ((letter == '[') || (letter == ']') || (letter == '|') || (letter == '+') || (letter == '-') || (letter == '(') || (letter == ')') || (letter == '\\'))
+        if ((letter == '[') || (letter == ']') || (letter == '|') || (letter == '+') || (letter == '-') || (letter == '(') || (letter == ')') || (letter == '\\') || (letter == '$') || (letter == '^'))
             buf_for_escaping << '\\';
         buf_for_escaping << letter;
     }
