@@ -640,7 +640,7 @@ Int64 nextCommitTime()
     static std::atomic<Int64> last_commit_time{0};
     Int64 now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     Int64 prev = last_commit_time.load(std::memory_order_relaxed);
-    Int64 next;
+    Int64 next = 0;
     do
     {
         next = std::max(now, prev + 1);
