@@ -1,3 +1,5 @@
+p_subquery	SELECT b, sum(a) WHERE a IN (SELECT number FROM numbers(10) ORDER BY 1 DESC LIMIT 2) GROUP BY 1
+p_tuple	SELECT (a % 2, b), count() GROUP BY 1
 t_alias	SELECT CAST(user_id, \'String\') AS user_id GROUP BY user_id	['CAST(user_id, \'String\')']
 t_alter	SELECT b, sum(a), count() GROUP BY b	['b']
 t_create	SELECT a % 3, b, count() GROUP BY a % 3, b	['modulo(a, 3)','b']

@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS t_alter;
 DROP TABLE IF EXISTS t_create;
 DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_star;
+DROP TABLE IF EXISTS t_kept;
 
 CREATE TABLE t_alter (a UInt64, b String) ENGINE = MergeTree ORDER BY a;
 ALTER TABLE t_alter ADD PROJECTION p (SELECT b, sum(a), count() GROUP BY 1);
@@ -20,6 +21,13 @@ ENGINE = MergeTree ORDER BY user_id;
 
 CREATE TABLE t_star (a UInt64, b String, PROJECTION p (SELECT *, count() GROUP BY 1, 2))
 ENGINE = MergeTree ORDER BY a;
+
+-- a position whose reference would not mean the same is stored as written
+CREATE TABLE t_kept (a UInt64, b String) ENGINE = MergeTree ORDER BY a;
+ALTER TABLE t_kept ADD PROJECTION p_tuple (SELECT (a % 2, b), count() GROUP BY 1);
+ALTER TABLE t_kept ADD PROJECTION p_subquery (SELECT b, sum(a) WHERE a IN (SELECT number FROM numbers(10) ORDER BY 1 DESC LIMIT 2) GROUP BY 1);
+SELECT name, query FROM system.projections WHERE database = currentDatabase() AND table = 't_kept' ORDER BY name;
+DROP TABLE t_kept;
 
 SYSTEM STOP MERGES t_alter;
 SYSTEM STOP MERGES t_create;
@@ -43,6 +51,11 @@ DETACH TABLE t_alias;
 ATTACH TABLE t_alias;
 DETACH TABLE t_star;
 ATTACH TABLE t_star;
+
+SYSTEM STOP MERGES t_alter;
+SYSTEM STOP MERGES t_create;
+SYSTEM STOP MERGES t_alias;
+SYSTEM STOP MERGES t_star;
 
 INSERT INTO t_alter SELECT number % 7, toString(number % 3) FROM numbers(13);
 INSERT INTO t_create SELECT number % 7, toString(number % 3) FROM numbers(13);
