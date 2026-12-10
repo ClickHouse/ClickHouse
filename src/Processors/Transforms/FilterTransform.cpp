@@ -19,7 +19,6 @@
 #include <Interpreters/Set.h>
 #include <Processors/Chunk.h>
 #include <Processors/Formats/IInputFormat.h>
-#include <Processors/Streaming/Markers.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
@@ -640,19 +639,6 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
     chunk.getChunkInfos().add(std::move(updated_info));
 }
 
-}
-
-void FilterTransform::work()
-{
-    if (isMarker(input_data.chunk))
-    {
-        input_data.chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
-        output_data = std::move(input_data);
-        has_input = false;
-        has_output = true;
-    }
-    else
-        ISimpleTransform::work();
 }
 
 void FilterTransform::doTransform(Chunk & chunk)
