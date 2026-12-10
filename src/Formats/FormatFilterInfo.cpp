@@ -148,6 +148,14 @@ bool ColumnMapper::isReservedIcebergFieldId(Int64 field_id)
     return field_id > 2147483447; /// Integer.MAX_VALUE - 200
 }
 
+bool ColumnMapper::isIcebergColumnName(const String & name) const
+{
+    /// The struct paths have one field for a name: the column, unless a field of a struct has this dot-joined name as well.
+    if (const String * struct_path = getIcebergStructPath(name); struct_path && struct_path->empty())
+        return true;
+    return iceberg_ambiguous_names.contains(name);
+}
+
 String ColumnMapper::getIcebergParentPath(const String & path) const
 {
     if (const String * struct_path = getIcebergStructPath(path))
@@ -223,8 +231,7 @@ const ColumnMapper::IcebergInitialDefault * ColumnMapper::findIcebergInitialDefa
     if (it == iceberg_initial_defaults.end())
         return nullptr;
 
-    /// Only one field has the name: a reader can name a column the way it names a field of a struct (an absent column `s.c`
-    /// read as an element of a struct `s` of the file), so the kind tells nothing.
+    /// Only one field has the name: it is this field, whatever the kind.
     if (!iceberg_ambiguous_names.contains(path))
         return &it->second.front();
 

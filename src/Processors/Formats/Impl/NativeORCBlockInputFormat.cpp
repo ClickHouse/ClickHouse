@@ -1742,13 +1742,13 @@ static std::pair<bool, bool> getORCFieldAbsence(
     return {false, false};
 }
 
-/// The reader finds a column of the header that is absent from the file as an element of the struct of the file that has the
-/// first part of its name. A column of the data lake schema that has the dot-joined name of a field of a struct (a column `s.c`
-/// and the field `c` of a struct `s`) is not this field: if it is absent, it is not read as an element of the struct.
-static bool isAbsentColumnWithNameOfStructField(const String & name, const NameSet & absent_columns, const ColumnMapper * column_mapper)
+/// The reader finds a column of the header that the file does not have at the top level as an element of the top-level struct,
+/// or list of structs, of the file that has the first part of its name. A column of the data lake schema with such a name
+/// (a column `s.c` beside a struct `s`, or a list `s` of structs) is not an element of `s`, whether `s` has a field `c` or
+/// not: a column name is resolved before a subcolumn.
+static bool isColumnOfDataLakeSchema(const String & name, const ColumnMapper * column_mapper)
 {
-    return column_mapper && absent_columns.contains(name)
-        && column_mapper->isIcebergAmbiguousName(column_mapper->getIcebergFieldPath(name));
+    return column_mapper && column_mapper->isIcebergColumnName(name);
 }
 
 static DataTypePtr makeTypeHintFromSubcolumns(
@@ -1881,8 +1881,6 @@ void NativeORCBlockInputFormat::prepareFileReader()
             absent_column_has_namesake = true;
             continue;
         }
-        if (isAbsentColumnWithNameOfStructField(column.name, absent_columns, column_mapper))
-            continue;
         if (column_mapper)
         {
             if (auto field = find_top_level_field(column.name))
@@ -1897,6 +1895,9 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     column.name);
                 continue;
             }
+            /// The file does not have this column: it is not an element of another column that has the first part of its name.
+            if (isColumnOfDataLakeSchema(column.name, column_mapper))
+                continue;
             const String nested_table_name = Nested::extractTableName(column.name);
             if (auto field = find_top_level_field(nested_table_name); field && nested_table_name != column.name)
             {
@@ -1909,7 +1910,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
                         for (const auto & name_and_type : header.getNamesAndTypesList())
                             if (name_and_type.name.starts_with(nested_table_name + ".")
-                                && !isAbsentColumnWithNameOfStructField(name_and_type.name, absent_columns, column_mapper))
+                                && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                                 subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
                         auto nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
@@ -3776,9 +3777,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     || std::find(file_field_ids->begin(), file_field_ids->end(), *element_field_id) != file_field_ids->end())
                     continue;
                 /// The hint can have only the requested elements of a struct: the default is projected to it.
-                /// The element is a field of the struct, or an absent column that the reader finds as an element of the
-                /// struct with the first part of its name (see `isAbsentColumnWithNameOfStructField`): only one field has
-                /// its name then.
+                /// The element is a field of the struct: a column of the data lake schema with the dot-joined name of the
+                /// element is not read as one (see `isColumnOfDataLakeSchema`).
                 const auto & element_type = tuple_type_hint->getElement(pos);
                 ColumnPtr element;
                 if (auto value = column_mapper->getIcebergInitialDefault(
@@ -3949,8 +3949,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
             /// Check if it's a column from nested table.
             String nested_table_name = Nested::extractTableName(header_column.name);
             auto orc_nested_column_it
-                = nested_table_name == header_column.name
-                    || isAbsentColumnWithNameOfStructField(header_column.name, absent_columns, column_mapper)
+                = nested_table_name == header_column.name || isColumnOfDataLakeSchema(header_column.name, column_mapper)
                 ? name_to_column_ptr.end()
                 : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
@@ -3963,7 +3962,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     for (const auto & name_and_type : header.getNamesAndTypesList())
                     {
                         if (name_and_type.name.starts_with(nested_table_name + ".")
-                            && !isAbsentColumnWithNameOfStructField(name_and_type.name, absent_columns, column_mapper))
+                            && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                             nested_columns.push_back(name_and_type);
                     }
                     auto nested_table_type = Nested::collect(nested_columns).front().type;

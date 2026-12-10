@@ -1238,12 +1238,14 @@ TOP_DOTTED_ARROW_SCHEMA = pa.schema(
 def test_identity_partition_column_top_level_dotted_name_shared_with_array_descendant(
     started_cluster_iceberg_no_spark,
 ):
-    """A non-regression arm: green without any fix, and it must stay green.
-
-    The partition source is the top-level column named `a.b`, whose flattened name the descendant
-    of the array of structs beside it also spells. A top-level name always denotes its top-level
-    column, because an identifier lookup resolves a column before a subcolumn, so this value is
-    still injected. Do not "fix" this arm by inverting the expectation.
+    """The partition source is the top-level column named `a.b`, whose flattened name the descendant
+    of the array of structs beside it also spells: the readers of the data files name a field of
+    the structs of a list by a path without the list element. A top-level name always denotes its
+    top-level column, because an identifier lookup resolves a column before a subcolumn, so the
+    reader does not take the field of the structs for the column, which the data files do not
+    store, and the partition value is injected. Do not "fix" this arm by inverting the expectation.
+    The other formats and the other ways such a column gets its values are in the stateless test
+    `06074_iceberg_column_named_like_field_of_structs_in_list`.
     """
     instance = started_cluster_iceberg_no_spark.instances["node1"]
     namespace = f"clickhouse_{uuid.uuid4()}"

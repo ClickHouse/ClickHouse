@@ -158,8 +158,6 @@ public:
         iceberg_ambiguous_names = std::move(iceberg_ambiguous_names_);
         iceberg_fields_of_ambiguous_columns = std::move(iceberg_fields_of_ambiguous_columns_);
     }
-    /// Whether a column and a field of a struct both have the dot-joined name `path`.
-    [[nodiscard]] bool isIcebergAmbiguousName(const String & path) const { return iceberg_ambiguous_names.contains(path); }
     /// The default of the field that `path` is, with its type and the id of its field, or nullptr. Of a column and a field
     /// of a struct with one name, neither gets the default of the other.
     [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path, IcebergPathKind kind) const;
@@ -198,6 +196,11 @@ public:
         auto it = iceberg_struct_paths.find(path);
         return it == iceberg_struct_paths.end() ? nullptr : &it->second;
     }
+    /// Whether the schema has a column (a top-level field) with the name `name`. A reader names a field inside a column by a
+    /// dot-joined path in which the lists are not named (`a.b` is the field `b` of a struct `a`, and of the structs of a list
+    /// `a`), and a column can have this name too. A requested column with the name of a column is this column: a column name is
+    /// resolved before a subcolumn.
+    [[nodiscard]] bool isIcebergColumnName(const String & name) const;
     /// The path of the struct, list or map that has the field `path`, empty for a top-level field.
     [[nodiscard]] String getIcebergParentPath(const String & path) const;
     /// Which of the two fields has the field `path`, if a column and a field of a struct have the dot-joined name

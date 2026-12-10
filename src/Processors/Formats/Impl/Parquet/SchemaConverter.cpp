@@ -158,7 +158,9 @@ void SchemaConverter::prepareForReading()
         const auto & missing_column = sample_block->getByPosition(i);
         const String field = column_mapper ? column_mapper->getIcebergFieldPath(missing_column.name) : String{};
         auto missing_column_default = getAbsentFieldDefault(field, missing_column.name, missing_column.type, /*is_struct_field=*/ false);
-        if (!missing_column_default && addMissingElementOfTupleInArray(i))
+        /// A column of the data lake schema named `arr.x` is not an element of the tuples of an array `arr`.
+        const bool is_column_of_schema = column_mapper && column_mapper->isIcebergColumnName(missing_column.name);
+        if (!missing_column_default && !is_column_of_schema && addMissingElementOfTupleInArray(i))
             continue;
         if (!options.format.parquet.allow_missing_columns && !missing_column_default)
             throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column {} was not found in parquet schema", missing_column.name);
@@ -351,14 +353,21 @@ void SchemaConverter::processSubtree(TraversalNode & node)
 
     if (node.schema_context == SchemaContext::None || node.schema_context == SchemaContext::MapKey)
     {
+        const bool is_top_level = node.name.empty();
         bool not_in_schema = false;
         node.appendNameComponent(node.element->name, useColumnMapperIfNeeded(*node.element, node.getColumnMapperPath(), not_in_schema));
         node.not_in_datalake_schema |= not_in_schema;
 
+        /// The name of an element inside a column is its dot-joined path, in which the arrays are not named, and a column
+        /// of the data lake schema can have this name too (a column `a.b` beside a struct `a`, or a list `a` of structs,
+        /// with a field `b`). A requested column with this name is that column, which the file has at the top level or
+        /// does not have, so this element is not requested by it: a column name is resolved before a subcolumn.
+        const bool has_name_of_column = !is_top_level && column_mapper && column_mapper->isIcebergColumnName(node.name);
+
         /// A column that is not in the data lake schema is never requested, and its physical name
         /// may coincide with an unrelated column of the current schema (e.g. a dropped `x` and a
         /// later re-added `x` have different field ids), so it must not be matched by name.
-        if (sample_block && !not_in_schema)
+        if (sample_block && !not_in_schema && !has_name_of_column)
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
