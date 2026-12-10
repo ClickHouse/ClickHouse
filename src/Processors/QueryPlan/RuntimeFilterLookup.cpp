@@ -1388,7 +1388,7 @@ ColumnPtr SharedFixedHashTableRuntimeFilter::find(const ColumnWithTypeAndName & 
 HashTableBloomFilter::HashTableBloomFilter(
     const DataTypePtr & filter_column_target_type_,
     KeyHashing key_hashing_,
-    SplitBlockBloomFilter bloom_filter_,
+    std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
     size_t keys_,
     std::optional<Range> key_range_)
     : filter_column_target_type(filter_column_target_type_)
@@ -1413,7 +1413,7 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
             *column,
             BLOOM_FILTER_SEED,
             [&](const UInt64 * hashes, size_t count, size_t start_row)
-            { found_count += bloom_filter.findHashes(hashes, count, mask + start_row); });
+            { found_count += bloom_filter->findHashes(hashes, count, mask + start_row); });
     }
     else
     {
@@ -1429,7 +1429,7 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
             PackedStringJoinKey::buildRange(chars, strings.getOffsets().data() + begin, 0, count, keys_of_batch.data(), no_skip.data());
             for (size_t i = 0; i < count; ++i)
                 hashes[i] = RuntimeBloomFilterHash::ofPackedString(keys_of_batch[i]);
-            found_count += bloom_filter.findHashes(hashes.data(), count, mask + begin);
+            found_count += bloom_filter->findHashes(hashes.data(), count, mask + begin);
         }
     }
 
@@ -1449,12 +1449,12 @@ void HashTableBloomFilter::appendHashesOfKeys(const IColumn & keys, PaddedPODArr
 
 RuntimeFilterDescription HashTableBloomFilter::describe() const
 {
-    const auto [set_bits, total_bits] = countBloomFilterBits(bloom_filter);
+    const auto [set_bits, total_bits] = countBloomFilterBits(*bloom_filter);
 
     RuntimeFilterDescription description;
     description.kind = RuntimeFilterKind::HashTableBloomFilter;
     description.keys = keys;
-    description.bytes = bloom_filter.getFilterSizeBytes();
+    description.bytes = bloom_filter->getFilterSizeBytes();
     if (total_bits != 0)
         description.set_bits_ratio = static_cast<Float64>(set_bits) / static_cast<Float64>(total_bits);
     return description;

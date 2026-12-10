@@ -1,7 +1,10 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Common/AllocatorWithMemoryTracking.h>
+
+#include <span>
+#include <vector>
 
 namespace DB
 {
@@ -23,6 +26,14 @@ public:
 
     explicit SplitBlockBloomFilter(size_t bytes);
 
+    struct Unset
+    {
+    };
+    /// Leaves the blocks unset, so that the threads that fill the filter can zero their own ranges with `clearBlocks`.
+    SplitBlockBloomFilter(size_t bytes, Unset);
+
+    void clearBlocks(size_t begin, size_t end);
+
     void insertHashes(const UInt64 * hashes, size_t count);
     /// Writes 1 for the hashes that may have been inserted and 0 for the others; returns the number of 1s.
     size_t findHashes(const UInt64 * hashes, size_t count, UInt8 * out_mask) const;
@@ -35,10 +46,33 @@ public:
     [[nodiscard]] size_t countSetBits() const;
 
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
-    [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
+    [[nodiscard]] std::span<const Block> getBlocks() const { return blocks; }
 
 private:
-    VectorWithMemoryTracking<Block> blocks;
+    /// Default-initializes new elements, so `blocks(n)` leaves the blocks unset.
+    template <typename T>
+    struct DefaultInitAllocator : AllocatorWithMemoryTracking<T>
+    {
+        template <typename U>
+        struct rebind
+        {
+            using other = DefaultInitAllocator<U>;
+        };
+
+        DefaultInitAllocator() = default;
+        template <typename U>
+        explicit DefaultInitAllocator(const DefaultInitAllocator<U> &) noexcept
+        {
+        }
+
+        template <typename U>
+        void construct(U * p)
+        {
+            ::new (static_cast<void *>(p)) U;
+        }
+    };
+
+    std::vector<Block, DefaultInitAllocator<Block>> blocks;
 };
 
 }

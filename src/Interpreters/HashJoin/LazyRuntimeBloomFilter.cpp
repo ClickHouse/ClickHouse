@@ -7,6 +7,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Common/CurrentThread.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
@@ -80,6 +81,36 @@ constexpr int PARTITION_SHIFT = 64 - std::countr_zero(RuntimeBloomFilterOfKeyCol
 size_t partitionOfHash(UInt64 hash)
 {
     return hash >> PARTITION_SHIFT;
+}
+
+/// Copies `hashes` to `grouped` ordered by `partitionOfHash`. The partition offsets in `starts` include the end of the last run.
+/// Each store goes to an address that depends only on the partition of its own hash, so consecutive hashes do not wait for each
+/// other. The counts stay local because the `starts` of neighbouring slots share cache lines, and other threads fill those slots.
+void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * starts)
+{
+    constexpr size_t partitions = RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    std::array<size_t, partitions + 1> local_starts{};
+    for (UInt64 hash : hashes)
+        ++local_starts[partitionOfHash(hash) + 1];
+    for (size_t partition = 0; partition < partitions; ++partition)
+        local_starts[partition + 1] += local_starts[partition];
+
+    std::array<size_t, partitions> next{};
+    std::copy_n(local_starts.begin(), partitions, next.begin());
+    for (UInt64 hash : hashes)
+        grouped[next[partitionOfHash(hash)]++] = hash;
+    std::ranges::copy(local_starts, starts);
+}
+
+/// The hashes of each of the two round buffers. The buffers and a scratch array of `chunk_hashes` for each of `threads` concurrent
+/// chunk tasks share 16 bytes per key for `threads / PARTITIONS` of the keys. Each buffer gets at least half of L2, so a table whose
+/// hashes fit there takes one round.
+size_t roundHashBudget(size_t keys, size_t chunk_hashes, size_t threads)
+{
+    const size_t total_bytes = threads * 2 * sizeof(UInt64) * keys / RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    const size_t scratch_bytes = threads * chunk_hashes * sizeof(UInt64);
+    const size_t buffer_bytes = total_bytes > scratch_bytes ? (total_bytes - scratch_bytes) / 2 : 0;
+    return std::max(buffer_bytes, getL2CacheSize() / 2) / sizeof(UInt64);
 }
 
 size_t roundUpToFilterGranularity(size_t bytes)
@@ -176,16 +207,8 @@ deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys,
 void RuntimeBloomFilterOfKeyColumn::insert(const PaddedPODArray<UInt64> & hashes, PaddedPODArray<UInt64> & sorted, size_t first_partition)
 {
     std::array<size_t, PARTITIONS + 1> starts{};
-    for (UInt64 hash : hashes)
-        ++starts[partitionOfHash(hash) + 1];
-    for (size_t partition = 0; partition < PARTITIONS; ++partition)
-        starts[partition + 1] += starts[partition];
-
     sorted.resize(hashes.size());
-    std::array<size_t, PARTITIONS> positions{};
-    std::copy_n(starts.begin(), PARTITIONS, positions.begin());
-    for (UInt64 hash : hashes)
-        sorted[positions[partitionOfHash(hash)]++] = hash;
+    partitionHashes(hashes, sorted.data(), starts.data());
 
     for (size_t i = 0; i < PARTITIONS; ++i)
     {
@@ -200,17 +223,16 @@ void RuntimeBloomFilterOfKeyColumn::insert(const PaddedPODArray<UInt64> & hashes
 
 void RuntimeBloomFilterOfKeyColumn::publish(std::span<const Target> targets, size_t keys, HashTableBloomFilter::KeyHashing key_hashing)
 {
+    const auto bloom_filter = std::make_shared<const SplitBlockBloomFilter>(std::move(*filter));
     for (const Target & target : targets)
     {
-        /// Move the filter into the last target to avoid a full copy.
-        SplitBlockBloomFilter bloom_filter = &target != &targets.back() ? *filter : std::move(*filter);
         auto runtime_filter = std::make_unique<RuntimeFilter>(
             /*filters_to_merge_=*/0,
             target.deferred_filter->getConfig(),
             RuntimeFilter::HashTableBloom(
                 target.deferred_filter->getFilterColumnTargetType(),
                 key_hashing,
-                std::move(bloom_filter),
+                bloom_filter,
                 keys,
                 target.deferred_filter->getRecordedKeyRanges()));
         lookup->replace(target.filter_key, std::move(runtime_filter));
@@ -257,6 +279,15 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
     , check_cost(costOverL2(filter_bytes, FILTER_COSTS, max_probe_threads))
     , unmatched_probe_cost(unmatchedProbeCostInL2(table.mapKeySize()) * costOverL2(table.bufferBytes(), PROBE_COSTS, max_probe_threads))
+    , chunk_hashes(
+          std::max<size_t>(
+              1,
+              std::min(
+                  {keys,
+                   getL2CacheSize() / (4 * sizeof(UInt64)),
+                   std::max(MIN_CHUNK_HASHES, 2 * keys / (PARTITIONS * (2 * SLOTS_PER_THREAD + 1)))})))
+    , round_hash_budget(roundHashBudget(keys, chunk_hashes, std::min(max_probe_threads, PARTITIONS)))
+    , min_groups_per_round((filter_bytes + getL2CacheSize() / 2 - 1) / (getL2CacheSize() / 2))
 {
 }
 
@@ -275,10 +306,113 @@ void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
         decide();
 }
 
+struct LazyRuntimeBloomFilter::Build
+{
+    struct Progress
+    {
+        size_t chunks = 0;
+        size_t walked_chunks = 0;
+        size_t num_hashes = 0;
+        size_t groups = 0;
+        size_t claimed_groups = 0;
+        size_t inserted_groups = 0;
+    };
+
+    struct Round
+    {
+        Progress progress;
+        /// Each slot owns `chunk_hashes` hashes grouped by partition and the `PARTITIONS + 1` offsets of their runs.
+        PODArray<UInt64> hashes;
+        PODArray<size_t> partition_starts;
+    };
+
+    explicit Build(const LazyRuntimeBloomFilter & owner)
+        /// Leave room for uneven occupancy when a range ends inside a bucket.
+        : ranges_to_walk(owner.table.getCellRanges(
+              owner.keys <= owner.chunk_hashes ? owner.chunk_hashes : owner.chunk_hashes - owner.chunk_hashes / 8))
+        , slots_per_round(std::clamp<size_t>(owner.round_hash_budget / owner.chunk_hashes, 1, ranges_to_walk.size()))
+    {
+        std::ranges::reverse(ranges_to_walk);
+        for (size_t i = 0; i < std::min(ranges_to_walk.size(), rounds.size()); ++i)
+        {
+            /// `resize` could exceed the hash budget by rounding up to a power of two.
+            rounds[i].hashes.resize_exact(slots_per_round * owner.chunk_hashes);
+            rounds[i].partition_starts.resize_exact(slots_per_round * (PARTITIONS + 1));
+        }
+        /// The pool never holds more scratch arrays than chunk tasks ran at once, and each of those held a slot. So returning a
+        /// scratch under the scheduling mutex never allocates.
+        free_scratch.reserve(rounds.size() * slots_per_round);
+    }
+
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> ranges_to_walk;
+    const size_t slots_per_round;
+    std::array<Round, 2> rounds;
+    size_t insert_round = 0;
+    bool inserted_any_round = false;
+    /// The scratch arrays of finished chunk tasks. A thread that runs chunk tasks back to back takes back the one it just returned,
+    /// which is still in its cache.
+    VectorWithMemoryTracking<PODArray<UInt64>> free_scratch;
+};
+
 void LazyRuntimeBloomFilter::onProbedBlock()
 {
-    if (state.load(std::memory_order_acquire) == State::Building)
-        buildParts();
+    if (state.load(std::memory_order_acquire) != State::Building)
+        return;
+
+    Stopwatch watch;
+    std::shared_ptr<Build> keep_alive;
+    std::optional<Task> task;
+    {
+        std::lock_guard lock(schedule_mutex);
+        if (!build_state)
+            return;
+        task = claimTask();
+        if (!task)
+            return;
+        keep_alive = build_state;
+    }
+
+    auto return_scratch = [&]
+    {
+        if (auto * chunk = std::get_if<ChunkTask>(&*task))
+            keep_alive->free_scratch.push_back(std::move(chunk->scratch));
+    };
+
+    bool complete = false;
+    do
+    {
+        try
+        {
+            runTask(*task);
+        }
+        catch (...)
+        {
+            std::lock_guard lock(schedule_mutex);
+            return_scratch();
+            stopBuild();
+            throw;
+        }
+
+        std::lock_guard lock(schedule_mutex);
+        return_scratch();
+        if (!build_state)
+            break;
+        complete = finishTask(*task);
+        if (complete)
+        {
+            stopBuild();
+            break;
+        }
+        task = claimTask();
+        /// Let the publisher release the buffers even if this worker is descheduled as it returns to probing.
+        if (!task)
+            keep_alive.reset();
+    } while (task);
+
+    keep_alive.reset();
+    if (complete)
+        publish();
+    ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
 void LazyRuntimeBloomFilter::decide()
@@ -334,41 +468,143 @@ void LazyRuntimeBloomFilter::decide()
         return;
     }
 
-    key_column_filter.allocate(filter_bytes);
-    state.store(State::Building, std::memory_order_release);
+    /// Zeroing a large filter in this thread would delay every builder, so the first insert round clears it.
+    key_column_filter.allocateUnset(filter_bytes);
+    startBuild();
 }
 
-void LazyRuntimeBloomFilter::buildParts()
+void LazyRuntimeBloomFilter::startBuild()
 {
     Stopwatch watch;
-    bool built_any = false;
     try
     {
-        /// Release the hash buffers before waiting for the other builders.
-        PaddedPODArray<UInt64> hashes;
-        PaddedPODArray<UInt64> sorted;
-        for (size_t part = next_part.fetch_add(1); part < NUM_HASH_TABLE_BUCKETS; part = next_part.fetch_add(1))
-        {
-            hashes.clear();
-            table.appendKeyHashes(part, targets.front().key_position, hashes);
-            key_column_filter.insert(hashes, sorted, part);
-            built_any = true;
-            if (parts_done.fetch_add(1) + 1 == NUM_HASH_TABLE_BUCKETS)
-                publish();
-        }
+        auto build = std::make_shared<Build>(*this);
+        std::lock_guard lock(schedule_mutex);
+        build_state = std::move(build);
+        state.store(State::Building, std::memory_order_release);
     }
     catch (...)
     {
-        /// A failed part cannot finish the build. Wake every thread waiting for publication.
         state.store(State::Done, std::memory_order_release);
-        state.notify_all();
         throw;
     }
-    if (built_any)
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
+    ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
+}
 
-    /// Probing here would use a core on unfiltered rows while other threads finish the build.
-    state.wait(State::Building, std::memory_order_acquire);
+std::optional<LazyRuntimeBloomFilter::Task> LazyRuntimeBloomFilter::claimTask()
+{
+    auto & build = *build_state;
+    auto & oldest = build.rounds[build.insert_round];
+    auto & progress = oldest.progress;
+    /// Only the oldest round can insert. A partially filled round can take a tail from an unfinished walk.
+    /// A group per slot gives the insert step about as many tasks as the hash step had.
+    if (!progress.groups && progress.chunks && progress.walked_chunks == progress.chunks
+        && (progress.chunks == build.slots_per_round || build.ranges_to_walk.empty()))
+        progress.groups = std::clamp<size_t>(std::max(progress.chunks, min_groups_per_round), 1, PARTITIONS);
+
+    if (progress.claimed_groups < progress.groups)
+    {
+        const size_t group = progress.claimed_groups++;
+        return GroupTask{
+            .round = build.insert_round,
+            .first_partition = PARTITIONS * group / progress.groups,
+            .end_partition = PARTITIONS * (group + 1) / progress.groups,
+            .hashes = oldest.hashes.data(),
+            .partition_starts = oldest.partition_starts.data(),
+            .chunks = progress.chunks,
+            .clear_blocks = !build.inserted_any_round};
+    }
+
+    if (build.ranges_to_walk.empty())
+        return {};
+
+    const size_t fill_round = progress.chunks < build.slots_per_round ? build.insert_round : 1 - build.insert_round;
+    auto & buffer = build.rounds[fill_round];
+    if (buffer.progress.chunks == build.slots_per_round)
+        return {};
+
+    const auto [begin, end] = build.ranges_to_walk.back();
+    build.ranges_to_walk.pop_back();
+    /// With an empty pool, the task allocates its scratch after the mutex is released.
+    PODArray<UInt64> scratch;
+    if (!build.free_scratch.empty())
+    {
+        scratch = std::move(build.free_scratch.back());
+        build.free_scratch.pop_back();
+    }
+    const size_t slot = buffer.progress.chunks++;
+    return ChunkTask{
+        .round = fill_round,
+        .begin = begin,
+        .end = end,
+        .hashes = buffer.hashes.data() + slot * chunk_hashes,
+        .partition_starts = buffer.partition_starts.data() + slot * (PARTITIONS + 1),
+        .scratch = std::move(scratch)};
+}
+
+void LazyRuntimeBloomFilter::runTask(Task & task)
+{
+    if (auto * chunk = std::get_if<ChunkTask>(&task))
+    {
+        if (chunk->scratch.empty())
+            chunk->scratch.resize_exact(chunk_hashes);
+        const auto walked
+            = table.writeKeyHashes(chunk->begin, chunk->end, targets.front().key_position, {chunk->scratch.data(), chunk_hashes});
+        chunk->num_hashes = walked.count;
+        chunk->resume_offset = walked.resume_offset;
+        partitionHashes({chunk->scratch.data(), chunk->num_hashes}, chunk->hashes, chunk->partition_starts);
+        return;
+    }
+
+    const auto & group = std::get<GroupTask>(task);
+    auto & filter = key_column_filter.getFilter();
+    if (group.clear_blocks)
+    {
+        /// Every round's groups cover all partitions.
+        const size_t blocks_per_partition = filter.getBlocks().size() / PARTITIONS;
+        filter.clearBlocks(group.first_partition * blocks_per_partition, group.end_partition * blocks_per_partition);
+    }
+    for (size_t partition = group.first_partition; partition < group.end_partition; ++partition)
+    {
+        for (size_t chunk = 0; chunk < group.chunks; ++chunk)
+        {
+            const UInt64 * grouped = group.hashes + chunk * chunk_hashes;
+            const size_t * starts = group.partition_starts + chunk * (PARTITIONS + 1);
+            filter.insertHashes(grouped + starts[partition], starts[partition + 1] - starts[partition]);
+        }
+    }
+}
+
+bool LazyRuntimeBloomFilter::finishTask(const Task & task)
+{
+    auto & build = *build_state;
+    if (const auto * chunk = std::get_if<ChunkTask>(&task))
+    {
+        /// Each claimed range returns at most one tail, so the range stack cannot grow beyond its initial size.
+        if (chunk->resume_offset != chunk->end)
+            build.ranges_to_walk.emplace_back(chunk->resume_offset, chunk->end);
+        auto & progress = build.rounds[chunk->round].progress;
+        ++progress.walked_chunks;
+        progress.num_hashes += chunk->num_hashes;
+        return false;
+    }
+
+    const auto & group = std::get<GroupTask>(task);
+    chassert(group.round == build.insert_round);
+    auto & progress = build.rounds[group.round].progress;
+    if (++progress.inserted_groups < progress.groups)
+        return false;
+
+    progress = {};
+    build.inserted_any_round = true;
+    build.insert_round = 1 - build.insert_round;
+    return build.rounds[build.insert_round].progress.chunks == 0 && build.ranges_to_walk.empty();
+}
+
+void LazyRuntimeBloomFilter::stopBuild()
+{
+    state.store(State::Done, std::memory_order_release);
+    build_state.reset();
 }
 
 void LazyRuntimeBloomFilter::publish()
@@ -377,8 +613,6 @@ void LazyRuntimeBloomFilter::publish()
                                                                              : HashTableBloomFilter::KeyHashing::Bytes;
     /// The distinct tuple count bounds the number of distinct values in the key column.
     key_column_filter.publish(targets, keys, key_hashing);
-    state.store(State::Done, std::memory_order_release);
-    state.notify_all();
 }
 
 GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(

@@ -61,8 +61,18 @@ size_t SplitBlockBloomFilter::blocksForBytes(size_t bytes)
 }
 
 SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes)
+    : blocks(blocksForBytes(bytes), Block{})
+{
+}
+
+SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes, Unset)
     : blocks(blocksForBytes(bytes))
 {
+}
+
+void SplitBlockBloomFilter::clearBlocks(size_t begin, size_t end)
+{
+    std::fill(blocks.begin() + begin, blocks.begin() + end, Block{});
 }
 
 void SplitBlockBloomFilter::insertHashes(const UInt64 * hashes, size_t count)

@@ -549,52 +549,99 @@ void HashJoinTable::releaseMaps()
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);
 }
 
-void HashJoinTable::appendKeyHashes(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const
+VectorWithMemoryTracking<std::pair<size_t, size_t>> HashJoinTable::getCellRanges(size_t keys_per_range) const
 {
+    chassert(keys_per_range);
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> ranges;
+    size_t begin = 0;
+    size_t bucket_begin = 0;
+    size_t keys_until_split = keys_per_range;
+    auto split_bucket = [&](size_t offsets, size_t bucket_keys)
+    {
+        size_t key = keys_until_split;
+        for (; key < bucket_keys; key += keys_per_range)
+        {
+            const size_t end = bucket_begin + static_cast<size_t>(UInt128(offsets) * key / bucket_keys);
+            ranges.emplace_back(begin, end);
+            begin = end;
+        }
+        keys_until_split = key - bucket_keys;
+        bucket_begin += offsets;
+    };
+
     std::visit(
+        [&](const auto & maps_)
+        {
+            maps_.visit(
+                key_type,
+                [&]<typename Table>(const std::shared_ptr<Table> & map)
+                {
+                    if constexpr (!requires { map->impls; })
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "A direct-addressed map of type {} has no bucket tables", key_type);
+                    else if (map)
+                        for (const auto & impl : map->impls)
+                            split_bucket(impl.getBufferSizeInCells() + 1, impl.size());
+                });
+        },
+        maps);
+
+    ranges.emplace_back(begin, bucket_begin);
+    return ranges;
+}
+
+HashJoinTable::KeyHashesWritten
+HashJoinTable::writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
+{
+    return std::visit(
         [&]<typename Maps>(const Maps &)
-        { dispatchType([&]<Type TYPE>() { appendKeyHashesTyped<TYPE, Maps>(part, key_position, hashes); }); },
+        { return dispatchType([&]<Type TYPE>() { return writeKeyHashesTyped<TYPE, Maps>(begin, end, key_position, hashes); }); },
         maps);
 }
 
 template <HashJoinTable::Type TYPE, typename Maps>
-void HashJoinTable::appendKeyHashesTyped(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const
+HashJoinTable::KeyHashesWritten
+HashJoinTable::writeKeyHashesTyped(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
 {
+    using Map = JoinMapOf<TYPE, Maps>;
     if constexpr (TYPE == Type::hashed || TYPE == Type::two_level_hashed)
         throwKeysNotRecoverable(TYPE);
+    else if constexpr (!requires(const Map & map) { map.impls; })
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A direct-addressed map of type {} has no bucket tables", TYPE);
     else
     {
-        using Map = JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, std::remove_cvref_t<Map>>::Type;
         const auto & map_ptr = std::get<Maps>(maps).template mapOf<TYPE>();
         if (!map_ptr)
-            return;
+            return {.count = 0, .resume_offset = end};
         const Map & map = *map_ptr;
 
-        auto walk = [&](auto && visit_key) ALWAYS_INLINE
+        auto walk = [&](auto && hash_of_key) ALWAYS_INLINE
         {
-            auto visit_cell = [&](const auto & cell) ALWAYS_INLINE { visit_key(cell.getKey()); };
-            if constexpr (requires { map.impls; })
+            size_t count = 0;
+            auto write_cell = [&](const auto & cell) ALWAYS_INLINE
             {
-                if constexpr (Map::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS)
-                {
-                    const auto & impl = map.impls[part];
-                    impl.forEachCellInOffsetRange(0, impl.getBufferSizeInCells() + 1, visit_cell);
-                }
-                else
-                {
-                    static_assert(Map::NUM_BUCKETS == 1);
-                    const auto & impl = map.impls[0];
-                    const size_t offsets = impl.getBufferSizeInCells() + 1;
-                    impl.forEachCellInOffsetRange(offsets * part / NUM_HASH_TABLE_BUCKETS, offsets * (part + 1) / NUM_HASH_TABLE_BUCKETS, visit_cell);
-                }
-            }
-            else if (part == 0)
+                if (count == hashes.size())
+                    return false;
+                hashes[count++] = hash_of_key(cell.getKey());
+                return true;
+            };
+
+            size_t bucket_begin = 0;
+            for (const auto & impl : map.impls)
             {
-                /// The key of a direct-addressed cell is its index.
-                for (auto it = map.begin(), end = map.end(); it != end; ++it)
-                    visit_key(static_cast<typename Map::key_type>(it.getHash()));
+                const size_t bucket_end = bucket_begin + impl.getBufferSizeInCells() + 1;
+                if (begin < bucket_end)
+                {
+                    const size_t local_end = std::min(end, bucket_end) - bucket_begin;
+                    const size_t stop = impl.forEachCellInOffsetRangeWhile(std::max(begin, bucket_begin) - bucket_begin, local_end, write_cell);
+                    if (stop != local_end)
+                        return KeyHashesWritten{.count = count, .resume_offset = bucket_begin + stop};
+                    if (end <= bucket_end)
+                        break;
+                }
+                bucket_begin = bucket_end;
             }
+            return KeyHashesWritten{.count = count, .resume_offset = end};
         };
 
         if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
@@ -605,42 +652,35 @@ void HashJoinTable::appendKeyHashesTyped(size_t part, size_t key_position, Padde
 
             const auto & column = layout.packed.front();
 
-            walk([&](const auto & key) ALWAYS_INLINE
+            return walk([&](const auto & key) ALWAYS_INLINE
             {
                 const char * value = reinterpret_cast<const char *>(&key) + column.offset;
                 /// Common packed fields can skip the width switch in `RuntimeBloomFilterHash::ofBytes`.
-                UInt64 hash = 0;
                 if (column.width == sizeof(UInt64))
-                    hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);
-                else if (column.width == sizeof(UInt32))
-                    hash = RuntimeBloomFilterHash::ofInteger<UInt32>(value);
-                else
-                    hash = RuntimeBloomFilterHash::ofBytes(value, column.width);
-                hashes.push_back(hash);
+                    return RuntimeBloomFilterHash::ofInteger<UInt64>(value);
+                if (column.width == sizeof(UInt32))
+                    return RuntimeBloomFilterHash::ofInteger<UInt32>(value);
+                return RuntimeBloomFilterHash::ofBytes(value, column.width);
             });
         }
         else
         {
             chassert(key_sizes.size() == 1 && key_position == 0);
 
-            walk([&](const auto & key) ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
+            return walk([&](const auto & key) ALWAYS_INLINE
             {
                 using Key = std::remove_cvref_t<decltype(key)>;
                 if constexpr (isPackedStringType(TYPE))
-                    hashes.push_back(RuntimeBloomFilterHash::ofPackedString(key));
+                    return RuntimeBloomFilterHash::ofPackedString(key);
                 else if constexpr (std::is_same_v<Key, std::string_view>)
                 {
                     const std::string_view bytes = detail::keyBytes(key);
-                    hashes.push_back(RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size()));
+                    return RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size());
                 }
                 else
                 {
                     static_assert(std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64));
-                    Key value = key;
-                    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
-                        value += static_cast<Key>(key_range.min_key);
-                    hashes.push_back(
-                        RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(reinterpret_cast<const char *>(&value)));
+                    return RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(reinterpret_cast<const char *>(&key));
                 }
             });
         }

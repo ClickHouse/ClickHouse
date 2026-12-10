@@ -9,6 +9,7 @@
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <absl/functional/function_ref.h>
 
@@ -17,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 namespace DB
 {
@@ -336,9 +338,20 @@ public:
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// Append the hashes of `ON` column `key_position` to `hashes`. Direct-addressed maps put every key in part 0.
-    /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because the original keys cannot be recovered.
-    void appendKeyHashes(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const;
+    /// Splits the concatenated bucket tables into ranges of about `keys_per_range` keys, assuming uniform occupancy within each bucket.
+    /// The first offset in each bucket belongs to its zero key.
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
+
+    struct KeyHashesWritten
+    {
+        size_t count;
+        /// Offset of the first key that did not fit, or `end` when all keys fit.
+        size_t resume_offset;
+    };
+
+    /// Writes hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because they do not store the original keys.
+    KeyHashesWritten writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -472,7 +485,7 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    void appendKeyHashesTyped(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const;
+    KeyHashesWritten writeKeyHashesTyped(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const

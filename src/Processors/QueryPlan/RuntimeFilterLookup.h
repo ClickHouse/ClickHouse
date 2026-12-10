@@ -474,7 +474,7 @@ public:
     HashTableBloomFilter(
         const DataTypePtr & filter_column_target_type_,
         KeyHashing key_hashing_,
-        SplitBlockBloomFilter bloom_filter_,
+        std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
         size_t keys_,
         std::optional<Range> key_range_);
 
@@ -492,8 +492,8 @@ public:
 private:
     DataTypePtr filter_column_target_type;
     KeyHashing key_hashing;
-    /// A `const` member would copy the blocks when `RuntimeFilter` takes ownership.
-    SplitBlockBloomFilter bloom_filter;
+    /// The targets of one key column share the filter.
+    std::shared_ptr<const SplitBlockBloomFilter> bloom_filter;
     size_t keys;
     std::optional<Range> key_range;
 };

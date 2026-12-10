@@ -2010,6 +2010,29 @@ public:
                 func(buf[offset - 1]);
     }
 
+    /// Visits occupied cells in `[begin, end)` in `offsetInternal` order. Returns the first offset rejected by `func`, or `end`.
+    template <typename Func>
+    size_t forEachCellInOffsetRangeWhile(size_t begin, size_t end, Func && func) const
+    {
+        auto visit = [&](const Cell & cell)
+        {
+            return func(cell);
+        };
+        if (!buf || begin >= end)
+            return end;
+        if (begin == 0)
+        {
+            if (this->hasZero() && !visit(*this->zeroValue()))
+                return 0;
+            begin = 1;
+        }
+        const size_t cells_end = std::min(end, grower.bufSize() + 1);
+        for (size_t offset = begin; offset < cells_end; ++offset)
+            if (!buf[offset - 1].isZero(*this) && !visit(buf[offset - 1]))
+                return offset;
+        return end;
+    }
+
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS
     size_t getCollisions() const
     {
