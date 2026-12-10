@@ -11,11 +11,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Columns/ColumnMap.h>
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 #include <city.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/ZooKeeper/SystemTablesDataTypes.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
 
 namespace DB
@@ -29,14 +27,6 @@ ColumnsDescription AggregatedZooKeeperLogElement::getColumnsDescription()
     result.add({"hostname",
                 std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
                 "Hostname of the server."});
-
-    result.add({"clickhouse_version",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                "Version of the ClickHouse server that produced the row."});
-
-    result.add({"system_processor",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                "CPU architecture of the ClickHouse server that produced the row."});
 
     result.add({"event_date",
                 std::make_shared<DataTypeDate>(),
@@ -84,8 +74,6 @@ void AggregatedZooKeeperLogElement::appendToBlock(MutableColumns & columns) cons
 {
     size_t i = 0;
     columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
     columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
     columns[i++]->insert(event_time);
     columns[i++]->insert(session_id);
@@ -128,7 +116,7 @@ void AggregatedZooKeeperLog::stepFunction(TimePoint current_time)
 void AggregatedZooKeeperLog::observe(
     Int64 session_id,
     Int32 operation,
-    std::string_view path,
+    const std::filesystem::path & path,
     UInt64 latency_microseconds,
     Coordination::Error error,
     StaticString component,
@@ -139,7 +127,7 @@ void AggregatedZooKeeperLog::observe(
     EntryKey entry_key{
         .session_id = session_id,
         .operation = operation,
-        .parent_path = zkutil::parentZooKeeperPath(path),
+        .parent_path = path.parent_path(),
         .component = component,
         .is_subrequest = is_subrequest
     };

@@ -23,6 +23,12 @@
 #    include <Common/Crypto/OpenSSLInitializer.h>
 #endif
 
+#if USE_SHA3IUF
+extern "C" {
+    #include <sha3.h>
+}
+#endif
+
 
 /// Instatiating only the functions that require FunctionStringHashFixedString in a separate file
 /// to better parallelize the build procedure and avoid MSan build failure
@@ -34,6 +40,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int OPENSSL_ERROR;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
@@ -168,33 +175,6 @@ struct RIPEMD160Impl
         length = RIPEMD160_DIGEST_LENGTH
     };
 };
-
-/// The original Keccak-256 with the `0x01` padding, as used by Ethereum, not the `SHA3-256` of FIPS 202.
-/// OpenSSL has no `EVP_keccak_256`, so the digest is fetched by name from the `default` provider.
-/// The FIPS provider does not have it.
-struct Keccak256Impl
-{
-    static constexpr auto name = "keccak256";
-    static constexpr bool available_in_fips_mode = false;
-    enum
-    {
-        length = 32
-    };
-
-    static const EVP_MD * provider()
-    {
-        /// Fetched once and never freed, like the digests that `EVP_sha256` and friends return.
-        /// If the fetch throws, the next call tries again.
-        static const EVP_MD * const md = []
-        {
-            EVP_MD * fetched = EVP_MD_fetch(nullptr, "KECCAK-256", nullptr);
-            if (!fetched)
-                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_fetch failed for KECCAK-256: {}", getOpenSSLErrors());
-            return fetched;
-        }();
-        return md;
-    }
-};
 #endif
 
 template <typename Impl>
@@ -233,6 +213,22 @@ struct ImplBLAKE3
 
 #endif
 
+#if USE_SHA3IUF
+struct Keccak256Impl
+{
+    static constexpr auto name = "keccak256";
+    enum
+    {
+        length = 32
+    };
+
+    static void apply(const char * begin, size_t size, unsigned char * out_char_data)
+    {
+        sha3_HashBuffer(256, SHA3_FLAGS_KECCAK, begin, static_cast<unsigned>(size), out_char_data, static_cast<unsigned>(Keccak256Impl::length));
+    }
+};
+#endif
+
 template <typename Impl>
 class FunctionStringHashFixedString final : public IFunction
 {
@@ -240,24 +236,28 @@ public:
     static constexpr auto name = Impl::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionStringHashFixedString>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(String | FixedString | IPv6) -> FixedString(" + std::to_string(Impl::length) + ")";
+        if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0]))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
+
+        return std::make_shared<DataTypeFixedString>(Impl::length);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Disable default Variant implementation for compatibility.
     /// Hash values must remain stable, so we don't want the Variant adaptor to change hash computation.
-    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    bool useDefaultImplementationForVariant() const override { return false; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto hasher = Impl();
 
@@ -325,7 +325,7 @@ public:
     }
 };
 
-#if USE_SSL || USE_BLAKE3
+#if USE_SSL || USE_BLAKE3 || USE_SHA3IUF
 REGISTER_FUNCTION(HashFixedStrings)
 {
 #    if USE_SSL
@@ -380,7 +380,7 @@ Calculates the MD4 hash of the given string.
 SELECT HEX(MD4('abc'));
         )",
         R"(
-┌─HEX(MD4('abc'))──────────────────┐
+┌─hex(MD4('abc'))──────────────────┐
 │ A448017AAF21D8525FC10AE87AA6729D │
 └──────────────────────────────────┘
         )"
@@ -413,7 +413,7 @@ Calculates the SHA224 hash of the given string.
 SELECT HEX(SHA224('abc'));
         )",
         R"(
-┌─HEX(SHA224('abc'))───────────────────────────────────────┐
+┌─hex(SHA224('abc'))───────────────────────────────────────┐
 │ 23097D223405D8228642A477BDA255B32AADBCE4BDA0B3F7E36C9DA7 │
 └──────────────────────────────────────────────────────────┘
         )"
@@ -442,7 +442,7 @@ Calculates the SHA256 hash of the given string.
 SELECT HEX(SHA256('abc'));
         )",
         R"(
-┌─HEX(SHA256('abc'))───────────────────────────────────────────────┐
+┌─hex(SHA256('abc'))───────────────────────────────────────────────┐
 │ BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD │
 └──────────────────────────────────────────────────────────────────┘
         )"
@@ -469,7 +469,7 @@ Calculates the SHA384 hash of the given string.
         "Usage example",
         "SELECT HEX(SHA384('abc'));",
         R"(
-┌─HEX(SHA384('abc'))───────────────────────────────────────────────────────────────────────────────┐
+┌─hex(SHA384('abc'))───────────────────────────────────────────────────────────────────────────────┐
 │ CB00753F45A35E8BB5A03D699AC65007272C32AB0EDED1631A8B605A43FF5BED8086072BA1E7CC2358BAECA134C825A7 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
         )"
@@ -497,7 +497,7 @@ Calculates the SHA512 hash of the given string.
 SELECT HEX(SHA512('abc'));
         )",
         R"(
-┌─HEX(SHA512('abc'))───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+┌─hex(SHA512('abc'))───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
         )"
@@ -528,7 +528,7 @@ Calculates the SHA512_256 hash of the given string.
 SELECT HEX(SHA512_256('abc'));
         )",
         R"(
-┌─HEX(SHA512_256('abc'))───────────────────────────────────────────┐
+┌─hex(SHA512_256('abc'))───────────────────────────────────────────┐
 │ 53048E2681941EF99B2E29B76B4C7DABE4C2D0C634FC6D46E0E2F13107E7AF23 │
 └──────────────────────────────────────────────────────────────────┘
         )"
@@ -580,8 +580,8 @@ SELECT hex(BLAKE3('ABC'))
     factory.registerFunction<FunctionBLAKE3>(documentation_BLAKE3);
 #    endif
 
-#    if USE_SSL
-    using FunctionKeccak256 = FunctionStringHashFixedString<OpenSSLProvider<Keccak256Impl>>;
+#   if USE_SHA3IUF
+    using FunctionKeccak256 = FunctionStringHashFixedString<GenericProvider<Keccak256Impl>>;
 
     FunctionDocumentation::Description description_keccak256 = R"(
 Calculates the Keccak-256 cryptographic hash of the given string.

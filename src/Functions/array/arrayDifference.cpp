@@ -21,14 +21,6 @@ namespace ErrorCodes
   */
 struct ArrayDifferenceImpl
 {
-    /// Authoritative — array of consecutive differences. The result element type widens to fit a
-    /// signed difference (e.g. `Array(UInt8)` → `Array(Int16)`, `Array(UInt32)` → `Array(Int64)`);
-    /// `Decimal` keeps its type and `DateTime64` widens to a signed `Decimal64` of the same scale.
-    /// See the `arrayDifferenceResult` type function. `Date`/`DateTime` inputs are accepted too.
-    static constexpr auto signature =
-        "(Function((Any, ...), T : Number | DateOrDateTime), Array, ...) -> Array(arrayDifferenceResult(T))"
-        " OR (Array(T : Number | DateOrDateTime)) -> Array(arrayDifferenceResult(T))";
-
     static bool needBoolean() { return false; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -51,9 +43,6 @@ struct ArrayDifferenceImpl
 
         if (which.isUInt256() || which.isInt256())
             return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
-
-        if (which.isUInt512() || which.isInt512())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt512>());
 
         if (which.isFloat32() || which.isFloat64())
             return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
@@ -160,11 +149,9 @@ struct ArrayDifferenceImpl
             || executeType<Int32, Int64>(mapped, array, res) || executeType<Int64, Int64>(mapped, array, res)
             || executeType<UInt128, Int128>(mapped, array, res) || executeType<Int128, Int128>(mapped, array, res)
             || executeType<UInt256, Int256>(mapped, array, res) || executeType<Int256, Int256>(mapped, array, res)
-            || executeType<UInt512, Int512>(mapped, array, res) || executeType<Int512, Int512>(mapped, array, res)
             || executeType<Float32, Float64>(mapped, array, res) || executeType<Float64, Float64>(mapped, array, res)
             || executeType<Decimal32, Decimal32>(mapped, array, res) || executeType<Decimal64, Decimal64>(mapped, array, res)
             || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res)
-            || executeType<Decimal512, Decimal512>(mapped, array, res)
             || executeType<DateTime64, Decimal64>(mapped, array, res))
             return res;
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column for arrayDifference: {}", mapped->getName());
