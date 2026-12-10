@@ -4,6 +4,7 @@
 #include <Functions/FunctionsStringSimilarity.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 
 #include <Core/Defines.h>
@@ -104,11 +105,10 @@ struct NgramDistanceImpl
         if constexpr (case_insensitive)
         {
             /// Due to PODArray padding accessing more elements should be OK
-            __msan_unpoison(code_points + (N - 1), padding_offset * sizeof(CodePoint));
-            [&]<size_t... I>(std::index_sequence<I...>)
-            {
-                ((code_points[N - 1 + I] = static_cast<CodePoint>(std::tolower(code_points[N - 1 + I]))), ...);
-            }(std::make_index_sequence<padding_offset>());
+            __msan_unpoison(code_points + (N - 1), default_padding * sizeof(CodePoint));
+            /// All copied code points are lowered so that this is one vector operation; only the first `padding_offset` of them are hashed.
+            for (size_t i = N - 1; i < N - 1 + default_padding; ++i)
+                code_points[i] = static_cast<CodePoint>(toLowerASCII(static_cast<char>(code_points[i])));
         }
         pos += padding_offset;
         if (pos > end)
