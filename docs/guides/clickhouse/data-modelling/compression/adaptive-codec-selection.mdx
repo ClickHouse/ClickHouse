@@ -81,7 +81,13 @@ Codecs that selection does not try, such as `Delta`, still have to be set by han
 
 ## Observability {#observability}
 
-The codecs of each part, per column:
+To watch selection at work, insert a third batch into the table from above. It stays a separate part until the next merge:
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) shows the codecs of every part:
 
 ```sql
 SELECT part_name, column, sumMap(codec_block_counts) AS codec_block_counts
@@ -90,19 +96,44 @@ GROUP BY part_name, column
 ORDER BY part_name, column;
 ```
 
-The function names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`. It returns no counts for `Compact` parts. Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
-
-The size of each column:
-
-```sql
-SELECT name,
-    formatReadableSize(data_compressed_bytes) AS compressed_size,
-    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
-FROM system.columns
-WHERE database = currentDatabase() AND table = 'adaptive';
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │
+   └───────────┴─────────┴────────────────────┘
 ```
 
-[`system.parts_columns`](/reference/system-tables/parts_columns) has the same sizes for each part.
+The merged part `all_1_2_1` has its own codecs. The new part `all_3_3_0` still uses the default `LZ4` on every block.
+
+Keep in mind when you use this function:
+
+- It names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`.
+- It returns no counts for `Compact` parts.
+- Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
+
+[`system.parts_columns`](/reference/system-tables/parts_columns) shows what the codecs mean for the size of each column:
+
+```sql
+SELECT name AS part_name, column,
+    formatReadableSize(column_data_compressed_bytes) AS compressed_size,
+    formatReadableSize(column_data_uncompressed_bytes) AS uncompressed_size
+FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'adaptive' AND active
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴─────────────────┴───────────────────┘
+```
+
+In the merged part, two million `time` values take 392 KiB. In the new part, one million of them take 3.83 MiB, until a merge rewrites them.
 
 ## FAQ {#faq}
 
