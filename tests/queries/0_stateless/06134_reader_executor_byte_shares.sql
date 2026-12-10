@@ -5,6 +5,7 @@
 -- of its threads by the bytes the readers request, not by marks. With const size tasks off, a thread reads its
 -- share of a part as one task, and with `max_block_size` above the rows of a share each task is one block, so
 -- `blockSize` shows the shares. `s` has 10 bytes per row in the first half of `t_one` and 1000 in the second.
+-- The table settings fix the compressed blocks, whose bounds the shares follow.
 
 SET use_reader_executor = 1, remote_filesystem_read_method = 'read', force_read_through_distributed_cache = 0;
 SET max_threads = 2, max_streams_to_max_threads_ratio = 1, max_threads_min_free_memory_per_thread = 0;
@@ -26,7 +27,7 @@ CREATE TABLE t_one (k UInt64, s String CODEC(NONE), t String CODEC(NONE)) ENGINE
 SETTINGS storage_policy = 's3_no_cache', index_granularity = 64, index_granularity_bytes = '10Mi',
     min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, string_serialization_version = 'with_size_stream',
     serialization_info_version = 'with_types', ratio_of_defaults_for_sparse_serialization = 1,
-    min_compress_block_size = 65536, max_compress_block_size = 1048576;
+    min_compress_block_size = 65536, max_compress_block_size = 1048576, min_columns_to_activate_adaptive_write_buffer = 0;
 CREATE TABLE t_idx AS t_one;
 ALTER TABLE t_idx ADD INDEX i_s s TYPE minmax GRANULARITY 1;
 CREATE TABLE t_two AS t_one;
