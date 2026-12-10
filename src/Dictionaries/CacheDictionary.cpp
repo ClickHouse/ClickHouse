@@ -55,6 +55,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     DictionarySourcePtr source_ptr_,
     CacheDictionaryStoragePtr cache_storage_ptr_,
     CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+    ThreadPool & update_thread_pool_,
     CacheDictionaryConfiguration configuration_)
     : IDictionary(dict_id_)
     , dict_struct(dict_struct_)
@@ -63,6 +64,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     , update_queue(
         dict_id_.getNameForLogs(),
         update_queue_configuration_,
+        update_thread_pool_,
         [this](CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update)
         {
             update(unit_to_update);
@@ -412,10 +414,10 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKeys(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     const DictionaryStorageFetchRequest & request,
     const MutableColumns & fetched_columns,
-    const PaddedPODArray<KeyState> & key_index_to_state,
+    PaddedSpan<const KeyState> key_index_to_state,
     IColumn::Filter * default_mask) const
 {
     MutableColumns aggregated_columns = request.makeAttributesResultColumns();
@@ -463,10 +465,10 @@ MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKe
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumns(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
+        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask) const
