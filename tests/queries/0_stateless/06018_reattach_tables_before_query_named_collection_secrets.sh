@@ -24,12 +24,15 @@ $CLICKHOUSE_CLIENT -q "
 
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't'")
 
+# The log of a long test run has more rows for the last hour than `max_rows_to_read` of the test profile allows,
+# so the limit is lifted for this query.
 function was_reattached()
 {
     $CLICKHOUSE_CLIENT -q "
         SYSTEM FLUSH LOGS text_log;
         SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR
-            AND message = 'Waiting for detached table $uuid to be no longer in use'"
+            AND message = 'Waiting for detached table $uuid to be no longer in use'
+        SETTINGS max_rows_to_read = 0"
 }
 
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
