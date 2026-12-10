@@ -261,7 +261,12 @@ namespace
                     "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
                     "because a partial result would lose the rows of the source", name);
         };
-        check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
+        /// The mode `any` of `GROUP BY` drops the rows of the keys that do not fit into the limit, so it is a partial result too.
+        if (const OverflowMode group_by_overflow_mode = query_settings[Setting::group_by_overflow_mode]; group_by_overflow_mode != OverflowMode::THROW)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The setting `group_by_overflow_mode` = '{}' is not supported in the query of an incremental refresh, "
+                "because a partial result would lose the rows of the source",
+                SettingFieldOverflowModeGroupByTraits::toString(group_by_overflow_mode));
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
         check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
