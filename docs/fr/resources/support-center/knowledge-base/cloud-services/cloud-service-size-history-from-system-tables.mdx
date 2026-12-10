@@ -1,0 +1,111 @@
+---
+title: "Comment obtenir l’historique de la taille d’un service ClickHouse Cloud à partir des tables système"
+sidebarTitle: "Historique de la taille d’un service Cloud"
+slug: /resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables
+description: "Interrogez system.asynchronous_metric_log pour suivre l’évolution du nombre de répliques, du CPU total et de la mémoire totale d’un service ClickHouse Cloud, et identifier les moments où ces valeurs ont changé."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'System Tables', 'Deployments and Scaling']
+keywords: ['taille du service', 'historique de mise à l’échelle', 'répliques', 'CGroupMaxCPU', 'CGroupMemoryTotal', 'asynchronous_metric_log', 'clusterAllReplicas']
+---
+
+Chaque réplique d’un service ClickHouse Cloud enregistre le CPU et la mémoire qui lui sont alloués sous la forme des métriques `CGroupMaxCPU` et `CGroupMemoryTotal` dans [`system.asynchronous_metric_log`](/fr/reference/system-tables/asynchronous_metric_log). Agrégez ces lignes par minute pour obtenir l’évolution du nombre de répliques, du CPU total et de la mémoire totale du service. Comparez ensuite chaque minute à la précédente pour obtenir la liste des moments où la taille a changé.
+
+## Répliques, CPU et mémoire par minute {#replicas-cpu-and-memory-per-minute}
+
+Définissez `start_time` et `end_time` en fonction de la période qui vous intéresse :
+
+```sql
+WITH
+    toDateTime('2026-11-30 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    count() AS replicas,
+    sum(cpu_cores) AS total_cpu_cores,
+    formatReadableSize(sum(memory_bytes)) AS total_memory
+FROM
+(
+    SELECT
+        toStartOfMinute(event_time) AS t,
+        hostname,
+        maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+        maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+    FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+    WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+        AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+        AND event_time >= start_time AND event_time < end_time
+    GROUP BY t, hostname
+)
+GROUP BY t
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+La requête interne renvoie les ressources allouées à chaque réplique, minute par minute. La colonne `hostname` contient le nom du serveur qui a écrit la ligne : la requête externe compte donc les répliques actives au cours de chaque minute et additionne leurs cœurs CPU et leur mémoire.
+
+## Uniquement les moments où la taille a changé {#only-the-moments-when-the-size-changed}
+
+Sur une longue période, ne conservez que les minutes où le nombre de répliques, le CPU ou la mémoire diffère de la minute précédente :
+
+```sql
+WITH
+    toDateTime('2026-11-01 00:00:00') AS start_time,
+    toDateTime('2026-12-01 00:00:00') AS end_time
+SELECT
+    t,
+    replicas,
+    total_cpu_cores,
+    formatReadableSize(total_memory_bytes) AS total_memory
+FROM
+(
+    SELECT
+        *,
+        lagInFrame((replicas, total_cpu_cores, total_memory_bytes)) OVER (ORDER BY t ASC) AS previous
+    FROM
+    (
+        SELECT
+            t,
+            count() AS replicas,
+            sum(cpu_cores) AS total_cpu_cores,
+            sum(memory_bytes) AS total_memory_bytes
+        FROM
+        (
+            SELECT
+                toStartOfMinute(event_time) AS t,
+                hostname,
+                maxIf(value, metric = 'CGroupMaxCPU') AS cpu_cores,
+                maxIf(value, metric = 'CGroupMemoryTotal') AS memory_bytes
+            FROM clusterAllReplicas('default', merge('system', '^asynchronous_metric_log'))
+            WHERE metric IN ('CGroupMaxCPU', 'CGroupMemoryTotal')
+                AND event_date BETWEEN toDate(start_time) AND toDate(end_time)
+                AND event_time >= start_time AND event_time < end_time
+            GROUP BY t, hostname
+        )
+        GROUP BY t
+        ORDER BY t ASC WITH FILL FROM toStartOfMinute(start_time) TO end_time STEP INTERVAL 1 MINUTE
+    )
+)
+WHERE (replicas, total_cpu_cores, total_memory_bytes) != previous
+ORDER BY t ASC
+SETTINGS skip_unavailable_shards = 1;
+```
+
+`WITH FILL` ajoute une ligne de zéros pour chaque minute de la période sans données, y compris les minutes qui précèdent la première ligne du journal et celles qui suivent la dernière, et [`lagInFrame`](/fr/reference/functions/window-functions/lagInFrame) renvoie les valeurs de la minute précédente. La première ligne de l’ensemble de résultats correspond à la taille au début de la période ou, si le service n’était pas en cours d’exécution à ce moment-là, à son premier démarrage. Chaque ligne suivante correspond à un changement, et un arrêt qui se prolonge jusqu’à la fin de la période constitue la dernière ligne.
+
+Dans les deux requêtes, définissez `end_time` au moins une minute avant l’heure actuelle. Le serveur écrit les lignes dans les tables de journaux avec un retard de quelques secondes : les minutes les plus récentes n’ont donc pas encore de lignes, ou pas toutes, et l’ensemble de résultats les présenterait comme un arrêt ou comme une taille réduite.
+
+## Comment interpréter l’ensemble de résultats {#how-to-read-the-result}
+
+* Les nombres sont des totaux pour l’ensemble des répliques. Pour afficher chaque réplique séparément, exécutez le `SELECT` interne du premier exemple avec sa clause `WITH`.
+* ClickHouse Cloud met à l’échelle et met à niveau un service en ajoutant de nouvelles répliques avant de supprimer les anciennes (voir [établissement avant rupture](/fr/products/cloud/features/autoscaling/make-before-break)). Tant que les deux coexistent, l’ensemble de résultats indique davantage de répliques, de CPU et de mémoire que la configuration du service.
+* Une ligne avec zéro réplique ne correspond pas à une taille mesurée. Elle signifie que les tables de journaux ne contiennent aucune ligne pour cette minute. En général, le service était inactif ou arrêté, mais la requête ne peut pas distinguer ce cas d’une minute au cours de laquelle des répliques en cours d’exécution n’ont écrit aucune métrique, et elle considère la minute suivante contenant des lignes comme un démarrage.
+* Les requêtes lisent les tables de journaux des répliques existant au moment où vous les exécutez. D’après la page sur l’établissement avant rupture, 30 jours de données des tables système sont conservés lors du remplacement des répliques ; ne vous attendez donc pas à disposer d’un historique plus ancien.
+* Les requêtes sur les tables système [empêchent la mise en veille du service](/fr/products/cloud/features/monitoring/system-tables#system-considerations) ; évitez donc de les exécuter selon une planification trop rapprochée.
+
+## Pages connexes {#related-pages}
+
+* [Comment vérifier avec SQL le CPU et la mémoire alloués à un service ClickHouse Cloud et utilisés par celui-ci](/fr/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql)
+* [Mise à l’échelle planifiée](/fr/products/cloud/features/autoscaling/scheduled-scaling#handling-bursty-workloads), qui fournit la requête permettant d’obtenir la taille actuelle de chaque réplique
+* [Mise à l’échelle automatique](/fr/products/cloud/features/autoscaling/overview)
+* [Exécution de requêtes sur la base de données système de ClickHouse](/fr/products/cloud/features/monitoring/system-tables)

@@ -2664,6 +2664,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 Если функция выполняется в контексте distributed таблицы, она создаёт обычный столбец со значениями для каждого сегмента.
 
 Требует привилегии `SELECT` для `system.macros`, как и чтение этой таблицы.
+Требует, чтобы для `system.macros` либо не было политики доступа к строкам, либо её условием была константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
   Эта функция является недетерминированной: она может возвращать разные результаты для одних и тех же аргументов.
@@ -2738,6 +2739,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 Возвращает текущее значение настройки MergeTree.
 
 Требует привилегии `SELECT` для `system.merge_tree_settings`, как и чтение этой таблицы.
+Требует, чтобы для `system.merge_tree_settings` либо не было политики доступа к строкам, либо была политика, условие которой — константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
   Эта функция недетерминированная: она может возвращать разные результаты для одних и тех же аргументов.
@@ -2751,7 +2753,7 @@ getMergeTreeSetting(setting_name)
 
 **Аргументы**
 
-* `setting_name` — Название настройки. [`String`](/ru/reference/data-types/string)
+* `setting_name` — Имя настройки. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
@@ -2854,6 +2856,7 @@ SELECT getServerPort('tcp_port');
 Возвращает текущее значение по имени настройки сервера.
 
 Требует привилегии `SELECT` для `system.server_settings`, как и чтение этой таблицы.
+Требует, чтобы для `system.server_settings` либо не была задана политика доступа к строкам, либо её условием была константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
   Эта функция является недетерминированной: она может возвращать разные результаты для одних и тех же аргументов.
@@ -2867,7 +2870,7 @@ getServerSetting(setting_name')
 
 **Аргументы**
 
-* `setting_name` — Название настройки сервера. [`String`](/ru/reference/data-types/string)
+* `setting_name` — Имя настройки сервера. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
@@ -3775,6 +3778,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 │                          0 │ AggregateFunction(sum, UInt8) │
 │                          1 │ AggregateFunction(sum, UInt8) │
 └────────────────────────────┴───────────────────────────────┘
+```
+
+## intersectAggregations {#intersectAggregations}
+
+Добавлено в: v26.12.0
+
+Принимает несколько состояний одной и той же агрегатной функции и возвращает состояние, которое имела бы функция,
+если бы агрегировались только значения, присутствующие во всех этих состояниях, т. е. пересечение множеств агрегированных значений.
+
+Функция обобщает [`bitmapAnd`](/ru/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+и [`uniqThetaIntersect`](/ru/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+на все агрегатные функции, поддерживающие пересечение состояний:
+
+* [`uniqExact`](/ru/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/ru/reference/functions/aggregate-functions/groupUniqArray) (без параметра `max_size`) и [`groupBitmap`](/ru/reference/functions/aggregate-functions/groupBitmap) хранят точное множество значений, поэтому результат точен;
+* [`uniq`](/ru/reference/functions/aggregate-functions/uniq) хранит детерминированную выборку хешей значений, и пересекаются хеши, а не сами значения. Результат вычисляется с более грубым из двух сэмплирований, поэтому он может быть менее точным, чем состояние, агрегированное непосредственно по пересечению. Различные значения с одинаковым 32-битным хешем также считаются общими, поэтому результат может показывать небольшое пересечение у множеств, не имеющих общих значений: два непересекающихся множества по 60 тысяч значений дают примерно одно ложное совпадение, а два непересекающихся множества по миллиону значений — несколько сотен. Если пересечение мало по сравнению с входными данными, оценка ненадёжна: в этом случае используйте `uniqExact` или `uniqTheta`;
+* [`uniqTheta`](/ru/reference/functions/aggregate-functions/uniqthetasketch) выполняет пересечение скетчей Theta.
+
+Состояния можно получить с помощью комбинаторов, сохраняющих состояние вложенной функции, например `-If` или `-Array`,
+а также с аргументами типа `Nullable`. Состояния [`uniqCombined`](/ru/reference/functions/aggregate-functions/uniqCombined)
+и [`uniqHLL12`](/ru/reference/functions/aggregate-functions/uniqHLL12) пересекать нельзя:
+по скетчу HyperLogLog невозможно определить, какие значения он содержит.
+
+**Синтаксис**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Аргументы**
+
+* `state1[, state2, ...]` — состояния одной и той же агрегатной функции или функций с одинаковым представлением состояния, например `uniqState` и `uniqIfState` для одних и тех же типов. [`AggregateFunction`](/ru/reference/data-types/aggregatefunction)
+
+**Возвращаемое значение**
+
+Возвращает состояние пересечения; тип совпадает с типом первого аргумента. [`AggregateFunction`](/ru/reference/data-types/aggregatefunction)
+
+**Примеры**
+
+**Точное пересечение**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Пересечение множеств значений**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
 ```
 
 ## isConstant {#isConstant}
@@ -5104,6 +5174,73 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
+```
+
+## planToASCII {#planToASCII}
+
+Добавлено в: v26.12.0
+
+Преобразует план запроса, который записывается в столбец `query_plan` таблицы [`system.query_log`](/ru/reference/system-tables/query_log) при включенной настройке [`log_query_plans`](/ru/reference/settings/session-settings/log-query#log_query_plans), в текстовое дерево в том виде, в каком его выводит `EXPLAIN ANALYZE`.
+
+Рендеринг выполняется по мере возможности: отображаются содержащиеся в плане шаги, их детали, индексы, проекции и статистика по каждому шагу. Проекции отображаются всегда, как при `EXPLAIN ANALYZE projections = 1`. Сводка запроса, которую `EXPLAIN ANALYZE` выводит над деревом, не отображается, поскольку время планирования, количество прочитанных строк и байтов, а также пиковое потребление памяти не входят в план. Эти данные хранятся в других столбцах `system.query_log`.
+
+Пустой план, например план строки `QueryStart`, преобразуется в пустую строку. План, который не удалось записать, преобразуется в `Error: ` с указанием причины; то же самое происходит с планом версии, которую данный сервер не умеет читать. Благодаря этому одна такая строка не приводит к ошибке запроса, обрабатывающего множество строк.
+
+**Синтаксис**
+
+```sql
+planToASCII(query_plan)
+```
+
+**Аргументы**
+
+* `query_plan` — план запроса в формате JSON в том виде, в каком он хранится в столбце `query_plan` таблицы `system.query_log`. [`JSON`](/ru/reference/data-types/newjson) или [`String`](/ru/reference/data-types/string)
+
+**Возвращаемое значение**
+
+План запроса в виде текстового дерева. [`String`](/ru/reference/data-types/string)
+
+**Примеры**
+
+**Вывод плана последнего запроса, для которого план был записан в журнал**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
