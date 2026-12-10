@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -43,6 +44,7 @@
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
+#include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
@@ -2827,6 +2829,26 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
 
     return std::make_shared<MergeTreeIndexText>(std::move(metadata_snapshot), index, index_params, std::move(tokenizer), std::move(posting_list_codec));
+}
+
+VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> getTextIndexTransformExpressions(const IndexDescription & index)
+{
+    VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> res;
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+
+    auto add = [&](const String & option, const String & placeholder_name, const DataTypePtr & placeholder_type)
+    {
+        ASTPtr ast = extractASTOption(options, option, false);
+        if (!ast)
+            return;
+        ast = ast->clone();
+        replaceExpressionToIdentifier(ast, getIndexExpressionNames(index), placeholder_name);
+        res.emplace_back(std::move(ast), NamesAndTypesList{{placeholder_name, placeholder_type}});
+    };
+
+    add(ARGUMENT_PREPROCESSOR, "__text_index_column", index.data_types.front());
+    add(ARGUMENT_POSTPROCESSOR, "__text_index_token", std::make_shared<DataTypeString>());
+    return res;
 }
 
 void textIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & settings)

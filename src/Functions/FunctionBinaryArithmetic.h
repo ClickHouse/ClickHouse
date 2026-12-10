@@ -2668,6 +2668,20 @@ public:
         if (array_element_function)
             return array_element_function->getStability({});
 
+        /// The elements of tuples are calculated by another function, such as `tuplePlus`, which builds a function
+        /// for each pair of the elements.
+        if (prepared_tuple_function)
+            return prepared_tuple_function->getStability(arguments);
+
+        if (prepared_tuple_and_number_function)
+        {
+            /// The number is the second argument of the function, see `executeTupleNumberOperator`.
+            ColumnsWithTypeAndName new_arguments = arguments;
+            if (new_arguments.size() == 2 && isNumber(new_arguments[0].type))
+                std::swap(new_arguments[0], new_arguments[1]);
+            return prepared_tuple_and_number_function->getStability(new_arguments);
+        }
+
         if (!prepared_interval_function && !prepared_date_tuple_of_intervals_function)
             return FunctionStability::Stable;
 

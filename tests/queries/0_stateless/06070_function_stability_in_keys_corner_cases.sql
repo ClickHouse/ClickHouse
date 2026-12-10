@@ -25,6 +25,17 @@ CREATE TABLE t_stability (m Map(String, String)) ENGINE = MergeTree ORDER BY CAS
 -- A sampling key that is not in the sorting key.
 CREATE TABLE t_stability (id UInt64, t DateTime) ENGINE = MergeTree ORDER BY id SAMPLE BY intHash32(toStartOfDay(t))
     SETTINGS compatibility_allow_sampling_expression_not_in_primary_key = 1; -- { serverError BAD_ARGUMENTS }
+-- The arithmetic of tuples applies the operator to their elements.
+CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32((tuple(d) + tuple(INTERVAL 1 DAY)).1); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32((tuple(d) - tuple(INTERVAL 1 MONTH)).1); -- { serverError BAD_ARGUMENTS }
+-- The preprocessor and the postprocessor of a text index determine the stored tokens.
+CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = removeGarbageParametersFromURL(s)))
+    ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, postprocessor = removeGarbageParametersFromURL(s)))
+    ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_stability (s String) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_stability ADD INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = removeGarbageParametersFromURL(s)); -- { serverError BAD_ARGUMENTS }
+DROP TABLE t_stability;
 
 SELECT 'allowed';
 CREATE TABLE t_stability (t Time, t64 Time64(3)) ENGINE = MergeTree ORDER BY (addSeconds(t, 1), addMinutes(t64, 1));
@@ -38,6 +49,11 @@ DROP TABLE t_stability;
 CREATE TABLE t_stability (d Date32) ENGINE = MergeTree ORDER BY toStartOfInterval(d, INTERVAL 1 MONTH, 'Europe/Berlin');
 DROP TABLE t_stability;
 CREATE TABLE t_stability (a Array(Tuple(String, String))) ENGINE = MergeTree ORDER BY CAST(a AS Map(String, String));
+DROP TABLE t_stability;
+CREATE TABLE t_stability (d DateTime('UTC')) ENGINE = MergeTree ORDER BY toUInt32((tuple(d) + tuple(INTERVAL 1 DAY)).1);
+DROP TABLE t_stability;
+CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(s), postprocessor = upper(s)))
+    ENGINE = MergeTree ORDER BY tuple();
 DROP TABLE t_stability;
 
 SELECT 'an index that is dropped is not analyzed';

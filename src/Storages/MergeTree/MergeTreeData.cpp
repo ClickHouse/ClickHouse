@@ -2598,14 +2598,36 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
                 add_function(owner, std::move(function));
         };
 
-        auto other_index_ast = [&](const String & name) -> ASTPtr
+        auto get_other_index = [&](const String & name) -> const IndexDescription *
         {
             if (!other_metadata)
                 return nullptr;
             for (const auto & index : other_metadata->secondary_indices)
                 if (index.name == name)
-                    return index.expression_list_ast;
+                    return &index;
             return nullptr;
+        };
+
+        /// The `preprocessor` and the `postprocessor` of a text index are compiled separately from the index expression,
+        /// but they determine the stored tokens as well.
+        auto add_text_index_transforms = [&](const String & owner, const IndexDescription & index, const IndexDescription * other_index)
+        {
+            if (only_common && !other_index)
+                return;
+            /// An index that the `ALTER` keeps as it is has the same functions in the old and in the new metadata.
+            auto format = [](const ASTPtr & ast) { return ast ? ast->formatWithSecretsOneLine() : String{}; };
+            if (other_index && other_index->type == index.type && format(other_index->arguments) == format(index.arguments)
+                && format(other_index->expression_list_ast) == format(index.expression_list_ast))
+                return;
+
+            for (const auto & [transform_ast, transform_columns] : getTextIndexTransformExpressions(index))
+            {
+                const auto transform_dag = analyzeExpressionToActionsDAG(transform_ast, transform_columns, analysis_context);
+                for (auto & function : collectUnstableFunctions(transform_dag))
+                    add_function(owner, std::move(function));
+                for (auto & function : collectUnstableFunctionsInFoldedConstants(transform_ast, transform_columns, analysis_context))
+                    add_function(owner, std::move(function));
+            }
         };
 
         add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast,
@@ -2620,8 +2642,15 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
         add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast,
             other_metadata ? other_metadata->unique_key.expression_list_ast : nullptr);
         for (const auto & index : metadata.secondary_indices)
-            if (!index.isImplicitlyCreated())
-                add("skip index " + backQuoteIfNeed(index.name), index.expression, index.expression_list_ast, other_index_ast(index.name));
+        {
+            if (index.isImplicitlyCreated())
+                continue;
+            const String owner = "skip index " + backQuoteIfNeed(index.name);
+            const IndexDescription * other_index = get_other_index(index.name);
+            add(owner, index.expression, index.expression_list_ast, other_index ? other_index->expression_list_ast : nullptr);
+            if (index.type == "text")
+                add_text_index_transforms(owner, index, other_index);
+        }
         return violations;
     };
 

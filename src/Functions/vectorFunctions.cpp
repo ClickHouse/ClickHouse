@@ -170,6 +170,43 @@ public:
         return std::make_shared<DataTypeTuple>(std::move(current_types));
     }
 
+    /// The elements are calculated by the functions built for their types, such as `plus` of a `DateTime` and an interval,
+    /// which can depend on a time zone. If the arguments are not known, the answer is for any arguments of the function.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto func = FunctionFactory::instance().get(FuncName::name, context);
+        if (arguments.size() < 2)
+            return func->getStability({});
+
+        const auto * first_tuple = checkAndGetDataType<DataTypeTuple>(arguments[0].type.get());
+        if (!first_tuple)
+            return func->getStability({});
+        DataTypes current_types = first_tuple->getElements();
+        Columns current_elements = arguments[0].column ? getTupleElements(*arguments[0].column) : Columns();
+
+        FunctionStability res = FunctionStability::Stable;
+        for (size_t i = 1; i < arguments.size(); ++i)
+        {
+            const auto * right_tuple = checkAndGetDataType<DataTypeTuple>(arguments[i].type.get());
+            if (!right_tuple || right_tuple->getElements().size() != current_types.size())
+                return func->getStability({});
+            const auto & right_types = right_tuple->getElements();
+            Columns right_elements = arguments[i].column ? getTupleElements(*arguments[i].column) : Columns();
+
+            for (size_t j = 0; j < current_types.size(); ++j)
+            {
+                ColumnWithTypeAndName left{current_elements.empty() ? nullptr : current_elements[j], current_types[j], {}};
+                ColumnWithTypeAndName right{right_elements.empty() ? nullptr : right_elements[j], right_types[j], {}};
+                ColumnsWithTypeAndName element_arguments{left, right};
+                auto elem_func = func->build(element_arguments);
+                res = std::max(res, elem_func->getStability(element_arguments));
+                current_types[j] = elem_func->getResultType();
+            }
+            current_elements = {};
+        }
+        return res;
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto * first_tuple = checkAndGetDataType<DataTypeTuple>(arguments[0].type.get());
@@ -374,6 +411,30 @@ public:
         }
 
         return std::make_shared<DataTypeTuple>(types);
+    }
+
+    /// The elements are calculated by the functions built for their types. If the arguments are not known,
+    /// the answer is for any arguments of the function.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto func = FunctionFactory::instance().get(FuncName::name, context);
+        if (arguments.size() != 2)
+            return func->getStability({});
+
+        const auto * cur_tuple = checkAndGetDataType<DataTypeTuple>(arguments[0].type.get());
+        if (!cur_tuple)
+            return func->getStability({});
+        const auto & cur_types = cur_tuple->getElements();
+        Columns cur_elements = arguments[0].column ? getTupleElements(*arguments[0].column) : Columns();
+
+        FunctionStability res = FunctionStability::Stable;
+        for (size_t i = 0; i < cur_types.size(); ++i)
+        {
+            ColumnWithTypeAndName cur{cur_elements.empty() ? nullptr : cur_elements[i], cur_types[i], {}};
+            ColumnsWithTypeAndName element_arguments{cur, arguments[1]};
+            res = std::max(res, func->build(element_arguments)->getStability(element_arguments));
+        }
+        return res;
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
