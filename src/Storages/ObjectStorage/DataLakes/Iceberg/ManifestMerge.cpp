@@ -13,6 +13,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/logger_useful.h>
 #include <Poco/String.h>
@@ -158,7 +159,7 @@ IcebergPathFromMetadata getManifestListPath(const Poco::JSON::Object::Ptr & meta
     {
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg metadata has no snapshot with the id {}", snapshot_id);
 }

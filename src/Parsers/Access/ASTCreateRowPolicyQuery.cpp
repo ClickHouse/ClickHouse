@@ -7,6 +7,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <boost/container/flat_set.hpp>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
 
@@ -56,9 +57,9 @@ namespace
     }
 
 
-    void formatForClauses(const std::vector<std::pair<RowPolicyFilterType, ASTPtr>> & filters, bool alter, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatForClauses(const VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> & filters, bool alter, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
-        std::vector<std::pair<RowPolicyFilterType, String>> filters_as_strings;
+        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, String>> filters_as_strings;
         WriteBufferFromOwnString temp_buf;
         for (const auto & [filter_type, filter] : filters)
         {

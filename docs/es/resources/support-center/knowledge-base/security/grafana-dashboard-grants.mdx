@@ -1,0 +1,91 @@
+---
+title: '¿Qué permisos necesita un usuario de Grafana para dashboards que leen las tablas del sistema de ClickHouse?'
+sidebarTitle: 'Permisos para paneles de monitorización de Grafana'
+slug: /resources/support-center/knowledge-base/security/grafana-dashboard-grants
+description: 'Cree un rol para los paneles de monitorización de Grafana: SELECT sobre las tablas del sistema que leen los paneles, además de los privilegios SHOW para que esas tablas no aparezcan vacías.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Tools and Utilities']
+keywords: ['Grafana', 'dashboards', 'tablas del sistema', 'GRANT', 'usuario de monitorización']
+---
+
+Los dashboards de Grafana que monitorizan ClickHouse consultan tablas de la base de datos `system`, por lo que no necesitan el usuario `default`. Cree un rol con `SELECT` sobre las tablas del sistema que leen los paneles, añada los privilegios `SHOW` que hacen visibles las filas de esas tablas y asigne el rol a un usuario dedicado.
+
+## Crear el rol y el usuario {#create-the-role-and-the-user}
+
+El siguiente rol cubre las tablas del sistema que consultan los dashboards `ClickHouse - Cluster Analysis`, `ClickHouse - Data Analysis` y `ClickHouse - Query Analysis`, incluidos en el [plugin de fuente de datos de ClickHouse para Grafana](https://github.com/grafana/clickhouse-datasource/tree/main/src/dashboards):
+
+```sql
+CREATE ROLE grafana_monitoring;
+
+GRANT SELECT ON system.clusters TO grafana_monitoring;
+GRANT SELECT ON system.databases TO grafana_monitoring;
+GRANT SELECT ON system.tables TO grafana_monitoring;
+GRANT SELECT ON system.columns TO grafana_monitoring;
+GRANT SELECT ON system.parts TO grafana_monitoring;
+GRANT SELECT ON system.detached_parts TO grafana_monitoring;
+GRANT SELECT ON system.merges TO grafana_monitoring;
+GRANT SELECT ON system.mutations TO grafana_monitoring;
+GRANT SELECT ON system.replicas TO grafana_monitoring;
+GRANT SELECT ON system.dictionaries TO grafana_monitoring;
+GRANT SELECT ON system.disks TO grafana_monitoring;
+GRANT SELECT ON system.query_log TO grafana_monitoring;
+
+GRANT SHOW ON *.* TO grafana_monitoring;
+
+CREATE USER grafana IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT grafana_monitoring TO grafana;
+```
+
+Use el usuario `grafana` en la [configuración del origen de datos](/es/integrations/connectors/data-visualization/grafana).
+
+Para adaptar la lista a sus dashboards, busque `system.` en el SQL de sus paneles y otorgue el permiso `SELECT` sobre cada tabla que encuentre. Si un panel falla con un error `ACCESS_DENIED`, el mensaje indica qué permiso falta, por ejemplo:
+
+```text
+Code: 497. DB::Exception: grafana: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+El plugin también incluye el `Advanced ClickHouse Monitoring Dashboard`. Sus paneles leen las tablas de registros de métricas mediante la función de tabla [`merge`](/es/reference/functions/table-functions/merge), y sus paneles `Cloud overview` consultan todas las réplicas con `clusterAllReplicas`. Para este panel de control, añada lo siguiente:
+
+```sql
+GRANT SELECT ON system.metric_log* TO grafana_monitoring;
+GRANT SELECT ON system.asynchronous_metric_log* TO grafana_monitoring;
+GRANT REMOTE ON *.* TO grafana_monitoring;
+```
+
+El permiso `REMOTE` es necesario para cualquier panel que utilice la función de tabla `cluster` o `clusterAllReplicas`. Para ver los mismos permisos aplicados al panel de control integrado en ClickHouse, consulte [¿Qué permisos necesita un usuario para utilizar el Panel avanzado integrado?](/es/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard).
+
+`system.query_log` contiene el texto de las consultas de todos los usuarios. Exclúyalo del rol si las personas que utilizan los dashboards no deben verlas.
+
+## Por qué se necesitan los privilegios `SHOW` {#why-the-show-privileges-are-needed}
+
+No basta con tener `SELECT` sobre una tabla del sistema en el caso de las tablas que describen bases de datos, tablas, columnas y diccionarios. Estas tablas devuelven solo las filas de los objetos que el usuario tiene permitido ver, por lo que, sin privilegios `SHOW`, los paneles aparecen vacíos y no se notifica ningún error. En el rol anterior, esto afecta a:
+
+| Tabla del sistema                                                                                                | Las filas son visibles con |
+| ---------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `system.databases`                                                                                               | `SHOW DATABASES`           |
+| `system.tables`, `system.parts`, `system.detached_parts`, `system.merges`, `system.mutations`, `system.replicas` | `SHOW TABLES`              |
+| `system.columns`                                                                                                 | `SHOW COLUMNS`             |
+| `system.dictionaries`                                                                                            | `SHOW DICTIONARIES`        |
+
+`GRANT SHOW ON *.*` concede estos cuatro privilegios para todas las bases de datos. Expone los nombres y la estructura de los objetos, no sus datos: con este rol, un `SELECT` sobre una tabla fuera de la base de datos `system` se sigue rechazando. Para limitar lo que muestran los dashboards, conceda `SHOW` sobre bases de datos concretas, por ejemplo `GRANT SHOW ON db1.* TO grafana_monitoring`.
+
+`system.clusters`, `system.disks` y `system.query_log` no se filtran de esta manera. Para obtener más detalles y la lista de otras tablas filtradas, consulte [¿Por qué `system.parts` está vacía para un usuario que tiene `SELECT` sobre ella?](/es/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select).
+
+## Ajustes que modifica el plugin {#settings-that-the-plugin-changes}
+
+El rol hace que el usuario sea de solo lectura mediante sus privilegios, pero dicho usuario aún puede cambiar los ajustes de consulta. Esto es importante porque, como se explica en la [guía de integración de Grafana](/es/integrations/connectors/data-visualization/grafana#2-making-a-read-only-user), el usuario debe poder modificar el parámetro de configuración `max_execution_time`.
+
+Si además restringe al usuario con `readonly = 1`, ya no podrá cambiar ningún ajuste, por lo que debe permitir este de forma explícita:
+
+```sql
+ALTER USER grafana SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+## Documentación relacionada {#related-documentation}
+
+* [Plugin de fuente de datos de ClickHouse para Grafana](/es/integrations/connectors/data-visualization/grafana)
+* [`GRANT`: los privilegios `SHOW`](/es/reference/statements/grant#show)
+* [Restricciones sobre los ajustes](/es/concepts/features/configuration/settings/constraints-on-settings)
+* [¿Cómo creo un usuario o rol de solo lectura?](/es/resources/support-center/knowledge-base/security/create-read-only-user)

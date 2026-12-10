@@ -3,6 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Core/Field.h>
 #include <Common/SettingConstraintWritability.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -17,7 +18,7 @@ public:
     std::optional<Field> value;
     std::optional<Field> min_value;
     std::optional<Field> max_value;
-    std::vector<Field> disallowed_values;
+    VectorWithMemoryTracking<Field> disallowed_values;
     std::optional<SettingConstraintWritability> writability;
     bool id_mode = false;  /// If true then `parent_profile` keeps UUID, not a name.
     bool use_inherit_keyword = false;  /// If true then this element is a part of ASTCreateSettingsProfileQuery.
@@ -44,7 +45,7 @@ protected:
 class ASTSettingsProfileElements : public IAST
 {
 public:
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
 
     bool empty() const;
 

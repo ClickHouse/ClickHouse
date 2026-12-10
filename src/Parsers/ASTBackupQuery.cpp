@@ -17,6 +17,7 @@
 #include <Common/quoteString.h>
 
 #include <algorithm>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -46,7 +47,7 @@ namespace
         }
     }
 
-    void formatExceptDatabases(const std::set<String> & except_databases, WriteBuffer & ostr, const IAST::FormatSettings &)
+    void formatExceptDatabases(const ExceptDatabaseNames & except_databases, WriteBuffer & ostr, const IAST::FormatSettings &)
     {
         if (except_databases.empty())
             return;
@@ -62,7 +63,7 @@ namespace
         }
     }
 
-    void formatExceptTables(const std::set<DatabaseAndTableName> & except_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names=false)
+    void formatExceptTables(const ExceptTableNames & except_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names=false)
     {
         if (except_tables.empty())
             return;
@@ -93,7 +94,7 @@ namespace
         return backQuoteIfNeed(name);
     }
 
-    void formatExceptDataTables(const std::set<DatabaseAndTableName> & except_data_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names=false)
+    void formatExceptDataTables(const ExceptTableNames & except_data_tables, WriteBuffer & ostr, const IAST::FormatSettings &, bool only_table_names=false)
     {
         if (except_data_tables.empty())
             return;
@@ -205,7 +206,7 @@ namespace
         }
     }
 
-    void formatElements(const std::vector<Element> & elements, WriteBuffer & ostr, const IAST::FormatSettings & format)
+    void formatElements(const VectorWithMemoryTracking<Element> & elements, WriteBuffer & ostr, const IAST::FormatSettings & format)
     {
         bool need_comma = false;
         for (const auto & element : elements)

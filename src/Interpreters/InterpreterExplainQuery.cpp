@@ -194,16 +194,10 @@ namespace
                 return view && view->isParameterizedView();
             };
 
-            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, query_context);
+            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
             StoragePtr storage;
             if (!table_name.empty())
                 storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
-            /// A view whose own name has a dot: `` `v.x`(...) ``.
-            if (!is_parameterized_view(storage) && !func->isCompoundName() && table_name != func->name)
-            {
-                table_name = func->name;
-                storage = DatabaseCatalog::instance().tryGetTable({query_context->getCurrentDatabase(), table_name}, query_context);
-            }
             if (!is_parameterized_view(storage))
                 return;
 
@@ -1113,7 +1107,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
+        if (ast.getKind() != ASTExplainQuery::WhatIf)
+            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 

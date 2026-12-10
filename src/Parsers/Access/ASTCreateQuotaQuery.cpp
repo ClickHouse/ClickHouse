@@ -7,6 +7,7 @@
 #include <base/range.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -126,7 +127,7 @@ namespace
         }
     }
 
-    void formatIntervalsWithLimits(const std::vector<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatIntervalsWithLimits(const VectorWithMemoryTracking<ASTCreateQuotaQuery::Limits> & all_limits, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         bool need_comma = false;
         for (const auto & limits : all_limits)

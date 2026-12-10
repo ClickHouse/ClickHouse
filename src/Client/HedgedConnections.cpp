@@ -344,7 +344,7 @@ std::string HedgedConnections::dumpAddresses() const
     return addresses;
 }
 
-void HedgedConnections::sendCancel()
+void HedgedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -364,9 +364,17 @@ void HedgedConnections::sendCancel()
     cancelled = true;
 
     for (auto & offset_status : offset_states)
+    {
         for (auto & replica : offset_status.replicas)
-            if (replica.connection)
+        {
+            if (!replica.connection)
+                continue;
+            if (no_wait)
+                replica.connection->sendCancelNoWait();
+            else
                 replica.connection->sendCancel();
+        }
+    }
 }
 
 Packet HedgedConnections::drain()
