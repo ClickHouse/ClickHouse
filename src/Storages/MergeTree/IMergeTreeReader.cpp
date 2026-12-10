@@ -668,8 +668,18 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     if (is_missing)
         return {};
 
+    /// If the part holds the column of the subcolumn, the subcolumn is read only from it. When the type of the
+    /// column in the part has no such subcolumn (a `Tuple` column `a.key_x` that got an element `y` by a
+    /// metadata-only `ALTER`), the default belongs there, not another split of the name: the key `x.y` of a `Map`
+    /// column `a`, or the typed path `x.y` of a `JSON` column `a`, is another column of the table.
+    auto is_read_from_other_column = [&](const NameAndTypePair & column_in_part)
+    {
+        return !subcolumn_name.empty() && !requested_as_nested && !stored_columns.hasPhysical(name_in_part)
+            && column_in_part.getNameInStorage() != name_in_storage;
+    };
+
     auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns();
-    if (auto column_in_part = part_columns.tryGetColumn(options, name_in_part))
+    if (auto column_in_part = part_columns.tryGetColumn(options, name_in_part); column_in_part && !is_read_from_other_column(*column_in_part))
         return column_in_part;
 
     /// Resolve a dynamic subcolumn against the serialization the part holds for its column, instead of building one.
@@ -687,12 +697,7 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     /// Other splits of the name into a column and a subcolumn are resolved by the general lookup.
     auto column_in_part = part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name_in_part);
 
-    /// If the part holds the column of the subcolumn, the subcolumn is read only from it. When the type of the
-    /// column in the part has no such subcolumn (a `Tuple` column `a.key_x` that got an element `y` by a
-    /// metadata-only `ALTER`), the default belongs there, not another split of the name: the key `x.y` of a `Map`
-    /// column `a` is another column of the table.
-    if (column_in_part && !subcolumn_name.empty() && !requested_as_nested && !stored_columns.hasPhysical(name_in_part)
-        && column_in_part->getNameInStorage() != name_in_storage)
+    if (column_in_part && is_read_from_other_column(*column_in_part))
         return {};
 
     return column_in_part;
