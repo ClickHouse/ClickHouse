@@ -1011,6 +1011,18 @@ bool isCompatible(
         if ((name == "in" || name == "notIn") && !removeNullMembersFromINSet(*function))
             return false;
 
+        /// `f NOT IN (a, b)` is `f != a AND f != b`, and `f IN (a, b)` under `NOT` is the same. PostgreSQL reads a string
+        /// like `'-nan'` as `NaN` and finds it in the set, but ClickHouse reads it with the sign bit set and does not match
+        /// the `NaN` it gets from PostgreSQL, so a `NaN` row is dropped that ClickHouse keeps. Keep such a predicate local
+        /// when a member of the set may be `NaN`. The `NULL` members are removed above.
+        if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL && name == (negated ? "in" : "notIn")
+            && function->arguments->children.size() == 2 && containsFloatColumn(function->arguments->children[0], available_columns))
+        {
+            bool understood = true;
+            if (countNaNCapableOperands(function->arguments->children[1], available_columns, understood) > 0 || !understood)
+                return false;
+        }
+
         const bool is_comparison = isComparisonName(name);
 
         /// The converter is asked about the comparisons of a column, and `1 = 1` has no column.

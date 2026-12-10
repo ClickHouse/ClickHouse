@@ -1029,6 +1029,19 @@ TEST(TransformQueryForExternalDatabase, NaNComparisonsInPostgreSQL)
     check_postgresql({"nullable_float_col"},
         "SELECT nullable_float_col FROM table WHERE isNotNull(nullable_float_col)",
         R"(SELECT "nullable_float_col" FROM "test"."table" WHERE "nullable_float_col" IS NOT NULL)");
+    /// `NOT IN` is a chain of `!=`: PostgreSQL reads `'-nan'` as `NaN`, and ClickHouse does not match it with the `NaN` it reads.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col NOT IN ('-nan', 1)",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col IN ('-nan', 1))",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col NOT IN (1, 2)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" NOT IN (1, 2))");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col IN ('-nan', 1)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" IN ('-nan', 1))");
     /// Without a floating-point column nothing changes.
     check_postgresql({"column"},
         "SELECT column FROM table WHERE (column = 1) != (column = 2)",
