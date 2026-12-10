@@ -13,9 +13,7 @@ doc_type: 'reference'
   공식 통합은 [통합 페이지](/ko/integrations/home)를 참조하십시오.
 </Warning>
 
-<div id="infrastructure-products">
-  ## 인프라 제품
-</div>
+## 인프라 제품 {#infrastructure-products}
 
 <Accordion title="관계형 데이터베이스 관리 시스템">
   * [MySQL](https://www.mysql.com)
@@ -59,7 +57,9 @@ doc_type: 'reference'
 
 <Accordion title="컨테이너 오케스트레이션">
   * [Kubernetes](https://kubernetes.io)
-    * [clickhouse-operator](https://github.com/Altinity/clickhouse-operator)
+    * [Altinity Kubernetes Operator for ClickHouse](https://github.com/Altinity/clickhouse-operator)
+
+  공식 오퍼레이터는 [ClickHouse Operator](/ko/products/kubernetes-operator/overview)입니다.
 </Accordion>
 
 <Accordion title="구성 관리">
@@ -86,7 +86,8 @@ doc_type: 'reference'
   * [Zabbix](https://www.zabbix.com)
     * [clickhouse-zabbix-template](https://github.com/Altinity/clickhouse-zabbix-template)
   * [Sematext](https://sematext.com/)
-    * [clickhouse integration](https://github.com/sematext/sematext-agent-integrations/tree/master/clickhouse)
+    * [clickhouse 통합](https://github.com/sematext/sematext-agent-integrations/tree/master/clickhouse)
+  * [QueryBurn](https://github.com/ofeliacode/queryburn) - `system.query_log`를 스캔하고 비용이 많이 드는 ClickHouse 쿼리에 대해 Telegram 알림을 전송하는 읽기 전용 에이전트입니다.
 </Accordion>
 
 <Accordion title="로깅">
@@ -101,6 +102,8 @@ doc_type: 'reference'
 <Accordion title="Geo">
   * [MaxMind](https://dev.maxmind.com/geoip/)
     * [clickhouse-maxmind-geoip](https://github.com/AlexeyKupershtokh/clickhouse-maxmind-geoip)
+  * [GridPin](https://gridpin.dev)
+    * [gridpin/integrations/clickhouse](https://github.com/gridpin/gridpin/tree/main/integrations/clickhouse) - 직접 운영하는 무료 오픈 소스 지오코더인 GridPin으로 SQL에서 주소를 지오코딩하는 실행형 사용자 정의 함수(user-defined function) `geocode(address)`입니다. 자가 관리형 서버에서 사용할 수 있습니다.
 </Accordion>
 
 <Accordion title="AutoML">
@@ -108,9 +111,7 @@ doc_type: 'reference'
     * [MindsDB](https://github.com/mindsdb/mindsdb) - ClickHouse와 통합되어 ClickHouse의 데이터를 다양한 AI/ML 모델에서 활용할 수 있게 합니다.
 </Accordion>
 
-<div id="programming-language-ecosystems">
-  ## 프로그래밍 언어 생태계
-</div>
+## 프로그래밍 언어 생태계 {#programming-language-ecosystems}
 
 <Accordion title="Python">
   * [SQLAlchemy](https://www.sqlalchemy.org)

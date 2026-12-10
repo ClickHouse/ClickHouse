@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
 
 #include <IO/Expect404ResponseScope.h>
@@ -11,10 +12,24 @@
 #include <IO/copyData.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/IDiskTransaction.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+
+namespace ProfileEvents
+{
+    extern const Event ExternalPackedPartWriterCompressedBytes;
+    extern const Event ExternalPackedPartWriterUncompressedBytes;
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric TemporaryFilesForPackedParts;
+}
 
 namespace DB
 {
@@ -63,22 +78,34 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::create(
 
 MutableDataPartStoragePtr DataPartStorageOnDiskPacked::getProjection(const std::string & name, bool use_parent_transaction) // NOLINT
 {
-    return std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(volume, fs::path(root_path) / part_dir, name, use_parent_transaction ? transaction : nullptr, getReadSettings()));
+    auto projection = std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, use_parent_transaction ? transaction : nullptr, getReadSettings()));
+    if (projection->writer && temporary_data_for_transaction)
+    {
+        projection->temporary_data_for_transaction = temporary_data_for_transaction;
+        projection->setTemporaryDataToWriter();
+    }
+    return projection;
 }
 
 MutableDataPartStoragePtr DataPartStorageOnDiskPacked::getProjectionNoInitialize(const std::string & name, bool use_parent_transaction) // NOLINT
 {
-    return std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(volume, fs::path(root_path) / part_dir, name, use_parent_transaction ? transaction : nullptr, getReadSettings(), false));
+    auto projection = std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, use_parent_transaction ? transaction : nullptr, getReadSettings(), false));
+    if (projection->writer && temporary_data_for_transaction)
+    {
+        projection->temporary_data_for_transaction = temporary_data_for_transaction;
+        projection->setTemporaryDataToWriter();
+    }
+    return projection;
 }
 
 DataPartStoragePtr DataPartStorageOnDiskPacked::getProjection(const std::string & name) const
 {
-    return std::make_shared<DataPartStorageOnDiskPacked>(volume, std::string(fs::path(root_path) / part_dir), name, getReadSettings());
+    return std::make_shared<DataPartStorageOnDiskPacked>(volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, getReadSettings());
 }
 
 bool DataPartStorageOnDiskPacked::exists() const
 {
-    return volume->getDisk()->existsFileOrDirectory(fs::path(root_path) / part_dir);
+    return volume->getDisk()->existsFileOrDirectory(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)));
 }
 
 bool DataPartStorageOnDiskPacked::existsDirectory(const std::string & file_name) const
@@ -89,7 +116,7 @@ bool DataPartStorageOnDiskPacked::existsDirectory(const std::string & file_name)
     /// exceed the OS filename limit, so probing them would throw ENAMETOOLONG instead of returning false
     /// and wrongly mark the part broken during checkConsistency.
     if (isWrittenSeparately(file_name))
-        return volume->getDisk()->existsDirectory(fs::path(root_path) / part_dir / file_name);
+        return volume->getDisk()->existsDirectory(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)));
     return false;
 }
 
@@ -102,7 +129,7 @@ public:
         : files(std::move(files_))
         , files_it(files.begin())
         , disk(std::move(disk_))
-        , dir_it(disk->iterateDirectory(fs::path(root_path_) / part_dir_))
+        , dir_it(disk->iterateDirectory(pathToGenericString(pathFromString(root_path_) / pathFromString(part_dir_))))
         , part_dir(part_dir_)
     {
     }
@@ -119,7 +146,7 @@ public:
         ++files_it;
     }
 
-    bool isValid() const override
+    [[nodiscard]] bool isValid() const override
     {
         if (files_it == files.end())
         {
@@ -130,7 +157,7 @@ public:
         return true;
     }
 
-    bool isFile() const override
+    [[nodiscard]] bool isFile() const override
     {
         if (files_it == files.end())
         {
@@ -141,7 +168,7 @@ public:
         return true;
     }
 
-    std::string name() const override
+    [[nodiscard]] std::string name() const override
     {
         if (files_it == files.end())
         {
@@ -152,7 +179,7 @@ public:
         return *files_it;
     }
 
-    std::string path() const override
+    [[nodiscard]] std::string path() const override
     {
         if (files_it == files.end())
         {
@@ -160,7 +187,7 @@ public:
             return dir_it->path();
         }
 
-        return fs::path(part_dir) / *files_it;
+        return pathToGenericString(pathFromString(part_dir) / pathFromString(*files_it));
     }
 
 private:
@@ -189,7 +216,7 @@ Poco::Timestamp DataPartStorageOnDiskPacked::getFileLastModified(const String & 
 {
     auto disk = volume->getDisk();
     if (isWrittenSeparately(file_name))
-        return disk->getLastModified(fs::path(root_path) / part_dir / file_name);
+        return disk->getLastModified(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)));
 
     if (!reader)
         throw Exception(ErrorCodes::NOT_INITIALIZED,
@@ -216,12 +243,14 @@ bool DataPartStorageOnDiskPacked::existsFileImpl(const std::string & file_name) 
 
     auto disk = volume->getDisk();
     if (isWrittenSeparately(file_name))
-        return disk->existsFile(fs::path(root_path) / part_dir / file_name);
+        return disk->existsFile(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)));
 
+    /// The reader exists only for an existing archive, so probing the archive for every file it holds
+    /// only costs a metadata lookup per column stream of a wide part.
     if (!reader)
         return false;
 
-    return disk->existsFile(getRelativeDataPath()) && reader->exists(file_name);
+    return reader->exists(file_name);
 }
 
 size_t DataPartStorageOnDiskPacked::getFileSizeImpl(const String & file_name) const
@@ -235,16 +264,14 @@ size_t DataPartStorageOnDiskPacked::getFileSizeImpl(const String & file_name) co
 
     auto disk = volume->getDisk();
     if (isWrittenSeparately(file_name))
-        return disk->getFileSize(fs::path(root_path) / part_dir / file_name);
+        return disk->getFileSize(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)));
 
     /// The archive itself is a physical file on disk; its size can be read directly
     /// without going through the packed index (which only knows individual file sizes).
     if (file_name == DATA_FILE_NAME)
-        return disk->getFileSize(fs::path(root_path) / part_dir / DATA_FILE_NAME);
+        return disk->getFileSize(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(DATA_FILE_NAME)));
 
-    if (!disk->existsFile(getRelativeDataPath()))
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File {} does not exist, cannot get file size of {}", getRelativeDataPath(), file_name);
-
+    /// The archive is not probed here, see existsFileImpl().
     if (!reader)
         throw Exception(ErrorCodes::NOT_INITIALIZED,
             "Cannot read file {} because reader is not initialized", file_name);
@@ -257,14 +284,12 @@ PackedFilesIO::FileOffset DataPartStorageOnDiskPacked::getFileOffsetAndSize(cons
     auto disk = volume->getDisk();
 
     if (file_name == DATA_FILE_NAME)
-        return {0, disk->getFileSize(fs::path(root_path) / part_dir / DATA_FILE_NAME)};
+        return {0, disk->getFileSize(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(DATA_FILE_NAME)))};
 
     if (isWrittenSeparately(file_name))
-        return {0, disk->getFileSize(fs::path(root_path) / part_dir / file_name)};
+        return {0, disk->getFileSize(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)))};
 
-    if (!disk->existsFile(getRelativeDataPath()))
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File {} does not exist, cannot get file size of {}", getRelativeDataPath(), file_name);
-
+    /// The archive is not probed here, see existsFileImpl().
     if (!reader)
         throw Exception(ErrorCodes::NOT_INITIALIZED,
             "Cannot read file {} because reader is not initialized", file_name);
@@ -285,7 +310,7 @@ std::optional<UInt64> DataPartStorageOnDiskPacked::getPackedFileUncompressedSize
 UInt32 DataPartStorageOnDiskPacked::getRefCount(const String & file_name) const
 {
     if (isWrittenSeparately(file_name))
-        return volume->getDisk()->getRefCount(fs::path(root_path) / part_dir / file_name);
+        return volume->getDisk()->getRefCount(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name)));
 
     return reader ? volume->getDisk()->getRefCount(getRelativeDataPath()) : 0;
 }
@@ -295,7 +320,7 @@ std::vector<std::string> DataPartStorageOnDiskPacked::getRemotePaths(const std::
     std::string file_path = getRelativeDataPath();
 
     if (isWrittenSeparately(file_name))
-        file_path = fs::path(root_path) / part_dir / file_name;
+        file_path = pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name));
 
     auto objects = volume->getDisk()->getStorageObjects(file_path);
 
@@ -314,7 +339,7 @@ String DataPartStorageOnDiskPacked::getUniqueId() const
     if (!disk->supportZeroCopyReplication())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Disk {} doesn't support zero-copy replication", disk->getName());
 
-    return disk->getUniqueId(fs::path(getRelativePath()) / DATA_FILE_NAME);
+    return disk->getUniqueId(pathToGenericString(pathFromString(getRelativePath()) / DATA_FILE_NAME));
 }
 
 void DataPartStorageOnDiskPacked::prepareReadImpl(
@@ -352,7 +377,7 @@ void DataPartStorageOnDiskPacked::prepareReadImpl(
 
     if (isWrittenSeparately(name))
     {
-        volume->getDisk()->prepareRead(fs::path(root_path) / part_dir / name, settings, read_hint, pipeline);
+        volume->getDisk()->prepareRead(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(name)), settings, read_hint, pipeline);
         return;
     }
 
@@ -413,15 +438,22 @@ std::unique_ptr<WriteBufferFromFileBase> DataPartStorageOnDiskPacked::writeFile(
 {
     if (isWrittenSeparately(name))
     {
-        auto file_path = fs::path(root_path) / part_dir / name;
+        auto file_path = pathFromString(root_path) / pathFromString(part_dir) / pathFromString(name);
         if (transaction)
-            return transaction->writeFile(file_path, buf_size, mode, settings);
+            return transaction->writeFile(pathToGenericString(file_path), buf_size, mode, settings);
 
-        return volume->getDisk()->writeFile(file_path, buf_size, mode, settings);
+        return volume->getDisk()->writeFile(pathToGenericString(file_path), buf_size, mode, settings);
     }
 
     if (writer)
+    {
+        /// Rewrite an already written file as a disk does. For example, when a vertical merge writes no rows,
+        /// the writers of different subcolumns of `Nested` create the file with their shared offsets each.
+        if (mode == WriteMode::Rewrite)
+            return writer->rewriteFile(name, settings);
+
         return writer->writeFile(name, settings);
+    }
 
     throw Exception(ErrorCodes::NOT_INITIALIZED, "Cannot write file {} because writer is not initialized", name);
 }
@@ -433,11 +465,11 @@ void DataPartStorageOnDiskPacked::createFile(const String & name)
         /// Separately written files (e.g. txn_version.txt.tmp) live on disk next to data.packed, so
         /// delegate to the disk. This preserves the O_EXCL guard callers rely on: createFile throws
         /// if the file already exists (see VersionMetadataOnDisk::storeInfoToDataPartStorage).
-        auto file_path = fs::path(root_path) / part_dir / name;
+        auto file_path = pathFromString(root_path) / pathFromString(part_dir) / pathFromString(name);
         if (transaction)
-            transaction->createFile(file_path);
+            transaction->createFile(pathToGenericString(file_path));
         else
-            volume->getDisk()->createFile(file_path);
+            volume->getDisk()->createFile(pathToGenericString(file_path));
         return;
     }
 
@@ -452,7 +484,7 @@ void DataPartStorageOnDiskPacked::moveFile(const String & from_name, const Strin
     executeBinaryWriteOperation(from_name, to_name,
         [](auto & disk, const auto & from_path, const auto & to_path)
         {
-            disk.moveFile(from_path, to_path);
+            disk.moveFile(pathToGenericString(from_path), pathToGenericString(to_path));
         });
 }
 
@@ -461,7 +493,7 @@ void DataPartStorageOnDiskPacked::replaceFile(const String & from_name, const St
     executeBinaryWriteOperation(from_name, to_name,
         [](auto & disk, const auto & from_path, const auto & to_path)
         {
-            disk.replaceFile(from_path, to_path);
+            disk.replaceFile(pathToGenericString(from_path), pathToGenericString(to_path));
         });
 }
 
@@ -470,7 +502,7 @@ void DataPartStorageOnDiskPacked::removeFile(const String & name)
     executeUnaryWriteOperation(name,
         [](auto & disk, const auto & path)
         {
-            disk.removeFile(path);
+            disk.removeFile(pathToGenericString(path));
         });
 }
 
@@ -479,7 +511,7 @@ void DataPartStorageOnDiskPacked::removeFileIfExists(const String & name)
     executeUnaryWriteOperation(name,
         [](auto & disk, const auto & path)
         {
-            disk.removeFileIfExists(path);
+            disk.removeFileIfExists(pathToGenericString(path));
         });
 }
 
@@ -511,7 +543,7 @@ void DataPartStorageOnDiskPacked::copyFileFrom(const IDataPartStorage &, const s
 
 void DataPartStorageOnDiskPacked::createProjection(const std::string & name)
 {
-    executeWriteOperation([&](auto & disk) { disk.createDirectory(fs::path(root_path) / part_dir / name); });
+    executeWriteOperation([&](auto & disk) { disk.createDirectory(pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(name))); });
 }
 
 void DataPartStorageOnDiskPacked::beginTransaction()
@@ -552,11 +584,67 @@ void DataPartStorageOnDiskPacked::commitTransaction()
 
     transaction->commit();
 
-    if (!reader)
-        reader.emplace(volume->getDisk(), getRelativeDataPath(), getReadSettings());
-
+    /// Reset the transaction before loading the reader: it is already committed, so if loading the reader throws,
+    /// `undoTransaction` must not run and remove the blobs of the committed part.
     transaction.reset();
     is_precommitted = false;
+
+    if (!reader)
+        reader.emplace(volume->getDisk(), getRelativeDataPath(), getReadSettings());
+}
+
+void DataPartStorageOnDiskPacked::undoTransaction()
+{
+    if (!transaction || (!writer && !is_precommitted))
+        return;
+
+    if (has_shared_transaction)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot undo shared transaction");
+
+    transaction->undo();
+    transaction.reset();
+    /// Release the writer as the commit paths do; otherwise beginTransaction's `transaction || writer`
+    /// guard would reject the next transaction on this same live storage after a non-precommitted undo.
+    writer.reset();
+    temporary_data_for_transaction.reset();
+    is_precommitted = false;
+}
+
+void DataPartStorageOnDiskPacked::checkpointTransaction()
+{
+    auto temporary_data = temporary_data_for_transaction;
+    commitTransaction();
+    beginTransaction();
+
+    if (temporary_data)
+    {
+        temporary_data_for_transaction = std::move(temporary_data);
+        setTemporaryDataToWriter();
+    }
+}
+
+void DataPartStorageOnDiskPacked::setTemporaryDataForTransaction(const TemporaryDataOnDiskScopePtr & tmp_data, size_t max_bytes_in_memory)
+{
+    if (!writer)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set temporary data for {}: there is no active transaction", getRelativePath());
+
+    if (!tmp_data)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for packed part {} is not provided", getRelativePath());
+
+    /// The files of a part are mostly compressed already, so they are not compressed again.
+    /// The writer moves the data to one temporary file and counts the moves in `ExternalPackedPartWriterWritePart`.
+    auto scope = tmp_data->childScope(
+        {
+            .current_metric = CurrentMetrics::TemporaryFilesForPackedParts,
+            .bytes_compressed = ProfileEvents::ExternalPackedPartWriterCompressedBytes,
+            .bytes_uncompressed = ProfileEvents::ExternalPackedPartWriterUncompressedBytes,
+            .spilled_to_disk_operator = "packed_part_writer",
+        },
+        /*buffer_size_=*/ 0,
+        /*compression_codec_=*/ "NONE");
+
+    temporary_data_for_transaction = TemporaryDataForTransaction{std::move(scope), max_bytes_in_memory};
+    setTemporaryDataToWriter();
 }
 
 #if CLICKHOUSE_CLOUD
@@ -578,36 +666,22 @@ TransactionCommitOutcomeVariant DataPartStorageOnDiskPacked::tryCommitTransactio
 
     if (!mayRetryCommit(options, result))
     {
-        if (!reader && isSuccessfulOutcome(result))
-            reader.emplace(volume->getDisk(), getRelativeDataPath(), getReadSettings());
-
+        /// Reset the transaction before loading the reader, see `commitTransaction`.
         transaction.reset();
         is_precommitted = false;
+
+        if (!reader && isSuccessfulOutcome(result))
+            reader.emplace(volume->getDisk(), getRelativeDataPath(), getReadSettings());
     }
 
     return result;
 }
 
-void DataPartStorageOnDiskPacked::undoTransaction()
-{
-    if (!transaction || (!writer && !is_precommitted))
-        return;
-
-    if (has_shared_transaction)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot commit shared transaction");
-
-    transaction->undo();
-    transaction.reset();
-    /// Release the writer as the commit paths do; otherwise beginTransaction's `transaction || writer`
-    /// guard would reject the next transaction on this same live storage after a non-precommitted undo.
-    writer.reset();
-    is_precommitted = false;
-}
 #endif
 
 String DataPartStorageOnDiskPacked::getRelativeDataPath() const
 {
-    return fs::path(root_path) / part_dir / DATA_FILE_NAME;
+    return pathToGenericString(pathFromString(root_path) / pathFromString(part_dir) / pathFromString(DATA_FILE_NAME));
 }
 
 bool DataPartStorageOnDiskPacked::isWrittenSeparately(const String & file_name) const
@@ -615,10 +689,10 @@ bool DataPartStorageOnDiskPacked::isWrittenSeparately(const String & file_name) 
     if (files_written_separately.contains(file_name))
         return true;
 
-    auto path = fs::path(file_name);
+    auto path = pathFromString(file_name);
     return path.extension() == ".proj"
         || path.extension() == ".tmp_proj"
-        || (path.extension() == ".tmp" && files_written_separately.contains(path.stem()));
+        || (path.extension() == ".tmp" && files_written_separately.contains(pathToGenericString(path.stem())));
 }
 
 bool DataPartStorageOnDiskPacked::anyArchivedFileRequestedForCopy(const NameSet & files_to_copy_instead_of_hardlinks) const
@@ -641,6 +715,21 @@ bool DataPartStorageOnDiskPacked::cloneCopiesWholeArchive(const ClonePartParams 
     return params.metadata_version_to_write.has_value()
         || !params.keep_metadata_version
         || anyArchivedFileRequestedForCopy(params.files_to_copy_instead_of_hardlinks);
+}
+
+void DataPartStorageOnDiskPacked::copyInvalidatedSystemColumnsFile(
+    DataPartStorageOnDiskPacked & dest_storage, const ReadSettings & read_settings, const WriteSettings & write_settings) const
+{
+    auto src_disk = volume->getDisk();
+    const String src_path = pathToGenericString(pathFromString(getRelativePath()) / IMergeTreeDataPart::INVALIDATED_SYSTEM_COLUMNS_FILE_NAME);
+    if (!src_disk->existsFile(src_path))
+        return;
+
+    auto read_buf = src_disk->readFile(src_path, read_settings);
+    auto write_buf = dest_storage.writeFile(
+        IMergeTreeDataPart::INVALIDATED_SYSTEM_COLUMNS_FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, write_settings);
+    copyData(*read_buf, *write_buf);
+    write_buf->finalize();
 }
 
 void DataPartStorageOnDiskPacked::resetReader(const ReadSettings & read_settings)
@@ -689,8 +778,12 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskPacked::getSkipInd
         {
             auto inner_archive_buf = reader->readFile(
                 volume->getDisk(), data_path, String(SKIP_INDICES_PACKED_FILENAME), getReadSettings(), std::nullopt);
-            auto inner_index = PackedFilesReader::readIndex(*inner_archive_buf);
-            seedSkipIndicesPackedReader(inner_index);
+            auto index = readSkipIndicesPackedIndex(*inner_archive_buf, data_path + "/" + String(SKIP_INDICES_PACKED_FILENAME));
+            {
+                std::lock_guard lock(skip_indices_packed_mutex);
+                skip_indices_packed_unsupported = !index;
+            }
+            seedSkipIndicesPackedReader(index ? *index : PackedFilesIO::Index{});
         }
         catch (const Exception &)
         {
@@ -714,6 +807,41 @@ void DataPartStorageOnDiskPacked::resetWriterFromTransaction()
     is_precommitted = false;
 }
 
+namespace
+{
+
+/// Temporary file for the data that PackedFilesWriter moves out of memory, in the temporary data of the server.
+class PackedFilesTemporaryFile final : public IPackedFilesTemporaryFile
+{
+public:
+    explicit PackedFilesTemporaryFile(const TemporaryDataOnDiskScopePtr & tmp_data)
+        : buffer(tmp_data)
+    {
+    }
+
+    size_t startRange() override { return buffer.startNewBlock(); }
+    void write(const char * data, size_t size) override { buffer.write(data, size); }
+    void finishWriting() override { buffer.finishWriting(); }
+    std::unique_ptr<ReadBuffer> readRange(size_t position) override { return buffer.readFromPosition(position); }
+
+private:
+    TemporaryDataBuffer buffer;
+};
+
+}
+
+void DataPartStorageOnDiskPacked::setTemporaryDataToWriter()
+{
+    chassert(writer && temporary_data_for_transaction);
+    writer->setSpillSettings({
+        .create_temporary_file = [tmp_data = temporary_data_for_transaction->tmp_data]
+        {
+            return std::make_unique<PackedFilesTemporaryFile>(tmp_data);
+        },
+        .max_bytes_in_memory = temporary_data_for_transaction->max_bytes_in_memory,
+    });
+}
+
 void DataPartStorageOnDiskPacked::finalizeWriter()
 {
     chassert(writer);
@@ -722,6 +850,7 @@ void DataPartStorageOnDiskPacked::finalizeWriter()
     if (!writer->hasModifiedFiles())
     {
         writer.reset();
+        temporary_data_for_transaction.reset();
         return;
     }
 
@@ -753,37 +882,34 @@ void DataPartStorageOnDiskPacked::finalizeWriter()
         writer->applyMetadataChanges(old_index);
     }
 
-    auto out_buffer_getter = [&](String serialised_data, const WriteSettings & settings, bool need_sync)
-    {
-        if (file_is_rewriten)
-        {
-            /// replace file to avoid modification of hardlinked files
-            auto buf = transaction->writeFile(
-                getRelativeDataPath() + ".tmp", DBMS_DEFAULT_BUFFER_SIZE,
-                WriteMode::Rewrite, settings);
-            buf->write(serialised_data.data(), serialised_data.size());
-            buf->finalize();
-            if (need_sync)
-                buf->sync();
+    /// If the archive already exists, write to a temporary file and replace it,
+    /// to avoid modification of hardlinked files.
+    const String archive_path = file_is_rewriten ? getRelativeDataPath() + ".tmp" : getRelativeDataPath();
 
-            transaction->replaceFile(getRelativeDataPath() + ".tmp", getRelativeDataPath());
-        }
-        else
-        {
-            auto buf = transaction->writeFile(
-                getRelativeDataPath(), DBMS_DEFAULT_BUFFER_SIZE,
-                WriteMode::Rewrite, settings);
-            buf->write(serialised_data.data(), serialised_data.size());
-            buf->finalize();
-            if (need_sync)
-                buf->sync();
-        }
+    /// Validate the metadata changes and calculate the index before the destination file is
+    /// opened: on a disk without a real transaction `writeFile` truncates the destination right
+    /// away, so a throwing preparation would leave a truncated archive behind.
+    auto plan = writer->prepareFinalize(preferred_file_order, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
 
-    };
+    /// The writer keeps the part in memory (or in a temporary file), so stream the archive directly into the
+    /// destination file: serializing it into a string first would hold a second copy of the part.
+    auto buf = transaction->writeFile(
+        archive_path, DBMS_DEFAULT_BUFFER_SIZE,
+        WriteMode::Rewrite, writer->getWriteSettings());
 
-    auto new_index = writer->finalize(std::move(out_buffer_getter), preferred_file_order, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
-    reader.emplace(new_index);
+    writer->finalize(*buf, plan);
+
+    buf->finalize();
+    if (plan.need_sync)
+        buf->sync();
+
+    if (file_is_rewriten)
+        transaction->replaceFile(archive_path, getRelativeDataPath());
+
+    reader.emplace(plan.index);
+    /// Removes the temporary file of the writer.
     writer.reset();
+    temporary_data_for_transaction.reset();
 }
 
 template <typename Op>
@@ -793,7 +919,7 @@ void DataPartStorageOnDiskPacked::executeUnaryWriteOperation(const String & file
     {
         executeWriteOperation([&](auto & disk)
         {
-            op(disk, fs::path(root_path) / part_dir / file_name);
+            op(disk, pathFromString(root_path) / pathFromString(part_dir) / pathFromString(file_name));
         });
         return;
     }
@@ -816,7 +942,7 @@ void DataPartStorageOnDiskPacked::executeBinaryWriteOperation(const String & fro
 
     if (is_from_separate && is_to_separate)
     {
-        auto relative_path = fs::path(root_path) / part_dir;
+        auto relative_path = pathFromString(root_path) / pathFromString(part_dir);
         executeWriteOperation([&](auto & disk)
         {
             op(disk, relative_path / from_name, relative_path / to_name);
@@ -878,7 +1004,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
 
     std::shared_ptr<DataPartStorageOnDiskPacked> dest_storage;
 
-    bool to_detached = dir_path.starts_with(std::string_view((fs::path(MergeTreeData::DETACHED_DIR_NAME) / "").string()));
+    bool to_detached = dir_path.starts_with(pathToGenericString(fs::path(MergeTreeData::DETACHED_DIR_NAME) / ""));
     if (params.external_transaction)
     {
         dest_storage = std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(single_disk_volume, to, dir_path, params.external_transaction, read_settings));
@@ -899,6 +1025,10 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
             dest_storage->beginTransaction();
             need_commit = true;
         }
+
+        /// The files are rewritten into a new archive, so its writer buffers the whole part.
+        if (params.max_bytes_to_buffer_for_packed_part)
+            dest_storage->setTemporaryDataForTransaction(params.temporary_data, params.max_bytes_to_buffer_for_packed_part);
 
         auto files = reader->getFileNames();
         bool metadata_version_emitted = false;
@@ -966,17 +1096,28 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
             disk->createHardLink(getRelativeDataPath(), dest_storage->getRelativeDataPath());
     }
 
+    /// invalidated_system_columns.txt is written separately, next to data.packed, so neither the
+    /// archive rewrite nor the data.packed hardlink/copy above carries it. Copy it from the source
+    /// explicitly - the Full storage freeze inherits it by hardlinking every file of the part - so
+    /// a frozen or detached clone of an adopted part does not resurrect the disclaimed physically
+    /// stored _block_number/_block_offset values. A non-empty set from the caller rewrites the file
+    /// below, so the copy matters only when the caller has nothing of its own to write.
+    if (params.invalidated_columns_to_write.empty())
+        copyInvalidatedSystemColumnsFile(*dest_storage, read_settings, write_settings);
+
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*dest_storage, "", params.invalidated_columns_to_write, write_settings);
 
     std::vector<std::string> all_files;
     src_disk->listFiles(getRelativePath(), all_files);
     for (const auto & file : all_files)
     {
-         if (src_disk->existsDirectory(fs::path(getRelativePath()) / file))
+         if (src_disk->existsDirectory(pathToGenericString(pathFromString(getRelativePath()) / pathFromString(file))))
          {
              auto projection_storage = getProjection(file);
              auto params_copy = params;
              params_copy.external_transaction = dest_storage->transaction;
+             /// The top-level fsync below covers the whole subtree; don't let each projection re-walk it.
+             params_copy.fsync_part_directory = false;
              projection_storage->freeze(dest_storage->getRelativePath(), file, read_settings, write_settings, save_metadata_callback, params_copy);
          }
     }
@@ -991,6 +1132,11 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
 
     if (save_metadata_callback)
         save_metadata_callback(disk);
+
+    /// Make the clone durable before the caller commits the covering part, same as the Full-storage
+    /// override (the hardlink/copy above fsyncs nothing). Runs once for the whole subtree here.
+    if (params.fsync_part_directory && !params.external_transaction && !disk->isRemote())
+        fsyncFrozenCloneTree(*disk, pathToGenericString(pathFromString(to) / pathFromString(dir_path)));
 
     return dest_storage;
 }
@@ -1010,7 +1156,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freezeRemote(
 
     std::shared_ptr<DataPartStorageOnDiskPacked> dest_storage;
 
-    bool to_detached = dir_path.starts_with(std::string_view((fs::path(MergeTreeData::DETACHED_DIR_NAME) / "").string()));
+    bool to_detached = dir_path.starts_with(pathToGenericString(fs::path(MergeTreeData::DETACHED_DIR_NAME) / ""));
     if (params.external_transaction)
     {
         dest_storage = std::shared_ptr<DataPartStorageOnDiskPacked>(new DataPartStorageOnDiskPacked(single_disk_volume, to, dir_path, params.external_transaction, read_settings));
@@ -1030,6 +1176,10 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freezeRemote(
             dest_storage->beginTransaction();
             need_commit = true;
         }
+
+        /// The files are rewritten into a new archive, so its writer buffers the whole part.
+        if (params.max_bytes_to_buffer_for_packed_part)
+            dest_storage->setTemporaryDataForTransaction(params.temporary_data, params.max_bytes_to_buffer_for_packed_part);
 
         auto files = reader->getFileNames();
         std::vector<std::string> all_files;
@@ -1100,13 +1250,22 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freezeRemote(
         }
     }
 
+    /// invalidated_system_columns.txt is written separately, next to data.packed, so neither the
+    /// archive rewrite nor the data.packed hardlink/copy above carries it. Copy it from the source
+    /// explicitly - the Full storage freeze inherits it by hardlinking every file of the part - so
+    /// a frozen or detached clone of an adopted part does not resurrect the disclaimed physically
+    /// stored _block_number/_block_offset values. A non-empty set from the caller rewrites the file
+    /// below, so the copy matters only when the caller has nothing of its own to write.
+    if (params.invalidated_columns_to_write.empty())
+        copyInvalidatedSystemColumnsFile(*dest_storage, read_settings, write_settings);
+
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*dest_storage, "", params.invalidated_columns_to_write, write_settings);
 
     std::vector<std::string> all_files;
     src_disk->listFiles(getRelativePath(), all_files);
     for (const auto & file : all_files)
     {
-         if (src_disk->existsDirectory(fs::path(getRelativePath()) / file))
+         if (src_disk->existsDirectory(pathToGenericString(pathFromString(getRelativePath()) / pathFromString(file))))
          {
              auto projection_storage = getProjection(file);
              auto params_copy = params;

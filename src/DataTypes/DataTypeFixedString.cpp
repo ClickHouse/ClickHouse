@@ -48,7 +48,7 @@ Field DataTypeFixedString::getDefault() const
 
 bool DataTypeFixedString::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && n == static_cast<const DataTypeFixedString &>(rhs).n;
+    return typeidEquals(typeid(rhs), typeid(*this)) && n == static_cast<const DataTypeFixedString &>(rhs).n;
 }
 
 void DataTypeFixedString::updateHashImpl(SipHash & hash) const
@@ -133,7 +133,7 @@ FROM FixedStringTable;
 └──────┴──────────────────┴──────────────┴─────────────┘
 ```
 
-Note that the length of the `FixedString(N)` value is constant. The [length](/sql-reference/functions/array-functions#length) function returns `N` even if the `FixedString(N)` value is filled only with null bytes, but the [empty](/sql-reference/functions/array-functions#empty) function returns `1` in this case.
+Note that the length of the `FixedString(N)` value is constant. The [length](/reference/functions/regular-functions/array-functions#length) function returns `N` even if the `FixedString(N)` value is filled only with null bytes, but the [empty](/reference/functions/regular-functions/array-functions#empty) function returns `1` in this case.
 
 Selecting data with `WHERE` clause return various result depending on how the condition is specified:
 

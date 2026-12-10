@@ -16,6 +16,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Interpreters/Context.h>
 
 
@@ -38,7 +39,7 @@ namespace ErrorCodes
 
 template <typename FieldType>
 static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
-    const std::vector<std::pair<String, Int64>> & values, const char * type_name)
+    const ASTEnumDataType::Values & values, const char * type_name)
 {
     typename DataTypeEnum<FieldType>::Values enum_values;
     enum_values.reserve(values.size());
@@ -53,7 +54,7 @@ static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
 }
 
 /// Helper to create Enum data type from ASTEnumDataType values
-static DataTypePtr createEnumFromValues(const String & type_name, const std::vector<std::pair<String, Int64>> & values)
+static DataTypePtr createEnumFromValues(const String & type_name, const ASTEnumDataType::Values & values)
 {
     String type_name_upper = Poco::toUpper(type_name);
     bool use_enum16 = (type_name_upper == "ENUM16");
@@ -289,7 +290,7 @@ DataTypePtr DataTypeFactory::getCustom(const String & base_name, DataTypeCustomD
 void DataTypeFactory::registerDataType(const String & family_name, Value creator, Case case_sensitiveness, Documentation documentation)
 {
     if (creator == nullptr)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "DataTypeFactory: the data type family {} has been provided  a null constructor", family_name);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "DataTypeFactory: the data type family {} has been provided a null constructor", family_name);
 
     String family_name_lowercase = Poco::toLower(family_name);
 
@@ -310,7 +311,7 @@ void DataTypeFactory::registerDataType(const String & family_name, Value creator
 void DataTypeFactory::registerSimpleDataType(const String & name, SimpleCreator creator, Case case_sensitiveness, Documentation documentation)
 {
     if (creator == nullptr)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "DataTypeFactory: the data type {} has been provided  a null constructor",
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "DataTypeFactory: the data type {} has been provided a null constructor",
             name);
 
     registerDataType(name, [name, creator](const ASTPtr & ast)
@@ -381,6 +382,9 @@ const DataTypeFactory::Value * DataTypeFactory::findCreatorByName(const String &
 
 DataTypeFactory::DataTypeFactory()
 {
+    /// Lives as long as the process, not the query that first needs a data type.
+    ServerOwnedMemoryScope not_charged_to_the_query;
+
     registerDataTypeNumbers(*this);
     registerDataTypeDecimal(*this);
     registerDataTypeDate(*this);

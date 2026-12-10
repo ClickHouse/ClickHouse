@@ -1,4 +1,6 @@
 #pragma once
+
+#include <array>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <Common/IntervalKind.h>
@@ -13,6 +15,10 @@ enum class LeastSupertypeOnError : uint8_t
     String,
     Null,
     Variant,
+    /// When there is no common supertype, return Dynamic instead of throwing.
+    /// Use this policy when the result must be storable in a ColumnDynamic
+    /// (e.g. for typing Field values that will be inserted into Dynamic columns).
+    Dynamic,
 };
 
 /** Get data type that covers all possible values of passed data types.
@@ -52,6 +58,10 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertype(const DataTypes & types);
 
+/// True if `getLeastSupertype(types, true)` and `getLeastSupertypeOrVariant(types, true)` resolve `types` to the lossy
+/// numeric supertype, i.e. there is no lossless common type and the lossy fallback applies.
+bool usesLossyNumericSupertype(const DataTypes & types);
+
 /// If `type` is a Variant whose alternatives are all numeric (after removing any
 /// Nullable/LowCardinality wrappers), returns a hint pointing at the
 /// `allow_lossy_numeric_supertype` setting, suitable for appending to an aggregate
@@ -69,6 +79,6 @@ DataTypePtr getLeastSupertypeOrString(const TypeIndexSet & types);
 DataTypePtr tryGetLeastSupertype(const TypeIndexSet & types);
 
 /// A vector that shows the conversion rates to the next Interval type starting from NanoSecond
-static std::vector<int> interval_conversions = {1, 1000, 1000, 1000, 60, 60, 24, 7, 4, 3, 4};
+constexpr std::array<int, 11> interval_conversions = {1, 1000, 1000, 1000, 60, 60, 24, 7, 4, 3, 4};
 
 }

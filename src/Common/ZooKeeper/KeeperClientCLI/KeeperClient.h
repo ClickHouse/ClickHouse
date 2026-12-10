@@ -1,19 +1,20 @@
 #pragma once
 
+#include <array>
+
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/Names.h>
-#include <filesystem>
 #include <future>
+#include <ostream>
 #include <unordered_map>
 
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
 
-static const NameSet four_letter_word_commands
+/// `constexpr` so that including this header costs no static initializer.
+constexpr std::array<const char *, 31> four_letter_word_commands
     {
         "ruok", "mntr", "srvr", "stat", "srst", "conf",
         "cons", "crst", "envi", "dirs", "isro", "wchs",
@@ -35,18 +36,19 @@ class KeeperClientBase
 public:
     explicit KeeperClientBase(std::ostream & cout_, std::ostream & cerr_);
 
-    fs::path getAbsolutePath(const String & relative) const;
+    String getAbsolutePath(const String & relative) const;
 
     void askConfirmation(const String & prompt, std::function<void()> && callback);
 
     virtual String executeFourLetterCommand(const String & command);
 
     zkutil::ZooKeeperPtr zookeeper;
-    std::filesystem::path cwd = "/";
+    String cwd = "/";
     std::function<void()> confirmation_callback;
     bool ask_confirmation = true;
 
-    inline static std::map<String, Command> commands;
+    /// Defined out of line: a definition in the header gives every shared object its own copy.
+    static std::map<String, Command> commands;
 
     std::unordered_map<String, std::future<Coordination::WatchResponse>> watches;
 

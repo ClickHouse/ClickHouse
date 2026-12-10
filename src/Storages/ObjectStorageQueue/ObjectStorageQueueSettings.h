@@ -17,6 +17,7 @@ struct StorageID;
 /// List of available types supported in ObjectStorageQueueSettings object
 #define OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(CLASS_NAME, M) \
     M(CLASS_NAME, ArrowCompression) \
+    M(CLASS_NAME, ArrowUnsupportedTypes) \
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
@@ -32,6 +33,7 @@ struct StorageID;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
+    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, ObjectStorageQueueAction) \
     M(CLASS_NAME, ObjectStorageQueueBucketingMode) \
@@ -41,12 +43,14 @@ struct StorageID;
     M(CLASS_NAME, ParquetCompression) \
     M(CLASS_NAME, ParquetVersion) \
     M(CLASS_NAME, SchemaInferenceMode) \
+    M(CLASS_NAME, SecretString) \
     M(CLASS_NAME, String) \
     M(CLASS_NAME, UInt32) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI)
+    M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression)
 
 OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, DECLARE_SETTING_TRAIT)
 
@@ -63,7 +67,8 @@ struct ObjectStorageQueueSettings
         MutableColumnsAndConstraints & params,
         const std::string & table_name,
         const std::string & database_name,
-        const StorageObjectStorageQueue & storage) const;
+        const StorageObjectStorageQueue & storage,
+        bool display_secrets) const;
 
     void loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id);
 

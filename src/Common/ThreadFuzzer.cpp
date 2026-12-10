@@ -1,3 +1,8 @@
+/// Injects scheduling noise by interposing pthread primitives and delivering signals, to shake
+/// out races in testing. Both halves are POSIX-specific, and this is a test aid rather than
+/// something the client needs.
+#if !defined(OS_WINDOWS)
+
 // NOLINTBEGIN(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
 
 #include <csignal>
@@ -7,6 +12,7 @@
 #endif
 #include <sched.h>
 
+#include <mutex>
 #include <random>
 
 #include <base/sleep.h>
@@ -17,6 +23,7 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/MemoryTracker.h>
+#include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
@@ -43,6 +50,14 @@
 
 namespace DB
 {
+
+ThreadFuzzer & ThreadFuzzer::instance()
+{
+    static ThreadFuzzer res;
+    return res;
+}
+
+std::atomic<bool> ThreadFuzzer::started{false};
 
 namespace ErrorCodes
 {
@@ -176,15 +191,39 @@ bool ThreadFuzzer::isEffective() const
     return false;
 }
 
+/// A period of 0 disarms the timer.
+static void setPerturbationTimer(uint64_t cpu_time_period_us)
+{
+    static constexpr UInt32 timer_precision = 1000000;
+
+    struct timeval interval{};
+    interval.tv_sec = cpu_time_period_us / timer_precision;
+    interval.tv_usec = cpu_time_period_us % timer_precision;
+
+    struct itimerval timer = {.it_interval = interval, .it_value = interval};
+
+    if (0 != setitimer(ITIMER_PROF, &timer, nullptr))
+        throw ErrnoException(ErrorCodes::CANNOT_CREATE_TIMER, "Failed to set profiling timer for thread fuzzer");
+}
+
+/// Keeps `started` consistent with `ITIMER_PROF` under concurrent `start`/`stop`. Never lock it in `signalHandler`.
+static std::mutex perturbation_state_mutex;
+
 void ThreadFuzzer::stop()
 {
+    std::lock_guard lock(perturbation_state_mutex);
     started.store(false, std::memory_order_relaxed);
+    if (instance().needsSetup())
+        setPerturbationTimer(0);
 }
 
 void ThreadFuzzer::start()
 {
+    std::lock_guard lock(perturbation_state_mutex);
     if (!instance().isEffective())
         return;
+    if (instance().needsSetup())
+        setPerturbationTimer(instance().cpu_time_period_us);
     started.store(true, std::memory_order_relaxed);
 }
 
@@ -200,7 +239,7 @@ static void injectionImpl(
     double sleep_time_us_max)
 {
     DENY_ALLOCATIONS_IN_SCOPE;
-    if (!ThreadFuzzer::isStarted())
+    if (!ThreadFuzzer::isStarted() || Silk::isInsideFiber())
         return;
 
     if (yield_probability > 0
@@ -257,6 +296,9 @@ void ThreadFuzzer::maybeInjectSleep()
 /// NOTE We also have a query setting fault_probability, but it does not work for background operations (maybe we should fix it).
 void ThreadFuzzer::maybeInjectMemoryLimitException()
 {
+    if (!isStarted())
+        return;
+
     auto & fuzzer = ThreadFuzzer::instance();
     if (fuzzer.explicit_memory_exception_probability <= 0.0)
         return;
@@ -279,6 +321,8 @@ void ThreadFuzzer::setup() const
     if (!needsSetup())
         return;
 
+    std::lock_guard lock(perturbation_state_mutex);
+
     struct sigaction sa{};
     sa.sa_handler = signalHandler;
     sa.sa_flags = SA_RESTART;
@@ -298,16 +342,7 @@ void ThreadFuzzer::setup() const
     if (sigaction(SIGPROF, &sa, nullptr))
         throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Failed to setup signal handler for thread fuzzer");
 
-    static constexpr UInt32 timer_precision = 1000000;
-
-    struct timeval interval{};
-    interval.tv_sec = cpu_time_period_us / timer_precision;
-    interval.tv_usec = cpu_time_period_us % timer_precision;
-
-    struct itimerval timer = {.it_interval = interval, .it_value = interval};
-
-    if (0 != setitimer(ITIMER_PROF, &timer, nullptr))
-        throw ErrnoException(ErrorCodes::CANNOT_CREATE_TIMER, "Failed to create profiling timer");
+    setPerturbationTimer(cpu_time_period_us);
 }
 
 
@@ -366,26 +401,19 @@ void ThreadFuzzer::setup() const
 /// the endless recursion takes place, you can find an example in [4]).
 ///
 ///   [4]: https://gist.github.com/azat/588d9c72c1e70fc13ebe113197883aa2
+///
+/// The mutexes inside jemalloc are not intercepted in the builds with musl:
+/// jemalloc is compiled to call __pthread_mutex_lock/__pthread_mutex_unlock
+/// directly (see contrib/jemalloc-cmake/CMakeLists.txt). ThreadFuzzer is meant
+/// to shake the synchronization of our code, and inside the allocator a
+/// migration to another CPU makes jemalloc move the thread cache to the arena
+/// of the new CPU, which locks and unlocks a mutex for every bin, and each of
+/// these operations was an injection point again.
 
 /// Starting from glibc 2.34 there are no internal symbols without version,
 /// so not __pthread_mutex_lock but __pthread_mutex_lock@2.2.5
 #if defined(OS_LINUX) and !defined(USE_MUSL) and !defined(__loongarch64)
-    /// You can get version from glibc/sysdeps/unix/sysv/linux/$ARCH/$BITS_OR_BYTE_ORDER/libc.abilist
-    #if defined(__amd64__)
-    #    define GLIBC_SYMVER "GLIBC_2.2.5"
-    #elif defined(__aarch64__)
-    #    define GLIBC_SYMVER "GLIBC_2.17"
-    #elif defined(__riscv) && (__riscv_xlen == 64)
-    #    define GLIBC_SYMVER "GLIBC_2.27"
-    #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    #    define GLIBC_SYMVER "GLIBC_2.17"
-    #elif (defined(__S390X__) || defined(__s390x__))
-    #    define GLIBC_SYMVER "GLIBC_2.2"
-    #elif defined(__e2k__)
-    #    define GLIBC_SYMVER "GLIBC_2.0"
-    #else
-    #    error Your platform is not supported.
-    #endif
+    #include <base/glibc_symver.h>
 
     #define GLIBC_COMPAT_SYMBOL(func) __asm__(".symver " #func "," #func "@" GLIBC_SYMVER);
 
@@ -394,12 +422,12 @@ void ThreadFuzzer::setup() const
 #endif
 
 /// The loongarch64's glibc_version is 2.36
-#if defined(ADDRESS_SANITIZER) || defined(__loongarch64)
+/// musl always uses the internal symbols: __pthread_mutex_lock is an ordinary
+/// strong symbol there (not versioned, not intercepted by ASan), while dlsym
+/// cannot look up symbols in a statically linked binary.
+#if (defined(ADDRESS_SANITIZER) && !defined(USE_MUSL)) || defined(__loongarch64)
 #if USE_JEMALLOC
 #error "ASan cannot be used with jemalloc"
-#endif
-#if defined(USE_MUSL)
-#error "ASan cannot be used with musl"
 #endif
 #include <dlfcn.h>
 
@@ -430,7 +458,7 @@ FOR_EACH_WRAPPED_FUNCTION(MAKE_WRAPPER_USING_DLSYM)
 #else
 #define MAKE_WRAPPER_USING_INTERNAL_SYMBOLS(RET, NAME, ...) \
     extern "C" RET __##NAME(__VA_ARGS__);                   \
-    extern "C" RET NAME(__VA_ARGS__)                        \
+    extern "C" SHARED_ACROSS_DSO RET NAME(__VA_ARGS__)      \
     {                                                       \
         if (!ThreadFuzzer::isStarted())                     \
         {                                                   \
@@ -454,3 +482,5 @@ FOR_EACH_WRAPPED_FUNCTION(MAKE_WRAPPER_USING_INTERNAL_SYMBOLS)
 #pragma clang diagnostic pop
 
 // NOLINTEND(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
+
+#endif

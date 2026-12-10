@@ -53,12 +53,30 @@ public:
 private:
     const OpTypes op_type;
 
-    String getName() const override { return (op_type == OpTypes::ADD) ? "mapAdd" : "mapSubtract"; }
+    [[nodiscard]] String getName() const override { return (op_type == OpTypes::ADD) ? "mapAdd" : "mapSubtract"; }
 
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    /// Documentation-only — combines maps (or pairs of `Array(K)`+`Array(V)`)
+    /// element-wise on matching keys, summing or subtracting the values.
+    /// Value-type promotion follows the same rule as the underlying numeric
+    /// op (e.g. `Map(K, UInt8) + Map(K, UInt8)` → `Map(K, UInt64)`), which
+    /// isn't expressible in the DSL.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Map(K : Any, Any), ...) -> Map(K, Any)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        DataTypes data_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            data_types[i] = arguments[i].type;
+        return getReturnTypeImpl(data_types);
+    }
 
     void checkTypes(
         DataTypePtr & key_type, DataTypePtr & promoted_val_type, const DataTypePtr & check_key_type, DataTypePtr & check_val_type) const
@@ -81,7 +99,7 @@ private:
         }
     }
 
-    DataTypePtr getReturnTypeForTuples(const DataTypes & arguments) const
+    [[nodiscard]] DataTypePtr getReturnTypeForTuples(const DataTypes & arguments) const
     {
         DataTypePtr key_type;
         DataTypePtr val_type;
@@ -127,7 +145,7 @@ private:
         return res;
     }
 
-    DataTypePtr getReturnTypeForMaps(const DataTypes & arguments) const
+    [[nodiscard]] DataTypePtr getReturnTypeForMaps(const DataTypes & arguments) const
     {
         DataTypePtr key_type;
         DataTypePtr val_type;
@@ -158,7 +176,7 @@ private:
         return res;
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.size() < 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "{} accepts at least two maps or map tuples", getName());
@@ -216,7 +234,7 @@ private:
 
                 if (!arg.is_const)
                 {
-                    offset = arg.key_offsets[i - 1];
+                    offset = arg.key_offsets[static_cast<ssize_t>(i) - 1];
                     len = arg.key_offsets[i] - offset;
 
                     if (arg.val_offsets[i] != arg.key_offsets[i])
@@ -256,7 +274,12 @@ private:
                     {
                         const auto [it, inserted] = summing_map.insert({key, first ? value : common::negateIgnoreOverflow(value)});
                         if (!inserted)
-                            it->second = common::subIgnoreOverflow(it->second, value);
+                        {
+                            if (first)
+                                it->second = common::addIgnoreOverflow(it->second, value);
+                            else
+                                it->second = common::subIgnoreOverflow(it->second, value);
+                        }
                     }
                 }
 
@@ -292,25 +315,31 @@ private:
                 return execute2<KeyType, Int128>(row_count, args, res_type);
             case TypeIndex::Int256:
                 return execute2<KeyType, Int256>(row_count, args, res_type);
+            case TypeIndex::Int512:
+                return execute2<KeyType, Int512>(row_count, args, res_type);
             case TypeIndex::UInt64:
                 return execute2<KeyType, UInt64>(row_count, args, res_type);
             case TypeIndex::UInt128:
                 return execute2<KeyType, UInt128>(row_count, args, res_type);
             case TypeIndex::UInt256:
                 return execute2<KeyType, UInt256>(row_count, args, res_type);
+            case TypeIndex::UInt512:
+                return execute2<KeyType, UInt512>(row_count, args, res_type);
             case TypeIndex::Float64:
                 return execute2<KeyType, Float64>(row_count, args, res_type);
             case TypeIndex::Decimal128:
                 return execute2<KeyType, Decimal128>(row_count, args, res_type);
             case TypeIndex::Decimal256:
                 return execute2<KeyType, Decimal256>(row_count, args, res_type);
+            case TypeIndex::Decimal512:
+                return execute2<KeyType, Decimal512>(row_count, args, res_type);
             default:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal column type {} for values in arguments of function {}",
                     res_value_type->getName(), getName());
         }
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const override
     {
         DataTypePtr key_type;
         size_t row_count = 0;
@@ -421,6 +450,8 @@ private:
                 return execute1<Int128>(row_count, res_type, res_value_type, args);
             case TypeIndex::Int256:
                 return execute1<Int256>(row_count, res_type, res_value_type, args);
+            case TypeIndex::Int512:
+                return execute1<Int512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt8:
                 return execute1<UInt8>(row_count, res_type, res_value_type, args);
             case TypeIndex::Date:
@@ -435,6 +466,8 @@ private:
                 return execute1<UInt128>(row_count, res_type, res_value_type, args);
             case TypeIndex::UInt256:
                 return execute1<UInt256>(row_count, res_type, res_value_type, args);
+            case TypeIndex::UInt512:
+                return execute1<UInt512>(row_count, res_type, res_value_type, args);
             case TypeIndex::UUID:
                 return execute1<UUID>(row_count, res_type, res_value_type, args);
             case TypeIndex::FixedString:
@@ -462,7 +495,7 @@ Collect all the keys and sum corresponding values.
     FunctionDocumentation::ReturnedValue returned_value_mapAdd = {"Returns a map or returns a tuple, where the first array contains the sorted keys and the second array contains values.", {"Map(K, V)", "Tuple(Array(T), Array(T))"}};
     FunctionDocumentation::Examples examples_mapAdd = {
         {"With Map type", "SELECT mapAdd(map(1, 1), map(1, 1))", "{1:2}"},
-        {"With tuple", "SELECT mapAdd(([toUInt8(1), 2], [1, 1]), ([toUInt8(1), 2], [1, 1]))", "([1, 2], [2, 2])"}
+        {"With tuple", "SELECT mapAdd(([toUInt8(1), 2], [1, 1]), ([toUInt8(1), 2], [1, 1]))", "([1,2],[2,2])"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_mapAdd = {20, 7};
     FunctionDocumentation::Category category_mapAdd = FunctionDocumentation::Category::Map;
@@ -480,7 +513,7 @@ Collect all the keys and subtract corresponding values.
     FunctionDocumentation::ReturnedValue returned_value_mapSubtract = {"Returns one map or tuple, where the first array contains the sorted keys and the second array contains values.", {"Map(K, V)", "Tuple(Array(T), Array(T))"}};
     FunctionDocumentation::Examples examples_mapSubtract = {
         {"With Map type", "SELECT mapSubtract(map(1, 1), map(1, 1))", "{1:0}"},
-        {"With tuple map", "SELECT mapSubtract(([toUInt8(1), 2], [toInt32(1), 1]), ([toUInt8(1), 2], [toInt32(2), 1]))", "([1, 2], [-1, 0])"}
+        {"With tuple map", "SELECT mapSubtract(([toUInt8(1), 2], [toInt32(1), 1]), ([toUInt8(1), 2], [toInt32(2), 1]))", "([1,2],[-1,0])"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_mapSubtract = {20, 7};
     FunctionDocumentation::Category category_mapSubtract = FunctionDocumentation::Category::Map;
