@@ -33,3 +33,75 @@ SELECT count() FROM (SELECT a, b, c, d, e, f, g FROM t_runs INTERSECT DISTINCT S
 67
 SELECT count() FROM (SELECT a, b, c, d, e, f, g FROM t_runs EXCEPT DISTINCT SELECT a, b, c, d, e, f, g FROM t_runs WHERE bitShiftRight(c, 32) % 2 = 0);
 68
+S1, 65409: build	74	74
+S1, 65409: probe	151552	151552
+S1, 65409: not in	148448	148448
+S2, 65409: build	4688	4688
+S2, 65409: probe	149866	149866
+S2, 65409: not in	150134	150134
+S3 ne, 65409: build	3	3
+S3 ne, 65409: probe	62512	62512
+S3 ne, 65409: not in	237488	237488
+S3 eq, 65409: build	3	3
+S3 eq, 65409: probe	62512	62512
+S3 eq, 65409: not in	237488	237488
+S4 ne, 65409: build	3	3
+S4 ne, 65409: probe	2001	2001
+S4 ne, 65409: not in	297999	297999
+S4 eq, 65409: build	3	3
+S4 eq, 65409: probe	2001	2001
+S4 eq, 65409: not in	297999	297999
+S5 ne, 65409: build	3	3
+S5 ne, 65409: probe	100000	100000
+S5 ne, 65409: not in	200000	200000
+S5 eq, 65409: build	3	3
+S5 eq, 65409: probe	100000	100000
+S5 eq, 65409: not in	200000	200000
+S1, 1000: build	74	74
+S1, 1000: probe	151552	151552
+S1, 1000: not in	148448	148448
+S2, 1000: build	4688	4688
+S2, 1000: probe	149866	149866
+S2, 1000: not in	150134	150134
+S3 ne, 1000: build	3	3
+S3 ne, 1000: probe	62512	62512
+S3 ne, 1000: not in	237488	237488
+S3 eq, 1000: build	3	3
+S3 eq, 1000: probe	62512	62512
+S3 eq, 1000: not in	237488	237488
+S4 ne, 1000: build	3	3
+S4 ne, 1000: probe	2001	2001
+S4 ne, 1000: not in	297999	297999
+S4 eq, 1000: build	3	3
+S4 eq, 1000: probe	2001	2001
+S4 eq, 1000: not in	297999	297999
+S5 ne, 1000: build	3	3
+S5 ne, 1000: probe	100000	100000
+S5 ne, 1000: not in	200000	200000
+S5 eq, 1000: build	3	3
+S5 eq, 1000: probe	100000	100000
+S5 eq, 1000: not in	200000	200000
+S1, 7: build	5	5
+S1, 7: probe	11808	11808
+S1, 7: not in	8192	8192
+S2, 7: build	313	313
+S2, 7: probe	10006	10006
+S2, 7: not in	9994	9994
+S3 ne, 7: build	1	1
+S3 ne, 7: probe	6272	6272
+S3 ne, 7: not in	13728	13728
+S3 eq, 7: build	1	1
+S3 eq, 7: probe	6272	6272
+S3 eq, 7: not in	13728	13728
+S4 ne, 7: build	1	1
+S4 ne, 7: probe	201	201
+S4 ne, 7: not in	19799	19799
+S4 eq, 7: build	1	1
+S4 eq, 7: probe	201	201
+S4 eq, 7: not in	19799	19799
+S5 ne, 7: build	1	1
+S5 ne, 7: probe	10000	10000
+S5 ne, 7: not in	10000	10000
+S5 eq, 7: build	1	1
+S5 eq, 7: probe	10000	10000
+S5 eq, 7: not in	10000	10000
