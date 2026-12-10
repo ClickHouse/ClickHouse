@@ -382,8 +382,8 @@ the arguments of `func` will correspond to.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
