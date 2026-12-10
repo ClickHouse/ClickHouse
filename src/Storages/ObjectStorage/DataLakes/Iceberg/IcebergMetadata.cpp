@@ -2331,8 +2331,9 @@ IcebergMetadata::getMinMaxCountStatistics(
     }
 
     const auto & manifest_list_entries = actual_data_snapshot->manifest_list_entries;
+    /// A delete manifest that the counts do not prove live is read below like the others, which fails on a live delete file.
     for (const auto & manifest_list_entry : manifest_list_entries)
-        if (manifest_list_entry.content_type == ManifestFileContentType::DELETE)
+        if (manifest_list_entry.content_type == ManifestFileContentType::DELETE && manifest_list_entry.live_files_count != 0)
             return {};
 
     const Int32 schema_id = actual_table_state_snapshot.schema_id;
