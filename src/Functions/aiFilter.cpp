@@ -28,11 +28,10 @@ class FunctionAiFilter final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiFilter";
 
-    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiFilter) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiFilter);
         return std::make_shared<FunctionAiFilter>(context_);
     }
 
