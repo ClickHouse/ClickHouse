@@ -307,6 +307,13 @@ size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept
     return computeWidthImpl<Width>(data, size, prefix, 0);
 }
 
+size_t codePointWidth(UInt32 code_point) noexcept
+{
+    /// A text is usually in one script, so the code point is most often in the interval of the previous one.
+    static thread_local CodePointWidthCache width_cache;
+    return width_cache.get(code_point);
+}
+
 size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
 {
     return computeWidthImpl<BytesBeforeLimit>(data, size, prefix, limit);
