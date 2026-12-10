@@ -616,6 +616,29 @@ bool childResolvesSubcolumnToAnotherColumn(
     return child_name_in_storage != merge_column->getNameInStorage();
 }
 
+/// The `ALIAS` column of the child that the `Merge` table gives `column_name` as a subcolumn of, when the child resolves
+/// the name to a subcolumn of another column (see `childResolvesSubcolumnToAnotherColumn`). `ColumnsDescription` does not
+/// register the subcolumns of an `ALIAS` column, so next to a `JSON` column `a` and an `ALIAS` column `a.x Tuple(y UInt64)`
+/// the child resolves `a.x.y` to the path `x.y` of `a`, while the `Merge` table gives it as the element `y` of `a.x`. Such
+/// a subcolumn is extracted from the whole `ALIAS` column, which the child evaluates.
+std::optional<String> getChildAliasColumnOwningSubcolumn(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column || !merge_column->isSubcolumn())
+        return {};
+
+    const auto & parent_name = merge_column->getNameInStorage();
+    const auto * child_parent = child_columns.tryGet(parent_name);
+    if (!child_parent || child_parent->default_desc.kind != ColumnDefaultKind::Alias)
+        return {};
+
+    if (!childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns))
+        return {};
+
+    return parent_name;
+}
+
 /// The column a child table should be read through to serve `column_name`, a name the child cannot
 /// resolve on its own. A subcolumn of a column whose type differs between the child and the `Merge`
 /// table exists only in the `Merge` type: `Merge` derives `seed Variant(String, UInt8)` from children
@@ -2197,6 +2220,12 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             if (isSubcolumnOfAliasColumn(storage_columns, column_name) && !resolves_to_another_column)
                 continue;
 
+            /// The subcolumn is taken from the expression of the `ALIAS` column of the child that the `Merge` table
+            /// gives it (see `getChildAliasColumnOwningSubcolumn`), which the loop over the `ALIAS` columns below builds.
+            if (resolves_to_another_column
+                && getChildAliasColumnOwningSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+                continue;
+
             auto merge_column = merge_storage_snapshot->tryGetColumn(
                 GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All)
                     .withSubcolumns(merge_storage_snapshot->storage.supportsSubcolumns()),
@@ -2257,9 +2286,18 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// A column of the `Merge` table that the child resolves to a subcolumn of another column is filled from
                 /// its default (see `childResolvesSubcolumnToAnotherColumn`). A column that the row policy of the child
                 /// reads is a column of the child.
+                /// A subcolumn of an `ALIAS` column of the child is extracted from the whole `ALIAS` column after the read
+                /// (see `getChildAliasColumnOwningSubcolumn` and `convertAndFilterSourceStream`), so that column is read.
+                bool is_subcolumn_of_owning_alias = false;
                 if (!child_dependency_names.contains(column)
                     && childResolvesSubcolumnToAnotherColumn(column, storage_columns, merge_storage_snapshot->metadata->getColumns()))
-                    continue;
+                {
+                    auto alias_column = getChildAliasColumnOwningSubcolumn(column, storage_columns, merge_storage_snapshot->metadata->getColumns());
+                    if (!alias_column)
+                        continue;
+                    column = std::move(*alias_column);
+                    is_subcolumn_of_owning_alias = true;
+                }
 
                 /// Try to resolve column, including subcolumns (e.g. JSON sub-paths like json.x).
                 auto resolved_pair = storage_snapshot_->tryGetColumn(get_column_options, column);
@@ -2288,6 +2326,35 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 if (!resolved_pair && !is_subcolumn_of_alias)
                     continue;
 
+                /// An `ALIAS` column is computed once, also when it is read both as itself and for its subcolumn.
+                const bool is_alias_added = is_alias && column_name_to_node.contains(column)
+                    && std::ranges::any_of(aliases, [&](const auto & alias) { return alias.name == column; });
+
+                /// A child that runs the query above `FetchColumns` (e.g. `Distributed`) evaluates the query tree itself,
+                /// where it would resolve the name of the subcolumn to the other column, so the subcolumn is extracted from
+                /// the expression of the `ALIAS` column. The expression has no alias here: the name of the `ALIAS` column
+                /// may be given to the expression of the column itself, if the query reads it too.
+                auto add_subcolumn_of_owning_alias = [&]
+                {
+                    if (!is_subcolumn_of_owning_alias)
+                        return;
+                    auto argument = column_name_to_node.at(column)->clone();
+                    argument->removeAlias();
+                    auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
+                    auto & arguments = get_subcolumn_node->getArguments().getNodes();
+                    arguments.push_back(std::move(argument));
+                    arguments.push_back(std::make_shared<ConstantNode>(required_column_name.substr(column.size() + 1)));
+                    get_subcolumn_node->resolveAsFunction(
+                        FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
+                    column_name_to_node.emplace(required_column_name, std::move(get_subcolumn_node));
+                };
+
+                if (is_alias_added)
+                {
+                    add_subcolumn_of_owning_alias();
+                    continue;
+                }
+
                 QueryTreeNodePtr column_node;
 
                 // Replace all references to ALIAS columns in the query by expressions.
@@ -2312,6 +2379,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
                     column_name_to_node.emplace(column, column_node);
                     aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
+                    add_subcolumn_of_owning_alias();
                 }
                 else
                 {
