@@ -10,7 +10,10 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTNameTypePair.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTupleDataType.h>
+#include <Parsers/ASTWithAlias.h>
 #include <Common/Exception.h>
 
 #include <optional>
@@ -104,12 +107,54 @@ ASTPtr makeCastToType(ASTPtr expression, const ASTPtr & type, TupleElementDefaul
     return makeASTFunction("CAST", std::move(expression), make_intrusive<ASTLiteral>(data_type->getName()));
 }
 
+/// Collect the aliases of the subexpressions of an expression, e.g. `b` in `(1 AS b) + b`. An alias is
+/// visible in the whole expression, so an identifier with this name refers to the aliased subexpression,
+/// not to a column or a tuple element.
+void collectExpressionAliases(const IAST & ast, NameSet & aliases)
+{
+    /// A subquery has its own scope.
+    if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>())
+        return;
+
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast))
+    {
+        String alias = with_alias->tryGetAlias();
+        if (!alias.empty())
+            aliases.insert(std::move(alias));
+    }
+
+    for (const auto & child : ast.children)
+        collectExpressionAliases(*child, aliases);
+}
+
+/// Whether an identifier is bound to a name of the expression itself (an alias or a lambda parameter)
+/// rather than referencing a column or a tuple element. An identifier is bound by its whole name or by
+/// its leading parts, e.g. `x.n.v` is bound to the lambda parameter `x`, and `` `c.b`.x `` to the alias `c.b`.
+/// An identifier carrying its own name as an alias (`b AS b`) still references `b`.
+bool isBoundInExpression(const ASTIdentifier & identifier, const NameSet & bound)
+{
+    if (bound.empty() || identifier.tryGetAlias() == identifier.name())
+        return false;
+
+    String prefix;
+    for (const auto & part : identifier.name_parts)
+    {
+        if (!prefix.empty())
+            prefix += '.';
+        prefix += part;
+        if (bound.contains(prefix))
+            return true;
+    }
+    return bound.contains(identifier.name());
+}
+
 /// Collect the names of identifiers referenced by an expression (for the ambiguity check below).
 /// `names` receives the complete names of the referenced identifiers (`c.a` for both the compound
 /// identifier `c.a` and the quoted `` `c.a` ``), `roots` receives the root of every compound identifier
-/// (`c` for `c.a`). Lambda parameters (e.g. `x` in `arrayMap(x -> x + 1, arr)`) are scoped local variables, not
-/// references to columns or tuple elements, so they are skipped while free identifiers from the
-/// lambda body are still collected. `bound` holds the names currently bound by enclosing lambdas.
+/// (`c` for `c.a`). Lambda parameters (e.g. `x` in `arrayMap(x -> x + 1, arr)`) and expression aliases
+/// (e.g. `b` in `(1 AS b) + b`) are local names, not references to columns or tuple elements, so they are
+/// skipped while the free identifiers are still collected. `bound` holds the aliases of the expression
+/// and the names currently bound by enclosing lambdas.
 void collectReferencedIdentifiers(const IAST & ast, NameSet & names, NameSet & roots, NameSet & bound)
 {
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda"
@@ -136,10 +181,9 @@ void collectReferencedIdentifiers(const IAST & ast, NameSet & names, NameSet & r
 
     if (const auto * identifier = ast.as<ASTIdentifier>())
     {
-        /// The root of a compound identifier (`x` in `x.y`) determines what it refers to: if it is a
-        /// bound lambda parameter, the whole reference is local and must not be collected.
-        const String & root = identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front();
-        if (!bound.contains(root))
+        /// The leading parts of a compound identifier (`x` in `x.y`) determine what it refers to: if they
+        /// are a bound alias or lambda parameter, the whole reference is local and must not be collected.
+        if (!isBoundInExpression(*identifier, bound))
         {
             names.insert(identifier->name());
             if (!identifier->name_parts.empty())
@@ -172,6 +216,7 @@ void checkDefaultDoesNotReferenceElements(
     NameSet referenced;
     NameSet referenced_roots;
     NameSet bound;
+    collectExpressionAliases(expression, bound);
     collectReferencedIdentifiers(expression, referenced, referenced_roots, bound);
 
     /// The default cannot reference the column it is written in, neither directly (`c`) nor through
