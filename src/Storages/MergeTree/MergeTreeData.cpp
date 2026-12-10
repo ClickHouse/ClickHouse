@@ -2338,14 +2338,29 @@ NameSet MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(const StorageInMe
     NameSet names;
     auto add_inputs = [&](const ExpressionActionsPtr & expression)
     {
-        if (!expression || !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(expression->getActionsDAG()))
+        if (!expression)
             return;
 
-        for (const auto & [name, type] : expression->getRequiredColumnsWithTypes())
+        VectorWithMemoryTracking<const ActionsDAG::Node *> stack;
+        for (const auto * output : expression->getActionsDAG().getOutputs())
+            if (QueryPlanOptimizations::nodeReadsUnspecifiedValueUnderNull(output))
+                stack.push_back(output);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+        while (!stack.empty())
         {
-            if (!anyInTypeTree(*type, [](const IDataType & node) { return canContainNull(node); }))
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (!visited.insert(node).second)
                 continue;
-            if (auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+            if (node->type != ActionsDAG::ActionType::INPUT)
+            {
+                stack.insert(stack.end(), node->children.begin(), node->children.end());
+                continue;
+            }
+            if (!anyInTypeTree(*node->result_type, [](const IDataType & type) { return canContainNull(type); }))
+                continue;
+            if (auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, node->result_name))
                 names.insert(column->getNameInStorage());
         }
     };
@@ -2355,6 +2370,10 @@ NameSet MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(const StorageInMe
         add_inputs(metadata.getPartitionKey().expression);
     for (const auto & index : metadata.getSecondaryIndices())
         add_inputs(index.expression);
+    /// A projection is computed from the parent's rows.
+    for (const auto & projection : metadata.getProjections())
+        if (projection.metadata)
+            add_inputs(projection.metadata->getSortingKey().expression);
 
     return names;
 }

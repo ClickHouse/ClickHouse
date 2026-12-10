@@ -1691,7 +1691,7 @@ public:
     static NamesAndTypesList getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & data_settings, MergeTreePartMinMaxIndexColumns up_to);
     static NamesAndTypesList getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & data_settings);
 
-    /// Columns whose values under NULL the sorting key, the partition key or a skip index reads (`assumeNotNull`).
+    /// Columns whose values under NULL a key of the table or of one of its projections reads (`assumeNotNull`).
     static NameSet getColumnsWithValuesUnderNullReadByKeys(const StorageInMemoryMetadata & metadata);
     /// Gives each of `names` present in `infos` an info that never chooses a sparse kind.
     static void keepSerializationNonSparse(SerializationInfoByName & infos, const NamesAndTypesList & columns, const NameSet & names);

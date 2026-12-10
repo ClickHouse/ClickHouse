@@ -111,8 +111,25 @@ m	Sparse
 SELECT (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0 SETTINGS use_partition_pruning = 0, use_skip_indexes = 0, use_query_condition_cache = 0, optimize_use_implicit_projections = 0);
 1	1
 -- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_idx' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+SELECT (SELECT count() FROM t_sparse_idx WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_idx WHERE assumeNotNull(k) = 0 SETTINGS use_skip_indexes = 0, use_query_condition_cache = 0);
+1	1
+-- { echoOn }
 SELECT DISTINCT assumeNotNull(k) FROM t_sparse_skip;
 5
 -- { echoOn }
 SELECT groupArray(assumeNotNull(k)) FROM (SELECT k FROM t_sparse_proj ORDER BY assumeNotNull(k)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_read_in_order = 1, max_threads = 1;
 [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_proj' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+SELECT count() FROM t_sparse_proj WHERE assumeNotNull(k) BETWEEN 1 AND 3 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, use_query_condition_cache = 0;
+3
+SELECT count() FROM t_sparse_proj WHERE assumeNotNull(k) BETWEEN 1 AND 3 SETTINGS optimize_use_projections = 0, use_query_condition_cache = 0;
+3
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_mixed' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
