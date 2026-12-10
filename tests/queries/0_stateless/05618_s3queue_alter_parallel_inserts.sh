@@ -10,6 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 S3_PATH="test/${CLICKHOUSE_DATABASE}_05618"
+# Unix timestamp, since `session_timezone` is randomized, while `system.text_log` uses the server time zone
+START_TIME=$($CLICKHOUSE_CLIENT -q "SELECT toUnixTimestamp(now())")
 
 function upload()
 {
@@ -87,7 +89,8 @@ wait_rows 8
 $CLICKHOUSE_CLIENT -q "
     SYSTEM FLUSH LOGS text_log;
     SELECT message FROM system.text_log
-    WHERE logger_name = 'StorageS3Queue (' || currentDatabase() || '.queue)' AND message LIKE 'Deactivating % streaming tasks'
+    WHERE event_date >= toDate(fromUnixTimestamp(${START_TIME})) - 1 AND event_time >= fromUnixTimestamp(${START_TIME})
+        AND logger_name = 'StorageS3Queue (' || currentDatabase() || '.queue)' AND message LIKE 'Deactivating % streaming tasks'
     ORDER BY event_time_microseconds;
 "
 
