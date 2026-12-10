@@ -45,6 +45,7 @@ class ASTInsertQuery;
 struct Settings;
 
 class AlterCommands;
+class SettingsChanges;
 class MutationCommands;
 struct PartitionCommand;
 using PartitionCommands = std::vector<PartitionCommand>;
@@ -205,6 +206,10 @@ public:
     /// Returns true if the storage replicates SELECT, INSERT and ALTER commands among replicas.
     virtual bool supportsReplication() const { return false; }
 
+    /// Returns true if the storage supports `ALTER ... MODIFY/RESET SETTING ... ON LOCAL GROUP`
+    /// (per-replica-group settings overrides in Shared Catalog).
+    virtual bool supportsLocalGroupSettings() const { return false; }
+
     /// Returns true if the storage supports parallel insert.
     /// If false, each INSERT query will call write() only once.
     /// Different INSERT queries may write in parallel regardless of this value.
@@ -255,6 +260,9 @@ public:
 
     /// Returns true if the storage supports columns with dynamic structure (like JSON or Dynamic types).
     virtual bool supportsColumnsWithDynamicStructure() const { return false; }
+
+    /// Returns true if a column with the `Quantized` codec is allowed: the storage stores its codes, or no data of its own.
+    virtual bool supportsQuantizedCodec() const { return false; }
 
     /// Returns true if a storage snapshot captured now can be read later and is guaranteed to return
     /// exactly the data that existed at capture time, even if the table is concurrently written or merged.
@@ -678,6 +686,14 @@ public:
         ContextPtr context,
         AlterLockHolder & alter_lock_holder,
         DDLGuardPtr & ddl_guard);
+
+    /// Computes the runtime-only settings overrides of this replica's group after `commands` from `current`,
+    /// and checks them like a settings ALTER, see `supportsLocalGroupSettings`.
+    virtual SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const;
+
+    /// Replaces the runtime-only settings overrides of this replica's group. With `apply = false` only stores
+    /// them, so that a following settings change applies them. Executes under alter lock.
+    virtual void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply);
 
     /// Updates metadata that can be changed by other processes
     /// Return true if external metadata exists and was updated.

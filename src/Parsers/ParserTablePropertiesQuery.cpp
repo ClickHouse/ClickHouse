@@ -5,6 +5,7 @@
 #include <Parsers/parseDatabaseAndTableName.h>
 
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -135,9 +136,9 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserTablePropertiesQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserTablePropertiesQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["EXISTS"] =
     {
