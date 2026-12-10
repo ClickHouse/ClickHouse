@@ -12,6 +12,9 @@ CREATE TABLE t_niladic_comparison (x UInt8) ENGINE = URL(if(today = toDate('2000
 CREATE TABLE t_niladic_array (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString([today][1])), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_after_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1])), toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(today AS today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today, [1]))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today = toDate('2000-01-01'), [1]))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_nested_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((today = toDate('2000-01-01')) = 0)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
@@ -41,6 +44,7 @@ CREATE TABLE t_join (user String, x UInt64) ENGINE = Join(ANY, LEFT, user);
 CREATE TABLE t_summing (k UInt8, user UInt64, x UInt64) ENGINE = SummingMergeTree((user, x)) ORDER BY k;
 CREATE TABLE t_remote_nc_user (x UInt8) ENGINE = Remote(remote2, user = 'default');
 CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1]))), CSV);
+CREATE TABLE t_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today, [1]))), CSV);
 
 -- `compatibility` with an earlier version and the setting allow it, as before. `compatibility` does not change a setting that was set.
 SET compatibility = '26.11';

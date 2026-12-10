@@ -131,10 +131,34 @@ struct NonDeterministicArgumentMatcher
     }
 };
 
-/// Finds a bare name that is a call of a non-deterministic niladic function such as `today`: a name in an argument of a
-/// function, or in a comparison there, that no enclosing lambda binds (an alias is not resolved, so it does not bind).
-/// A whole engine argument, a side of `key = value` and an element of a tuple that is a whole argument are names.
-std::optional<String> findNiladicFunction(const ASTPtr & node, bool is_whole_argument, const NameSet & bound, const ContextPtr & context)
+/// Where a node is. A bare name is a name, not a call, as an argument of an engine or of an unknown function such as `headers`,
+/// as a side of `key = value` there, and as an element of a tuple or an array that is an engine argument.
+enum class ArgumentPosition : uint8_t
+{
+    Engine,
+    UnknownFunction,
+    Expression,
+};
+
+std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context);
+
+/// The first non-deterministic niladic function such as `today` that the expression `value` calls by a bare name that no
+/// enclosing lambda binds (an alias is not resolved, so it does not bind).
+std::optional<String> findNiladicFunctionInExpression(const ASTPtr & value, const NameSet & bound, const ContextPtr & context)
+{
+    const auto * identifier = value->as<ASTIdentifier>();
+    if (!identifier)
+        return findNiladicFunction(value, ArgumentPosition::Expression, bound, context);
+    if (bound.contains(identifier->name()))
+        return {};
+
+    const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
+    if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic() && resolver->getName() != "currentDatabase")
+        return resolver->getName();
+    return {};
+}
+
+std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context)
 {
     const auto * function = node->as<ASTFunction>();
     if (!function || !function->arguments)
@@ -148,31 +172,20 @@ std::optional<String> findNiladicFunction(const ASTPtr & node, bool is_whole_arg
             for (const auto & parameter : parameters->arguments->children)
                 if (const auto * identifier = parameter->as<ASTIdentifier>())
                     lambda_bound.insert(identifier->name());
-        return findNiladicFunction(arguments[1], false, lambda_bound, context);
+        return findNiladicFunctionInExpression(arguments[1], lambda_bound, context);
     }
 
     const auto properties = tryGetFunctionProperties(function->name, context);
-    const bool reads_names = !properties || properties->name == "equals"
-        || (is_whole_argument && (properties->name == "tuple" || properties->name == "array"));
+    const bool reads_names = !properties
+        || (properties->name == "equals" && position != ArgumentPosition::Expression)
+        || (position == ArgumentPosition::Engine && (properties->name == "tuple" || properties->name == "array"));
+    const auto arguments_position = properties ? ArgumentPosition::Expression : ArgumentPosition::UnknownFunction;
 
     for (const auto & argument : arguments)
     {
-        ASTs operands{argument};
-        if (const auto * comparison = argument->as<ASTFunction>(); comparison && comparison->name == "equals" && comparison->arguments)
-            operands = comparison->arguments->children;
-
-        for (const auto & operand : operands)
-        {
-            const auto * identifier = operand->as<ASTIdentifier>();
-            if (reads_names || !identifier || bound.contains(identifier->name()))
-                continue;
-            const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
-            if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic()
-                && resolver->getName() != "currentDatabase")
-                return resolver->getName();
-        }
-
-        if (auto found = findNiladicFunction(argument, false, bound, context))
+        auto found = reads_names ? findNiladicFunction(argument, arguments_position, bound, context)
+                                 : findNiladicFunctionInExpression(argument, bound, context);
+        if (found)
             return found;
     }
     return {};
@@ -204,7 +217,7 @@ void checkEngineArgumentsAreDeterministic(
         ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
         if (!data.reason)
         {
-            if (const auto niladic = findNiladicFunction(argument, /*is_whole_argument=*/ true, /*bound=*/ {}, context))
+            if (const auto niladic = findNiladicFunction(argument, ArgumentPosition::Engine, /*bound=*/ {}, context))
                 data.reason = "calls the non-deterministic function " + *niladic;
         }
         /// The argument itself is not in the message: it can hold a secret.
