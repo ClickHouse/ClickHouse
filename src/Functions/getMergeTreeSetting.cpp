@@ -1,5 +1,6 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -8,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Core/Field.h>
+#include <Common/quoteString.h>
 // #include <Core/ServerSettings.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -16,6 +18,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
@@ -23,16 +26,21 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionGetMergeTreeSetting final : public IFunction, WithContext
+class FunctionGetMergeTreeSetting : public IFunction, WithContext
 {
 public:
     static constexpr auto name = "getMergeTreeSetting";
 
     /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads.
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.merge_tree_settings`, so it is rejected if one applies.
     static FunctionPtr create(ContextPtr context_)
     {
         context_->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
+        auto row_policy_filter = context_->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot call function '{}' because a row policy is applied on table {}.{}",
+                name, backQuoteIfNeed(DatabaseCatalog::SYSTEM_DATABASE), backQuoteIfNeed("merge_tree_settings"));
         return std::make_shared<FunctionGetMergeTreeSetting>(context_);
     }
     explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_) {}
@@ -93,6 +101,7 @@ REGISTER_FUNCTION(GetMergeTreeSetting)
 Returns the current value of a MergeTree setting.
 
 Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
+Requires either no row policy on `system.merge_tree_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMergeTreeSetting(setting_name)";
     FunctionDocumentation::Arguments arguments = {

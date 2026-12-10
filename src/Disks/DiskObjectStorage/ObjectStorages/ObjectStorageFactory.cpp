@@ -52,15 +52,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-#if USE_AWS_S3
-
-namespace S3AuthSetting
-{
-    extern const S3AuthSettingsS3UriStyle uri_style;
-}
-
-#endif
-
 ObjectStorageFactory & ObjectStorageFactory::instance()
 {
     static ObjectStorageFactory factory;
@@ -107,14 +98,14 @@ ObjectStoragePtr ObjectStorageFactory::create(
 namespace
 {
 
-S3::URI getS3URI(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const ContextPtr & context, S3UriStyle uri_style)
+S3::URI getS3URI(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const ContextPtr & context)
 {
     String endpoint = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
     String endpoint_subpath;
     if (config.has(config_prefix + ".endpoint_subpath"))
         endpoint_subpath = context->getMacros()->expand(config.getString(config_prefix + ".endpoint_subpath"));
 
-    S3::URI uri(fs::path(endpoint) / endpoint_subpath, false, true, uri_style);
+    S3::URI uri(fs::path(endpoint) / endpoint_subpath);
 
     /// An empty key remains empty.
     if (!uri.key.empty() && !uri.key.ends_with('/'))
@@ -164,7 +155,7 @@ static void warnAboutDiskNotAllowedByRemoteHostFilter(const std::string & disk_n
             fmt::join(disks, ", ")));
 }
 
-static void registerS3ObjectStorage(ObjectStorageFactory & factory)
+void registerS3ObjectStorage(ObjectStorageFactory & factory)
 {
      auto creator = [](
         const std::string & name,
@@ -175,11 +166,11 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         bool /* run_local_paths_check */,
         RemoteHostFilterCheck remote_host_filter_check) -> ObjectStoragePtr
     {
+        auto uri = getS3URI(config, config_prefix, context);
         auto s3_capabilities = getCapabilitiesFromConfig(config, config_prefix);
         auto endpoint = getEndpoint(config, config_prefix, context);
         auto settings = std::make_unique<S3Settings>();
-        settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), Poco::URI(endpoint).getScheme(), true);
-        auto uri = getS3URI(config, config_prefix, context, settings->auth_settings[S3AuthSetting::uri_style]);
+        settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), uri.uri.getScheme(), true);
         /// The endpoint of a disk created in SQL is user input, so it is subject to `remote_url_allow_hosts`
         /// like the URL of an `s3` table; checked before the client is built, which already talks to the endpoint.
         /// For a disk loaded from existing metadata a rejection is only reported: throwing here would fail
@@ -204,7 +195,7 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
 #endif
 
 #if USE_HDFS
-static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
+void registerHDFSObjectStorage(ObjectStorageFactory & factory)
 {
     factory.registerObjectStorageType(
         "hdfs",
@@ -214,7 +205,7 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
            const ContextPtr & context,
            bool /* run_access_check */,
            bool /* run_local_paths_check */,
-        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+           RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
         {
             auto uri = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
             checkHDFSURL(uri);
@@ -230,7 +221,7 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
-static void registerAzureObjectStorage(ObjectStorageFactory & factory)
+void registerAzureObjectStorage(ObjectStorageFactory & factory)
 {
     auto creator = [](
         const std::string & name,
@@ -253,12 +244,12 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
         {
             .endpoint = AzureBlobStorage::processEndpoint(config, config_prefix),
             .auth_method = AzureBlobStorage::getAuthMethod(config, config_prefix),
-            .client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *azure_settings, /*for_disk=*/ true)
+            .client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *azure_settings, /*for_disk=*/ true),
         };
 
         return std::make_shared<AzureObjectStorage>(
             name,
-            AzureBlobStorage::getContainerClient(params, /*readonly=*/ false), std::move(azure_settings),
+            params.auth_method, AzureBlobStorage::getContainerClient(params, /*readonly=*/ false), std::move(azure_settings),
             params, params.endpoint.prefix.empty() ? params.endpoint.container_name : params.endpoint.container_name + "/" + params.endpoint.prefix,
             params.endpoint.getServiceEndpoint(), common_key_prefix);
     };
@@ -270,7 +261,7 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
 }
 #endif
 
-static void registerWebObjectStorage(ObjectStorageFactory & factory)
+void registerWebObjectStorage(ObjectStorageFactory & factory)
 {
     factory.registerObjectStorageType("web", [](
         const std::string & /* name */,
@@ -295,11 +286,11 @@ static void registerWebObjectStorage(ObjectStorageFactory & factory)
                 ErrorCodes::BAD_ARGUMENTS, "Bad URI: `{}`. Error: {}", uri, e.what());
         }
 
-        return std::make_shared<WebObjectStorage>(uri, "", context);
+        return std::make_shared<WebObjectStorage>(uri, context);
     });
 }
 
-static void registerLocalObjectStorage(ObjectStorageFactory & factory)
+void registerLocalObjectStorage(ObjectStorageFactory & factory)
 {
     auto creator = [](
         const std::string & name,
@@ -311,7 +302,7 @@ static void registerLocalObjectStorage(ObjectStorageFactory & factory)
         RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
     {
         String object_key_prefix;
-        UInt64 keep_free_space_bytes = 0;
+        UInt64 keep_free_space_bytes;
         loadDiskLocalConfig(name, config, config_prefix, context, object_key_prefix, keep_free_space_bytes);
 
         if (run_local_paths_check)
@@ -331,8 +322,6 @@ static void registerLocalObjectStorage(ObjectStorageFactory & factory)
     factory.registerObjectStorageType("local_plain", creator);
     factory.registerObjectStorageType("local_plain_rewritable", creator);
 }
-
-void registerObjectStorages();
 
 void registerObjectStorages()
 {

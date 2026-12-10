@@ -7,7 +7,6 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
-#include <Processors/Formats/Impl/ArrowBufferedStreams.h>
 #include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
 #include <Formats/FormatFactory.h>
 #include <Common/logger_useful.h>
@@ -148,7 +147,7 @@ TableChanges::KernelTableChangesScanIterator & TableChanges::getTableChangesScan
     return table_changes_scan_iterator;
 }
 
-DB::Chunk TableChanges::next()
+std::optional<DB::Chunk> TableChanges::next()
 {
     std::lock_guard lock(mutex);
 
@@ -157,17 +156,23 @@ DB::Chunk TableChanges::next()
         "scan_table_changes_next");
 
     if (!ffi_arrow_data)
-        return {};
+        return std::nullopt;
     SCOPE_EXIT({ ffi::free_arrow_ffi_data(ffi_arrow_data); });
+    /// A batch without rows is not the end of the data.
     if (ffi_arrow_data->array.length == 0)
-        return {};
+        return DB::Chunk();
 
     auto record_batch = arrow::ImportRecordBatch(
         reinterpret_cast<ArrowArray *>(&ffi_arrow_data->array),
         reinterpret_cast<ArrowSchema *>(&ffi_arrow_data->schema));
 
     if (!record_batch.ok())
-        DB::throwFromArrowStatus(record_batch.status(), DB::ErrorCodes::UNKNOWN_EXCEPTION, "Failed to create chunks batch");
+    {
+        throw DB::Exception(
+            DB::ErrorCodes::UNKNOWN_EXCEPTION,
+            "Failed to create chunks batch: {}",
+            record_batch.status().ToString());
+    }
 
     /// Validate validity bitmaps before building the table: Table::FromRecordBatches computes
     /// each column's null_count, and Arrow derives an unknown FieldNode null_count by scanning
@@ -176,12 +181,13 @@ DB::Chunk TableChanges::next()
 
     auto table_result = arrow::Table::FromRecordBatches(std::vector<std::shared_ptr<arrow::RecordBatch>>{*record_batch});
     if (!table_result.ok())
-        DB::throwFromArrowStatus(table_result.status(), DB::ErrorCodes::UNKNOWN_EXCEPTION, "Error while reading batch of Arrow data");
+        throw DB::Exception(DB::ErrorCodes::UNKNOWN_EXCEPTION,
+            "Error while reading batch of Arrow data: {}", table_result.status().ToString());
 
     const std::shared_ptr<arrow::Table> & table = *table_result;
     const size_t num_rows = (*table_result)->num_rows();
     if (num_rows == 0)
-        return {};
+        return DB::Chunk();
 
     LOG_TEST(log, "Received {} rows", num_rows);
 
