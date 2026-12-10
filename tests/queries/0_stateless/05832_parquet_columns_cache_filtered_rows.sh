@@ -104,6 +104,19 @@ ESTIMATE_LIMIT=$($CLICKHOUSE_CLIENT -q "
 for RUN in 1 2; do
     $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_estimate_${RUN}" -q "SELECT count(), sum(cityHash64(s)) FROM file('${FILE}', Parquet, 'f UInt64, s String') WHERE f = 6 SETTINGS ${SETTINGS/columns_cache_max_estimated_bytes_to_write_to_cache = 0/columns_cache_max_estimated_bytes_to_write_to_cache = ${ESTIMATE_LIMIT}}, use_columns_cache = 1"
 done | sort | uniq -c | sed -e "s/^ *\([0-9]*\) /estimate\t\1\t/"
+# In a row group whose statistics show that every row passes `PREWHERE`, the step does not run, so `w` is decoded for all
+# rows and charged in full: under a limit below its size, it is not written.
+ALL_PASS_LIMIT=$($CLICKHOUSE_CLIENT -q "
+    SELECT intDiv(sumIf(c.total_uncompressed_size, c.name = 'w'), 2) FROM file('${FILE}', ParquetMetadata) ARRAY JOIN columns AS c")
+for RUN in 1 2; do
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_all_pass_${RUN}" -q "SELECT count(), sum(w) FROM file('${FILE}', Parquet, 'k UInt64, w Int16') WHERE k < 1000000 SETTINGS ${SETTINGS/columns_cache_max_estimated_bytes_to_write_to_cache = 0/columns_cache_max_estimated_bytes_to_write_to_cache = ${ALL_PASS_LIMIT}}, use_columns_cache = 1, input_format_parquet_filter_push_down = 1, input_format_parquet_skip_prewhere_for_matching_row_groups = 1, max_threads = 1"
+done | sort | uniq -c | sed -e "s/^ *\([0-9]*\) /all pass\t\1\t/"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'all pass', sum(ProfileEvents['ParquetRowGroupsFullyMatchingPrewhere']) > 0,
+        (SELECT count() FROM system.columns_cache WHERE endsWith(part, '${FILE}') AND column = 'w' AND rows = row_end - row_begin)
+    FROM system.query_log
+    WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_all_pass_2' AND type = 'QueryFinish' AND current_database = currentDatabase()"
 # The columns read after a nondeterministic step are neither looked up nor written by their rows.
 for RUN in 1 2; do
     $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_rand_step" -q "SELECT count() > 0, countIf(w != toInt16(k % 300)) FROM file('${FILE}', Parquet, 'k UInt64, f UInt64, w Int16') PREWHERE f = 3 AND rand() % 2 = 0 SETTINGS ${SETTINGS}, use_columns_cache = 1"

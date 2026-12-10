@@ -5543,15 +5543,17 @@ void Reader::chargeColumnsCacheWriteEstimate()
     if (!columns_cache_writes_possible)
         return;
 
-    /// A column cached by the rows that passed a filtering step is charged by what it writes instead, see
-    /// `addFilteredColumnToCache`.
-    size_t steps_before_filter = 0;
-    while (steps_before_filter < steps.size() && !steps[steps_before_filter].filter_column_name.has_value())
-        ++steps_before_filter;
-
     size_t estimated_bytes_to_write = columns_cache_requested_rows_estimate;
     for (const RowGroup & row_group : row_groups)
     {
+        /// A column cached by the rows that passed a filtering step is charged by what it writes instead, see
+        /// `addFilteredColumnToCache`. The `PREWHERE` steps do not run in a row group with `filter_passes_all_rows`.
+        size_t steps_before_filter = 0;
+        while (steps_before_filter < steps.size()
+               && (!steps[steps_before_filter].filter_column_name.has_value()
+                   || (row_group.filter_passes_all_rows && steps[steps_before_filter].is_query_filter)))
+            ++steps_before_filter;
+
         for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
         {
             if (!row_group.columns_cache_writes[idx].active)
