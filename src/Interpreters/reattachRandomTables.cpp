@@ -343,13 +343,10 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
 
             /// The detached table cannot be found by name anymore, so only a query which already holds it can add a lock.
             late_action_types = action_locks_manager->getActionTypes(table);
-            if (const String owner_name = tryGetOwnerTable(database, table_name, context); !owner_name.empty())
+            if (auto owner = tryGetOwnerStorage(database, table_name, context))
             {
-                if (auto owner = database->tryGetTable(owner_name, context))
-                {
-                    late_owner_action_types = action_locks_manager->getActionTypes(owner);
-                    late_owner = owner;
-                }
+                late_owner_action_types = action_locks_manager->getActionTypes(owner);
+                late_owner = owner;
             }
             /// Otherwise the wait below would never finish.
             table.reset();
