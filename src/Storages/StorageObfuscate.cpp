@@ -77,7 +77,7 @@ void registerStorageObfuscate(StorageFactory & factory)
         return std::make_shared<StorageObfuscate>(args.table_id, args.query, args.columns, args.comment);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = R"DOCS_MD(
 The `Obfuscate` table engine produces an obfuscated version of the data returned by a `SELECT` query.

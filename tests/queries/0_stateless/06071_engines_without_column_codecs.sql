@@ -2,7 +2,7 @@
 -- Tag no-fasttest: the encryption codecs depend on OpenSSL
 -- Tag log-engine, memory-engine: the test is about these engines, so they must not be replaced with MergeTree
 
--- Engines that store data on disk without applying column codecs refuse every codec.
+-- Engines that store table data without applying column codecs refuse every codec.
 CREATE TABLE t_mt (k UInt64 CODEC(Delta, ZSTD(1)), s String CODEC(AES_128_GCM_SIV)) ENGINE = MergeTree ORDER BY k;
 
 CREATE TABLE t_stripelog (k UInt64, s String CODEC(AES_128_GCM_SIV)) ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
@@ -11,6 +11,11 @@ CREATE TABLE t_set (s String CODEC(NONE)) ENGINE = Set; -- { serverError ILLEGAL
 CREATE TABLE t_join (k UInt64 CODEC(Delta, LZ4), s String) ENGINE = Join(ANY, LEFT, k); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file (k UInt64, s String CODEC(LZ4HC)) ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_rocksdb (k UInt64, s String CODEC(AES_256_GCM_SIV)) ENGINE = EmbeddedRocksDB PRIMARY KEY k; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_sqlite (s String CODEC(AES_128_GCM_SIV)) ENGINE = SQLite('06071.sqlite', 'tbl'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_iceberg (s String CODEC(AES_128_GCM_SIV)) ENGINE = IcebergLocal('06071_iceberg', 'Parquet'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_s3 (s String CODEC(ZSTD)) ENGINE = S3('http://localhost:11111/test/06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_url (s String CODEC(ZSTD)) ENGINE = URL('http://localhost:11111/06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_keepermap (k UInt64, s String CODEC(ZSTD)) ENGINE = KeeperMap('/06071') PRIMARY KEY k; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function (k UInt64, s String CODEC(LZ4)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
@@ -29,23 +34,25 @@ CREATE TABLE t_ts_url ENGINE = TimeSeries SETTINGS version = 7, recent_samples_t
 CREATE TABLE t_ts_codec ENGINE = TimeSeries SETTINGS version = 7, recent_samples_ttl_seconds = 0
     SAMPLES INNER COLUMNS (value Float64 CODEC(ZSTD)) SAMPLES ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 
--- These engines have no ALTER that could add a codec.
+-- ALTER refuses them as well.
 CREATE TABLE t_stripelog (k UInt64, s String) ENGINE = StripeLog;
-ALTER TABLE t_stripelog ADD COLUMN e String CODEC(ZSTD); -- { serverError NOT_IMPLEMENTED }
-ALTER TABLE t_stripelog MODIFY COLUMN s String CODEC(ZSTD); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_stripelog ADD COLUMN e String CODEC(ZSTD); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_stripelog MODIFY COLUMN s String CODEC(ZSTD); -- { serverError ILLEGAL_COLUMN }
 
 -- An EPHEMERAL column is never stored, so its codec does not matter.
 CREATE TABLE t_ephemeral (k UInt64, e String EPHEMERAL '' CODEC(ZSTD), s String DEFAULT e) ENGINE = StripeLog;
 INSERT INTO t_ephemeral (k, e) VALUES (1, 'a');
 SELECT * FROM t_ephemeral;
 
--- Engines that apply column codecs, or store no data on disk, accept them.
+-- Engines that apply column codecs, or store no table data of their own, accept them.
 CREATE TABLE t_log (k UInt64 CODEC(ZSTD(1)), s String CODEC(AES_128_GCM_SIV)) ENGINE = Log;
 CREATE TABLE t_tinylog (k UInt64 CODEC(ZSTD(1)), s String CODEC(AES_256_GCM_SIV)) ENGINE = TinyLog;
 CREATE TABLE t_memory AS t_mt ENGINE = Memory;
 CREATE TABLE t_distributed AS t_mt ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_mt);
 CREATE TABLE t_merge AS t_mt ENGINE = Merge(currentDatabase(), '^t_mt$');
 CREATE TABLE t_null AS t_mt ENGINE = Null;
+CREATE TABLE t_buffer AS t_mt ENGINE = Buffer(currentDatabase(), t_mt, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
+CREATE TABLE t_generate AS t_mt ENGINE = GenerateRandom;
 INSERT INTO t_mt VALUES (1, 'a');
 INSERT INTO t_log VALUES (1, 'a');
 INSERT INTO t_tinylog VALUES (1, 'a');
@@ -58,6 +65,8 @@ SELECT count() FROM t_merge;
 
 DROP TABLE t_ts_url;
 DROP TABLE t_ts;
+DROP TABLE t_generate;
+DROP TABLE t_buffer;
 DROP TABLE t_null;
 DROP TABLE t_merge;
 DROP TABLE t_distributed;

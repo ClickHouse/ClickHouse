@@ -3516,7 +3516,6 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     /// The query named `URL`, which passed the temporary-table check; the engine built here must pass it too.
     if (args.query.isTemporary())
         StorageFactory::instance().checkTemporaryTableEngine(engine_name_str, context);
-    StorageFactory::instance().checkColumnCodecsAreApplied(engine_name_str, args.columns, args.mode, args.query, args.getLocalContext());
 
     StorageFactory::Arguments delegate_factory_args
     {

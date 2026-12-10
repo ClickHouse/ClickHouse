@@ -237,7 +237,7 @@ void registerStorageFuzzQuery(StorageFactory & factory)
             return std::make_shared<StorageFuzzQuery>(args.table_id, args.columns, args.comment, configuration);
         },
         SecretArgumentsSpec{},
-        {},
+        {.stores_no_table_data = true},
         Documentation{
             .description = "Generates random SQL query strings by mutating a supplied query template. Useful for producing fuzzed queries for testing. The table must consist solely of columns of type `String`.",
             .syntax = "ENGINE = FuzzQuery(query_template[, max_query_length[, random_seed]])",

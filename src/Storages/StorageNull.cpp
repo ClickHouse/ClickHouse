@@ -35,6 +35,7 @@ void registerStorageNull(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_parallel_insert = true,
+        .stores_no_table_data = true,
         .supports_temporary = true,
     },
     Documentation{

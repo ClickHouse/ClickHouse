@@ -2714,6 +2714,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3175,6 +3176,7 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
     };
 
     const String common_description = R"DOCS_MD(

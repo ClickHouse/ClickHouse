@@ -2892,7 +2892,8 @@ Compression is supported for the following table engines:
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
 
-Since version 26.12, `StripeLog`, `Set`, `Join`, `File` and `EmbeddedRocksDB` tables refuse column codecs, because they don't apply them.
+Since version 26.12, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
 Tables created by earlier versions still load.
 
 ClickHouse supports general purpose codecs and specialized codecs.

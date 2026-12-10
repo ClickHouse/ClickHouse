@@ -515,7 +515,7 @@ void registerStorageDictionary(StorageFactory & factory)
             args.table_id, dictionary_name, args.columns, args.comment, StorageDictionary::Location::Custom, local_context);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = R"DOCS_MD(
 The `Dictionary` engine displays the [dictionary](/reference/statements/create/dictionary) data as a ClickHouse table.

@@ -284,11 +284,17 @@ void StorageFactory::checkEngineFeatures(
 }
 
 
+bool StorageFactory::refusesColumnCodecs(const String & engine_name) const
+{
+    auto it = storages.find(engine_name);
+    return it != storages.end() && !it->second.features.applies_column_codecs && !it->second.features.stores_no_table_data;
+}
+
+
 void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
 {
-    auto it = storages.find(engine_name);
-    if (it == storages.end() || !it->second.features.stores_data_on_disk || it->second.features.applies_column_codecs)
+    if (!refusesColumnCodecs(engine_name))
         return;
     if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
         return;

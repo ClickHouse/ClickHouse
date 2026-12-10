@@ -753,7 +753,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
             return std::make_shared<StorageFuzzJSON>(args.table_id, args.columns, args.comment, configuration);
         },
         SecretArgumentsSpec{},
-        {},
+        {.stores_no_table_data = true},
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
             .syntax = "ENGINE = FuzzJSON(json_template[, random_seed])",
