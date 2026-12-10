@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -296,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -1259,9 +1261,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
