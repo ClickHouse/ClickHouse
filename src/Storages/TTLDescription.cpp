@@ -28,9 +28,6 @@
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -1305,26 +1302,11 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     return * this;
 }
 
-static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
+/// Whether `ast` is the identifier of the column `name`, so that a column named like its result is the column itself.
+static bool isIdentifierOfColumn(const ASTPtr & ast, const String & name)
 {
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
-        return;
-    if (ast->as<ASTFunction>())
-        names.insert(ast->getColumnName());
-    for (const auto & child : ast->children)
-        collectFunctionColumnNames(child, names);
-}
-
-/// The columns of `read_columns` that the legacy analysis of `ast` takes for a function of `ast` with the same name.
-static Names findColumnsNamedLikeFunctions(const ASTPtr & ast, const NamesAndTypesList & read_columns)
-{
-    NameSet function_names;
-    collectFunctionColumnNames(ast, function_names);
-    Names result;
-    for (const auto & column : read_columns)
-        if (function_names.contains(column.name))
-            result.push_back(column.name);
-    return result;
+    const auto * identifier = ast->as<ASTIdentifier>();
+    return identifier && identifier->name() == name;
 }
 
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
@@ -1354,10 +1336,11 @@ static ExpressionAndSets analyzeExpressionAndSets(
     auto syntax_analyzer_result = TreeRewriter(context).analyze(ast, columns);
     if (required_source_columns)
         *required_source_columns = syntax_analyzer_result->required_source_columns;
-    if (columns_named_like_functions)
-        *columns_named_like_functions = findColumnsNamedLikeFunctions(ast, syntax_analyzer_result->required_source_columns);
-    ExpressionAnalyzer analyzer(ast, syntax_analyzer_result, context);
+    NameOrderedSet source_columns_taken_for_functions;
+    ExpressionAnalyzer analyzer(ast, syntax_analyzer_result, context, &source_columns_taken_for_functions);
     auto dag = analyzer.getActionsDAG(false);
+    if (columns_named_like_functions)
+        columns_named_like_functions->assign(source_columns_taken_for_functions.begin(), source_columns_taken_for_functions.end());
 
     const auto * col = &dag.findInOutputs(ast->getColumnName());
     if (col->result_name != ttl_string)
@@ -1577,7 +1560,7 @@ TTLDescription TTLDescription::getTTLFromAST(
     result.expression_columns = expression->getRequiredColumnsWithTypes();
 
     result.result_column = expression->getSampleBlock().safeGetByPosition(0).name;
-    if (!result.expression_ast->as<ASTIdentifier>() && columns.hasPhysical(result.result_column))
+    if (!isIdentifierOfColumn(result.expression_ast, result.result_column) && columns.hasPhysical(result.result_column))
         colliding_columns.push_back(result.result_column);
 
     ExpressionActionsPtr where_expression;
@@ -1612,7 +1595,7 @@ TTLDescription TTLDescription::getTTLFromAST(
                 result.where_expression_columns = where_expression->getRequiredColumnsWithTypes();
                 result.where_result_column = where_expression->getSampleBlock().safeGetByPosition(0).name;
                 colliding_columns.insert(colliding_columns.end(), where_colliding_columns.begin(), where_colliding_columns.end());
-                if (!result.where_expression_ast->as<ASTIdentifier>() && columns.hasPhysical(result.where_result_column))
+                if (!isIdentifierOfColumn(result.where_expression_ast, result.where_result_column) && columns.hasPhysical(result.where_result_column))
                     colliding_columns.push_back(result.where_result_column);
             }
         }
@@ -1688,7 +1671,8 @@ TTLDescription TTLDescription::getTTLFromAST(
             {
                 auto assignment_ast = value->clone();
                 auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
-                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
+                NameOrderedSet source_columns_taken_for_functions;
+                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context, &source_columns_taken_for_functions);
 
                 TTLAggregateDescription set_part;
                 set_part.column_name = name;
@@ -1697,8 +1681,7 @@ TTLDescription TTLDescription::getTTLFromAST(
                 set_part.expression_ast = std::move(assignment_ast);
                 set_part.expression_source_columns = syntax_result->required_source_columns;
 
-                for (const auto & column : findColumnsNamedLikeFunctions(value, syntax_result->required_source_columns))
-                    colliding_columns.push_back(column);
+                colliding_columns.insert(colliding_columns.end(), source_columns_taken_for_functions.begin(), source_columns_taken_for_functions.end());
                 if (columns.hasPhysical(set_part.expression_result_column_name))
                     colliding_columns.push_back(set_part.expression_result_column_name);
                 for (const auto & aggregate : syntax_result->aggregates)

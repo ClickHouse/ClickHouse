@@ -114,8 +114,14 @@ private:
 public:
     /// Ctor for non-select queries. Generally its usage is:
     /// auto actions = ExpressionAnalyzer(query, syntax, context).getActions();
-    ExpressionAnalyzer(const ASTPtr & query_, const TreeRewriterResultPtr & syntax_analyzer_result_, ContextPtr context_)
-        : ExpressionAnalyzer(query_, syntax_analyzer_result_, context_, 0, false, false, {})
+    /// `source_columns_taken_for_functions`, when given, receives the source columns that the analysis takes for a function
+    /// with the same name, e.g. a column named `equals(a, b)` for `a = b`.
+    ExpressionAnalyzer(
+        const ASTPtr & query_,
+        const TreeRewriterResultPtr & syntax_analyzer_result_,
+        ContextPtr context_,
+        NameOrderedSet * source_columns_taken_for_functions_ = nullptr)
+        : ExpressionAnalyzer(query_, syntax_analyzer_result_, context_, 0, false, false, {}, false, source_columns_taken_for_functions_)
     {
     }
 
@@ -164,7 +170,8 @@ protected:
         bool do_global_,
         bool is_explain_,
         PreparedSetsPtr prepared_sets_,
-        bool is_create_parameterized_view_ = false);
+        bool is_create_parameterized_view_ = false,
+        NameOrderedSet * source_columns_taken_for_functions_ = nullptr);
 
     ASTPtr query;
     const ExtractedSettings settings;
@@ -172,6 +179,7 @@ protected:
 
     TreeRewriterResultPtr syntax;
     bool is_create_parameterized_view;
+    NameOrderedSet * source_columns_taken_for_functions;
 
     [[nodiscard]] const ConstStoragePtr & storage() const { return syntax->storage; } /// The main table in FROM clause, if exists.
     [[nodiscard]] const TableJoin & analyzedJoin() const { return *syntax->analyzed_join; }
