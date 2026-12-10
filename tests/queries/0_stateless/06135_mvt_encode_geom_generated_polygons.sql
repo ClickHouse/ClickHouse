@@ -68,3 +68,12 @@ GROUP BY clip ORDER BY clip;
 
 -- Two polygons that share edges: the shared edges cancel and the polygons merge.
 SELECT 'shared edges', wkt(MVTEncodeGeom([[[(0., 0.), (1., 0.), (1., 1.), (0., 1.)]], [[(1., 0.), (2., 0.), (2., 1.), (1., 1.)]], [[(0., 1.), (2., 1.), (2., 2.), (0., 2.)]]]::MultiPolygon, 5, 16, 15, 4096, 8, true));
+
+-- Many long, parallel, disjoint strips: their bounding boxes overlap each other.
+SELECT 'parallel strips', clip, length(toString(g)), cityHash64(toString(g))
+FROM
+(
+    SELECT clip, MVTEncodeGeom(arrayMap(i -> [[(-100. + i / 1000., -40.), (-99.9996 + i / 1000., -40.), (0.0004 + i / 1000., 40.), (i / 1000., 40.)]], range(5000))::MultiPolygon, 0, 0, 0, 360000000, 0, clip) AS g
+    FROM (SELECT arrayJoin([false, true]) AS clip)
+)
+ORDER BY clip;

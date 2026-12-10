@@ -13,7 +13,9 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <ranges>
+#include <tuple>
 
 namespace DB
 {
@@ -327,17 +329,44 @@ Vector<Segment> collectSegments(const Vector<Ring> & rings, CancellationBudget *
 
 /// The chains of consecutive segments and their boxes: the pairs of segments are looked at inside a chain and between
 /// chains with intersecting boxes.
+/// The main direction of the segments: the mean of the doubled angles, weighted by the squared lengths, halved.
+std::pair<Float64, Float64> mainDirection(const Vector<Segment> & segments)
+{
+    Float64 x = 0;
+    Float64 y = 0;
+    for (const Segment & s : segments)
+    {
+        const Float64 dx = static_cast<Float64>(s.b.x - s.a.x);
+        const Float64 dy = static_cast<Float64>(s.b.y - s.a.y);
+        x += dx * dx - dy * dy;
+        y += 2 * dx * dy;
+    }
+    const Float64 angle = std::atan2(y, x) / 2;
+    return {std::cos(angle), std::sin(angle)};
+}
+
 struct Chains
 {
     /// The first segment of every chain, then the number of segments.
     Vector<UInt32> begin;
-    /// The boxes of the chains with half a pixel around: a center is strictly inside such a box if its closed pixel
-    /// touches the box of the chain.
+    /// The boxes of the chains in a frame rotated by `-angle`, with a margin around: the center of a pixel is strictly
+    /// inside such a box if its closed pixel touches the chain.
     Vector<Box> boxes;
     BoxIndex index;
+    Float64 cos = 1;
+    Float64 sin = 0;
+    bool rotated = false;
 
-    explicit Chains(const Vector<Segment> & segments)
+    /// Without `direction`, the frame is not rotated: then a margin of half a pixel is exact. In a rotated frame the
+    /// pixel is a rotated square, less than `sqrt(2) / 2` from its center, and the rounding errors are far below the rest.
+    explicit Chains(const Vector<Segment> & segments, std::optional<std::pair<Float64, Float64>> direction = {})
     {
+        if (direction)
+        {
+            std::tie(cos, sin) = *direction;
+            rotated = true;
+        }
+        const Float64 margin = rotated ? 1.0 : 0.5;
         constexpr UInt32 max_chain_segments = 16;
         for (UInt32 i = 0; i < segments.size(); ++i)
         {
@@ -348,8 +377,9 @@ struct Chains
             }
             for (const IntPoint & p : {segments[i].a, segments[i].b})
             {
-                expand(boxes.back(), Point(static_cast<Float64>(p.x) - 0.5, static_cast<Float64>(p.y) - 0.5));
-                expand(boxes.back(), Point(static_cast<Float64>(p.x) + 0.5, static_cast<Float64>(p.y) + 0.5));
+                const Point q = toFrame(p);
+                expand(boxes.back(), Point(q.x - margin, q.y - margin));
+                expand(boxes.back(), Point(q.x + margin, q.y + margin));
             }
         }
         begin.push_back(static_cast<UInt32>(segments.size()));
@@ -357,12 +387,23 @@ struct Chains
     }
 
     [[nodiscard]] UInt32 size() const { return static_cast<UInt32>(boxes.size()); }
+
+    [[nodiscard]] Point toFrame(const IntPoint & p) const
+    {
+        const Float64 x = static_cast<Float64>(p.x);
+        const Float64 y = static_cast<Float64>(p.y);
+        if (!rotated)
+            return Point(x, y);
+        return Point(cos * x + sin * y, cos * y - sin * x);
+    }
 };
 
-/// 1. The hot pixels: the vertices and the rounded crossings, sorted, without repetitions.
-Vector<IntPoint> findHotPixels(const Vector<Segment> & segments, const Chains & chains, CancellationBudget * cancellation)
+/// 1. The hot pixels: the vertices and the rounded crossings, sorted, without repetitions. Returns false without them if
+/// more than `max_pairs` pairs of chains have intersecting boxes.
+bool findHotPixels(
+    const Vector<Segment> & segments, const Chains & chains, size_t max_pairs, CancellationBudget * cancellation, Vector<IntPoint> & hot_pixels)
 {
-    Vector<IntPoint> hot_pixels;
+    hot_pixels.clear();
     hot_pixels.reserve(segments.size() * 2);
     for (const Segment & s : segments)
     {
@@ -378,6 +419,7 @@ Vector<IntPoint> findHotPixels(const Vector<Segment> & segments, const Chains & 
                 hot_pixels.push_back(crossing);
         }
     };
+    size_t pairs = 0;
     for (UInt32 chain = 0; chain < chains.size(); ++chain)
     {
         charge(cancellation, 1);
@@ -386,21 +428,45 @@ Vector<IntPoint> findHotPixels(const Vector<Segment> & segments, const Chains & 
         /// Consecutive segments only touch.
         for (UInt32 i = begin; i < end; ++i)
             add_crossings(i, i + 2, end);
-        (void)chains.index.anyOfBoxesIntersecting(chains.boxes[chain], [&](size_t other)
-        {
-            if (other <= chain)
+        if (chains.index.anyOfBoxesIntersecting(chains.boxes[chain], [&](size_t other)
+            {
+                if (other <= chain)
+                    return false;
+                if (++pairs > max_pairs)
+                    return true;
+                charge(cancellation, (end - begin) * (chains.begin[other + 1] - chains.begin[other]));
+                for (UInt32 i = begin; i < end; ++i)
+                    add_crossings(i, chains.begin[other], chains.begin[other + 1]);
                 return false;
-            charge(cancellation, (end - begin) * (chains.begin[other + 1] - chains.begin[other]));
-            for (UInt32 i = begin; i < end; ++i)
-                add_crossings(i, chains.begin[other], chains.begin[other + 1]);
+            }))
             return false;
-        });
     }
-    charge(cancellation, hot_pixels.size());
-    std::sort(hot_pixels.begin(), hot_pixels.end());
+    /// There can be many more crossings than segments: the sort is done in parts that cancellation can stop between.
+    constexpr size_t part = CancellationBudget::units_per_check;
+    for (size_t begin = 0; begin < hot_pixels.size(); begin += part)
+    {
+        charge(cancellation, part);
+        std::sort(hot_pixels.begin() + begin, hot_pixels.begin() + std::min(begin + part, hot_pixels.size()));
+    }
+    if (hot_pixels.size() > part)
+    {
+        Vector<IntPoint> merged(hot_pixels.size());
+        for (size_t width = part; width < hot_pixels.size(); width *= 2)
+        {
+            for (size_t begin = 0; begin < hot_pixels.size(); begin += 2 * width)
+            {
+                const auto first = hot_pixels.begin() + begin;
+                const auto middle = hot_pixels.begin() + std::min(begin + width, hot_pixels.size());
+                const auto last = hot_pixels.begin() + std::min(begin + 2 * width, hot_pixels.size());
+                charge(cancellation, last - first);
+                std::merge(first, middle, middle, last, merged.begin() + begin);
+            }
+            hot_pixels.swap(merged);
+        }
+    }
     hot_pixels.erase(std::unique(hot_pixels.begin(), hot_pixels.end()), hot_pixels.end());
     checkSize(hot_pixels.size(), "vertices");
-    return hot_pixels;
+    return true;
 }
 
 /// 2. The pieces of the paths, as `smaller pixel * 2^32 + larger pixel`.
@@ -415,7 +481,8 @@ Vector<UInt64> findPathPieces(
     {
         charge(cancellation, 1);
         const IntPoint & center = hot_pixels[pixel];
-        (void)chains.index.anyOfBoxesContaining(static_cast<Float64>(center.x), static_cast<Float64>(center.y), [&](size_t chain)
+        const Point in_frame = chains.toFrame(center);
+        (void)chains.index.anyOfBoxesContaining(in_frame.x, in_frame.y, [&](size_t chain)
         {
             charge(cancellation, chains.begin[chain + 1] - chains.begin[chain]);
             for (UInt32 i = chains.begin[chain]; i < chains.begin[chain + 1]; ++i)
@@ -536,7 +603,11 @@ Graph::Graph(Vector<IntPoint> points_, Vector<UInt64> pieces, CancellationBudget
     : points(std::move(points_))
 {
     charge(cancellation, pieces.size());
-    radixSortLSD(pieces.data(), pieces.size());
+    /// Radix sort clears its histograms on each call, which costs more than sorting a few pieces.
+    if (pieces.size() < 512)
+        std::sort(pieces.begin(), pieces.end());
+    else
+        radixSortLSD(pieces.data(), pieces.size());
     for (auto same_piece : pieces | std::views::chunk_by(std::equal_to<>()))
     {
         if (same_piece.size() % 2 == 1)
@@ -799,6 +870,36 @@ void appendRing(const Vector<IntPoint> & path, Ring & ring)
     ring.push_back(ring.front());
 }
 
+/// Whether the segments are one closed path that snap rounding keeps as it is: no segment meets a vertex other than
+/// its ends, and no two segments cross. Then the region is the polygon of this ring.
+bool isKeptRing(const Vector<Segment> & segments)
+{
+    const size_t n = segments.size();
+    if (n < 3)
+        return false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (segments[i].b != segments[(i + 1) % n].a)
+            return false;
+    }
+    for (size_t i = 0; i < n; ++i)
+    {
+        for (size_t j = 0; j < n; ++j)
+        {
+            const IntPoint & vertex = segments[j].a;
+            if (i != j && i != (j + n - 1) % n && inBox(segments[i], vertex) && contact(segments[i], vertex) != Contact::None)
+                return false;
+        }
+        for (size_t k = i + 2; k < (i == 0 ? n - 1 : n); ++k)
+        {
+            IntPoint crossing;
+            if (boxesIntersect(segments[i], segments[k]) && roundedCrossing(segments[i], segments[k], crossing))
+                return false;
+        }
+    }
+    return true;
+}
+
 /// 4. The walks around the faces of the region, split into simple rings.
 struct Walks
 {
@@ -952,8 +1053,32 @@ void snapRoundRings(const Vector<Ring> & rings, MultiPolygon & result, Cancellat
     const Vector<Segment> segments = collectSegments(rings, cancellation);
     if (segments.empty())
         return;
-    const Chains chains(segments);
-    Vector<IntPoint> hot_pixels = findHotPixels(segments, chains, cancellation);
+    /// Most polygons in a tile are a few segments that keep away from each other.
+    if (segments.size() <= 32 && isKeptRing(segments))
+    {
+        Vector<IntPoint> path;
+        path.reserve(segments.size());
+        Wide area = 0;
+        for (const Segment & segment : segments)
+        {
+            path.push_back(segment.a);
+            area += cross(segment.a.x, segment.a.y, segment.b.x, segment.b.y);
+        }
+        if (area < 0)
+            std::reverse(path.begin(), path.end());
+        result.emplace_back();
+        appendRing(path, result.back().outer);
+        return;
+    }
+    Chains chains(segments);
+    Vector<IntPoint> hot_pixels;
+    /// Long parallel segments have boxes that overlap even if the segments are far apart. In a frame along their
+    /// direction the boxes are thin.
+    if (!findHotPixels(segments, chains, 32 * static_cast<size_t>(chains.size()) + 1024, cancellation, hot_pixels))
+    {
+        chains = Chains(segments, mainDirection(segments));
+        (void)findHotPixels(segments, chains, std::numeric_limits<size_t>::max(), cancellation, hot_pixels);
+    }
     Vector<UInt64> pieces = findPathPieces(segments, chains, hot_pixels, cancellation);
     const Graph graph(std::move(hot_pixels), std::move(pieces), cancellation);
     if (graph.edge_from.empty())
