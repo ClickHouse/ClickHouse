@@ -123,7 +123,7 @@ private:
             /// rather than multiplied by an arithmetic mask.
             constexpr UInt64 identity_bits = std::bit_cast<UInt64>(1.0);
             const UInt64 value_bits = std::bit_cast<UInt64>(toFloat64(value, scale));
-            const UInt64 mask = 0 - static_cast<UInt64>(keep);
+            const UInt64 mask = keep ? ~UInt64{0} : UInt64{0};
             return std::bit_cast<Float64>((value_bits & mask) | (identity_bits & ~mask));
         }
         else
