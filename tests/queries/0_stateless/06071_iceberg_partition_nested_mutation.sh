@@ -24,6 +24,6 @@ SELECT id, s.v FROM t ORDER BY id;
 ALTER TABLE t UPDATE s = tuple(44) WHERE id = 2;
 SELECT id, s.v FROM t ORDER BY id;
 
-SELECT * FROM t;
+SELECT * FROM t ORDER BY id;
 " < /dev/null
 
