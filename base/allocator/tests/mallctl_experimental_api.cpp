@@ -26,6 +26,10 @@ extern "C" {
 #include <jemalloc/jemalloc_defs.h>
 #include <jemalloc/jemalloc_macros.h>
 #include <jemalloc/jemalloc_protos.h>
+
+/// Exported, but not declared in the public header.
+void je_free_sized(void * ptr, size_t size);
+void je_free_aligned_sized(void * ptr, size_t alignment, size_t size);
 }
 
 using namespace jemalloc;
@@ -770,4 +774,21 @@ TEST(MallctlExperimentalAPI, ThreadActivityCallback)
     for (int i = 0; i < 64; ++i)
         je_free(je_mallocx(4096, 0));
     CHECK_EQ(record.calls, calls);
+}
+
+/// C23: `free_sized(NULL, size)` and `free_aligned_sized(NULL, alignment, size)` are no-ops, like `free(NULL)`
+/// (jemalloc commit 7ce8b9165d34). Without the null check, the sized deallocation path dereferences the null pointer.
+TEST(MallctlExperimentalAPI, FreeSizedNull)
+{
+    je_free_sized(nullptr, 16);
+    je_free_aligned_sized(nullptr, 16, 16);
+    je_free_sized(nullptr, 1 << 20);
+    je_free_aligned_sized(nullptr, 4096, 1 << 20);
+
+    void * p = je_malloc(16);
+    REQUIRE(p != nullptr);
+    je_free_sized(p, 16);
+    void * q = je_aligned_alloc(64, 128);
+    REQUIRE(q != nullptr);
+    je_free_aligned_sized(q, 64, 128);
 }

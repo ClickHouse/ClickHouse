@@ -622,13 +622,17 @@ JEMALLOC_EXPORT void JEMALLOC_SYS_NOTHROW je_free(void * ptr) JEMALLOC_CXX_THROW
 /// jemalloc: je_free_sized
 extern "C" JEMALLOC_EXPORT void JEMALLOC_NOTHROW je_free_sized(void * ptr, size_t size)
 {
-    sizedDeallocateNoFlags(ptr, size);
+    /// C23: `free_sized(NULL, size)` is a no-op, like `free(NULL)`. The sized deallocation path expects a non-null pointer.
+    if (ALLOCATOR_LIKELY(ptr != nullptr))
+        sizedDeallocateNoFlags(ptr, size);
 }
 
 /// jemalloc: je_free_aligned_sized
 extern "C" JEMALLOC_EXPORT void JEMALLOC_NOTHROW je_free_aligned_sized(void * ptr, size_t alignment, size_t size)
 {
-    return je_sdallocx(ptr, size, /* flags */ MALLOCX_ALIGN(alignment));
+    /// C23: `free_aligned_sized(NULL, ...)` is a no-op, like `free(NULL)`.
+    if (ALLOCATOR_LIKELY(ptr != nullptr))
+        je_sdallocx(ptr, size, /* flags */ MALLOCX_ALIGN(alignment));
 }
 
 /// --- Non-standard functions -----------------------------------------------------------------------------------------
