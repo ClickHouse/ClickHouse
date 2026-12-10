@@ -3,20 +3,20 @@
 
 SET engine_file_truncate_on_insert = 1;
 
-INSERT INTO FUNCTION file(currentDatabase() || '_05830_int64.parquet')
-SELECT number::Int64 AS w, number AS x FROM numbers(3);
--- DECIMAL(77, 0), wider than any ClickHouse `Decimal`.
-INSERT INTO FUNCTION file(currentDatabase() || '_05830_wide.parquet')
-SELECT (number * 1000)::Int256 AS w, number + 10 AS x FROM numbers(3)
-SETTINGS output_format_parquet_wide_integer_as_decimal = 1;
+-- A `UInt8` column whose physical type in the footer is DOUBLE instead of INT32 (compact protocol: `type` 1 -> 5).
+INSERT INTO FUNCTION file(currentDatabase() || '_05830_plain.parquet')
+SELECT (number + 10)::UInt8 AS u8, number AS x FROM numbers(3);
+INSERT INTO FUNCTION file(currentDatabase() || '_05830_double.parquet', RawBLOB)
+SELECT replaceOne(raw, unhex('150225001802') || 'u8', unhex('150A25001802') || 'u8')
+FROM file(currentDatabase() || '_05830_plain.parquet', RawBLOB, 'raw String');
+SELECT countSubstrings(raw, unhex('150A25001802') || 'u8') FROM file(currentDatabase() || '_05830_double.parquet', RawBLOB, 'raw String');
 
 SET input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference = 1;
 
-DESCRIBE file(currentDatabase() || '_05830_wide.parquet');
-SELECT * FROM file(currentDatabase() || '_05830_wide.parquet') ORDER BY x;
-SELECT w, x FROM file(currentDatabase() || '_05830_wide.parquet', Parquet, 'w Int256, x UInt64') ORDER BY x;
-SELECT w, x FROM file(currentDatabase() || '_05830_wide.parquet', Parquet, 'w Int64, x UInt64'); -- { serverError INCORRECT_DATA }
-SELECT sum(w) FROM file(currentDatabase() || '_05830_{int64,wide}.parquet') SETTINGS schema_inference_mode = 'union'; -- { serverError INCORRECT_DATA }
+DESCRIBE file(currentDatabase() || '_05830_double.parquet');
+SELECT * FROM file(currentDatabase() || '_05830_double.parquet') ORDER BY x;
+SELECT u8, x FROM file(currentDatabase() || '_05830_double.parquet', Parquet, 'u8 UInt8, x UInt64'); -- { serverError INCORRECT_DATA }
+SELECT sum(u8) FROM file(currentDatabase() || '_05830_{plain,double}.parquet') SETTINGS schema_inference_mode = 'union'; -- { serverError INCORRECT_DATA }
 
 -- An array whose requested elements are not in the file takes its sizes from a leaf under it. The only leaf here gets a
 -- FIXED_LEN_BYTE_ARRAY length of 0 in the footer (compact protocol: `type_length` 3 -> 0), so no leaf can be read.
