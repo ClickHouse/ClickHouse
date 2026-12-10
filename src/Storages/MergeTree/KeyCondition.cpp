@@ -1882,6 +1882,10 @@ ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDA
 /// compared by their names, because `equals` ignores parameters that change the computation, such as
 /// the timezone of `DateTime` (`toString(toDateTime(0, 'UTC'))` and `toString(toDateTime(0, 'Europe/Berlin'))`
 /// both name the constant `0`).
+/// Equal spellings and type names do not establish equal values either: an `Array(Dynamic)` constant
+/// names its elements without their types (`[toUInt8(1)]` and `[toUInt64(1)]` are both `[1]`), and
+/// every NaN is `nan` whatever its payload, while a function such as `cityHash64` distinguishes them.
+/// So the values are compared too, by their binary serialization, which keeps both.
 /// The constants of a lambda are inside its function (`FunctionCapture` or a constant `ColumnFunction`),
 /// not nodes of the DAG, but the name of the lambda includes their spellings. They cannot be checked here,
 /// so the alternative form is not used if it contains a lambda.
@@ -1895,26 +1899,52 @@ static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionAc
         return node.type == ActionsDAG::ActionType::COLUMN && node.column && isColumnConst(*node.column);
     };
 
-    std::unordered_map<String, DataTypes> types_of_constants;
+    /// The value of a constant in the binary format of its type without `LowCardinality`.
+    /// `Nothing` has no values to tell apart and no serialization.
+    auto serialize_constant = [](const ActionsDAG::Node & node, const DataTypePtr & type) -> String
+    {
+        if (isNothing(type))
+            return {};
+        const auto column = assert_cast<const ColumnConst &>(*node.column).getDataColumnPtr()->convertToFullColumnIfLowCardinality();
+        WriteBufferFromOwnString buf;
+        type->getDefaultSerialization()->serializeBinary(*column, 0, buf, FormatSettings{});
+        return std::move(buf.str());
+    };
+
+    struct ConstantDescription
+    {
+        DataTypePtr type;
+        String value;
+    };
+
+    std::unordered_map<String, std::vector<ConstantDescription>> constants;
     for (const auto & node : alternative_key_expr.getActionsDAG().getNodes())
     {
         if (node.result_type && (WhichDataType(node.result_type).isFunction() || WhichDataType(node.result_type).isSet()))
             return false;
         if (is_constant(node))
-            types_of_constants[node.result_name].push_back(removeLowCardinality(node.result_type));
+        {
+            auto type = removeLowCardinality(node.result_type);
+            auto value = serialize_constant(node, type);
+            constants[node.result_name].push_back({std::move(type), std::move(value)});
+        }
     }
 
     for (const auto & node : filter_dag.getNodes())
     {
         if (!is_constant(node))
             continue;
-        auto it = types_of_constants.find(node.result_name);
-        if (it == types_of_constants.end())
+        auto it = constants.find(node.result_name);
+        if (it == constants.end())
             continue;
         const auto filter_type = removeLowCardinality(node.result_type);
-        for (const auto & type : it->second)
-            if (!type->equals(*filter_type) || type->getName() != filter_type->getName())
+        for (const auto & constant : it->second)
+        {
+            if (!constant.type->equals(*filter_type) || constant.type->getName() != filter_type->getName())
                 return false;
+            if (constant.value != serialize_constant(node, filter_type))
+                return false;
+        }
     }
     return true;
 }
