@@ -1,7 +1,2 @@
 defaults	t_typed	7278	0	1	
-defaults	t_shared	3639	0	1	
-defaults	t_dup	4852	0	1	
-defaults	t_nullable	3639	0	1	
-allow_simdjson = 0	t_typed	7278	0	1	
-allow_simdjson = 0	t_dup	4852	0	1	
-json_type_escape_dots_in_keys = 1	t_dup	4852	0	1	
+defaults	t_nullable	615	0	1	

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 
-# Shared by 06134 and 06136: tables of `JSON` values and calls of every function of the `JSONExtract*` family, each compared
-# with the same call on the document `j::String`, with the keys of the path split at dots on the `String` side.
+# Shared by 06134, 06136, 06137 and 06138: tables of `JSON` values and calls of every function of the `JSONExtract*` family,
+# each compared with the same call on the document `j::String`, with the keys of the path split at dots on the `String` side.
 
 # The format settings of every run start from their defaults, so that the random settings of the test runner change nothing.
 BASE_SETTINGS="allow_simdjson = 1, json_type_escape_dots_in_keys = 0, type_json_skip_null_typed_paths = 0,
@@ -89,8 +89,12 @@ PATHS=(
     ", 'arr', materialize(2)|, 'arr', materialize(2)" ", materialize('v.w')|, materialize('v'), materialize('w')"
     ", 'S'|, 'S'" ", 'a\\0Y'|, 'a\\0Y'"
 )
+# The paths of scalars and of the containers of scalars of t_typed.
+SCALAR_PATHS=()
+for key in i8 u64 i128 u256 f64 f32 d4 d38 d0 dt dt64 uuid ip e b str fs lcs ni arr aj tj tn tu m v dyn sab flt big date arr2; do
+    SCALAR_PATHS+=(", '$key'|, '$key'")
+done
 
-# On every path; the functions of values only on the paths of scalars, see `SCALAR_PATHS`.
 STRUCTURE_FUNCTIONS=(JSONHas JSONLength JSONKey JSONType JSONExtractRaw JSONExtractArrayRaw JSONExtractKeysAndValuesRaw JSONExtractKeys)
 VALUE_FUNCTIONS=(JSONExtractInt JSONExtractUInt JSONExtractFloat JSONExtractBool JSONExtractString)
 CASE_INSENSITIVE_FUNCTIONS=(JSONExtractIntCaseInsensitive JSONExtractUIntCaseInsensitive JSONExtractFloatCaseInsensitive
@@ -104,92 +108,181 @@ TYPED_FUNCTIONS=(JSONExtract JSONExtractKeysAndValues)
 TYPED_CASE_INSENSITIVE_FUNCTIONS=(JSONExtractCaseInsensitive JSONExtractKeysAndValuesCaseInsensitive)
 TYPES=("'Int64'" "'Nullable(UInt64)'" "'String'" "'Float64'" "'Tuple(a Int64, b String)'" "'Map(String, String)'" "'Dynamic'"
     "'Variant(Int64, String, Array(Int64))'" "'JSON'" "'Decimal(18, 2)'")
+# The types of the runs that change only the spelling of scalars.
+SCALAR_TYPES=("'String'" "'Dynamic'")
 TYPED_PATHS=("|" ", 'u64'|, 'u64'" ", 'f64'|, 'f64'" ", 'dt64'|, 'dt64'" ", 'str'|, 'str'" ", 'arr'|, 'arr'" ", 'tn'|, 'tn'"
     ", 'o.x'|, 'o', 'x'" ", 'dyn'|, 'dyn'" ", materialize('tj')|, materialize('tj')")
 TYPED_CASE_INSENSITIVE_PATHS=("|" ", 'TN'|, 'TN'" ", 'O.X'|, 'O', 'X'" ", 'D'|, 'D'")
 
-# All calls, and the calls of the runs that change only the spelling of scalars: without most of the types of `JSONExtract`.
-calls_all=()
-calls_scalars=()
-calls_whole_keys=()
-# The paths of the runs that change only the spelling of scalars.
-SCALAR_PATHS=" 'i8' 'u64' 'i128' 'u256' 'f64' 'f32' 'd4' 'd38' 'd0' 'dt' 'dt64' 'uuid' 'ip' 'e' 'b' 'str' 'fs' 'lcs' 'ni' 'arr' 'aj' 'tj' 'tn' 'tu' 'm' 'v' 'dyn' 'sab' 'flt' 'big' 'date' 'arr2' "
-
-add_call()
+# add_calls <array> <whole_keys> <function>... -- <path>...: appends the comparison of every function on every path, as
+# `label<US>call on j<US>call on s`. With whole_keys = 1 the document gets the arguments of the JSON value, see
+# `json_type_escape_dots_in_keys`. `JSONExtract` is compared inside a tuple, where a `Dynamic` or `Variant` value keeps the
+# quotes of a string.
+add_calls()
 {
-    local name=$1 json_args=$2 string_args=$3 in_scalar_runs=${4:-1}
-    local quote="'" escaped_quote="\\'"
-    local label="'$name(j${json_args//$quote/$escaped_quote})'"
-    local call="($label, toString(tuple($name(j$json_args))), toString(tuple($name(s$string_args))))"
-    calls_all+=("$call")
-    [ "$in_scalar_runs" = 1 ] && calls_scalars+=("$call")
-    calls_whole_keys+=("($label, toString(tuple($name(j$json_args))), toString(tuple($name(s$json_args))))")
+    local -n add_calls_result=$1
+    local whole_keys=$2 functions=() function path json_args string_args quote="'" escaped_quote="\\'" separator=$'\x1f' open close
+    shift 2
+    while [ "$1" != "--" ]; do functions+=("$1"); shift; done
+    shift
+    for path in "$@"; do
+        json_args=${path%%|*}
+        string_args=${path#*|}
+        [ "$whole_keys" = 1 ] && string_args=$json_args
+        for function in "${functions[@]}"; do
+            open="" close=""
+            [[ "$function" == JSONExtract || "$function" == JSONExtractCaseInsensitive ]] && open="tuple(" close=")"
+            add_calls_result+=("'$function(j${json_args//$quote/$escaped_quote})'$separator$open$function(j$json_args)$close$separator$open$function(s$string_args)$close")
+        done
+    done
 }
 
-add_call isValidJSON "" ""
-for path in "${PATHS[@]}"; do
-    json_args=${path%%|*}
-    in_scalar_runs=0
-    [[ -z "$json_args" || "$SCALAR_PATHS" == *" ${json_args#, } "* ]] && in_scalar_runs=1
-    for function in "${STRUCTURE_FUNCTIONS[@]}"; do
-        add_call "$function" "${path%%|*}" "${path#*|}" "$in_scalar_runs"
-    done
-    if [ "$in_scalar_runs" = 1 ]; then
-        for function in "${VALUE_FUNCTIONS[@]}"; do
-            add_call "$function" "${path%%|*}" "${path#*|}" 1
+# add_typed_calls <array> <whole_keys> <types array> <function>... -- <path>...: as `add_calls`, with every type as the last argument.
+add_typed_calls()
+{
+    local array=$1 whole_keys=$2 functions=() path type typed_paths
+    local -n add_typed_calls_types=$3
+    shift 3
+    while [ "$1" != "--" ]; do functions+=("$1"); shift; done
+    shift
+    for type in "${add_typed_calls_types[@]}"; do
+        typed_paths=()
+        for path in "$@"; do
+            typed_paths+=("${path%%|*}, $type|${path#*|}, $type")
         done
-    fi
-done
-for path in "${CASE_INSENSITIVE_PATHS[@]}"; do
-    for function in "${CASE_INSENSITIVE_FUNCTIONS[@]}"; do
-        add_call "$function" "${path%%|*}" "${path#*|}" 0
+        add_calls "$array" "$whole_keys" "${functions[@]}" -- "${typed_paths[@]}"
     done
-done
-for type in "${TYPES[@]}"; do
-    in_scalar_runs=0
-    [[ "$type" == "'String'" || "$type" == "'Dynamic'" ]] && in_scalar_runs=1
-    for path in "${TYPED_PATHS[@]}"; do
-        for function in "${TYPED_FUNCTIONS[@]}"; do
-            add_call "$function" "${path%%|*}, $type" "${path#*|}, $type" "$in_scalar_runs"
-        done
-    done
-    for path in "${TYPED_CASE_INSENSITIVE_PATHS[@]}"; do
-        for function in "${TYPED_CASE_INSENSITIVE_FUNCTIONS[@]}"; do
-            add_call "$function" "${path%%|*}, $type" "${path#*|}, $type" "$in_scalar_runs"
-        done
-    done
-done
+}
 
-CALLS_ALL=$(IFS=,; echo "${calls_all[*]}")
-CALLS_SCALARS=$(IFS=,; echo "${calls_scalars[*]}")
-CALLS_WHOLE_KEYS=$(IFS=,; echo "${calls_whole_keys[*]}")
+# add_table_calls <array> <whole_keys> <paths> <value paths> <case-insensitive paths> <typed paths> <typed case-insensitive paths>
+add_table_calls()
+{
+    local -n add_table_calls_paths=$3 add_table_calls_value_paths=$4 add_table_calls_ci_paths=$5
+    local -n add_table_calls_typed_paths=$6 add_table_calls_typed_ci_paths=$7
+    add_calls "$1" "$2" isValidJSON -- "|"
+    add_calls "$1" "$2" "${STRUCTURE_FUNCTIONS[@]}" -- "${add_table_calls_paths[@]}"
+    add_calls "$1" "$2" "${VALUE_FUNCTIONS[@]}" -- "${add_table_calls_value_paths[@]}"
+    add_calls "$1" "$2" "${CASE_INSENSITIVE_FUNCTIONS[@]}" -- "${add_table_calls_ci_paths[@]}"
+    add_typed_calls "$1" "$2" TYPES "${TYPED_FUNCTIONS[@]}" -- "${add_table_calls_typed_paths[@]}"
+    add_typed_calls "$1" "$2" TYPES "${TYPED_CASE_INSENSITIVE_FUNCTIONS[@]}" -- "${add_table_calls_typed_ci_paths[@]}"
+}
 
-declare -A MIN_DISTINCT=([t_typed]=300 [t_shared]=90 [t_dup]=60 [t_nullable]=30)
+# add_scalar_calls <array> <path>...: the calls of a run that changes only the spelling of scalars, on the whole document and
+# on the paths of the scalars it changes.
+add_scalar_calls()
+{
+    local array=$1
+    shift
+    add_calls "$array" 0 "${STRUCTURE_FUNCTIONS[@]}" "${VALUE_FUNCTIONS[@]}" -- "|" "$@"
+    add_typed_calls "$array" 0 SCALAR_TYPES "${TYPED_FUNCTIONS[@]}" -- "|" "$@"
+}
 
+# t_typed: every function on every path.
+VALUE_PATHS=("|" "${SCALAR_PATHS[@]}")
+TYPED_TABLE_CALLS=()
+add_table_calls TYPED_TABLE_CALLS 0 PATHS VALUE_PATHS CASE_INSENSITIVE_PATHS TYPED_PATHS TYPED_CASE_INSENSITIVE_PATHS
+
+# t_typed with RapidJSON: the paths where the parsers type, find and compare differently, and the iteration of containers.
+RAPIDJSON_PATHS=("${VALUE_PATHS[@]}" ", 'a\\0Y'|, 'a\\0Y'" ", 1|, 1" ", -1|, -1" ", 2, 1|, 2, 1" ", 'o', 'y', 2, 'z'|, 'o', 'y', 2, 'z'"
+    ", 'aj', 2, 'w', 2|, 'aj', 2, 'w', 2" ", materialize('o.x')|, materialize('o'), materialize('x')" ", 'S'|, 'S'")
+RAPIDJSON_TYPED_PATHS=("|" ", 'u64'|, 'u64'" ", 'f64'|, 'f64'" ", 'str'|, 'str'" ", 'dyn'|, 'dyn'")
+RAPIDJSON_TYPED_CASE_INSENSITIVE_PATHS=("|" ", 'TN'|, 'TN'")
+RAPIDJSON_TYPED_TABLE_CALLS=()
+add_table_calls RAPIDJSON_TYPED_TABLE_CALLS 0 RAPIDJSON_PATHS VALUE_PATHS CASE_INSENSITIVE_PATHS RAPIDJSON_TYPED_PATHS RAPIDJSON_TYPED_CASE_INSENSITIVE_PATHS
+
+# t_typed with type_json_skip_null_typed_paths = 1: the typed paths that can be NULL.
+SKIP_NULL_PATHS=("|" ", 'ni'|, 'ni'" ", 'v'|, 'v'" ", 'dyn'|, 'dyn'" ", 'n'|, 'n'" ", 1|, 1" ", -1|, -1" ", materialize('ni')|, materialize('ni')")
+SKIP_NULL_TYPED_PATHS=("|" ", 'dyn'|, 'dyn'")
+SKIP_NULL_TYPED_CASE_INSENSITIVE_PATHS=("|" ", 'NI'|, 'NI'")
+SKIP_NULL_TYPED_TABLE_CALLS=()
+add_table_calls SKIP_NULL_TYPED_TABLE_CALLS 0 SKIP_NULL_PATHS SKIP_NULL_PATHS SKIP_NULL_PATHS SKIP_NULL_TYPED_PATHS SKIP_NULL_TYPED_CASE_INSENSITIVE_PATHS
+
+# t_shared: values in the shared data and in the shared variant, objects of paths in the shared data.
+SHARED_PATHS=("|" ", 'a'|, 'a'" ", 'b'|, 'b'" ", 'c'|, 'c'" ", 'd'|, 'd'" ", 'e'|, 'e'" ", 'f'|, 'f'" ", 'g'|, 'g'" ", 'h'|, 'h'"
+    ", 'k'|, 'k'" ", 't'|, 't'" ", 'z'|, 'z'" ", 'i8'|, 'i8'" ", 'd.x'|, 'd', 'x'" ", 'd', 'y'|, 'd', 'y'" ", 'c', 'x', 1, 'y'|, 'c', 'x', 1, 'y'"
+    ", 'k.l.m'|, 'k', 'l', 'm'" ", 'b', 'c'|, 'b', 'c'" ", 'a', 2|, 'a', 2" ", 1|, 1" ", -1|, -1" ", 2, 1|, 2, 1" ", 0|, 0" ", 100|, 100"
+    ", materialize('d.x')|, materialize('d'), materialize('x')" ", materialize(toInt8(-2))|, materialize(toInt8(-2))")
+SHARED_VALUE_PATHS=("|" ", 'a'|, 'a'" ", 'b'|, 'b'" ", 'e'|, 'e'" ", 'f'|, 'f'" ", 'g'|, 'g'" ", 'h'|, 'h'" ", 't'|, 't'" ", 'z'|, 'z'"
+    ", 'd.x'|, 'd', 'x'" ", 'd', 'y'|, 'd', 'y'" ", 'b', 'c'|, 'b', 'c'" ", 1|, 1" ", -1|, -1")
+SHARED_CASE_INSENSITIVE_PATHS=("|" ", 'A'|, 'A'" ", 'D', 'Y'|, 'D', 'Y'" ", materialize('K.L'), 'M'|, materialize('K'), materialize('L'), 'M'")
+SHARED_TYPED_PATHS=("|" ", 'a'|, 'a'" ", 'b'|, 'b'" ", 'c'|, 'c'" ", 'd'|, 'd'")
+SHARED_TYPED_CASE_INSENSITIVE_PATHS=(", 'D'|, 'D'")
+SHARED_CALLS=()
+add_table_calls SHARED_CALLS 0 SHARED_PATHS SHARED_VALUE_PATHS SHARED_CASE_INSENSITIVE_PATHS SHARED_TYPED_PATHS SHARED_TYPED_CASE_INSENSITIVE_PATHS
+
+# t_dup: a value and a sub-object at the same path, keys around `.` in the order of paths, a key with an escaped dot.
+DUP_PATHS=("|" ", 'a'|, 'a'" ", 'v'|, 'v'" ", 'p'|, 'p'" ", 'p-c'|, 'p-c'" ", 'p!'|, 'p!'" ", 'k'|, 'k'" ", 'i8'|, 'i8'"
+    ", 'v.w'|, 'v', 'w'" ", 'v', 'w', 'x'|, 'v', 'w', 'x'" ", 'a.b'|, 'a', 'b'" ", 'a.b.c'|, 'a', 'b', 'c'" ", 'a..b'|, 'a', '', 'b'"
+    ", 'k.x'|, 'k', 'x'" ", 'p', 'x'|, 'p', 'x'" ", 'v', 1|, 'v', 1" ", 1|, 1" ", -1|, -1" ", 2|, 2" ", 0|, 0"
+    ", materialize('v.w')|, materialize('v'), materialize('w')" ", materialize(toInt8(-2))|, materialize(toInt8(-2))")
+DUP_VALUE_PATHS=("|" ", 'a'|, 'a'" ", 'v.w'|, 'v', 'w'" ", 'a.b'|, 'a', 'b'" ", 'k.x'|, 'k', 'x'" ", 'p-c'|, 'p-c'" ", 'p!'|, 'p!'"
+    ", 'v', 1|, 'v', 1" ", 1|, 1" ", -1|, -1")
+DUP_CASE_INSENSITIVE_PATHS=("|" ", 'V.W'|, 'V', 'W'" ", 'K.X'|, 'K', 'X'" ", 'A..B'|, 'A', '', 'B'" ", 'P', 'X'|, 'P', 'X'")
+DUP_TYPED_PATHS=("|" ", 'a'|, 'a'" ", 'v'|, 'v'" ", 'a.b'|, 'a', 'b'" ", 'k'|, 'k'")
+DUP_TYPED_CASE_INSENSITIVE_PATHS=(", 'V'|, 'V'")
+DUP_CALLS=()
+add_table_calls DUP_CALLS 0 DUP_PATHS DUP_VALUE_PATHS DUP_CASE_INSENSITIVE_PATHS DUP_TYPED_PATHS DUP_TYPED_CASE_INSENSITIVE_PATHS
+DUP_WHOLE_KEY_CALLS=()
+add_table_calls DUP_WHOLE_KEY_CALLS 1 DUP_PATHS DUP_VALUE_PATHS DUP_CASE_INSENSITIVE_PATHS DUP_TYPED_PATHS DUP_TYPED_CASE_INSENSITIVE_PATHS
+
+# t_nullable: a NULL row of `Nullable(JSON)`.
+NULLABLE_PATHS=("|" ", 't'|, 't'" ", 'a'|, 'a'" ", 'a.b'|, 'a', 'b'" ", 'a', 1|, 'a', 1" ", 'i8'|, 'i8'" ", 1|, 1" ", -1|, -1"
+    ", materialize('a.b')|, materialize('a'), materialize('b')")
+NULLABLE_VALUE_PATHS=("|" ", 't'|, 't'" ", 'a.b'|, 'a', 'b'" ", 'a', 1|, 'a', 1" ", 1|, 1")
+NULLABLE_CASE_INSENSITIVE_PATHS=("|" ", 'T'|, 'T'" ", 'A.B'|, 'A', 'B'")
+NULLABLE_TYPED_PATHS=("|" ", 'a'|, 'a'" ", 't'|, 't'")
+NULLABLE_TYPED_CASE_INSENSITIVE_PATHS=(", 'A'|, 'A'")
+NULLABLE_CALLS=()
+add_table_calls NULLABLE_CALLS 0 NULLABLE_PATHS NULLABLE_VALUE_PATHS NULLABLE_CASE_INSENSITIVE_PATHS NULLABLE_TYPED_PATHS NULLABLE_TYPED_CASE_INSENSITIVE_PATHS
+
+# run <name> <settings> <table> <calls array> <min distinct>: compares every call on every row. `min distinct` is the least
+# number of different results on the JSON value, so that a comparison of defaults with defaults does not pass.
+# The results of a row are one TSV row per side, so that a call costs one function in the query.
 run()
 {
-    local name=$1 settings=$2 tables=${3:-"t_typed t_shared t_dup t_nullable"}
-    local calls=$CALLS_ALL min_distinct_t_typed=${MIN_DISTINCT[t_typed]}
-    if [ "$tables" = "t_typed" ]; then
-        calls=$CALLS_SCALARS
-        min_distinct_t_typed=150
-    fi
-    # With `json_type_escape_dots_in_keys = 1` a key with a dot is one key of the document.
-    [[ "$settings" == *"json_type_escape_dots_in_keys = 1"* ]] && calls=$CALLS_WHOLE_KEYS
-    for table in $tables; do
-        local document="CAST(j AS String)"
-        [ "$table" = "t_nullable" ] && document="CAST(j AS Nullable(String))"
-        # The query is longer than a command line argument can be.
-        $CLICKHOUSE_CLIENT --max_query_size 100000000 --max_ast_elements 100000000 --max_expanded_ast_elements 100000000 <<< "
-            SELECT '$name', '$table', count(), countIf(l != r), uniqExact(l) >= $([ "$table" = t_typed ] && echo "$min_distinct_t_typed" || echo "${MIN_DISTINCT[$table]}"),
-                arrayStringConcat(arraySlice(groupArrayIf(concat(call, ' row ', toString(id), ': ', l, ' != ', r), l != r), 1, 5), '; ')
+    local name=$1 settings=$2 table=$3 min_distinct=$5 document="CAST(j AS String)" entry rest labels=() json_calls=() string_calls=()
+    local -n run_calls=$4
+    for entry in "${run_calls[@]}"; do
+        labels+=("${entry%%$'\x1f'*}")
+        rest=${entry#*$'\x1f'}
+        json_calls+=("${rest%%$'\x1f'*}")
+        string_calls+=("${rest#*$'\x1f'}")
+    done
+    [ "$table" = "t_nullable" ] && document="CAST(j AS Nullable(String))"
+    # The query is longer than a command line argument can be.
+    $CLICKHOUSE_CLIENT --max_query_size 100000000 --max_ast_elements 100000000 --max_expanded_ast_elements 100000000 <<< "
+        SELECT '$name', '$table', count(), countIf(l != r), uniqExact(l) >= $min_distinct,
+            arrayStringConcat(arraySlice(groupArrayIf(concat(call, ' row ', toString(id), ': ', l, ' != ', r), l != r), 1, 5), '; ')
+        FROM
+        (
+            SELECT id, call, l, r
             FROM
             (
-                SELECT id, c.1 AS call, c.2 AS l, c.3 AS r
+                SELECT id,
+                    splitByChar('\t', formatRowNoNewline('TSV', $(IFS=,; echo "${json_calls[*]}"))) AS ls,
+                    splitByChar('\t', formatRowNoNewline('TSV', $(IFS=,; echo "${string_calls[*]}"))) AS rs
                 FROM (SELECT id, j, $document AS s FROM $table)
-                ARRAY JOIN [$calls] AS c
             )
-            SETTINGS $BASE_SETTINGS, $settings"
-    done
+            ARRAY JOIN [$(IFS=,; echo "${labels[*]}")] AS call, ls AS l, rs AS r
+        )
+        SETTINGS $BASE_SETTINGS, $settings"
 }
 
+drop_tables()
+{
+    $CLICKHOUSE_CLIENT -n -q "
+    DROP TABLE t_typed;
+    DROP TABLE t_shared;
+    DROP TABLE t_dup;
+    DROP TABLE t_nullable;
+    "
+}
+
+# run_scalars <name> <settings> <min distinct> <path>...: a run on t_typed that changes only the spelling of scalars.
+run_scalars()
+{
+    local name=$1 settings=$2 min_distinct=$3 scalar_calls=()
+    shift 3
+    add_scalar_calls scalar_calls "$@"
+    run "$name" "$settings" t_typed scalar_calls "$min_distinct"
+}

@@ -31,7 +31,6 @@
     <query>select JSONExtractString(j, 's5') from {table} format Null</query>
     <query>select JSONHas(j, 'k5') from {table} format Null</query>
     <query>select JSONExtractRaw(j, 'k5') from {table} format Null</query>
-    <query>select JSONLength(j) from {table} format Null</query>
 
     <drop_query>drop table if exists json_functions_merge_tree</drop_query>
     <drop_query>drop table if exists json_functions_memory</drop_query>
