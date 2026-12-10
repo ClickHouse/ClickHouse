@@ -348,6 +348,10 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
         case OpNum::Close:
             return false;
+        /// `EnablePipelinedRequests` is answered by `KeeperTCPHandler` and never reaches the log, so seeing it here
+        /// is unexpected and fails closed.
+        case OpNum::EnablePipelinedRequests:
+            return false;
         /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
         /// only the first data watch, or an empty string if there are no data watches).
         /// `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths

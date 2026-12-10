@@ -89,6 +89,9 @@ private:
     Coordination::XID close_xid = Coordination::CLOSE_XID;
     bool use_xid_64 = false;
     bool expect_opentelemetry_tracing_context = false;
+    /// The client sent `EnablePipelinedRequests`: it may write several requests with one socket write, and the handler
+    /// reads every whole buffered request in one wake-up.
+    bool pipelined_requests = false;
 
     /// Streams for reading/writing from/to client connection socket.
     std::optional<ReadBufferFromPocoSocket> in;
@@ -110,6 +113,10 @@ private:
     void finalizeWriteBuffer();
     void cancelWriteBuffer() noexcept;
     ReadBuffer & getReadBuffer();
+    /// Whether the read buffers already hold the next request whole, without reading from the socket (for a compressed
+    /// session: a whole compressed block, see `isCompressedBlockReady`). On a pipelined connection only a ready request
+    /// makes the socket ready without a wait; a part of a request is read after `epoll_wait` reports new socket data.
+    bool isNextRequestReady();
 
     enum class HandshakeResult
     {
@@ -124,6 +131,10 @@ private:
     bool tryExecuteFourLetterWordCmd(int32_t command, ReadBuffer & in);
 
     std::pair<Coordination::OpNum, Coordination::XID> receiveRequest();
+
+    /// Answers `EnablePipelinedRequests` and switches the connection to pipelined requests, if no request is in flight.
+    /// The response is written to the buffers, but not flushed.
+    void writeEnablePipelinedRequestsResponse(Coordination::XID xid);
 
     void packageSent();
     void packageReceived();

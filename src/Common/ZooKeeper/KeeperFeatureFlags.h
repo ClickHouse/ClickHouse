@@ -34,6 +34,9 @@ enum class KeeperFeatureFlag : size_t
     CREATE_CONTAINER,
     MAX_REQUEST_SIZE,
     LIST_WITH_OPTIONS,
+    /// The server reads every whole buffered request of a connection that sent `EnablePipelinedRequests`,
+    /// so such a client may write several queued requests with one socket write.
+    PIPELINED_REQUESTS,
 };
 
 class KeeperFeatureFlags

@@ -59,6 +59,9 @@ struct ZooKeeperArgs
     UInt64 send_sleep_ms = 0;
     UInt64 recv_sleep_ms = 0;
     bool use_compression = false;
+    /// Opt in to pipelined requests if Keeper supports them (the `PIPELINED_REQUESTS` feature flag): the client
+    /// then writes every request that is already queued and flushes the socket once.
+    bool pipelined_requests = true;
     bool use_xid_64 = false;
     bool pass_opentelemetry_tracing_context = false;
     bool prefer_local_availability_zone = false;

@@ -310,6 +310,9 @@ private:
 
     bool use_compression = false;
     bool use_xid_64 = false;
+    /// Keeper accepted `EnablePipelinedRequests`: the send thread writes every request that is already queued
+    /// and flushes the socket once. Set by the constructor after the threads started.
+    std::atomic<bool> coalesce_sends = false;
     bool pass_opentelemetry_tracing_context = false;
     bool enforce_component_tracking = false;
 
@@ -425,6 +428,8 @@ private:
 
     void initFeatureFlags();
     void initMaxRequestSize();
+    /// Sends `EnablePipelinedRequests` and waits for the response. Throws unless Keeper answers with `ZOK`.
+    void enablePipelinedRequests();
 
     /// Whether a serialized request of this size fits getMaxRequestSize.
     bool checkRequestSize(size_t request_size) const { return request_size <= getMaxRequestSize(); }
