@@ -59,7 +59,7 @@ private:
         {}
 
         static bool parse(const String & data, NodeInfo & result);
-        String serialize() const;
+        [[nodiscard]] String serialize() const;
     };
 
     // node uuid -> address ("host:port")
@@ -86,8 +86,8 @@ private:
 
         bool is_secure_connection = false;
         String username;
-        String password;
-        String cluster_secret;
+        SecretString password;
+        SecretString cluster_secret;
 
         /// For dynamic clusters, index+1 in multicluster_discovery_paths where cluster was found
         /// 0 for static clusters
@@ -98,28 +98,15 @@ private:
                     const String & zk_root_,
                     const String & host_name,
                     const String & username_,
-                    const String & password_,
-                    const String & cluster_secret_,
+                    std::string_view password_,
+                    std::string_view cluster_secret_,
                     UInt16 port,
                     bool secure,
                     size_t shard_id,
                     bool observer_mode,
                     bool invisible,
                     size_t zk_root_index_ = 0
-                    )
-            : name(name_)
-            , zk_name(zk_name_)
-            , zk_root(zk_root_)
-            , current_node(host_name + ":" + toString(port), secure, shard_id)
-            , current_node_is_observer(observer_mode)
-            , current_cluster_is_invisible(invisible)
-            , is_secure_connection(secure)
-            , username(username_)
-            , password(password_)
-            , cluster_secret(cluster_secret_)
-            , zk_root_index(zk_root_index_)
-        {
-        }
+                    );
     };
 
     void initialUpdate();
@@ -139,7 +126,7 @@ private:
 
     bool needUpdate(const Strings & node_uuids, const NodesInfo & nodes);
     bool upsertCluster(ClusterInfo & cluster_info);
-    void removeCluster(const String & name);
+    void removeCluster(const String & name, bool is_dynamic);
 
     bool runMainThread(std::function<void()> up_to_date_callback);
     void shutdown();
@@ -179,8 +166,8 @@ private:
         const String zk_path;
         bool is_secure_connection;
         String username;
-        String password;
-        String cluster_secret;
+        SecretString password;
+        SecretString cluster_secret;
 
         mutable Stopwatch watch;
         mutable std::shared_ptr<std::atomic_bool> need_update;
@@ -190,7 +177,7 @@ private:
                               const String & zk_path_,
                               bool is_secure_connection_,
                               const String & username_,
-                              const String & password_,
+                              std::string_view password_,
                               const String & cluster_secret_)
             : zk_name(zk_name_)
             , zk_path(zk_path_)

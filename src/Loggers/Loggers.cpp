@@ -1,10 +1,15 @@
+#include <unistd.h>
+#include <base/time.h>
+#include <base/pathToString.h>
 #include <Loggers/Loggers.h>
 
+#include <Core/Types.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnJSONPatternFormatter.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Loggers/OwnSplitChannel.h>
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 
@@ -15,6 +20,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Interpreters/TextLog.h>
+#include <Interpreters/SystemLogSettingsFromConfig.h>
 
 #include <filesystem>
 
@@ -37,34 +43,49 @@ extern const Event AsyncLoggingSyslogTotalMessages;
 
 namespace DB
 {
-    class SensitiveDataMasker;
+class SensitiveDataMasker;
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
+extern const int NOT_IMPLEMENTED;
+extern const int BAD_ARGUMENTS;
+}
 }
 
-}
 
-
+/// Both take and return `fs::path` rather than a string: the configured log path is converted
+/// once by the caller with `pathFromString`, and it stays a path through templating, directory
+/// creation and canonicalization, so no step re-enters `std::filesystem` through the narrow
+/// constructor - which on Windows would decode the UTF-8 path through the active code page.
 // TODO: move to libcommon
-static std::string createDirectory(const std::string & file)
+static void createDirectory(const fs::path & file)
 {
-    auto path = fs::path(file).parent_path();
+    const auto path = file.parent_path();
     if (path.empty())
-        return "";
+        return;
     fs::create_directories(path);
-    return path;
 }
 
-static std::string renderFileNameTemplate(time_t now, const std::string & file_path)
+static fs::path renderFileNameTemplate(time_t now, const fs::path & file_path)
 {
-    fs::path path{file_path};
-    std::tm buf;
+    fs::path path = file_path;
+    std::tm buf{};
     localtime_r(&now, &buf); /// NOLINT(cert-err33-c)
     std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    ss << std::put_time(&buf, path.filename().c_str());
-    return path.replace_filename(ss.str());
+    ss << std::put_time(&buf, pathToGenericString(path.filename()).c_str());
+    return path.replace_filename(pathFromString(ss.str()));
+}
+
+/// RFC 5424 APP-NAME: 1-48 printable ASCII characters, no spaces.
+static void validateSyslogProgramName(const std::string & program_name)
+{
+    if (program_name.empty()
+        || program_name.size() > 48
+        || std::any_of(program_name.begin(), program_name.end(), [](char c) { return c < '!' || c > '~'; }))
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "logger.syslog.programname must be 1 to 48 printable ASCII characters without spaces, got '{}'",
+            program_name);
 }
 
 Poco::AutoPtr<OwnPatternFormatter> getFormatForChannel(Poco::Util::AbstractConfiguration & config, const std::string & channel, bool color)
@@ -100,7 +121,11 @@ Poco::AutoPtr<OwnPatternFormatter> getFormatForChannel(Poco::Util::AbstractConfi
 
 /// NOLINTBEGIN(readability-static-accessed-through-instance)
 
-void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Logger & logger /*_root*/, const std::string & cmd_name)
+void Loggers::buildLoggers(
+    Poco::Util::AbstractConfiguration & config,
+    Poco::Logger & logger /*_root*/,
+    const std::string & cmd_name,
+    const DB::Strings & keep_loggers)
 {
     auto current_logger = config.getString("logger", "");
     if (config_logger.has_value() && *config_logger == current_logger)
@@ -131,28 +156,28 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
     const auto log_path_prop = config.getString("logger.log", "");
     if (!log_path_prop.empty())
     {
-        const auto log_path = renderFileNameTemplate(now, log_path_prop);
+        const auto log_path = renderFileNameTemplate(now, pathFromString(log_path_prop));
         createDirectory(log_path);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging " << log_level_string << " to " << log_path << ext << std::endl;
+        std::cerr << "Logging " << log_level_string << " to " << pathToGenericString(log_path) << ext << std::endl;
 
         auto log_level = Poco::Logger::parseLevel(log_level_string);
         max_log_level = std::max(log_level, max_log_level);
 
         // Set up two channel chains.
         log_file = new Poco::FileChannel;
-        log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(log_path));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.size", "100M"));
+        log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(log_path)));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
         log_file->open();
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "log");
@@ -164,7 +189,7 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
     const auto errorlog_path_prop = config.getString("logger.errorlog", "");
     if (!errorlog_path_prop.empty())
     {
-        const auto errorlog_path = renderFileNameTemplate(now, errorlog_path_prop);
+        const auto errorlog_path = renderFileNameTemplate(now, pathFromString(errorlog_path_prop));
         createDirectory(errorlog_path);
 
         // NOTE: we don't use notice & critical in the code, so in practice error log collects fatal & error & warning.
@@ -173,20 +198,20 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
         max_log_level = std::max(errorlog_level, max_log_level);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging errors to " << errorlog_path << ext << std::endl;
+        std::cerr << "Logging errors to " << pathToGenericString(errorlog_path) << ext << std::endl;
 
         error_log_file = new Poco::FileChannel;
-        error_log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(errorlog_path));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.size", "100M"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(errorlog_path)));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         error_log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "errorlog");
         auto errorlog = std::make_shared<DB::OwnFormattingChannel>(pf, error_log_file);
@@ -204,6 +229,14 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
         auto syslog_level = Poco::Logger::parseLevel(config.getString("logger.syslog_level", log_level_string));
         max_log_level = std::max(syslog_level, max_log_level);
 
+        std::string syslog_program_name = cmd_name;
+        const bool has_program_name = config.has("logger.syslog.programname");
+        if (has_program_name)
+        {
+            syslog_program_name = config.getString("logger.syslog.programname");
+            validateSyslogProgramName(syslog_program_name);
+        }
+
         if (config.has("logger.syslog.address"))
         {
             syslog_channel = new Poco::Net::RemoteSyslogChannel();
@@ -213,16 +246,29 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
             {
                 syslog_channel->setProperty(Poco::Net::RemoteSyslogChannel::PROP_HOST, config.getString("logger.syslog.hostname"));
             }
+            if (has_program_name)
+                syslog_channel->setProperty(Poco::Net::RemoteSyslogChannel::PROP_NAME, syslog_program_name);
             syslog_channel->setProperty(Poco::Net::RemoteSyslogChannel::PROP_FORMAT, config.getString("logger.syslog.format", "syslog"));
             syslog_channel->setProperty(
                 Poco::Net::RemoteSyslogChannel::PROP_FACILITY, config.getString("logger.syslog.facility", "LOG_USER"));
         }
         else
         {
+#if defined(OS_WINDOWS)
+            UNUSED(cmd_name);
+            /// The local syslog. Windows has no such thing - its counterpart is the Event Log,
+            /// reached through `ReportEvent` rather than through `openlog`, and Poco builds
+            /// `SyslogChannel` only where there is a syslog to talk to. Remote syslog, above,
+            /// works everywhere because it is just UDP.
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Logging to the local syslog is not supported on Windows; set logger.syslog.address to use a remote one");
+#else
             syslog_channel = new Poco::SyslogChannel();
-            syslog_channel->setProperty(Poco::SyslogChannel::PROP_NAME, cmd_name);
+            syslog_channel->setProperty(Poco::SyslogChannel::PROP_NAME, syslog_program_name);
             syslog_channel->setProperty(Poco::SyslogChannel::PROP_OPTIONS, config.getString("logger.syslog.options", "LOG_CONS|LOG_PID"));
             syslog_channel->setProperty(Poco::SyslogChannel::PROP_FACILITY, config.getString("logger.syslog.facility", "LOG_DAEMON"));
+#endif
         }
         syslog_channel->open();
 
@@ -259,32 +305,11 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
         String text_log_level_str = config.getString("text_log.level", "trace");
         int text_log_level = Poco::Logger::parseLevel(text_log_level_str);
 
+        if (config.has("text_log.level"))
+            max_log_level = std::max(text_log_level, max_log_level);
+
         DB::SystemLogQueueSettings log_settings;
-        log_settings.flush_interval_milliseconds
-            = config.getUInt64("text_log.flush_interval_milliseconds", DB::TextLog::getDefaultFlushIntervalMilliseconds());
-
-        log_settings.max_size_rows = config.getUInt64("text_log.max_size_rows", DB::TextLog::getDefaultMaxSize());
-
-        if (log_settings.max_size_rows < 1)
-            throw DB::Exception(
-                DB::ErrorCodes::BAD_ARGUMENTS, "text_log.max_size_rows {} should be 1 at least", log_settings.max_size_rows);
-
-        log_settings.reserved_size_rows = config.getUInt64("text_log.reserved_size_rows", DB::TextLog::getDefaultReservedSize());
-
-        if (log_settings.max_size_rows < log_settings.reserved_size_rows)
-        {
-            throw DB::Exception(
-                DB::ErrorCodes::BAD_ARGUMENTS,
-                "text_log.max_size {0} should be greater or equal to text_log.reserved_size_rows {1}",
-                log_settings.max_size_rows,
-                log_settings.reserved_size_rows);
-        }
-
-        log_settings.buffer_size_rows_flush_threshold
-            = config.getUInt64("text_log.buffer_size_rows_flush_threshold", log_settings.max_size_rows / 2);
-
-        log_settings.notify_flush_on_crash = config.getBool("text_log.flush_on_crash", DB::TextLog::shouldNotifyFlushOnCrash());
-
+        DB::readSystemLogQueueSettingsFromConfig<DB::TextLog>(log_settings, config, "text_log");
         log_settings.turn_off_logger = DB::TextLog::shouldTurnOffLogger();
 
         log_settings.database = config.getString("text_log.database", "system");
@@ -304,11 +329,13 @@ void Loggers::buildLoggers(Poco::Util::AbstractConfiguration & config, Poco::Log
     logger.root().setChannel(logger.getChannel());
 
     // Set level and channel to all already created loggers
-    std::vector<std::string> names;
+    DB::Strings names;
     logger.names(names);
 
     for (const auto & name : names)
     {
+        if (std::ranges::contains(keep_loggers, name))
+            continue;
         logger.get(name).setLevel(max_log_level);
         logger.get(name).setChannel(split);
     }
@@ -381,11 +408,23 @@ void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Log
     }
     split->setLevel("Syslog", syslog_level);
 
+    // text_log is a sink like the others: the root logger must stay at least as verbose as an
+    // explicitly configured text_log.level, otherwise those messages never reach the text_log channel.
+    // An unset text_log.level keeps the previous behaviour (text_log capped by the other sinks),
+    // but the sink itself goes back to the default `trace` threshold, as after a restart.
+    if (allowTextLog() && config.has("text_log"))
+    {
+        int text_log_level = Poco::Logger::parseLevel(config.getString("text_log.level", "trace"));
+        if (config.has("text_log.level"))
+            max_log_level = std::max(text_log_level, max_log_level);
+        split->setTextLogLevel(text_log_level);
+    }
+
     // Global logging level (it can be overridden for specific loggers).
     logger.setLevel(max_log_level);
 
     // Set level to all already created loggers
-    std::vector<std::string> names;
+    DB::Strings names;
 
     logger.root().names(names);
     for (const auto & name : names)
@@ -444,6 +483,26 @@ DB::AsyncLogQueueSizes Loggers::getAsynchronousMetricsFromAsyncLogs()
     if (auto * async = dynamic_cast<DB::OwnAsyncSplitChannel *>(split.get()))
         return async->getAsynchronousMetrics();
     return {};
+}
+
+void Loggers::stopAsyncLoggingThreads()
+{
+    /// Fail closed: the caller quiesces the process around `remapExecutable`, so a thread that could not
+    /// be joined must abort the remap rather than be left running while the text segment is rewritten.
+    if (auto * async = dynamic_cast<DB::OwnAsyncSplitChannel *>(split.get()))
+        async->closeAndJoinThreads();
+}
+
+void Loggers::startAsyncLoggingThreads()
+{
+    if (auto * async = dynamic_cast<DB::OwnAsyncSplitChannel *>(split.get()))
+        async->open();
+}
+
+void Loggers::closeAsyncLogging()
+{
+    if (auto * async = dynamic_cast<DB::OwnAsyncSplitChannel *>(split.get()))
+        async->close();
 }
 
 void Loggers::stopLogging()

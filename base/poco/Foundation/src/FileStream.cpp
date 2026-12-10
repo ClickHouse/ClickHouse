@@ -14,7 +14,11 @@
 
 #include "Poco/FileStream.h"
 #include "Poco/Exception.h"
+#if defined(POCO_OS_FAMILY_WINDOWS)
+#include "FileStream_WIN32.cpp"
+#else
 #include "FileStream_POSIX.cpp"
+#endif
 
 
 namespace Poco {
@@ -58,6 +62,7 @@ FileInputStream::FileInputStream():
 	FileIOS(std::ios::in),
 	std::istream(&_buf)
 {
+	poco_ios_init(&_buf);
 }
 
 
@@ -78,6 +83,7 @@ FileOutputStream::FileOutputStream():
 	FileIOS(std::ios::out),
 	std::ostream(&_buf)
 {
+	poco_ios_init(&_buf);
 }
 
 

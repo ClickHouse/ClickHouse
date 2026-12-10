@@ -2,13 +2,12 @@
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DistributedQueryStatusSource.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Databases/DatabaseReplicated.h>
 
 namespace DB
@@ -24,6 +23,7 @@ extern const int UNFINISHED;
 }
 
 DistributedQueryStatusSource::DistributedQueryStatusSource(
+    const String & zookeeper_name_,
     const String & zk_node_path,
     const String & zk_replicas_path,
     SharedHeader block,
@@ -31,6 +31,7 @@ DistributedQueryStatusSource::DistributedQueryStatusSource(
     const Strings & hosts_to_wait,
     const char * logger_name)
     : ISource(block)
+    , zookeeper_name(zookeeper_name_)
     , node_path(zk_node_path)
     , replicas_path(zk_replicas_path)
     , context(context_)
@@ -51,7 +52,6 @@ DistributedQueryStatusSource::DistributedQueryStatusSource(
     addTotalRowsApprox(waiting_hosts.size());
     timeout_seconds = context->getSettingsRef()[Setting::distributed_ddl_task_timeout];
 }
-
 
 IProcessor::Status DistributedQueryStatusSource::prepare()
 {
@@ -82,7 +82,7 @@ NameSet DistributedQueryStatusSource::getOfflineHosts(const NameSet & hosts_to_w
     for (const auto & host : hosts_to_wait)
     {
         hosts_array.push_back(host);
-        paths.push_back(fs::path(replicas_path) / host / "active");
+        paths.push_back(zkutil::joinZooKeeperPath(replicas_path, host, "active"));
     }
 
     NameSet offline;
@@ -102,7 +102,8 @@ NameSet DistributedQueryStatusSource::getOfflineHosts(const NameSet & hosts_to_w
     if (offline.size() == hosts_to_wait.size())
     {
         /// Avoid reporting that all hosts are offline
-        LOG_WARNING(log, "Did not find active hosts, will wait for all {} hosts. This should not happen often", offline.size());
+        LOG_WARNING(
+            log, "Did not find active hosts, will wait for all hosts: {}. This should not happen often", fmt::join(hosts_to_wait, ", "));
         return {};
     }
 
@@ -135,7 +136,7 @@ Strings DistributedQueryStatusSource::getNewAndUpdate(const Strings & current_fi
 }
 
 
-ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const fs::path & status_path)
+ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const String & status_path, bool * node_exists)
 {
     ExecutionStatus status(-1, "Cannot obtain error message");
 
@@ -143,7 +144,11 @@ ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const fs::path 
     bool finished_exists = false;
 
     auto retries_ctl = ZooKeeperRetriesControl("executeDDLQueryOnCluster", getLogger("DDLQueryStatusSource"), getRetriesInfo());
-    retries_ctl.retryLoop([&]() { finished_exists = context->getZooKeeper()->tryGet(status_path, status_data); });
+    retries_ctl.retryLoop([&]() { finished_exists = context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name)->tryGet(status_path, status_data); });
+    if (node_exists)
+        *node_exists = finished_exists;
+    /// tryDeserializeText is atomic: a present-but-corrupt payload leaves the (-1) sentinel intact, so a
+    /// caller pairing node_exists with the sentinel can tell an absent node from a corrupt present one.
     if (finished_exists)
         status.tryDeserializeText(status_data);
 
@@ -185,7 +190,7 @@ Chunk DistributedQueryStatusSource::generate()
     bool all_hosts_finished = num_hosts_finished >= waiting_hosts.size();
 
     /// Seems like num_hosts_finished cannot be strictly greater than waiting_hosts.size()
-    assert(num_hosts_finished <= waiting_hosts.size());
+    chassert(num_hosts_finished <= waiting_hosts.size());
 
     if (all_hosts_finished || timeout_exceeded)
         return {};
@@ -201,7 +206,7 @@ Chunk DistributedQueryStatusSource::generate()
             return stopWaitingOfflineHosts();
         }
 
-        if ((timeout_seconds >= 0 && watch.elapsedSeconds() > timeout_seconds))
+        if ((timeout_seconds >= 0 && watch.elapsedSeconds() > static_cast<double>(timeout_seconds)))
         {
             return handleTimeoutExceeded();
         }
@@ -211,15 +216,29 @@ Chunk DistributedQueryStatusSource::generate()
         bool node_exists = false;
         Strings tmp_hosts;
         Strings tmp_active_hosts;
+        std::map<String, String> tmp_finished_data;
+        bool tmp_finished_data_available = false;
 
+        auto component_guard = Coordination::setCurrentComponent("DistributedQueryStatusSource::generate");
         {
             auto retries_ctl = ZooKeeperRetriesControl("executeDistributedQueryOnCluster", getLogger(getName()), getRetriesInfo());
             retries_ctl.retryLoop(
                 [&]()
                 {
-                    auto zookeeper = context->getZooKeeper();
+                    auto zookeeper = context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
                     Strings paths = getNodesToWait();
-                    auto res = zookeeper->tryGetChildren(paths);
+                    /// Ask for the finished nodes' data in the same listing when the subclass needs it and the
+                    /// Keeper supports it, so a finished node's status is read atomically with the listing instead
+                    /// of a separate get that could race the cleaner. Otherwise keep the plain listing.
+                    /// `ZooKeeperImpl::list` rejects `with_data` unless both `LIST_WITH_STAT_AND_DATA` and
+                    /// `FILTERED_LIST` are enabled, so require both or keep the plain listing. `MULTI_READ` is not
+                    /// needed: without it `tryGetChildren` sends a separate list request per path, and the
+                    /// names and the data of the finished nodes still come from one list request, atomically.
+                    const bool with_data = wantsFinishedNodeData()
+                        && zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA)
+                        && zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::FILTERED_LIST);
+                    auto res = zookeeper->tryGetChildren(
+                        paths, Coordination::ListRequestType::ALL, /* with_stat = */ false, /* with_data = */ with_data);
                     for (size_t i = 0; i < res.size(); ++i)
                         if (res[i].error != Coordination::Error::ZOK && res[i].error != Coordination::Error::ZNONODE)
                             throw Coordination::Exception::fromPath(res[i].error, paths[i]);
@@ -231,10 +250,19 @@ Chunk DistributedQueryStatusSource::generate()
                     tmp_hosts = res[0].names;
                     tmp_active_hosts = res[1].names;
 
+                    tmp_finished_data.clear();
+                    tmp_finished_data_available = with_data && res[0].error == Coordination::Error::ZOK;
+                    if (tmp_finished_data_available)
+                        for (size_t i = 0; i < res[0].names.size() && i < res[0].data.size(); ++i)
+                            tmp_finished_data.emplace(res[0].names[i], res[0].data[i]);
+
                     if (only_running_hosts)
                         offline_hosts = getOfflineHosts(waiting_hosts, zookeeper);
                 });
         }
+
+        finished_node_data = std::move(tmp_finished_data);
+        finished_node_data_available = tmp_finished_data_available;
 
         if (!node_exists)
         {

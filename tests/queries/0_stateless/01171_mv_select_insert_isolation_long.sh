@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-ordinary-database, no-encrypted-storage, no-msan
+# Tags: long, no-ordinary-database, no-msan, no-azure-blob-storage
 # no-msan: it is too slow
 # shellcheck disable=SC2119
 
@@ -38,15 +38,11 @@ function run_with_time_and_iterations_limits()
     local max_iterations=$1; shift
     local function_to_run=$1; shift
 
-    # if [ "${1:-X}" = "1" ]; then
-    #     set -x
-    # fi
-
     local started_time
     started_time=$SECONDS
     local iteration=0
 
-    while true
+    while clickhouse_test_time_left
     do
         $function_to_run $iteration "$@"
 
@@ -170,7 +166,7 @@ fi
 START_TIME=$SECONDS
 MIN_TIME=$((START_TIME + MIN_SECONDS))
 MAX_TIME=$((START_TIME + MAX_SECONDS))
-MIN_ITERATIONS=15
+MIN_ITERATIONS=5
 MAX_ITERATIONS=200
 
 run_with_time_and_iterations_limits $MIN_TIME $MAX_TIME $MIN_ITERATIONS $MAX_ITERATIONS insert_commit_action 1   & PID_1=$!

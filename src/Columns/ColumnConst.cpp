@@ -1,9 +1,11 @@
+#include <utility>
+
 #include <IO/WriteHelpers.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsCommon.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/WeakHash.h>
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
@@ -24,22 +26,41 @@ extern const int NOT_IMPLEMENTED;
 extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
+void ColumnConst::setValue(const ColumnPtr & value)
+{
+    ColumnPtr new_data = value;
+    /// Squash Const of Const.
+    while (const ColumnConst * const_data = typeid_cast<const ColumnConst *>(new_data.get()))
+        new_data = const_data->getDataColumnPtr();
+
+    if (new_data->size() != 1)
+        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
+                        "Incorrect size of nested column in ColumnConst::setValue: {}, must be 1.", new_data->size());
+
+    data = new_data;
+}
+
 ColumnConst::ColumnConst(const ColumnPtr & data_, size_t s_)
     : data(data_), s(s_)
 {
     /// Squash Const of Const.
-    while (const ColumnConst * const_data = typeid_cast<const ColumnConst *>(data.get()))
+    /// Use const access: the data column is shared with the caller (use_count > 1),
+    /// so the non-const `WrappedPtr::get` would trip the `use_count == 1` assertion.
+    while (const ColumnConst * const_data = typeid_cast<const ColumnConst *>(std::as_const(data).get()))
         data = const_data->getDataColumnPtr();
 
-    if (data->size() != 1)
+    /// `data` stays shared with the caller after the loop, so dereferences must
+    /// also use the const path to avoid the same assertion.
+    const auto & const_data = std::as_const(data);
+    if (const_data->size() != 1)
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
-                        "Incorrect size of nested column in constructor of ColumnConst: {}, must be 1.", data->size());
+                        "Incorrect size of nested column in constructor of ColumnConst: {}, must be 1.", const_data->size());
 
     /// Check that the value is initialized. We do it earlier, before it will be used, to ease debugging.
 #if defined(MEMORY_SANITIZER)
-    if (data->isFixedAndContiguous())
+    if (const_data->isFixedAndContiguous())
     {
-        auto value = data->getDataAt(0);
+        auto value = const_data->getDataAt(0);
         __msan_check_mem_is_initialized(value.data(), value.size());
     }
 #endif
@@ -52,12 +73,12 @@ ColumnPtr ColumnConst::convertToFullColumn() const
     return data->replicate(Offsets(1, s));
 }
 
-ColumnPtr ColumnConst::removeLowCardinality() const
+ColumnPtr ColumnConst::convertToFullColumnIfLowCardinality() const
 {
     return ColumnConst::create(data->convertToFullColumnIfLowCardinality(), s);
 }
 
-ColumnPtr ColumnConst::filter(const Filter & filt, ssize_t /*result_size_hint*/) const
+ColumnPtr ColumnConst::filter(FilterView filt, ssize_t /*result_size_hint*/) const
 {
     if (s != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
@@ -67,7 +88,16 @@ ColumnPtr ColumnConst::filter(const Filter & filt, ssize_t /*result_size_hint*/)
     return ColumnConst::create(data, new_size);
 }
 
-void ColumnConst::expand(const Filter & mask, bool inverted)
+void ColumnConst::filter(FilterView filt)
+{
+    if (s != filt.size())
+        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})",
+            filt.size(), toString(s));
+
+    s = countBytesInFilter(filt);
+}
+
+void ColumnConst::expand(FilterView mask, bool inverted)
 {
     if (mask.size() < s)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -85,7 +115,7 @@ void ColumnConst::expand(const Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnConst::replicate(const Offsets & offsets) const
+ColumnPtr ColumnConst::replicate(OffsetsView offsets) const
 {
     if (s != offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets ({}) doesn't match size of column ({})",
@@ -95,7 +125,7 @@ ColumnPtr ColumnConst::replicate(const Offsets & offsets) const
     return ColumnConst::create(data, replicated_size);
 }
 
-ColumnPtr ColumnConst::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnConst::permute(PermutationView perm, size_t limit) const
 {
     limit = getLimitForPermutation(size(), perm.size(), limit);
     return ColumnConst::create(data, limit);
@@ -113,19 +143,27 @@ ColumnPtr ColumnConst::index(const IColumn & indexes, size_t limit) const
     return ColumnConst::create(data, limit);
 }
 
-MutableColumns ColumnConst::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnConst::scatter(size_t num_columns, SelectorView selector) const
 {
     if (s != selector.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of selector ({}) doesn't match size of column ({})",
             selector.size(), toString(s));
 
-    std::vector<size_t> counts = countColumnsSizeInSelector(num_columns, selector);
+    VectorWithMemoryTracking<size_t> counts = countColumnsSizeInSelector(num_columns, selector);
 
-    MutableColumns res(num_columns);
+    VectorWithMemoryTracking<MutableColumnPtr> res(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
         res[i] = cloneResized(counts[i]);
 
     return res;
+}
+
+void ColumnConst::popBack(size_t n)
+{
+    if (n > s)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pop {} rows from {}: there are only {} rows", n, getName(), size());
+
+    s -= n;
 }
 
 void ColumnConst::gather(ColumnGathererStream &)
@@ -145,17 +183,28 @@ void ColumnConst::updatePermutation(PermutationSortDirection /*direction*/, Perm
 {
 }
 
-WeakHash32 ColumnConst::getWeakHash32() const
+size_t ColumnConst::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int /*nan_direction_hint*/) const
 {
-    WeakHash32 element_hash = data->getWeakHash32();
-    return WeakHash32(s, element_hash.getData()[0]);
+    return begin < end ? end : begin;
+}
+
+void ColumnConst::computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
+{
+    UInt32 value = 0;
+    data->computeHashInto(0, 1, &value, true);
+
+    for (size_t i = row_begin; i < row_end; ++i)
+    {
+        UInt32 & out = hash_out[i - row_begin];
+        out = initial ? value : combineWeakHash32(value, out);
+    }
 }
 
 void ColumnConst::compareColumn(
     const IColumn & rhs, size_t, PaddedPODArray<UInt64> *, PaddedPODArray<Int8> & compare_results, int, int nan_direction_hint)
     const
 {
-    Int8 res = compareAt(1, 1, rhs, nan_direction_hint);
+    Int8 res = static_cast<Int8>(compareAt(1, 1, rhs, nan_direction_hint));
     std::fill(compare_results.begin(), compare_results.end(), res);
 }
 
@@ -180,5 +229,14 @@ ColumnConst::Ptr createColumnConstWithDefaultValue(const ColumnPtr & column)
     return ColumnConst::create(std::move(data), 1);
 }
 
+void intrusive_ptr_add_ref(const ColumnConst * c)
+{
+    intrusive_ptr_add_ref(static_cast<const IColumn *>(c));
+}
+
+void intrusive_ptr_release(const ColumnConst * c)
+{
+    intrusive_ptr_release(static_cast<const IColumn *>(c));
+}
 
 }

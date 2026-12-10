@@ -1,3 +1,4 @@
+#include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationTime64.h>
 
 #include <Columns/ColumnVector.h>
@@ -17,6 +18,31 @@ namespace ErrorCodes
 {
 extern const int CANNOT_PARSE_DATETIME;
 extern const int CANNOT_PARSE_NUMBER;
+extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
+extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+/// 999:59:59, the largest `Time64` value in whole seconds.
+constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
+
+/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range.
+template <typename ReturnType>
+ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr)
+{
+    Int128 ticks = 0;
+    if constexpr (std::is_same_v<ReturnType, void>)
+        readIntText128Saturating(ticks, istr);
+    else if (!readIntText128Saturating<bool>(ticks, istr))
+        return false;
+    const Int128 multiplier = DecimalUtils::scaleMultiplier<Time64::NativeType>(scale);
+    const Int128 max_ticks = max_time_seconds * multiplier + multiplier - 1;
+    x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
+    return ReturnType(true);
+}
+
 }
 
 
@@ -28,6 +54,15 @@ SerializationTime64::SerializationTime64(UInt32 scale_)
 SerializationTime64::SerializationTime64(UInt32 scale_, const DataTypeTime64 & /*time_type*/)
     : SerializationDecimalBase<Time64>(DecimalUtils::max_precision<Time64>, scale_)
 {
+}
+
+
+UInt128 SerializationTime64::getHash(UInt32 scale_)
+{
+    SipHash hash;
+    hash.update("Time64");
+    hash.update(scale_);
+    return hash.get128();
 }
 
 void SerializationTime64::serializeText(
@@ -92,6 +127,16 @@ static inline bool tryReadText(
     return tryReadTime64Text(x, scale, istr);
 }
 
+SerializationPtr SerializationTime64::create(UInt32 scale_)
+{
+    return ISerialization::pooled(getHash(scale_), [=] { return new SerializationTime64(scale_); });
+}
+
+SerializationPtr SerializationTime64::create(UInt32 scale_, const DataTypeTime64 & time_type)
+{
+    return ISerialization::pooled(getHash(scale_), [&] { return new SerializationTime64(scale_, time_type); });
+}
+
 
 bool SerializationTime64::tryDeserializeWholeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
@@ -149,7 +194,7 @@ void SerializationTime64::deserializeTextQuoted(IColumn & column, ReadBuffer & i
     {
         try
         {
-            readIntText(x, istr);
+            readTime64TicksText<void>(x, scale, istr);
         }
         catch (const Exception &)
         {
@@ -173,7 +218,7 @@ bool SerializationTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuffer 
     }
     else
     {
-        if (!tryReadIntText(x, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x); /// It's important to do this at the end - for exception safety.
@@ -198,7 +243,7 @@ void SerializationTime64::deserializeTextJSON(IColumn & column, ReadBuffer & ist
     }
     else
     {
-        readIntText(x, istr);
+        readTime64TicksText<void>(x, scale, istr);
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);
 }
@@ -213,7 +258,7 @@ bool SerializationTime64::tryDeserializeTextJSON(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!tryReadIntText(x, istr))
+        if (!readTime64TicksText<bool>(x, scale, istr))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);
@@ -249,6 +294,12 @@ void SerializationTime64::deserializeTextCSV(IColumn & column, ReadBuffer & istr
         readCSVString(datetime_str, istr, settings.csv);
         ReadBufferFromString buf(datetime_str);
         readText(x, scale, buf, settings, DateLUT::instance(), DateLUT::instance());
+        if (!buf.eof())
+            throw Exception(
+                ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE,
+                "Unexpected data '{}' after parsed Time64 value '{}'",
+                String(buf.position(), buf.buffer().end()),
+                String(buf.buffer().begin(), buf.position()));
     }
 
     assert_cast<ColumnType &>(column).getData().push_back(x);
@@ -280,6 +331,11 @@ bool SerializationTime64::tryDeserializeTextCSV(IColumn & column, ReadBuffer & i
 
     assert_cast<ColumnType &>(column).getData().push_back(x);
     return true;
+}
+
+void SerializationTime64::serializeTextHive(const IColumn &, size_t, WriteBuffer &, const FormatSettings &) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Type Time64 is not supported by the HiveText output format");
 }
 
 }

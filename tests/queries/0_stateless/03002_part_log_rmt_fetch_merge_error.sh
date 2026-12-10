@@ -7,6 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: creates ReplicatedMergeTree with ORDER BY, tests merge errors in part_log
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 set -e
 
 function wait_until()
@@ -36,12 +39,12 @@ $CLICKHOUSE_CLIENT -m -q "
 # wait until rmt_slave will try to fetch the part and reflect this error in system.part_log
 wait_until "
     system flush logs part_log;
-    select count()>0 from system.part_log where table = 'rmt_slave' and database = '$CLICKHOUSE_DATABASE' and error > 0;
+    select count()>0 from system.part_log where event_date >= yesterday() AND event_time >= now() - 600 AND table = 'rmt_slave' and database = '$CLICKHOUSE_DATABASE' and error > 0;
 "
 
 $CLICKHOUSE_CLIENT -m -q "
     select 'before';
-    select table, event_type, error>0, countIf(error=0) from system.part_log where database = currentDatabase() group by 1, 2, 3 order by 1, 2, 3;
+    select table, event_type, error>0, countIf(error=0) from system.part_log where event_date >= yesterday() AND event_time >= now() - 600 AND database = currentDatabase() group by 1, 2, 3 order by 1, 2, 3;
 "
 
 $CLICKHOUSE_CLIENT -m -q "
@@ -50,7 +53,7 @@ $CLICKHOUSE_CLIENT -m -q "
 
     system flush logs part_log;
     select 'after';
-    select table, event_type, error>0, countIf(error=0) from system.part_log where database = currentDatabase() group by 1, 2, 3 order by 1, 2, 3;
+    select table, event_type, error>0, countIf(error=0) from system.part_log where event_date >= yesterday() AND event_time >= now() - 600 AND database = currentDatabase() group by 1, 2, 3 order by 1, 2, 3;
 
     drop table rmt_master;
     drop table rmt_slave;

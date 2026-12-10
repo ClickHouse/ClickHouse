@@ -16,18 +16,21 @@ class Time64;
     M(Int32) \
     M(Int64) \
     M(Int128) \
-    M(Int256)
+    M(Int256) \
+    M(Int512)
 
 #define FOR_EACH_UNDERLYING_DECIMAL_TYPE_PASS(M, X) \
     M(Int32,  X) \
     M(Int64,  X) \
     M(Int128, X) \
-    M(Int256, X)
+    M(Int256, X) \
+    M(Int512, X)
 
 using Decimal32 = Decimal<Int32>;
 using Decimal64 = Decimal<Int64>;
 using Decimal128 = Decimal<Int128>;
 using Decimal256 = Decimal<Int256>;
+using Decimal512 = Decimal<Int512>;
 
 template <class T> struct NativeTypeT { using Type = T; };
 template <is_decimal T> struct NativeTypeT<T> { using Type = typename T::NativeType; };
@@ -48,7 +51,7 @@ struct Decimal
     constexpr Decimal(const T & value_): value(value_) {} // NOLINT(google-explicit-constructor)
 
     template <typename U>
-    constexpr Decimal(const Decimal<U> & x): value(x.value) {} // NOLINT(google-explicit-constructor)
+    constexpr Decimal(const Decimal<U> & x): value(static_cast<T>(x.value)) {} // NOLINT(google-explicit-constructor)
 
     constexpr Decimal<T> & operator=(Decimal<T> &&) noexcept = default;
     constexpr Decimal<T> & operator = (const Decimal<T> &) = default;
@@ -56,7 +59,7 @@ struct Decimal
     constexpr operator T () const { return value; } // NOLINT(google-explicit-constructor)
 
     template <typename U>
-    constexpr U convertTo() const
+    [[nodiscard]] constexpr U convertTo() const
     {
         if constexpr (is_decimal<U>)
             return convertTo<typename U::NativeType>();
@@ -64,20 +67,36 @@ struct Decimal
             return static_cast<U>(value);
     }
 
-    const Decimal<T> & operator += (const T & x);
-    const Decimal<T> & operator -= (const T & x);
-    const Decimal<T> & operator *= (const T & x);
+    /// The overflow-dependent operators below (`+=`, `-=`, `*=`, plus the free
+    /// `+`, `-`, `*` and unary `-`) intentionally wrap around — see `Decimal.cpp`
+    /// for the rationale — and are marked `NO_SANITIZE_UNDEFINED`. `/=` and `%=`
+    /// keep UBSan instrumentation so `divide-by-zero` and `INT_MIN / -1` are
+    /// still reported.
+    NO_SANITIZE_UNDEFINED const Decimal<T> & operator += (const T & x);
+    NO_SANITIZE_UNDEFINED const Decimal<T> & operator -= (const T & x);
+    NO_SANITIZE_UNDEFINED const Decimal<T> & operator *= (const T & x);
     const Decimal<T> & operator /= (const T & x);
     const Decimal<T> & operator %= (const T & x);
 
-    template <typename U> const Decimal<T> & operator += (const Decimal<U> & x);
-    template <typename U> const Decimal<T> & operator -= (const Decimal<U> & x);
-    template <typename U> const Decimal<T> & operator *= (const Decimal<U> & x);
+    constexpr Decimal<T> operator~() const { return Decimal<T>(~value); }
+
+    constexpr Decimal<T> operator&(const T& x) const { return Decimal<T>(value & x); }
+    constexpr Decimal<T> operator|(const T& x) const { return Decimal<T>(value | x); }
+
+    template <typename U>
+    constexpr Decimal<T> operator&(const Decimal<U>& x) const { return Decimal<T>(value & static_cast<T>(x.value)); }
+
+    template <typename U>
+    constexpr Decimal<T> operator|(const Decimal<U>& x) const { return Decimal<T>(value | static_cast<T>(x.value)); }
+
+    template <typename U> NO_SANITIZE_UNDEFINED const Decimal<T> & operator += (const Decimal<U> & x);
+    template <typename U> NO_SANITIZE_UNDEFINED const Decimal<T> & operator -= (const Decimal<U> & x);
+    template <typename U> NO_SANITIZE_UNDEFINED const Decimal<T> & operator *= (const Decimal<U> & x);
     template <typename U> const Decimal<T> & operator /= (const Decimal<U> & x);
     template <typename U> const Decimal<T> & operator %= (const Decimal<U> & x);
 
-    /// This is to avoid UB for sumWithOverflow()
-    void NO_SANITIZE_UNDEFINED addOverflow(const T & x);
+    /// This is to avoid UB for sumWithOverflow(). Defined here rather than in Decimal.cpp so that it can be inlined.
+    void NO_SANITIZE_UNDEFINED addOverflow(const T & x) { value += x; }
 
     T value;
 };
@@ -87,9 +106,9 @@ FOR_EACH_UNDERLYING_DECIMAL_TYPE(DISPATCH)
 #undef DISPATCH
 
 #define DISPATCH(TYPE_T, TYPE_U) \
-    extern template const Decimal<TYPE_T> & Decimal<TYPE_T>::operator += (const Decimal<TYPE_U> & x); \
-    extern template const Decimal<TYPE_T> & Decimal<TYPE_T>::operator -= (const Decimal<TYPE_U> & x); \
-    extern template const Decimal<TYPE_T> & Decimal<TYPE_T>::operator *= (const Decimal<TYPE_U> & x); \
+    extern template NO_SANITIZE_UNDEFINED const Decimal<TYPE_T> & Decimal<TYPE_T>::operator += (const Decimal<TYPE_U> & x); \
+    extern template NO_SANITIZE_UNDEFINED const Decimal<TYPE_T> & Decimal<TYPE_T>::operator -= (const Decimal<TYPE_U> & x); \
+    extern template NO_SANITIZE_UNDEFINED const Decimal<TYPE_T> & Decimal<TYPE_T>::operator *= (const Decimal<TYPE_U> & x); \
     extern template const Decimal<TYPE_T> & Decimal<TYPE_T>::operator /= (const Decimal<TYPE_U> & x); \
     extern template const Decimal<TYPE_T> & Decimal<TYPE_T>::operator %= (const Decimal<TYPE_U> & x);
 #define INVOKE(X) FOR_EACH_UNDERLYING_DECIMAL_TYPE_PASS(DISPATCH, X)
@@ -114,19 +133,19 @@ extern template bool operator!= (const Decimal<TYPE> & x, const Decimal<TYPE> & 
 FOR_EACH_UNDERLYING_DECIMAL_TYPE(DISPATCH)
 #undef DISPATCH
 
-template <typename T> Decimal<T> operator+ (const Decimal<T> & x, const Decimal<T> & y);
-template <typename T> Decimal<T> operator- (const Decimal<T> & x, const Decimal<T> & y);
-template <typename T> Decimal<T> operator* (const Decimal<T> & x, const Decimal<T> & y);
+template <typename T> NO_SANITIZE_UNDEFINED Decimal<T> operator+ (const Decimal<T> & x, const Decimal<T> & y);
+template <typename T> NO_SANITIZE_UNDEFINED Decimal<T> operator- (const Decimal<T> & x, const Decimal<T> & y);
+template <typename T> NO_SANITIZE_UNDEFINED Decimal<T> operator* (const Decimal<T> & x, const Decimal<T> & y);
 template <typename T> Decimal<T> operator/ (const Decimal<T> & x, const Decimal<T> & y);
-template <typename T> Decimal<T> operator- (const Decimal<T> & x);
+template <typename T> NO_SANITIZE_UNDEFINED Decimal<T> operator- (const Decimal<T> & x);
 template <typename T> Decimal<T> NO_SANITIZE_UNDEFINED negateOverflow (const Decimal<T> & x);
 
 #define DISPATCH(TYPE) \
-extern template Decimal<TYPE> operator+ (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
-extern template Decimal<TYPE> operator- (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
-extern template Decimal<TYPE> operator* (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
+extern template NO_SANITIZE_UNDEFINED Decimal<TYPE> operator+ (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
+extern template NO_SANITIZE_UNDEFINED Decimal<TYPE> operator- (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
+extern template NO_SANITIZE_UNDEFINED Decimal<TYPE> operator* (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
 extern template Decimal<TYPE> operator/ (const Decimal<TYPE> & x, const Decimal<TYPE> & y); \
-extern template Decimal<TYPE> operator- (const Decimal<TYPE> & x); \
+extern template NO_SANITIZE_UNDEFINED Decimal<TYPE> operator- (const Decimal<TYPE> & x); \
 extern template Decimal<TYPE> NO_SANITIZE_UNDEFINED negateOverflow (const Decimal<TYPE> & x);
 FOR_EACH_UNDERLYING_DECIMAL_TYPE(DISPATCH)
 #undef DISPATCH
@@ -172,8 +191,8 @@ namespace std
     {
         size_t operator()(const DB::Decimal128 & x) const
         {
-            return std::hash<Int64>()(x.value >> 64)
-                ^ std::hash<Int64>()(x.value & max_uint_mask);
+            return std::hash<Int64>()(static_cast<Int64>(x.value >> 64))
+                ^ std::hash<Int64>()(static_cast<Int64>(x.value & max_uint_mask));
         }
     };
 
@@ -203,6 +222,18 @@ namespace std
             // FIXME temp solution
             return std::hash<Int64>()(static_cast<Int64>(x.value >> 64 & max_uint_mask))
                 ^ std::hash<Int64>()(static_cast<Int64>(x.value & max_uint_mask));
+        }
+    };
+
+    template <>
+    struct hash<DB::Decimal512>
+    {
+        size_t operator()(const DB::Decimal512 & x) const
+        {
+            size_t res = 0;
+            for (UInt64 item : x.value.items)
+                res ^= std::hash<UInt64>()(item) + 0x9e3779b97f4a7c15ULL + (res << 6) + (res >> 2);
+            return res;
         }
     };
 }

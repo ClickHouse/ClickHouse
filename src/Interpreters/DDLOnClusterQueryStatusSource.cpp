@@ -8,6 +8,7 @@
 #include <Interpreters/DDLOnClusterQueryStatusSource.h>
 #include <Interpreters/Context.h>
 #include <Common/DNSResolver.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/isLocalAddress.h>
 
 namespace DB
@@ -25,6 +26,7 @@ extern const int TIMEOUT_EXCEEDED;
 DDLOnClusterQueryStatusSource::DDLOnClusterQueryStatusSource(
     const String & zk_node_path, const String & zk_replicas_path, ContextPtr context_, const Strings & hosts_to_wait)
     : DistributedQueryStatusSource(
+          "default",
           zk_node_path,
           zk_replicas_path,
           std::make_shared<const Block>(getSampleBlock(context_->getSettingsRef()[Setting::distributed_ddl_output_mode])),
@@ -37,8 +39,7 @@ DDLOnClusterQueryStatusSource::DDLOnClusterQueryStatusSource(
 
 ExecutionStatus DDLOnClusterQueryStatusSource::checkStatus(const String & host_id)
 {
-    fs::path status_path = fs::path(node_path) / "finished" / host_id;
-    return getExecutionStatus(status_path);
+    return getExecutionStatus(zkutil::joinZooKeeperPath(node_path, "finished", host_id));
 }
 
 Chunk DDLOnClusterQueryStatusSource::generateChunkWithUnfinishedHosts() const
@@ -66,7 +67,7 @@ Chunk DDLOnClusterQueryStatusSource::generateChunkWithUnfinishedHosts() const
 
 Strings DDLOnClusterQueryStatusSource::getNodesToWait()
 {
-    return {String(fs::path(node_path) / "finished"), String(fs::path(node_path) / "active")};
+    return {zkutil::joinZooKeeperPath(node_path, "finished"), zkutil::joinZooKeeperPath(node_path, "active")};
 }
 Chunk DDLOnClusterQueryStatusSource::handleTimeoutExceeded()
 {
@@ -77,7 +78,7 @@ Chunk DDLOnClusterQueryStatusSource::handleTimeoutExceeded()
 
     constexpr auto msg_format = "Distributed DDL task {} is not finished on {} of {} hosts "
                                 "({} of them are currently executing the task, {} are inactive). "
-                                "They are going to execute the query in background. Was waiting for {} seconds{}";
+                                "They are going to execute the query in background. Was waiting for {:.3f} seconds{}";
 
     if (throw_on_timeout || (throw_on_timeout_only_active && !stop_waiting_offline_hosts))
     {
@@ -116,7 +117,7 @@ Chunk DDLOnClusterQueryStatusSource::stopWaitingOfflineHosts()
 }
 void DDLOnClusterQueryStatusSource::handleNonZeroStatusCode(const ExecutionStatus & status, const String & host_id)
 {
-    assert(status.code != 0);
+    chassert(status.code != 0);
 
     if (!first_exception && context->getSettingsRef()[Setting::distributed_ddl_output_mode] != DistributedDDLOutputMode::NEVER_THROW)
     {

@@ -1,10 +1,14 @@
 /** This library provides runtime instrumentation (hardening)
   * that ensures no "harmful" functions from libc are called
   * (by terminating the program immediately).
+  *
+  * It works in every build type. Our musl (contrib/musl) does not have these functions at all,
+  * so with musl the traps are the only definitions and are linked into every executable
+  * (see cmake/linux/default_libs.cmake). What musl needs for its own purposes
+  * (for example, `mbsrtowcs` in `getaddrinfo` and `wctomb` in `iconv`) is hidden inside of it.
   */
 
-/// It is only enabled in debug build (its intended use is for CI checks).
-#if !defined(NDEBUG)
+#include <base/sanitizer_defs.h>
 
 #pragma clang diagnostic ignored "-Wincompatible-library-redeclaration"
 
@@ -27,8 +31,7 @@ TRAP(argp_state_help)
 TRAP(argp_usage)
 TRAP(asctime)
 TRAP(clearenv)
-// Redefined at contrib/libbcrypt/crypt_blowfish/wrapper.c:186
-// TRAP(crypt)
+TRAP(crypt)
 TRAP(ctime)
 TRAP(cuserid)
 TRAP(drand48)
@@ -36,14 +39,11 @@ TRAP(ecvt)
 TRAP(encrypt)
 TRAP(endfsent)
 TRAP(endgrent)
-TRAP(endhostent)
 TRAP(endnetent)
 TRAP(endnetgrent)
-TRAP(endprotoent)
 TRAP(endpwent)
 TRAP(endservent)
 TRAP(endutent)
-TRAP(endutxent)
 TRAP(erand48)
 TRAP(error_at_line)
 ///TRAP(exit)
@@ -140,22 +140,22 @@ TRAP(seed48)
 //TRAP(setenv)
 TRAP(setfsent)
 TRAP(setgrent)
-TRAP(sethostent)
 TRAP(sethostid)
 TRAP(setkey)
 //TRAP(setlocale) // Used by replxx at startup
 TRAP(setnetent)
 TRAP(setnetgrent)
-TRAP(setprotoent)
 TRAP(setpwent)
 TRAP(setservent)
 TRAP(setutent)
-TRAP(setutxent)
 TRAP(siginterrupt)
 TRAP(sigpause)
 //TRAP(sigprocmask)
 TRAP(sigsuspend)
-TRAP(sleep)
+#if !USE_FUZZING_MODE
+TRAP(sleep) // Used by libFuzzer
+TRAP(system) // Used by libFuzzer to run the subprocesses of `-merge=1` and `-fork`
+#endif
 TRAP(srand48)
 //TRAP(strerror) // Used by RocksDB and many other libraries, unfortunately.
 //TRAP(strsignal) // This function is imported from Musl and is thread safe.
@@ -185,7 +185,9 @@ TRAP(dbm_firstkey)
 TRAP(dbm_nextkey)
 TRAP(dbm_open)
 TRAP(dbm_store)
-TRAP(dirname)
+#if !USE_FUZZING_MODE
+TRAP(dirname) // Used by libFuzzer to check the directory of `-artifact_prefix`
+#endif
 // TRAP(dlerror) // It is not thread-safe. But it is used by dynamic linker to load some name resolution plugins. Also used by TSan.
 /// Note: we should better get rid of glibc, dynamic linking and all that sort of annoying garbage altogether.
 TRAP(ftw)
@@ -206,7 +208,6 @@ TRAP(putc_unlocked)
   * - man readdir
   */
 //TRAP(readdir)
-TRAP(system)
 TRAP(wcstombs)
 TRAP(ether_aton)
 TRAP(ether_ntoa)
@@ -249,7 +250,6 @@ TRAP(mq_timedreceive)
 
 /// These functions are also unused by ClickHouse.
 TRAP(wordexp)
-TRAP(wordfree)
 
 /// C11 threading primitives are not supported by ThreadSanitizer.
 /// Also we should avoid using them for compatibility with old libc.
@@ -282,15 +282,16 @@ TRAP(tss_get)
 TRAP(tss_set)
 TRAP(tss_delete)
 
-#ifndef USE_MUSL
-/// These produce duplicate symbol errors when statically linking with musl.
-/// Maybe we can remove them from the musl fork.
+TRAP(endhostent)
+TRAP(endprotoent)
+TRAP(endutxent)
+TRAP(sethostent)
+TRAP(setprotoent)
+TRAP(setutxent)
+TRAP(wordfree)
 TRAP(getopt)
 TRAP(putenv)
 TRAP(setlogmask)
 TRAP(rand)
 TRAP(getmntent)
 TRAP(getlogin)
-#endif
-
-#endif

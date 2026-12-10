@@ -4,12 +4,15 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/NumberTraits.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionLowCardinalityFastPath.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/numLiteralChars.h>
@@ -21,10 +24,13 @@
 
 #include <Common/Concepts.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <base/TypeList.h>
 #include <base/find_symbols.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 
+#include <limits>
 #include <type_traits>
 #include <concepts>
 
@@ -42,7 +48,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NOT_IMPLEMENTED;
     extern const int ILLEGAL_COLUMN;
@@ -65,19 +70,43 @@ enum class FormatSyntax : uint8_t
     Joda
 };
 
+constexpr size_t MAX_JODA_TIMEZONE_NAME_LENGTH = 32;
+
 template <typename DataType> struct InstructionValueTypeMap {};
-template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = UInt32; };
+/// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME:
+/// Int8/Int16/Int32: non-negative rows use the UInt32 instruction path at runtime; negatives use Int64.
+/// UInt64: values that fit in UInt32 stay on that fast path; larger values use Int64 with saturation
+/// above Int64::max (so years after 2299 and values >= 2^63 stay correct). See executeType dual path.
+/// UInt8/UInt16/UInt32 stay on UInt32. Date / DateTime column types keep their native widths.
+template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = UInt32; };
+template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = UInt32; };
+template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt64>      { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = UInt64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeDate>       { using InstructionValueType = UInt16; };
 template <> struct InstructionValueTypeMap<DataTypeDate32>     { using InstructionValueType = Int32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime>   { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime64> { using InstructionValueType = Int64; };
+
+/// Narrow a column value to the instruction time type. A UInt64 above Int64::max is saturated so it is
+/// not reinterpreted as a negative Unix time (see #135386).
+template <typename To, typename From>
+To toInstructionValue(From value)
+{
+    if constexpr (std::is_same_v<To, From>)
+        return value;
+    else if constexpr (std::is_unsigned_v<From> && std::is_signed_v<To> && sizeof(From) >= sizeof(To))
+    {
+        if (value > static_cast<From>(std::numeric_limits<To>::max()))
+            return std::numeric_limits<To>::max();
+        return static_cast<To>(value);
+    }
+    else
+        return static_cast<To>(value);
+}
 
 /// Cast value from integer to string, making sure digits number in result string is no less than total_digits by padding leading '0'.
 String padValue(UInt32 val, size_t min_digits)
@@ -98,6 +127,706 @@ constexpr std::string_view weekdaysShort[] = {"Sun", "Mon", "Tue", "Wed", "Thu",
 constexpr std::string_view monthsFull[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
 constexpr std::string_view monthsShort[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+/// One instruction of a format: writes one part of the result for a row.
+/// It is not a member of the function class below, so that the functions with different names and syntaxes
+/// (`formatDateTime`, `FROM_UNIXTIME`, `formatDateTimeInJodaSyntax`, `fromUnixTimestampInJodaSyntax`) share one instance
+/// of it per type of the time value. Its methods are called through pointers for every row.
+template <typename Time>
+class Instruction
+{
+public:
+    /// Joda format generally requires capturing extra variables (i.e. holding state) which is more convenient with
+    /// std::function and std::bind. Unfortunately, std::function causes a performance degradation by 0.45x compared to raw function
+    /// pointers. For MySQL format, we generally prefer raw function pointers. Because of the special case that not all formatters are
+    /// fixed-width formatters (see mysqlLiteral instruction), we still need to be able to store state. For that reason, we use member
+    /// function pointers instead of static function pointers.
+    using FuncMysql = size_t (Instruction<Time>::*)(char *, Time, UInt64, UInt32, const DateLUTImpl &);
+    FuncMysql func_mysql = nullptr;
+
+    using FuncJoda = std::function<size_t(char *, Time, UInt64, UInt32, const DateLUTImpl &)>;
+    FuncJoda func_joda = nullptr;
+
+    /// extra_shift is only used in MySQL format syntax. It is always 0 in Joda format syntax.
+    size_t extra_shift = 0;
+
+    // Holds literal characters that will be copied into the output. Used by the mysqlLiteral instruction.
+    String literal;
+
+    Instruction() = default;
+
+    void setMysqlFunc(FuncMysql && func) { func_mysql = std::move(func); }
+    void setJodaFunc(FuncJoda && func) { func_joda = std::move(func); }
+    void setLiteral(std::string_view literal_) { literal = literal_; }
+
+    void perform(char *& dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        size_t shift = func_mysql
+                       ? std::invoke(func_mysql, this, dest, source, fractional_second, scale, timezone)
+                       : std::invoke(func_joda, dest, source, fractional_second, scale, timezone);
+        dest += shift + extra_shift;
+    }
+
+private:
+    template <typename T>
+    static size_t writeNumber2(char * p, T v)
+    {
+        static_assert(std::is_integral_v<T>);
+        chassert(v >= 0 && v <= 99);
+
+        memcpy(p, &digits100[v * 2], 2);  /// NOLINT(clang-analyzer-security.ArrayBound)
+        return 2;
+    }
+
+    template <typename T>
+    static size_t writeNumber3(char * p, T v)
+    {
+        writeNumber2(p, v / 10);
+        p[2] = '0' + v % 10;
+        return 3;
+    }
+
+    template <typename T>
+    static size_t writeNumber4(char * p, T v)
+    {
+        writeNumber2(p, v / 100);
+        writeNumber2(p + 2, v % 100);
+        return 4;
+    }
+
+    /// Casts val from integer to string, then appends result string to buffer.
+    /// Makes sure digits number in result string is no less than min_digits by padding leading '0'.
+    /// Notice: '-' is not counted as digit.
+    /// For example:
+    /// val = -123, min_digits = 2 => dest = "-123"
+    /// val = -123, min_digits = 3 => dest = "-123"
+    /// val = -123, min_digits = 4 => dest = "-0123"
+    static size_t writeNumberWithPadding(char * dest, std::integral auto val, size_t min_digits)
+    {
+        using T = decltype(val);
+        using WeightType = typename NumberTraits::Construct<is_signed_v<T>, /*is_floating*/ false, sizeof(T)>::Type;
+        WeightType w = 1;
+        WeightType n = val;
+        size_t digits = 0;
+        while (n)
+        {
+            w *= 10;
+            n /= 10;
+            ++digits;
+        }
+
+        size_t pos = 0;
+        n = val;
+
+        /// Possible sign
+        if constexpr (is_signed_v<T>)
+            if (val < 0)
+            {
+                n = (~n) + 1;
+                dest[pos] = '-';
+                ++pos;
+            }
+
+        /// Possible leading paddings
+        if (min_digits > digits)
+        {
+            memset(dest, '0', min_digits - digits);
+            pos += min_digits - digits;
+        }
+
+        /// Digits
+        size_t digits_written = 0;
+        while (w >= 100)
+        {
+            w /= 100;
+
+            writeNumber2(dest + pos, n / w);
+            pos += 2;
+            digits_written += 2;
+            n = n % w;
+        }
+        if (digits_written < digits)
+        {
+            dest[pos] = static_cast<char>('0' + n);
+            ++pos;
+        }
+
+        return pos;
+    }
+public:
+    size_t mysqlNoop(char *, Time, UInt64, UInt32, const DateLUTImpl &)
+    {
+        return 0;
+    }
+
+    size_t mysqlLiteral(char * dest, Time, UInt64, UInt32, const DateLUTImpl &)
+    {
+        memcpy(dest, literal.data(), literal.size());
+        return literal.size();
+    }
+
+    size_t mysqlCentury(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto year = ToYearImpl::execute(source, timezone);
+        auto century = year / 100;
+        return writeNumber2(dest, century);
+    }
+
+    size_t mysqlDayOfMonth(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToDayOfMonthImpl::execute(source, timezone));
+    }
+
+    size_t mysqlAmericanDate(char * dest, Time source, const DateLUTImpl & timezone)
+    {
+        writeNumber2(dest, ToMonthImpl::execute(source, timezone));
+        writeNumber2(dest + 3, ToDayOfMonthImpl::execute(source, timezone));
+        writeNumber2(dest + 6, ToYearImpl::execute(source, timezone) % 100);
+        return 8;
+    }
+
+    size_t mysqlAmericanDateWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return mysqlAmericanDate(dest, source, timezone);
+    }
+
+    size_t mysqlAmericanDateWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        size_t total_bytes = mysqlAmericanDate(dest, source, timezone);
+        dest[2] = '/';
+        dest[5] = '/';
+        return total_bytes;
+    }
+
+    size_t mysqlISO8601Date(char * dest, Time source, const DateLUTImpl & timezone)
+    {
+        writeNumber4(dest, ToYearImpl::execute(source, timezone));
+        writeNumber2(dest + 5, ToMonthImpl::execute(source, timezone));
+        writeNumber2(dest + 8, ToDayOfMonthImpl::execute(source, timezone));
+        return 10;
+    }
+
+    size_t mysqlISO8601DateWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return mysqlISO8601Date(dest, source, timezone);
+    }
+
+    size_t mysqlDayOfMonthWithSpacePadding(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto day = ToDayOfMonthImpl::execute(source, timezone);
+        if (day < 10)
+        {
+            /// The space has to be written here: the result is filled with the template in advance
+            /// only if all formatters of the format have a fixed width.
+            dest[0] = ' ';
+            dest[1] = '0' + day;
+        }
+        else
+            writeNumber2(dest, day);
+        return 2;
+    }
+
+    size_t mysqlDayOfMonthWithoutSpacePadding(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto day = ToDayOfMonthImpl::execute(source, timezone);
+        if (day < 10)
+        {
+            dest[0] = '0' + day;
+            return 1;
+        }
+        writeNumber2(dest, day);
+        return 2;
+    }
+
+    size_t mysqlISO8601DateWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        size_t total_bytes = mysqlISO8601Date(dest, source, timezone);
+        dest[4] = '-';
+        dest[7] = '-';
+        return total_bytes;
+    }
+
+    size_t mysqlDayOfYear(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber3(dest, ToDayOfYearImpl::execute(source, timezone));
+    }
+
+    size_t mysqlMonth(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToMonthImpl::execute(source, timezone));
+    }
+
+    size_t mysqlMonthWithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto month = ToMonthImpl::execute(source, timezone);
+        if (month < 10)
+        {
+            dest[0] = '0' + month;
+            return 1;
+        }
+        return writeNumber2(dest, month);
+    }
+
+    static size_t monthOfYearText(char * dest, Time source, bool abbreviate, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto month = ToMonthImpl::execute(source, timezone);
+        std::string_view str_view = abbreviate ? monthsShort[month - 1] : monthsFull[month - 1];
+        memcpy(dest, str_view.data(), str_view.size());
+        return str_view.size();
+    }
+
+    size_t mysqlMonthOfYearTextShort(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return monthOfYearText(dest, source, true, fractional_second, scale, timezone);
+    }
+
+    size_t mysqlMonthOfYearTextLong(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return monthOfYearText(dest, source, false, fractional_second, scale, timezone);
+    }
+
+    size_t mysqlDayOfWeek(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        *dest = '0' + ToDayOfWeekImpl::execute(source, 0, timezone);
+        return 1;
+    }
+
+    static size_t dayOfWeekText(char * dest, Time source, bool abbreviate, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto week_day = ToDayOfWeekImpl::execute(source, 0, timezone);
+        if (week_day == 7)
+            week_day = 0;
+
+        std::string_view str_view = abbreviate ? weekdaysShort[week_day] : weekdaysFull[week_day];
+        memcpy(dest, str_view.data(), str_view.size());
+        return str_view.size();
+    }
+
+    size_t mysqlDayOfWeekTextShort(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return dayOfWeekText(dest, source, true, fractional_second, scale, timezone);
+    }
+
+    size_t mysqlDayOfWeekTextLong(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return dayOfWeekText(dest, source, false, fractional_second, scale, timezone);
+    }
+
+    size_t mysqlDayOfWeek0To6(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto day = ToDayOfWeekImpl::execute(source, 0, timezone);
+        *dest = '0' + (day == 7 ? 0 : day);
+        return 1;
+    }
+
+    size_t mysqlISO8601Week(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToISOWeekImpl::execute(source, timezone));
+    }
+
+    size_t mysqlISO8601Year2(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToISOYearImpl::execute(source, timezone) % 100);
+    }
+
+    size_t mysqlISO8601Year4(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber4(dest, ToISOYearImpl::execute(source, timezone));
+    }
+
+    size_t mysqlYear2(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToYearImpl::execute(source, timezone) % 100);
+    }
+
+    size_t mysqlYear4(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber4(dest, ToYearImpl::execute(source, timezone));
+    }
+
+    size_t mysqlHour24(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToHourImpl::execute(source, timezone));
+    }
+
+    size_t mysqlHour24WithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        if (hour < 10)
+        {
+            dest[0] = '0' + hour;
+            return 1;
+        }
+        return writeNumber2(dest, hour);
+    }
+
+    size_t mysqlHour12(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        hour = (hour == 0) ? 12 : (hour > 12 ? hour - 12 : hour);
+        return writeNumber2(dest, hour);
+    }
+
+    size_t mysqlHour12WithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        hour = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour);
+        if (hour < 10)
+        {
+            dest[0] = '0' + hour;
+            return 1;
+        }
+        return writeNumber2(dest, hour);
+    }
+
+    size_t mysqlMinute(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToMinuteImpl::execute(source, timezone));
+    }
+
+    static size_t AMPM(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        dest[0] = hour >= 12 ? 'P' : 'A';
+        dest[1] = 'M';
+        return 2;
+    }
+
+    size_t mysqlAMPM(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return AMPM(dest, source, fractional_second, scale, timezone);
+    }
+
+    size_t mysqlHHMM24(char * dest, Time source, const DateLUTImpl & timezone)
+    {
+        writeNumber2(dest, ToHourImpl::execute(source, timezone));
+        writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
+        return 5;
+    }
+
+    size_t mysqlHHMM24WithoutSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return mysqlHHMM24(dest, source, timezone);
+    }
+
+    size_t mysqlHHMM24WithSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        size_t total_bytes = mysqlHHMM24(dest, source, timezone);
+        dest[2] = ':';
+        return total_bytes;
+    }
+
+    size_t mysqlHHMM12(char * dest, Time source, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        writeNumber2(dest, hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour));
+        writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
+
+        dest[6] = hour >= 12 ? 'P' : 'A';
+        return 8;
+    }
+
+    size_t mysqlHHMM12WithoutSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return mysqlHHMM12(dest, source, timezone);
+    }
+
+    size_t mysqlHHMM12WithSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        size_t total_bytes = mysqlHHMM12(dest, source, timezone);
+        dest[2] = ':';
+        dest[5] = ' ';
+        dest[7] = 'M';
+        return total_bytes;
+    }
+
+    size_t mysqlSecond(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeNumber2(dest, ToSecondImpl::execute(source, timezone));
+    }
+
+    /// Always prints six digits (as specified by MySQL documentation)
+    size_t mysqlFractionalSecond(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
+    {
+        /// Truncate to buffer size == 6 if more than 6 digits are passed in.
+        while (scale > 6)
+        {
+            --scale;
+            fractional_second /= 10;
+        }
+
+        size_t writes = 0;
+        for (UInt32 i = scale; i > 0; --i)
+        {
+            dest[i - 1] = '0' + (fractional_second % 10);
+            fractional_second /= 10;
+            ++writes;
+        }
+
+        for (size_t i = writes; i < 6; ++i)
+            dest[i] = '0';
+
+        return 6;
+    }
+
+    /// Prints the number of digits that were specified by the scale of the DateTime64. Legacy.
+    size_t mysqlFractionalSecondScaleNumDigits(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
+    {
+        if (scale == 0)
+            scale = 6;
+
+        for (UInt32 i = scale; i > 0; --i)
+        {
+            /// Use assignment instead of `+=` to avoid reading uninitialized memory
+            /// when the output buffer is not pre-filled with the template (variable-width formatters path).
+            dest[i - 1] = '0' + (fractional_second % 10);
+            fractional_second /= 10;
+        }
+        return scale;
+    }
+
+    /// Same as mysqlFractionalSecondScaleNumDigits but prints a single zero if the value has no fractional seconds. Legacy.
+    size_t mysqlFractionalSecondSingleZero(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
+    {
+        if (scale == 0)
+            scale = 1;
+
+        for (UInt32 i = scale; i > 0; --i)
+        {
+            /// Use assignment instead of `+=` to avoid reading uninitialized memory
+            /// when the output buffer is not pre-filled with the template (variable-width formatters path).
+            dest[i - 1] = '0' + (fractional_second % 10);
+            fractional_second /= 10;
+        }
+        return scale;
+    }
+
+    size_t mysqlISO8601Time(char * dest, Time source, const DateLUTImpl & timezone) // NOLINT
+    {
+        writeNumber2(dest, ToHourImpl::execute(source, timezone));
+        writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
+        writeNumber2(dest + 6, ToSecondImpl::execute(source, timezone));
+        return 8;
+    }
+
+    size_t mysqlISO8601TimeWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
+    {
+        return mysqlISO8601Time(dest, source, timezone);
+    }
+
+    size_t mysqlISO8601TimeWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
+    {
+        size_t total_bytes = mysqlISO8601Time(dest, source, timezone);
+        dest[2] = ':';
+        dest[5] = ':';
+        return total_bytes;
+    }
+
+    size_t mysqlTimezoneOffset(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto offset = TimezoneOffsetImpl::execute(source, timezone);
+        if (offset < 0)
+        {
+            *dest = '-';
+            offset = -offset;
+        }
+        else
+        {
+            *dest = '+';
+        }
+
+        writeNumber2(dest + 1, offset / 3600);
+        writeNumber2(dest + 3, offset % 3600 / 60);
+        return 5;
+    }
+
+    size_t mysqlQuarter(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        *dest = '0' + ToQuarterImpl::execute(source, timezone);
+        return 1;
+    }
+
+    template <typename Literal>
+    static size_t jodaLiteral(const Literal & literal, char * dest, Time, UInt64, UInt32, const DateLUTImpl &)
+    {
+        memcpy(dest, literal.data(), literal.size());
+        return literal.size();
+    }
+
+    static size_t jodaEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        Int32 year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
+        String res;
+        if (min_represent_digits <= 3)
+            res = year > 0 ? "AD" : "BC";
+        else
+            res = year > 0 ? "Anno Domini" : "Before Christ";
+
+        memcpy(dest, res.data(), res.size());
+        return res.size();
+    }
+
+    static size_t jodaCenturyOfEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
+        year = (year < 0 ? -year : year);
+        return writeNumberWithPadding(dest, year / 100, min_represent_digits);
+    }
+
+    static size_t jodaYearOfEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
+        if (min_represent_digits == 2)
+            return writeNumberWithPadding(dest, std::abs(year) % 100, 2);
+
+        year = year <= 0 ? std::abs(year - 1) : year;
+        return writeNumberWithPadding(dest, year, min_represent_digits);
+    }
+
+    static size_t jodaDayOfWeek1Based(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto week_day = ToDayOfWeekImpl::execute(source, 0, timezone);
+        return writeNumberWithPadding(dest, week_day, min_represent_digits);
+    }
+
+    static size_t jodaDayOfWeekText(size_t min_represent_digits, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        bool abbreviate = min_represent_digits <= 3;
+        return dayOfWeekText(dest, source, abbreviate, fractional_second, scale, timezone);
+    }
+
+    static size_t jodaYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
+        if (min_represent_digits == 2)
+        {
+            year = std::abs(year);
+            auto two_digit_year = year % 100;
+            return writeNumberWithPadding(dest, two_digit_year, 2);
+        }
+        return writeNumberWithPadding(dest, year, min_represent_digits);
+    }
+
+    static size_t jodaWeekYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto week_year = ToWeekYearImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, week_year, min_represent_digits);
+    }
+
+    static size_t jodaWeekOfWeekYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto week_of_weekyear = ToWeekOfWeekYearImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, week_of_weekyear, min_represent_digits);
+    }
+
+    static size_t jodaDayOfYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto day_of_year = ToDayOfYearImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, day_of_year, min_represent_digits);
+    }
+
+    static size_t jodaMonthOfYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto month_of_year = ToMonthImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, month_of_year, min_represent_digits);
+    }
+
+    static size_t jodaMonthOfYearText(size_t min_represent_digits, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        bool abbreviate = min_represent_digits <= 3;
+        return monthOfYearText(dest, source, abbreviate, fractional_second, scale, timezone);
+    }
+
+    static size_t jodaDayOfMonth(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto day_of_month = ToDayOfMonthImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, day_of_month, min_represent_digits);
+    }
+
+    static size_t jodaHalfDayOfDay(
+        size_t /*min_represent_digits*/, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
+    {
+        return AMPM(dest, source, fractional_second, scale, timezone);
+    }
+
+    static size_t jodaHourOfHalfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone) % 12;
+        return writeNumberWithPadding(dest, hour, min_represent_digits);
+    }
+
+    static size_t jodaClockHourOfHalfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone) ;
+        hour = (hour + 11) % 12 + 1;
+        return writeNumberWithPadding(dest, hour, min_represent_digits);
+    }
+
+    static size_t jodaHourOfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone) ;
+        return writeNumberWithPadding(dest, hour, min_represent_digits);
+    }
+
+    static size_t jodaClockHourOfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto hour = ToHourImpl::execute(source, timezone);
+        hour = (hour + 23) % 24 + 1;
+        return writeNumberWithPadding(dest, hour, min_represent_digits);
+    }
+
+    static size_t jodaMinuteOfHour(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto minute_of_hour = ToMinuteImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, minute_of_hour, min_represent_digits);
+    }
+
+    static size_t jodaSecondOfMinute(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        auto second_of_minute = ToSecondImpl::execute(source, timezone);
+        return writeNumberWithPadding(dest, second_of_minute, min_represent_digits);
+    }
+
+    static size_t jodaFractionOfSecond(size_t min_represent_digits, char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
+    {
+        min_represent_digits = std::min<size_t>(min_represent_digits, 9);
+        if (fractional_second == 0)
+        {
+            for (UInt64 i = 0; i < min_represent_digits; ++i)
+                dest[i] = '0';
+            return min_represent_digits;
+        }
+        auto str = toString(fractional_second);
+        /// Left-pad with zeros to `scale` digits, because `toString` does not preserve leading zeros
+        /// (e.g. fractional_second=5, scale=3 gives "5" but we need "005").
+        /// Without this, the buffer would be left partially uninitialized.
+        if (str.size() < scale)
+            str.insert(0, scale - str.size(), '0');
+        if (min_represent_digits > scale)
+        {
+            for (UInt64 i = 0; i < min_represent_digits - scale; ++i)
+                str += '0';
+        }
+        else if (min_represent_digits < scale)
+        {
+            str = str.substr(0, min_represent_digits);
+        }
+        memcpy(dest, str.data(), str.size());
+        return min_represent_digits;
+    }
+
+    static size_t jodaTimezone(size_t min_represent_digits, char * dest, Time /*source*/, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        if (min_represent_digits <= 3)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Short name time zone is not yet supported");
+
+        auto str = timezone.getTimeZone();
+        if (str.size() > MAX_JODA_TIMEZONE_NAME_LENGTH)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Time zone name is longer than the maximum supported length of {} bytes", MAX_JODA_TIMEZONE_NAME_LENGTH);
+        memcpy(dest, str.data(), str.size());
+        return str.size();
+    }
+};
 
 /** formatDateTime(time, 'format')
   * Performs formatting of time, according to provided format.
@@ -156,696 +885,6 @@ private:
             DataTypeUInt64>(type, std::forward<F>(f));
     }
 
-    template <typename Time>
-    class Instruction
-    {
-    public:
-        /// Joda format generally requires capturing extra variables (i.e. holding state) which is more convenient with
-        /// std::function and std::bind. Unfortunately, std::function causes a performance degradation by 0.45x compared to raw function
-        /// pointers. For MySQL format, we generally prefer raw function pointers. Because of the special case that not all formatters are
-        /// fixed-width formatters (see mysqlLiteral instruction), we still need to be able to store state. For that reason, we use member
-        /// function pointers instead of static function pointers.
-        using FuncMysql = size_t (Instruction<Time>::*)(char *, Time, UInt64, UInt32, const DateLUTImpl &);
-        FuncMysql func_mysql = nullptr;
-
-        using FuncJoda = std::function<size_t(char *, Time, UInt64, UInt32, const DateLUTImpl &)>;
-        FuncJoda func_joda = nullptr;
-
-        /// extra_shift is only used in MySQL format syntax. It is always 0 in Joda format syntax.
-        size_t extra_shift = 0;
-
-        // Holds literal characters that will be copied into the output. Used by the mysqlLiteral instruction.
-        String literal;
-
-        Instruction() = default;
-
-        void setMysqlFunc(FuncMysql && func) { func_mysql = std::move(func); }
-        void setJodaFunc(FuncJoda && func) { func_joda = std::move(func); }
-        void setLiteral(std::string_view literal_) { literal = literal_; }
-
-        void perform(char *& dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            size_t shift = func_mysql
-                           ? std::invoke(func_mysql, this, dest, source, fractional_second, scale, timezone)
-                           : std::invoke(func_joda, dest, source, fractional_second, scale, timezone);
-            dest += shift + extra_shift;
-        }
-
-    private:
-        template <typename T>
-        static size_t writeNumber2(char * p, T v)
-        {
-            static_assert(std::is_integral_v<T>);
-            assert(v >= 0 && v <= 99);
-
-            memcpy(p, &digits100[v * 2], 2);  /// NOLINT(clang-analyzer-security.ArrayBound)
-            return 2;
-        }
-
-        template <typename T>
-        static size_t writeNumber3(char * p, T v)
-        {
-            writeNumber2(p, v / 10);
-            p[2] = '0' + v % 10;
-            return 3;
-        }
-
-        template <typename T>
-        static size_t writeNumber4(char * p, T v)
-        {
-            writeNumber2(p, v / 100);
-            writeNumber2(p + 2, v % 100);
-            return 4;
-        }
-
-        /// Casts val from integer to string, then appends result string to buffer.
-        /// Makes sure digits number in result string is no less than min_digits by padding leading '0'.
-        /// Notice: '-' is not counted as digit.
-        /// For example:
-        /// val = -123, min_digits = 2 => dest = "-123"
-        /// val = -123, min_digits = 3 => dest = "-123"
-        /// val = -123, min_digits = 4 => dest = "-0123"
-        static size_t writeNumberWithPadding(char * dest, std::integral auto val, size_t min_digits)
-        {
-            using T = decltype(val);
-            using WeightType = typename NumberTraits::Construct<is_signed_v<T>, /*is_floating*/ false, sizeof(T)>::Type;
-            WeightType w = 1;
-            WeightType n = val;
-            size_t digits = 0;
-            while (n)
-            {
-                w *= 10;
-                n /= 10;
-                ++digits;
-            }
-
-            size_t pos = 0;
-            n = val;
-
-            /// Possible sign
-            if constexpr (is_signed_v<T>)
-                if (val < 0)
-                {
-                    n = (~n) + 1;
-                    dest[pos] = '-';
-                    ++pos;
-                }
-
-            /// Possible leading paddings
-            if (min_digits > digits)
-            {
-                memset(dest, '0', min_digits - digits);
-                pos += min_digits - digits;
-            }
-
-            /// Digits
-            size_t digits_written = 0;
-            while (w >= 100)
-            {
-                w /= 100;
-
-                writeNumber2(dest + pos, n / w);
-                pos += 2;
-                digits_written += 2;
-                n = n % w;
-            }
-            if (digits_written < digits)
-            {
-                dest[pos] = '0' + n;
-                ++pos;
-            }
-
-            return pos;
-        }
-    public:
-        size_t mysqlNoop(char *, Time, UInt64, UInt32, const DateLUTImpl &)
-        {
-            return 0;
-        }
-
-        size_t mysqlLiteral(char * dest, Time, UInt64, UInt32, const DateLUTImpl &)
-        {
-            memcpy(dest, literal.data(), literal.size());
-            return literal.size();
-        }
-
-        size_t mysqlCentury(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto year = ToYearImpl::execute(source, timezone);
-            auto century = year / 100;
-            return writeNumber2(dest, century);
-        }
-
-        size_t mysqlDayOfMonth(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToDayOfMonthImpl::execute(source, timezone));
-        }
-
-        size_t mysqlAmericanDate(char * dest, Time source, const DateLUTImpl & timezone)
-        {
-            writeNumber2(dest, ToMonthImpl::execute(source, timezone));
-            writeNumber2(dest + 3, ToDayOfMonthImpl::execute(source, timezone));
-            writeNumber2(dest + 6, ToYearImpl::execute(source, timezone) % 100);
-            return 8;
-        }
-
-        size_t mysqlAmericanDateWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return mysqlAmericanDate(dest, source, timezone);
-        }
-
-        size_t mysqlAmericanDateWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            size_t total_bytes = mysqlAmericanDate(dest, source, timezone);
-            dest[2] = '/';
-            dest[5] = '/';
-            return total_bytes;
-        }
-
-        size_t mysqlDayOfMonthSpacePadded(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfMonthImpl::execute(source, timezone);
-            if (day < 10)
-                dest[1] = '0' + day;
-            else
-                writeNumber2(dest, day);
-            return 2;
-        }
-
-        size_t mysqlISO8601Date(char * dest, Time source, const DateLUTImpl & timezone)
-        {
-            writeNumber4(dest, ToYearImpl::execute(source, timezone));
-            writeNumber2(dest + 5, ToMonthImpl::execute(source, timezone));
-            writeNumber2(dest + 8, ToDayOfMonthImpl::execute(source, timezone));
-            return 10;
-        }
-
-        size_t mysqlISO8601DateWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return mysqlISO8601Date(dest, source, timezone);
-        }
-
-        size_t mysqlDayOfMonthWithSpacePadding(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfMonthImpl::execute(source, timezone);
-            if (day < 10)
-                dest[1] = '0' + day;
-            else
-                writeNumber2(dest, day);
-            return 2;
-        }
-
-        size_t mysqlDayOfMonthWithoutSpacePadding(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfMonthImpl::execute(source, timezone);
-            if (day < 10)
-            {
-                dest[0] = '0' + day;
-                return 1;
-            }
-            writeNumber2(dest, day);
-            return 2;
-        }
-
-        size_t mysqlISO8601DateWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            size_t total_bytes = mysqlISO8601Date(dest, source, timezone);
-            dest[4] = '-';
-            dest[7] = '-';
-            return total_bytes;
-        }
-
-        size_t mysqlDayOfYear(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber3(dest, ToDayOfYearImpl::execute(source, timezone));
-        }
-
-        size_t mysqlMonth(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToMonthImpl::execute(source, timezone));
-        }
-
-        size_t mysqlMonthWithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto month = ToMonthImpl::execute(source, timezone);
-            if (month < 10)
-            {
-                dest[0] = '0' + month;
-                return 1;
-            }
-            return writeNumber2(dest, month);
-        }
-
-        static size_t monthOfYearText(char * dest, Time source, bool abbreviate, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto month = ToMonthImpl::execute(source, timezone);
-            std::string_view str_view = abbreviate ? monthsShort[month - 1] : monthsFull[month - 1];
-            memcpy(dest, str_view.data(), str_view.size());
-            return str_view.size();
-        }
-
-        size_t mysqlMonthOfYearTextShort(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return monthOfYearText(dest, source, true, fractional_second, scale, timezone);
-        }
-
-        size_t mysqlMonthOfYearTextLong(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return monthOfYearText(dest, source, false, fractional_second, scale, timezone);
-        }
-
-        size_t mysqlDayOfWeek(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            *dest = '0' + ToDayOfWeekImpl::execute(source, 0, timezone);
-            return 1;
-        }
-
-        static size_t dayOfWeekText(char * dest, Time source, bool abbreviate, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto week_day = ToDayOfWeekImpl::execute(source, 0, timezone);
-            if (week_day == 7)
-                week_day = 0;
-
-            std::string_view str_view = abbreviate ? weekdaysShort[week_day] : weekdaysFull[week_day];
-            memcpy(dest, str_view.data(), str_view.size());
-            return str_view.size();
-        }
-
-        size_t mysqlDayOfWeekTextShort(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return dayOfWeekText(dest, source, true, fractional_second, scale, timezone);
-        }
-
-        size_t mysqlDayOfWeekTextLong(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return dayOfWeekText(dest, source, false, fractional_second, scale, timezone);
-        }
-
-        size_t mysqlDayOfWeek0To6(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfWeekImpl::execute(source, 0, timezone);
-            *dest = '0' + (day == 7 ? 0 : day);
-            return 1;
-        }
-
-        size_t mysqlISO8601Week(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToISOWeekImpl::execute(source, timezone));
-        }
-
-        size_t mysqlISO8601Year2(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToISOYearImpl::execute(source, timezone) % 100);
-        }
-
-        size_t mysqlISO8601Year4(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber4(dest, ToISOYearImpl::execute(source, timezone));
-        }
-
-        size_t mysqlYear2(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToYearImpl::execute(source, timezone) % 100);
-        }
-
-        size_t mysqlYear4(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber4(dest, ToYearImpl::execute(source, timezone));
-        }
-
-        size_t mysqlHour24(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToHourImpl::execute(source, timezone));
-        }
-
-        size_t mysqlHour24WithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            if (hour < 10)
-            {
-                dest[0] = '0' + hour;
-                return 1;
-            }
-            return writeNumber2(dest, hour);
-        }
-
-        size_t mysqlHour12(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            hour = (hour == 0) ? 12 : (hour > 12 ? hour - 12 : hour);
-            return writeNumber2(dest, hour);
-        }
-
-        size_t mysqlHour12WithoutLeadingZero(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            hour = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour);
-            if (hour < 10)
-            {
-                dest[0] = '0' + hour;
-                return 1;
-            }
-            return writeNumber2(dest, hour);
-        }
-
-        size_t mysqlMinute(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToMinuteImpl::execute(source, timezone));
-        }
-
-        static size_t AMPM(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            dest[0] = hour >= 12 ? 'P' : 'A';
-            dest[1] = 'M';
-            return 2;
-        }
-
-        size_t mysqlAMPM(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return AMPM(dest, source, fractional_second, scale, timezone);
-        }
-
-        size_t mysqlHHMM24(char * dest, Time source, const DateLUTImpl & timezone)
-        {
-            writeNumber2(dest, ToHourImpl::execute(source, timezone));
-            writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
-            return 5;
-        }
-
-        size_t mysqlHHMM24WithoutSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return mysqlHHMM24(dest, source, timezone);
-        }
-
-        size_t mysqlHHMM24WithSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            size_t total_bytes = mysqlHHMM24(dest, source, timezone);
-            dest[2] = ':';
-            return total_bytes;
-        }
-
-        size_t mysqlHHMM12(char * dest, Time source, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            writeNumber2(dest, hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour));
-            writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
-
-            dest[6] = hour >= 12 ? 'P' : 'A';
-            return 8;
-        }
-
-        size_t mysqlHHMM12WithoutSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return mysqlHHMM12(dest, source, timezone);
-        }
-
-        size_t mysqlHHMM12WithSeparator(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            size_t total_bytes = mysqlHHMM12(dest, source, timezone);
-            dest[2] = ':';
-            dest[5] = ' ';
-            dest[7] = 'M';
-            return total_bytes;
-        }
-
-        size_t mysqlSecond(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            return writeNumber2(dest, ToSecondImpl::execute(source, timezone));
-        }
-
-        /// Always prints six digits (as specified by MySQL documentation)
-        size_t mysqlFractionalSecond(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
-        {
-            /// Truncate to buffer size == 6 if more than 6 digits are passed in.
-            while (scale > 6)
-            {
-                --scale;
-                fractional_second /= 10;
-            }
-
-            size_t writes = 0;
-            for (UInt32 i = scale; i > 0; --i)
-            {
-                dest[i - 1] = '0' + (fractional_second % 10);
-                fractional_second /= 10;
-                ++writes;
-            }
-
-            for (UInt32 i = writes; i < 6; ++i)
-                dest[i] = '0';
-
-            return 6;
-        }
-
-        /// Prints the number of digits that were specified by the scale of the DateTime64. Legacy.
-        size_t mysqlFractionalSecondScaleNumDigits(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
-        {
-            if (scale == 0)
-                scale = 6;
-
-            for (UInt32 i = scale; i > 0; --i)
-            {
-                dest[i - 1] += fractional_second % 10;
-                fractional_second /= 10;
-            }
-            return scale;
-        }
-
-        /// Same as mysqlFractionalSecondScaleNumDigits but prints a single zero if the value has no fractional seconds. Legacy.
-        size_t mysqlFractionalSecondSingleZero(char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
-        {
-            if (scale == 0)
-                scale = 1;
-
-            for (UInt32 i = scale; i > 0; --i)
-            {
-                dest[i - 1] += fractional_second % 10;
-                fractional_second /= 10;
-            }
-            return scale;
-        }
-
-        size_t mysqlISO8601Time(char * dest, Time source, const DateLUTImpl & timezone) // NOLINT
-        {
-            writeNumber2(dest, ToHourImpl::execute(source, timezone));
-            writeNumber2(dest + 3, ToMinuteImpl::execute(source, timezone));
-            writeNumber2(dest + 6, ToSecondImpl::execute(source, timezone));
-            return 8;
-        }
-
-        size_t mysqlISO8601TimeWithoutSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
-        {
-            return mysqlISO8601Time(dest, source, timezone);
-        }
-
-        size_t mysqlISO8601TimeWithSeparators(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone) // NOLINT
-        {
-            size_t total_bytes = mysqlISO8601Time(dest, source, timezone);
-            dest[2] = ':';
-            dest[5] = ':';
-            return total_bytes;
-        }
-
-        size_t mysqlTimezoneOffset(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto offset = TimezoneOffsetImpl::execute(source, timezone);
-            if (offset < 0)
-            {
-                *dest = '-';
-                offset = -offset;
-            }
-            else
-            {
-                *dest = '+';
-            }
-
-            writeNumber2(dest + 1, offset / 3600);
-            writeNumber2(dest + 3, offset % 3600 / 60);
-            return 5;
-        }
-
-        size_t mysqlQuarter(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            *dest = '0' + ToQuarterImpl::execute(source, timezone);
-            return 1;
-        }
-
-        template <typename Literal>
-        static size_t jodaLiteral(const Literal & literal, char * dest, Time, UInt64, UInt32, const DateLUTImpl &)
-        {
-            memcpy(dest, literal.data(), literal.size());
-            return literal.size();
-        }
-
-        static size_t jodaEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            Int32 year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
-            String res;
-            if (min_represent_digits <= 3)
-                res = year > 0 ? "AD" : "BC";
-            else
-                res = year > 0 ? "Anno Domini" : "Before Christ";
-
-            memcpy(dest, res.data(), res.size());
-            return res.size();
-        }
-
-        static size_t jodaCenturyOfEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
-            year = (year < 0 ? -year : year);
-            return writeNumberWithPadding(dest, year / 100, min_represent_digits);
-        }
-
-        static size_t jodaYearOfEra(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
-            if (min_represent_digits == 2)
-                return writeNumberWithPadding(dest, std::abs(year) % 100, 2);
-
-            year = year <= 0 ? std::abs(year - 1) : year;
-            return writeNumberWithPadding(dest, year, min_represent_digits);
-        }
-
-        static size_t jodaDayOfWeek1Based(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto week_day = ToDayOfWeekImpl::execute(source, 0, timezone);
-            return writeNumberWithPadding(dest, week_day, min_represent_digits);
-        }
-
-        static size_t jodaDayOfWeekText(size_t min_represent_digits, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            bool abbreviate = min_represent_digits <= 3;
-            return dayOfWeekText(dest, source, abbreviate, fractional_second, scale, timezone);
-        }
-
-        static size_t jodaYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto year = static_cast<Int32>(ToYearImpl::execute(source, timezone));
-            if (min_represent_digits == 2)
-            {
-                year = std::abs(year);
-                auto two_digit_year = year % 100;
-                return writeNumberWithPadding(dest, two_digit_year, 2);
-            }
-            return writeNumberWithPadding(dest, year, min_represent_digits);
-        }
-
-        static size_t jodaWeekYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto week_year = ToWeekYearImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, week_year, min_represent_digits);
-        }
-
-        static size_t jodaWeekOfWeekYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto week_of_weekyear = ToWeekOfWeekYearImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, week_of_weekyear, min_represent_digits);
-        }
-
-        static size_t jodaDayOfYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day_of_year = ToDayOfYearImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, day_of_year, min_represent_digits);
-        }
-
-        static size_t jodaMonthOfYear(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto month_of_year = ToMonthImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, month_of_year, min_represent_digits);
-        }
-
-        static size_t jodaMonthOfYearText(size_t min_represent_digits, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            bool abbreviate = min_represent_digits <= 3;
-            return monthOfYearText(dest, source, abbreviate, fractional_second, scale, timezone);
-        }
-
-        static size_t jodaDayOfMonth(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day_of_month = ToDayOfMonthImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, day_of_month, min_represent_digits);
-        }
-
-        static size_t jodaHalfDayOfDay(
-            size_t /*min_represent_digits*/, char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
-        {
-            return AMPM(dest, source, fractional_second, scale, timezone);
-        }
-
-        static size_t jodaHourOfHalfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone) % 12;
-            return writeNumberWithPadding(dest, hour, min_represent_digits);
-        }
-
-        static size_t jodaClockHourOfHalfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone) ;
-            hour = (hour + 11) % 12 + 1;
-            return writeNumberWithPadding(dest, hour, min_represent_digits);
-        }
-
-        static size_t jodaHourOfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone) ;
-            return writeNumberWithPadding(dest, hour, min_represent_digits);
-        }
-
-        static size_t jodaClockHourOfDay(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto hour = ToHourImpl::execute(source, timezone);
-            hour = (hour + 23) % 24 + 1;
-            return writeNumberWithPadding(dest, hour, min_represent_digits);
-        }
-
-        static size_t jodaMinuteOfHour(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto minute_of_hour = ToMinuteImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, minute_of_hour, min_represent_digits);
-        }
-
-        static size_t jodaSecondOfMinute(size_t min_represent_digits, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto second_of_minute = ToSecondImpl::execute(source, timezone);
-            return writeNumberWithPadding(dest, second_of_minute, min_represent_digits);
-        }
-
-        static size_t jodaFractionOfSecond(size_t min_represent_digits, char * dest, Time /*source*/, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & /*timezone*/)
-        {
-            min_represent_digits = std::min<size_t>(min_represent_digits, 9);
-            if (fractional_second == 0)
-            {
-                for (UInt64 i = 0; i < min_represent_digits; ++i)
-                    dest[i] = '0';
-                return min_represent_digits;
-            }
-            auto str = toString(fractional_second);
-            if (min_represent_digits > scale)
-            {
-                for (UInt64 i = 0; i < min_represent_digits - scale; ++i)
-                    str += '0';
-            }
-            else if (min_represent_digits < scale)
-            {
-                str = str.substr(0, min_represent_digits);
-            }
-            memcpy(dest, str.data(), str.size());
-            return min_represent_digits;
-        }
-
-        static size_t jodaTimezone(size_t min_represent_digits, char * dest, Time /*source*/, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            if (min_represent_digits <= 3)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Short name time zone is not yet supported");
-
-            auto str = timezone.getTimeZone();
-            memcpy(dest, str.data(), str.size());
-            return str.size();
-        }
-    };
-
     [[noreturn]] static void throwLastCharacterIsPercentException()
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'%' must not be the last character in the format string, use '%%' instead");
@@ -854,7 +893,7 @@ private:
     static bool containsOnlyFixedWidthMySQLFormatters(std::string_view format, bool mysql_M_is_month_name, bool mysql_format_ckl_without_leading_zeros, bool mysql_e_with_space_padding)
     {
         static constexpr std::array variable_width_formatter = {'W'};
-        static constexpr std::array variable_width_formatter_M_is_month_name = {'W', 'M'};
+        static constexpr std::array variable_width_formatter_M_is_month_name = {'M'};
         static constexpr std::array variable_width_formatter_leading_zeros = {'c', 'l', 'k'};
         static constexpr std::array variable_width_formatter_e_with_space_padding = {'e'};
 
@@ -865,6 +904,12 @@ private:
                 case '%':
                     if (i + 1 >= format.size())
                         throwLastCharacterIsPercentException();
+
+                    if (std::any_of(
+                            variable_width_formatter.begin(), variable_width_formatter.end(),
+                            [&](char c){ return c == format[i + 1]; }))
+                        return false;
+
                     if (mysql_M_is_month_name)
                     {
                         if (std::any_of(
@@ -886,13 +931,7 @@ private:
                                 [&](char c){ return c == format[i + 1]; }))
                             return false;
                     }
-                    else
-                    {
-                        if (std::any_of(
-                                variable_width_formatter.begin(), variable_width_formatter.end(),
-                                [&](char c){ return c == format[i + 1]; }))
-                            return false;
-                    }
+
                     i += 1;
                     continue;
                 default:
@@ -903,86 +942,124 @@ private:
         return true;
     }
 
+    class TimeZoneCache
+    {
+    public:
+        const DateLUTImpl & getOrSet(std::string_view time_zone_name)
+        {
+            for (const Entry & cached_time_zone : cached_time_zones)
+            {
+                if (cached_time_zone.time_zone == nullptr)
+                    break;
+                if (cached_time_zone.name == time_zone_name)
+                    return *cached_time_zone.time_zone;
+            }
+
+            /// insert new entry or replace existing entry
+            const DateLUTImpl & time_zone = DateLUT::instance(time_zone_name);
+            cached_time_zones[next] = {String(time_zone_name), &time_zone};
+            next = (next + 1) % CACHE_SIZE;
+            return time_zone;
+        }
+
+    private:
+        constexpr static size_t CACHE_SIZE = 4;
+
+        struct Entry
+        {
+            String name;
+            const DateLUTImpl * time_zone = nullptr;
+        };
+        using CacheTable = std::array<Entry, CACHE_SIZE>;
+        CacheTable cached_time_zones;
+        size_t next = 0; /// position to insert the next entry at
+    };
+
     const bool mysql_M_is_month_name;
     const bool mysql_f_prints_single_zero;
     const bool mysql_f_prints_scale_number_of_digits;
     const bool mysql_format_ckl_without_leading_zeros;
     const bool mysql_e_with_space_padding;
 
+    /// Whether the function may be executed on a LowCardinality dictionary as is, see
+    /// `canBeExecutedOnDefaultArguments` below. The delegate is the same function with that
+    /// permission granted; it is stateless, so it is created once and shared across calls.
+    const bool execute_on_dictionary_default;
+    const FunctionPtr dictionary_default_delegate;
+
 public:
     static constexpr auto name = Name::name;
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionFormatDateTimeImpl>(context); }
 
-    explicit FunctionFormatDateTimeImpl(ContextPtr context)
+    explicit FunctionFormatDateTimeImpl(ContextPtr context, bool execute_on_dictionary_default_ = false)
         : mysql_M_is_month_name(context->getSettingsRef()[Setting::formatdatetime_parsedatetime_m_is_month_name])
         , mysql_f_prints_single_zero(context->getSettingsRef()[Setting::formatdatetime_f_prints_single_zero])
         , mysql_f_prints_scale_number_of_digits(context->getSettingsRef()[Setting::formatdatetime_f_prints_scale_number_of_digits])
         , mysql_format_ckl_without_leading_zeros(context->getSettingsRef()[Setting::formatdatetime_format_without_leading_zeros])
         , mysql_e_with_space_padding(context->getSettingsRef()[Setting::formatdatetime_e_with_space_padding])
+        , execute_on_dictionary_default(execute_on_dictionary_default_)
+        , dictionary_default_delegate(
+              execute_on_dictionary_default_ ? nullptr
+                                             : std::make_shared<FunctionFormatDateTimeImpl>(context, /*execute_on_dictionary_default_=*/true))
     {
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// A LowCardinality dictionary always contains the default value, and the empty string is not a
+    /// valid time zone: executing on the dictionary as is would throw for a time zone column that
+    /// never holds an empty string. Ask for a minimal dictionary of the values actually referenced.
+    ///
+    /// This is asked without the arguments, so it cannot tell a LowCardinality time zone from a
+    /// LowCardinality date or integer, for which the default value is harmless. Only the former
+    /// has to pay for the minimal dictionary, so `tryExecuteLowCardinality` below makes that
+    /// distinction and keeps the cheap dictionary-only execution for every other argument.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return execute_on_dictionary_default; }
 
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// Fast path hook for `FunctionWithLowCardinalityFastPath` (see `FunctionLowCardinalityFastPath.h`).
+    /// Returns nullptr to decline, in which case the call is redone with the defaults enabled, i.e.
+    /// on a minimal dictionary as `canBeExecutedOnDefaultArguments` above asks for.
+    [[nodiscard]] ColumnPtr
+    tryExecuteLowCardinality(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
-        if constexpr (support_integer == SupportInteger::Yes)
-        {
-            if (arguments.size() != 1 && arguments.size() != 2 && arguments.size() != 3)
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                    "Number of arguments for function {} doesn't match: passed {}, should be 1, 2 or 3",
-                    getName(), arguments.size());
-            if (arguments.size() == 1 && !isInteger(arguments[0].type))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of first argument of function {} when arguments size is 1. Should be integer",
-                    arguments[0].type->getName(), getName());
-            if (arguments.size() > 1 && !(isInteger(arguments[0].type) || isDate(arguments[0].type) || isDateTime(arguments[0].type) || isDate32(arguments[0].type) || isDateTime64(arguments[0].type)))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                                "Illegal type {} of first argument of function {} when arguments size is 2 or 3. "
-                                "Should be a integer or a date with time",
-                                arguments[0].type->getName(), getName());
-        }
-        else
-        {
-            if (arguments.size() != 2 && arguments.size() != 3)
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                    "Number of arguments for function {} doesn't match: passed {}, should be 2 or 3",
-                    getName(), arguments.size());
-            if (!isDate(arguments[0].type) && !isDateTime(arguments[0].type) && !isDate32(arguments[0].type) && !isDateTime64(arguments[0].type))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of first argument of function {}. Should be a date or a date with time",
-                    arguments[0].type->getName(), getName());
-        }
+        if (!hasLowCardinalityTypes(arguments))
+            return nullptr;
 
-        if (arguments.size() == 2 && !WhichDataType(arguments[1].type).isString())
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of second argument of function {}. Must be String.",
-                arguments[1].type->getName(), getName());
+        /// A non-constant LowCardinality time zone: its dictionary holds the empty string, so
+        /// decline and let the generic code remap the indexes to a minimal dictionary.
+        if (arguments.size() == 3 && checkAndGetColumn<ColumnLowCardinality>(arguments[2].column.get()))
+            return nullptr;
 
-        if (arguments.size() == 3 && !WhichDataType(arguments[2].type).isString())
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of third argument of function {}. Must be String.",
-                arguments[2].type->getName(), getName());
-
-        if (arguments.size() == 1)
-            return std::make_shared<DataTypeDateTime>();
-        return std::make_shared<DataTypeString>();
+        /// Every other LowCardinality argument is a date, a date with time or an integer, whose
+        /// default value formats just like any other value, so the dictionary can be used as is.
+        return FunctionToExecutableFunctionAdaptor(dictionary_default_delegate)
+            .execute(arguments, result_type, input_rows_count, /*dry_run=*/false);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+
+    [[nodiscard]] String getSignatureString() const override
+    {
+        if constexpr (support_integer == SupportInteger::Yes)
+            return
+                "(Integer) -> DateTime"
+                " OR (Integer | Date | Date32 | DateTime | DateTime64, const String, [String]) -> String";
+        else
+            return "(Date | Date32 | DateTime | DateTime64, const String, [String]) -> String";
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnPtr res;
         if constexpr (support_integer == SupportInteger::Yes)
@@ -997,7 +1074,8 @@ public:
                     [&](const auto & type)
                     {
                         using FromDataType = std::decay_t<decltype(type)>;
-                        if (!(res = executeType<FromDataType>(arguments, result_type, input_rows_count)))
+                        res = executeType<FromDataType>(arguments, result_type, input_rows_count);
+                        if (!res)
                             throw Exception(
                                 ErrorCodes::ILLEGAL_COLUMN,
                                 "Illegal column {} of function {}, must be Integer, Date, Date32, DateTime or DateTime64.",
@@ -1006,10 +1084,8 @@ public:
                         return true;
                     }))
             {
-                if (!((res = executeType<DataTypeDate>(arguments, result_type, input_rows_count))
-                      || (res = executeType<DataTypeDate32>(arguments, result_type, input_rows_count))
-                      || (res = executeType<DataTypeDateTime>(arguments, result_type, input_rows_count))
-                      || (res = executeType<DataTypeDateTime64>(arguments, result_type, input_rows_count))))
+                res = executeDateOrDateTime(arguments, result_type, input_rows_count);
+                if (!res)
                     throw Exception(
                         ErrorCodes::ILLEGAL_COLUMN,
                         "Illegal column {} of function {}, must be Integer or DateTime.",
@@ -1019,10 +1095,8 @@ public:
         }
         else
         {
-            if (!((res = executeType<DataTypeDate>(arguments, result_type, input_rows_count))
-                || (res = executeType<DataTypeDate32>(arguments, result_type, input_rows_count))
-                || (res = executeType<DataTypeDateTime>(arguments, result_type, input_rows_count))
-                || (res = executeType<DataTypeDateTime64>(arguments, result_type, input_rows_count))))
+            res = executeDateOrDateTime(arguments, result_type, input_rows_count);
+            if (!res)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                     "Illegal column {} of function {}, must be Date or DateTime.",
                     arguments[0].column->getName(), getName());
@@ -1031,8 +1105,20 @@ public:
         return res;
     }
 
+    /// Tries Date, Date32, DateTime and DateTime64 in order; returns nullptr if none matches.
+    [[nodiscard]] ColumnPtr executeDateOrDateTime(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    {
+        ColumnPtr res;
+        TypeListUtils::forEach(TypeList<DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64>{}, [&]<typename DataType>(TypeList<DataType>)
+        {
+            if (!res)
+                res = executeType<DataType>(arguments, result_type, input_rows_count);
+        });
+        return res;
+    }
+
     template <typename DataType>
-    ColumnPtr executeType(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeType(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         auto non_const_datetime = arguments[0].column->convertToFullColumnIfConst();
         auto * times = checkAndGetColumn<typename DataType::ColumnType>(non_const_datetime.get());
@@ -1077,10 +1163,33 @@ public:
             ? containsOnlyFixedWidthMySQLFormatters(format, mysql_M_is_month_name, mysql_format_ckl_without_leading_zeros, mysql_e_with_space_padding)
             : false;
 
+        /// Dual instruction paths keep the hot UInt32 calendar lookup for common in-range values while
+        /// preserving correctness on the signed / oversized edges:
+        /// - Int8/Int16/Int32: non-negative -> UInt32, negative -> Int64
+        /// - UInt64: <= UInt32::max -> UInt32, larger -> Int64 (with saturation above Int64::max)
+        constexpr bool use_signed_unix_dual_path = support_integer == SupportInteger::Yes
+            && (std::is_same_v<DataType, DataTypeInt8> || std::is_same_v<DataType, DataTypeInt16>
+                || std::is_same_v<DataType, DataTypeInt32>);
+        constexpr bool use_uint64_unix_dual_path = support_integer == SupportInteger::Yes
+            && std::is_same_v<DataType, DataTypeUInt64>;
+
         using T = typename InstructionValueTypeMap<DataType>::InstructionValueType;
-        std::vector<Instruction<T>> instructions;
+        VectorWithMemoryTracking<Instruction<T>> instructions;
+        VectorWithMemoryTracking<Instruction<UInt32>> instructions_u32;
+        VectorWithMemoryTracking<Instruction<Int64>> instructions_i64;
         String out_template;
-        size_t out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        size_t out_template_size = 0;
+        if constexpr (use_signed_unix_dual_path || use_uint64_unix_dual_path)
+        {
+            String unused_template;
+            out_template_size = parseFormat(format, instructions_u32, scale, mysql_with_only_fixed_length_formatters, out_template);
+            size_t wide_template_size = parseFormat(format, instructions_i64, scale, mysql_with_only_fixed_length_formatters, unused_template);
+            chassert(out_template_size == wide_template_size);
+        }
+        else
+        {
+            out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        }
 
         if (castType(arguments[0].type.get(), [&]([[maybe_unused]] const auto & type) { return true; }))
         {
@@ -1132,14 +1241,19 @@ public:
 
         auto * begin = reinterpret_cast<char *>(res_data.data());
         auto * pos = begin;
+
+        /// Non-const time zone arguments are resolved per row. This is done under an expensive mutex in DateLUT.
+        /// Lots of queries use only a handful of different time zones. As an optimization, cache the resolved time zones.
+        TimeZoneCache time_zone_cache;
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             if (!const_time_zone_column && arguments.size() > 2)
             {
-                if (!arguments[2].column.get()->getDataAt(i).empty())
-                    time_zone = &DateLUT::instance(arguments[2].column.get()->getDataAt(i));
-                else
+                std::string_view time_zone_name = arguments[2].column->getDataAt(i);
+                if (time_zone_name.empty())
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Provided time zone must be non-empty");
+                time_zone = &time_zone_cache.getOrSet(time_zone_name);
             }
             if constexpr (std::is_same_v<DataType, DataTypeDateTime64>)
             {
@@ -1156,10 +1270,39 @@ public:
                 for (auto & instruction : instructions)
                     instruction.perform(pos, static_cast<Int64>(c.whole), c.fractional, scale, *time_zone);
             }
+            else if constexpr (use_signed_unix_dual_path)
+            {
+                if (vec[i] < 0)
+                {
+                    for (auto & instruction : instructions_i64)
+                        instruction.perform(pos, static_cast<Int64>(vec[i]), 0, 0, *time_zone);
+                }
+                else
+                {
+                    for (auto & instruction : instructions_u32)
+                        instruction.perform(pos, static_cast<UInt32>(vec[i]), 0, 0, *time_zone);
+                }
+            }
+            else if constexpr (use_uint64_unix_dual_path)
+            {
+                if (vec[i] <= static_cast<UInt64>(std::numeric_limits<UInt32>::max()))
+                {
+                    for (auto & instruction : instructions_u32)
+                        instruction.perform(pos, static_cast<UInt32>(vec[i]), 0, 0, *time_zone);
+                }
+                else
+                {
+                    /// Saturate once per row above Int64::max; do not repeat per formatter.
+                    const Int64 instruction_value = toInstructionValue<Int64>(vec[i]);
+                    for (auto & instruction : instructions_i64)
+                        instruction.perform(pos, instruction_value, 0, 0, *time_zone);
+                }
+            }
             else
             {
+                const T instruction_value = toInstructionValue<T>(vec[i]);
                 for (auto & instruction : instructions)
-                    instruction.perform(pos, static_cast<T>(vec[i]), 0, 0, *time_zone);
+                    instruction.perform(pos, instruction_value, 0, 0, *time_zone);
             }
             res_offsets[i] = pos - begin;
         }
@@ -1169,7 +1312,7 @@ public:
     }
 
     template <typename T>
-    size_t parseFormat(const String & format, std::vector<Instruction<T>> & instructions, UInt32 scale, bool mysql_with_only_fixed_length_formatters, String & out_template) const
+    size_t parseFormat(const String & format, VectorWithMemoryTracking<Instruction<T>> & instructions, UInt32 scale, bool mysql_with_only_fixed_length_formatters, String & out_template) const
     {
         static_assert(format_syntax == FormatSyntax::MySQL || format_syntax == FormatSyntax::Joda);
 
@@ -1180,7 +1323,7 @@ public:
     }
 
     template <typename T>
-    size_t parseMySQLFormat(const String & format, std::vector<Instruction<T>> & instructions, UInt32 scale, bool mysql_with_only_fixed_length_formatters, String & out_template) const
+    size_t parseMySQLFormat(const String & format, VectorWithMemoryTracking<Instruction<T>> & instructions, UInt32 scale, bool mysql_with_only_fixed_length_formatters, String & out_template) const
     {
         auto add_extra_shift = [&](size_t amount)
         {
@@ -1213,7 +1356,7 @@ public:
         {
             /// DateTime/DateTime64 --> insert instruction
             /// Other types cannot provide the requested data --> write out template
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setMysqlFunc(std::move(func));
@@ -1265,7 +1408,7 @@ public:
                         break;
                     }
 
-                    // Month as a integer number:
+                    // Month as an integer number:
                     // - if formatdatetime_format_without_leading_zeros = true: prints without leading zero, i.e. 1-12
                     // - otherwise: print with leading zeros: i.e. 01-12
                     case 'c':
@@ -1438,7 +1581,7 @@ public:
                         break;
                     }
 
-                    // Month as a integer number (01-12)
+                    // Month as an integer number (01-12)
                     case 'm':
                     {
                         Instruction<T> instruction;
@@ -1714,12 +1857,12 @@ public:
     }
 
     template <typename T>
-    size_t parseJodaFormat(const String & format, std::vector<Instruction<T>> & instructions, UInt32, bool, String &) const
+    size_t parseJodaFormat(const String & format, VectorWithMemoryTracking<Instruction<T>> & instructions, UInt32, bool, String &) const
     {
         /// If the argument was DateTime, add instruction for printing. If it was date, just append default literal
         auto add_instruction = [&]([[maybe_unused]] typename Instruction<T>::FuncJoda && func, [[maybe_unused]] const String & default_literal)
         {
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setJodaFunc(std::move(func));
@@ -1954,8 +2097,7 @@ public:
                         Instruction<T> instruction;
                         instruction.setJodaFunc(std::bind_front(&Instruction<T>::jodaTimezone, repetitions));
                         instructions.push_back(std::move(instruction));
-                        /// Longest length of full name of time zone is 32.
-                        reserve_size += 32;
+                        reserve_size += MAX_JODA_TIMEZONE_NAME_LENGTH; /// we'll throw at runtime if the time zone is longer than that
                         break;
                     }
                     case 'Z':
@@ -2014,7 +2156,7 @@ Formats a date or date with time according to the given format string. `format` 
 
 `formatDateTime` uses MySQL datetime format style, refer to the [mysql docs](https://dev.mysql.com/doc/refman/8.0/en/date-and-time-functions.html#function_date-format).
 
-The opposite operation of this function is [`parseDateTime`](/sql-reference/functions/type-conversion-functions#parsedatetime).
+The opposite operation of this function is [`parseDateTime`](/reference/functions/regular-functions/type-conversion-functions#parseDateTime).
 
 Using replacement fields, you can define a pattern for the resulting string.
 The example column in the table below shows formatting result for `2018-01-02 22:33:44`.
@@ -2054,7 +2196,7 @@ The example column in the table below shows formatting result for `2018-01-02 22
 | %T | ISO 8601 time format (HH:MM:SS), equivalent to %H:%i:%S | 22:33:44 |
 | %u | ISO 8601 weekday as number with Monday as 1 (1-7) | 2 |
 | %V | ISO 8601 week number (01-53) | 01 |
-| %w | weekday as a integer number with Sunday as 0 (0-6) | 2 |
+| %w | weekday as an integer number with Sunday as 0 (0-6) | 2 |
 | %W | full weekday name (Monday-Sunday) | Monday |
 | %y | Year, last two digits (00-99) | 18 |
 | %Y | Year | 2018 |
@@ -2090,7 +2232,7 @@ SELECT formatDateTime(toDateTime64('2010-01-04 12:34:56.123456', 7), '%f')
         )",
         R"(
 ┌─formatDateTime(toDateTime64('2010-01-04 12:34:56.123456', 7), '%f')─┐
-│ 1234560                                                             │
+│ 123456                                                              │
 └─────────────────────────────────────────────────────────────────────┘
         )"},
         {"Format with timezone", R"(
@@ -2119,9 +2261,9 @@ LIMIT 10
     };
     FunctionDocumentation::IntroducedIn introduced_in_formatDateTime = {1, 1};
     FunctionDocumentation::Category category_formatDateTime = FunctionDocumentation::Category::DateAndTime;
-    FunctionDocumentation documentation_formatDateTime = {description_formatDateTime, syntax_formatDateTime, arguments_formatDateTime, returned_value_formatDateTime, examples_formatDateTime, introduced_in_formatDateTime, category_formatDateTime};
+    FunctionDocumentation documentation_formatDateTime = {description_formatDateTime, syntax_formatDateTime, arguments_formatDateTime, {}, returned_value_formatDateTime, examples_formatDateTime, introduced_in_formatDateTime, category_formatDateTime};
 
-    factory.registerFunction<FunctionFormatDateTime>(documentation_formatDateTime);
+    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionFormatDateTime>>(documentation_formatDateTime);
     factory.registerAlias("DATE_FORMAT", FunctionFormatDateTime::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_fromUnixTimestamp = R"(
@@ -2129,8 +2271,8 @@ This function converts a Unix timestamp to a calendar date and a time of a day.
 
 It can be called in two ways:
 
-- When given a single argument of type [`Integer`](../data-types/int-uint.md), it returns a value of type [`DateTime`](../data-types/datetime.md), i.e. behaves like [`toDateTime`](../../sql-reference/functions/type-conversion-functions.md#todatetime).
-- When given two or three arguments where the first argument is a value of type [`Integer`](../data-types/int-uint.md), [`Date`](../data-types/date.md), [`Date32`](../data-types/date32.md), [`DateTime`](../data-types/datetime.md) or [`DateTime64`](../data-types/datetime64.md), the second argument is a constant format string and the third argument is an optional constant time zone string, the function returns a value of type [`String`](../data-types/string.md), i.e. it behaves like [`formatDateTime`](#formatDateTime).
+- When given a single argument of type [`Integer`](/reference/data-types/int-uint), it returns a value of type [`DateTime`](/reference/data-types/datetime), i.e. behaves like [`toDateTime`](/reference/functions/regular-functions/type-conversion-functions#toDateTime).
+- When given two or three arguments where the first argument is a value of type [`Integer`](/reference/data-types/int-uint), [`Date`](/reference/data-types/date), [`Date32`](/reference/data-types/date32), [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64), the second argument is a constant format string and the third argument is an optional constant time zone string, the function returns a value of type [`String`](/reference/data-types/string), i.e. it behaves like [`formatDateTime`](#formatDateTime).
   In this case, [MySQL's datetime format style](https://dev.mysql.com/doc/refman/8.0/en/date-and-time-functions.html#function_date-format) is used.
     )";
     FunctionDocumentation::Syntax syntax_fromUnixTimestamp = R"(
@@ -2151,7 +2293,7 @@ SELECT fromUnixTimestamp(423543535)
         )",
         R"(
 ┌─fromUnixTimestamp(423543535)─┐
-│          1983-06-04 10:58:55 │
+│          1983-06-04 02:58:55 │
 └──────────────────────────────┘
         )"},
         {"Convert Unix timestamp with format", R"(
@@ -2159,22 +2301,22 @@ SELECT fromUnixTimestamp(1234334543, '%Y-%m-%d %R:%S') AS DateTime
         )",
         R"(
 ┌─DateTime────────────┐
-│ 2009-02-11 14:42:23 │
+│ 2009-02-11 06:42:23 │
 └─────────────────────┘
         )"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_fromUnixTimestamp = {20, 8};
     FunctionDocumentation::Category category_fromUnixTimestamp = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation_fromUnixTimestamp =
-    {description_fromUnixTimestamp, syntax_fromUnixTimestamp, arguments_fromUnixTimestamp, returned_value_fromUnixTimestamp, examples_fromUnixTimestamp, introduced_in_fromUnixTimestamp, category_fromUnixTimestamp};
+    {description_fromUnixTimestamp, syntax_fromUnixTimestamp, arguments_fromUnixTimestamp, {}, returned_value_fromUnixTimestamp, examples_fromUnixTimestamp, introduced_in_fromUnixTimestamp, category_fromUnixTimestamp};
 
-    factory.registerFunction<FunctionFromUnixTimestamp>(documentation_fromUnixTimestamp);
+    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionFromUnixTimestamp>>(documentation_fromUnixTimestamp);
     factory.registerAlias("FROM_UNIXTIME", FunctionFromUnixTimestamp::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_formatDateTimeInJodaSyntax = R"(
 Similar to `formatDateTime`, except that it formats datetime in Joda style instead of MySQL style. Refer to [Joda Time documentation](https://joda-time.sourceforge.net/apidocs/org/joda/time/format/DateTimeFormat.html).
 
-The opposite operation of this function is [`parseDateTimeInJodaSyntax`](/sql-reference/functions/type-conversion-functions#parsedatetimeinjodasyntax).
+The opposite operation of this function is [`parseDateTimeInJodaSyntax`](/reference/functions/regular-functions/type-conversion-functions#parseDateTimeInJodaSyntax).
 
 Using replacement fields, you can define a pattern for the resulting string.
 
@@ -2223,24 +2365,25 @@ SELECT formatDateTimeInJodaSyntax(toDateTime('2010-01-04 12:34:56'), 'yyyy-MM-dd
         )",
         R"(
 ┌─formatDateTimeInJodaSyntax(toDateTime('2010-01-04 12:34:56'), 'yyyy-MM-dd HH:mm:ss')─┐
-│ 2010-01-04 12:34:56                                                                     │
-└─────────────────────────────────────────────────────────────────────────────────────────┘
+│ 2010-01-04 12:34:56                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────┘
         )"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in_formatDateTimeInJodaSyntax = {20, 1};
+    FunctionDocumentation::IntroducedIn introduced_in_formatDateTimeInJodaSyntax = {23, 1};
     FunctionDocumentation::Category category_formatDateTimeInJodaSyntax = FunctionDocumentation::Category::DateAndTime;
-    FunctionDocumentation documentation_formatDateTimeInJodaSyntax = {description_formatDateTimeInJodaSyntax, syntax_formatDateTimeInJodaSyntax, arguments_formatDateTimeInJodaSyntax, returned_value_formatDateTimeInJodaSyntax, examples_formatDateTimeInJodaSyntax, introduced_in_formatDateTimeInJodaSyntax, category_formatDateTimeInJodaSyntax};
+    FunctionDocumentation documentation_formatDateTimeInJodaSyntax = {description_formatDateTimeInJodaSyntax, syntax_formatDateTimeInJodaSyntax, arguments_formatDateTimeInJodaSyntax, {}, returned_value_formatDateTimeInJodaSyntax, examples_formatDateTimeInJodaSyntax, introduced_in_formatDateTimeInJodaSyntax, category_formatDateTimeInJodaSyntax};
 
-    factory.registerFunction<FunctionFormatDateTimeInJodaSyntax>(documentation_formatDateTimeInJodaSyntax);
+    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionFormatDateTimeInJodaSyntax>>(documentation_formatDateTimeInJodaSyntax);
+    factory.registerAlias("FORMAT_DATETIME", FunctionFormatDateTimeInJodaSyntax::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_fromUnixTimestampInJodaSyntax = R"(
 This function converts a Unix timestamp to a calendar date and a time of a day.
 
 It can be called in two ways:
 
-When given a single argument of type [`Integer`](../data-types/int-uint.md), it returns a value of type [`DateTime`](../data-types/datetime.md), i.e. behaves like [`toDateTime`](../../sql-reference/functions/type-conversion-functions.md#todatetime).
+When given a single argument of type [`Integer`](/reference/data-types/int-uint), it returns a value of type [`DateTime`](/reference/data-types/datetime), i.e. behaves like [`toDateTime`](/reference/functions/regular-functions/type-conversion-functions#toDateTime).
 
-When given two or three arguments where the first argument is a value of type [`Integer`](../data-types/int-uint.md), [`Date`](../data-types/date.md), [`Date32`](../data-types/date32.md), [`DateTime`](../data-types/datetime.md) or [`DateTime64`](../data-types/datetime64.md), the second argument is a constant format string and the third argument is an optional constant time zone string, the function returns a value of type [`String`](../data-types/string.md), i.e. it behaves like [`formatDateTimeInJodaSyntax`](#formatDateTimeInJodaSyntax). In this case, [Joda datetime format style](https://joda-time.sourceforge.net/apidocs/org/joda/time/format/DateTimeFormat.html) is used.
+When given two or three arguments where the first argument is a value of type [`Integer`](/reference/data-types/int-uint), [`Date`](/reference/data-types/date), [`Date32`](/reference/data-types/date32), [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64), the second argument is a constant format string and the third argument is an optional constant time zone string, the function returns a value of type [`String`](/reference/data-types/string), i.e. it behaves like [`formatDateTimeInJodaSyntax`](#formatDateTimeInJodaSyntax). In this case, [Joda datetime format style](https://joda-time.sourceforge.net/apidocs/org/joda/time/format/DateTimeFormat.html) is used.
     )";
     FunctionDocumentation::Syntax syntax_fromUnixTimestampInJodaSyntax = R"(
 fromUnixTimestampInJodaSyntax(timestamp)
@@ -2266,8 +2409,8 @@ SELECT fromUnixTimestampInJodaSyntax(1234334543, 'yyyy-MM-dd HH:mm:ss', 'UTC') A
     };
     FunctionDocumentation::IntroducedIn introduced_in_fromUnixTimestampInJodaSyntax = {23, 1};
     FunctionDocumentation::Category category_fromUnixTimestampInJodaSyntax = FunctionDocumentation::Category::DateAndTime;
-    FunctionDocumentation documentation_fromUnixTimestampInJodaSyntax = {description_fromUnixTimestampInJodaSyntax, syntax_fromUnixTimestampInJodaSyntax, arguments_fromUnixTimestampInJodaSyntax, returned_value_fromUnixTimestampInJodaSyntax, examples_fromUnixTimestampInJodaSyntax, introduced_in_fromUnixTimestampInJodaSyntax, category_fromUnixTimestampInJodaSyntax};
+    FunctionDocumentation documentation_fromUnixTimestampInJodaSyntax = {description_fromUnixTimestampInJodaSyntax, syntax_fromUnixTimestampInJodaSyntax, arguments_fromUnixTimestampInJodaSyntax, {}, returned_value_fromUnixTimestampInJodaSyntax, examples_fromUnixTimestampInJodaSyntax, introduced_in_fromUnixTimestampInJodaSyntax, category_fromUnixTimestampInJodaSyntax};
 
-    factory.registerFunction<FunctionFromUnixTimestampInJodaSyntax>(documentation_fromUnixTimestampInJodaSyntax);
+    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionFromUnixTimestampInJodaSyntax>>(documentation_fromUnixTimestampInJodaSyntax);
 }
 }

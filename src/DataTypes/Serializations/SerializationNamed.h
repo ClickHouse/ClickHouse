@@ -1,5 +1,8 @@
 #pragma once
 #include <DataTypes/Serializations/SerializationWrapper.h>
+#include <Common/typeid_cast.h>
+
+#include <typeinfo>
 
 namespace DB
 {
@@ -15,8 +18,12 @@ private:
     String name;
     SubstreamType substream_type;
 
-public:
     SerializationNamed(const SerializationPtr & nested_, const String & name_, SubstreamType substream_type_);
+
+public:
+    static UInt128 getHash(const SerializationPtr & nested_, const String & name_, SubstreamType substream_type_);
+    static SerializationPtr create(const SerializationPtr & nested_, const String & name_, SubstreamType substream_type_);
+    size_t allocatedBytes() const override;
 
     const String & getElementName() const { return name; }
 
@@ -47,8 +54,7 @@ public:
         SerializeBinaryBulkStatePtr & state) const override;
 
     void deserializeBinaryBulkWithMultipleStreams(
-        ColumnPtr & column,
-        size_t rows_offset,
+        IColumn & column,
         size_t limit,
         DeserializeBinaryBulkSettings & settings,
         DeserializeBinaryBulkStatePtr & state,
@@ -65,15 +71,34 @@ private:
         {
         }
 
-        DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
-        ColumnPtr create(const ColumnPtr & prev) const override { return prev; }
-        SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override
+        [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
+        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override { return prev; }
+        [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override
         {
-            return std::make_shared<SerializationNamed>(prev, name, substream_type);
+            return SerializationNamed::create(prev, name, substream_type);
         }
     };
 
     void addToPath(SubstreamPath & path) const;
 };
+
+SerializationPtr removeNamedSerialization(const SerializationPtr & serialization);
+
+[[noreturn]] void throwUnexpectedSerialization(const ISerialization & serialization, const std::type_info & expected);
+
+/// Removes `SerializationNamed` and casts the result to `T`.
+/// Throws ILLEGAL_COLUMN if the result is not a `T`, for example if it is a Sparse or Detached wrapper.
+template <typename T>
+const T & removeNamedSerializationAndCast(const SerializationPtr & serialization)
+{
+    const ISerialization * nested = serialization.get();
+    if (const auto * named = typeid_cast<const SerializationNamed *>(nested))
+        nested = named->getNested().get();
+
+    if (const auto * result = dynamic_cast<const T *>(nested))
+        return *result;
+
+    throwUnexpectedSerialization(*nested, typeid(T));
+}
 
 }

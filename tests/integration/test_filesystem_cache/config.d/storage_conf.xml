@@ -3,7 +3,8 @@
         <disks>
             <hdd_blob>
                 <type>local_blob_storage</type>
-                <path>/</path>
+                <path>/var/lib/clickhouse/local_disk/</path>
+                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>

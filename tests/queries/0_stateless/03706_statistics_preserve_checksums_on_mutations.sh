@@ -6,6 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY, tests mutations and checksums
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 $CLICKHOUSE_CLIENT -nm -q "
 drop table if exists mt;
 create table mt (key Int, value String) engine=MergeTree() order by key settings
@@ -14,9 +17,19 @@ create table mt (key Int, value String) engine=MergeTree() order by key settings
   min_bytes_for_wide_part=0,
   -- otherwise sparse info will be different, since for INSERTs the sparse ratio is calculated for the whole block, while for mutations for each granula (FIXME?)
   ratio_of_defaults_for_sparse_serialization=1,
+  map_serialization_version='basic',
+  map_serialization_version_for_zero_level_parts='basic',
+  -- Pin serialization_info_version to 'basic': with 'with_types', the INSERT and mutation
+  -- paths may produce different serialization.json content (different type version metadata),
+  -- causing checksum mismatches that are not actual data corruption.
+  serialization_info_version='basic',
   -- This uncovers the bug
-  auto_statistics_types='uniq,minmax,countmin,tdigest'
+  auto_statistics_types='uniq,basic,countmin,tdigest',
+  enable_block_number_column=0,
+  enable_block_offset_column=0,
+  enable_adaptive_codec_selection=0
 ;
+SET materialize_statistics_on_insert = 1;
 insert into mt select number, repeat('a', number) from numbers(10e3) settings max_block_size=1e6;
 -- { echo }
 select count() from mt;

@@ -12,6 +12,7 @@
                 <endpoint>http://minio1:9001/root/data/</endpoint>
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <persistent_removal_log>true</persistent_removal_log>
             </s3>
             <broken_s3>
                 <type>s3</type>
@@ -19,7 +20,8 @@
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
                 <skip_access_check>1</skip_access_check>
-                <s3_connect_timeout_ms>10000</s3_connect_timeout_ms>
+                <connect_timeout_ms>10000</connect_timeout_ms>
+                <persistent_removal_log>true</persistent_removal_log>
             </broken_s3>
         </disks>
 
@@ -43,4 +45,11 @@
     <merge_tree>
         <storage_policy>s3</storage_policy>
     </merge_tree>
+
+    <!-- increase for concurrency test -->
+    <background_schedule_pool_size>512</background_schedule_pool_size>
+    <background_pool_size>16</background_pool_size>
+    <max_thread_pool_size>10000</max_thread_pool_size>
+    <thread_pool_queue_size>10000</thread_pool_queue_size>
+
 </clickhouse>

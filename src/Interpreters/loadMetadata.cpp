@@ -1,6 +1,9 @@
+#include <base/pathToString.h>
 #include <Common/PoolId.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/thread_local_rng.h>
 #include <Common/CurrentThread.h>
+#include <Common/QueryScope.h>
 
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -17,10 +20,9 @@
 #include <Databases/TablesLoader.h>
 #include <Storages/StorageMaterializedView.h>
 
-#include <IO/ReadBufferFromFile.h>
 
 #include <Core/Settings.h>
-#include <Common/CurrentMetrics.h>
+#include <Core/UUID.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -82,6 +84,7 @@ static void executeCreateQuery(
 
     InterpreterCreateQuery interpreter(ast, context);
     interpreter.setInternal(true);
+    interpreter.setIsMetadataReplay(true);
     if (!create)
     {
         interpreter.setForceAttach(true);
@@ -111,10 +114,10 @@ static void loadDatabase(
     String database_attach_query;
 
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
-    if (default_db_disk->existsFile(metadata_file_path))
+    if (default_db_disk->existsFile(pathToGenericString(metadata_file_path)))
     {
         /// There is .sql file with database creation statement.
-        database_attach_query = readMetadataFile(default_db_disk, metadata_file_path);
+        database_attach_query = readMetadataFile(default_db_disk, pathToGenericString(metadata_file_path));
     }
     else
     {
@@ -125,7 +128,7 @@ static void loadDatabase(
 
     try
     {
-        executeCreateQuery(database_attach_query, context, database, metadata_file_path, /* create */ true, force_restore_data);
+        executeCreateQuery(database_attach_query, context, database, pathToGenericString(metadata_file_path), /* create */ true, force_restore_data);
     }
     catch (Exception & e)
     {
@@ -139,7 +142,7 @@ static void checkUnsupportedVersion(ContextMutablePtr, const String & database_n
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
     /// Produce better exception message
     auto metadata_dir_path = DatabaseCatalog::getMetadataDirPath(database_name);
-    if (default_db_disk->existsDirectory(metadata_dir_path))
+    if (default_db_disk->existsDirectory(pathToGenericString(metadata_dir_path)))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Data directory for {} database exists, but metadata file does not. "
                                                      "Probably you are trying to upgrade from version older than 20.7. "
                                                      "If so, you should upgrade through intermediate version.", database_name);
@@ -150,7 +153,7 @@ static void checkIncompleteOrdinaryToAtomicConversion(ContextPtr context, const 
     if (context->getConfigRef().has("allow_reserved_database_name_tmp_convert"))
         return;
 
-    auto convert_flag_path = fs::path(context->getFlagsPath()) / "convert_ordinary_to_atomic";
+    auto convert_flag_path = pathFromString(context->getFlagsPath()) / "convert_ordinary_to_atomic";
     if (!fs::exists(convert_flag_path))
         return;
 
@@ -182,7 +185,7 @@ static void checkIncompleteOrdinaryToAtomicConversion(ContextPtr context, const 
             backQuote(actual_name));
     }
 }
-void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, const std::unordered_set<String> & restoring_database_names)
+static void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, const std::unordered_set<String> & restoring_database_names)
 {
     for (const auto & restoring_database_name : restoring_database_names)
     {
@@ -192,11 +195,9 @@ void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, const std
         String name_quoted = backQuoteIfNeed(restoring_database_name);
         drop_context->setSetting("force_remove_data_recursively_on_drop", false);
 
-        std::unique_ptr<CurrentThread::QueryScope> query_scope;
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-        {
-            query_scope = std::make_unique<CurrentThread::QueryScope>(drop_context);
-        }
+            query_scope = QueryScope::create(drop_context);
 
         String drop_query = fmt::format("DROP DATABASE {}", name_quoted);
 
@@ -207,6 +208,7 @@ void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, const std
 
 LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_database_name, bool async_load_databases)
 {
+    auto component_guard = Coordination::setCurrentComponent("loadMetadata");
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
 
     LoggerPtr log = getLogger("loadMetadata");
@@ -214,7 +216,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
     /// There may exist 'force_restore_data' file, which means skip safety threshold
     /// on difference of data parts while initializing tables.
     /// This file is immediately deleted i.e. "one-shot".
-    auto force_restore_data_flag_file = fs::path(context->getFlagsPath()) / "force_restore_data";
+    auto force_restore_data_flag_file = pathFromString(context->getFlagsPath()) / "force_restore_data";
     bool has_force_restore_data_flag = fs::exists(force_restore_data_flag_file);
     if (has_force_restore_data_flag)
     {
@@ -236,26 +238,26 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
     /// Some databases don't have an .sql metadata file.
     std::map<String, fs::path> orphan_directories_and_symlinks;
 
-    for (const auto it = default_db_disk->iterateDirectory(metadata_dir_path); it->isValid(); it->next())
+    for (const auto it = default_db_disk->iterateDirectory(pathToGenericString(metadata_dir_path)); it->isValid(); it->next())
     {
-        auto sub_path = fs::path(it->path());
+        auto sub_path = pathFromString(it->path());
         if (sub_path.filename().empty())
             sub_path = sub_path.parent_path();
 
-        if (default_db_disk->isSymlinkSupported() && default_db_disk->isSymlink(sub_path))
+        if (default_db_disk->isSymlinkSupported() && default_db_disk->isSymlink(pathToGenericString(sub_path)))
         {
-            String db_name = sub_path.filename().string();
+            String db_name = pathToGenericString(sub_path.filename());
             if (!isSystemOrInformationSchema(db_name))
-                orphan_directories_and_symlinks.emplace(unescapeForFileName(db_name), fs::path(sub_path.string() + ".sql"));
+                orphan_directories_and_symlinks.emplace(unescapeForFileName(db_name), pathFromString(pathToGenericString(sub_path) + ".sql"));
             continue;
         }
 
-        if (default_db_disk->existsDirectory(sub_path))
+        if (default_db_disk->existsDirectory(pathToGenericString(sub_path)))
             continue;
 
         if (sub_path.extension() == ".sql")
         {
-            String db_name = sub_path.stem();
+            String db_name = pathToGenericString(sub_path.stem());
             orphan_directories_and_symlinks.erase(unescapeForFileName(db_name));
             if (!isSystemOrInformationSchema(db_name))
                 databases.emplace(unescapeForFileName(db_name), sub_path);
@@ -264,10 +266,10 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
         /// Temporary fails may be left from previous server runs.
         if (sub_path.extension() == ".tmp")
         {
-            LOG_WARNING(log, "Removing temporary file {}", sub_path.string());
+            LOG_WARNING(log, "Removing temporary file {}", pathToGenericString(sub_path));
             try
             {
-                default_db_disk->removeFileIfExists(sub_path);
+                default_db_disk->removeFileIfExists(pathToGenericString(sub_path));
             }
             catch (...)
             {
@@ -308,7 +310,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
             restoring_database_for_table_dropping_names.insert(name);
     }
 
-    auto mode = getLoadingStrictnessLevel(/* attach */ true, /* force_attach */ true, has_force_restore_data_flag, /* secondary */ false);
+    auto mode = getLoadingStrictnessLevel(/* attach */ true, /* force_attach */ true, has_force_restore_data_flag, /* secondary */ false, /* full_definition */ false, /* restore */ false);
     TablesLoader loader{context, std::move(loaded_databases), mode};
     auto load_tasks = loader.loadTablesAsync();
     auto startup_tasks = loader.startupTablesAsync();
@@ -348,14 +350,14 @@ static void loadSystemDatabaseImpl(ContextMutablePtr context, const String & dat
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
     auto metadata_file = DatabaseCatalog::getMetadataFilePath(database_name);
     auto metadata_tmp_file = DatabaseCatalog::getMetadataTmpFilePath(database_name);
-    default_db_disk->removeFileIfExists(metadata_tmp_file);
+    default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file));
 
     LOG_TEST(
         getLogger("loadSystemDatabase"),
         "metadata_file_path {}, existsFile {}",
         metadata_file,
-        default_db_disk->existsFile(metadata_file));
-    if (default_db_disk->existsFile(metadata_file))
+        default_db_disk->existsFile(pathToGenericString(metadata_file)));
+    if (default_db_disk->existsFile(pathToGenericString(metadata_file)))
     {
         /// 'has_force_restore_data_flag' is true, to not fail on loading query_log table, if it is corrupted.
         loadDatabase(context, database_name, metadata_file, true);
@@ -388,11 +390,9 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
         create_database_query_context->makeQueryContext();
         create_database_query_context->setCurrentQueryId("");
 
-        std::unique_ptr<CurrentThread::QueryScope> query_scope;
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-        {
-            query_scope = std::make_unique<CurrentThread::QueryScope>(create_database_query_context);
-        }
+            query_scope = QueryScope::create(create_database_query_context);
 
         String create_database_query = fmt::format("CREATE DATABASE IF NOT EXISTS {}", tmp_name_quoted);
 
@@ -401,7 +401,7 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
     }
 
     auto tmp_database = DatabaseCatalog::instance().getDatabase(tmp_name);
-    assert(tmp_database->getEngineName() == "Atomic");
+    chassert(tmp_database->getEngineName() == "Atomic");
 
     size_t num_tables = 0;
     std::unordered_set<String> inner_mv_tables;
@@ -441,11 +441,10 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
         move_table_query_context->setCurrentQueryId("");
 
         String move_table_query = fmt::format("RENAME TABLE {} TO {}", qualified_quoted_name, tmp_qualified_quoted_name);
-        std::unique_ptr<CurrentThread::QueryScope> query_scope;
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-        {
-            query_scope = std::make_unique<CurrentThread::QueryScope>(move_table_query_context);
-        }
+            query_scope = QueryScope::create(move_table_query_context);
+
         auto res = executeQuery(move_table_query, std::move(move_table_query_context), QueryFlags{ .internal = true }).second;
         executeTrivialBlockIO(res, context);
     }
@@ -461,11 +460,9 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
         drop_query_context->setCurrentQueryId("");
         drop_query_context->setSetting("force_remove_data_recursively_on_drop", false);
 
-        std::unique_ptr<CurrentThread::QueryScope> query_scope;
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-        {
-            query_scope = std::make_unique<CurrentThread::QueryScope>(drop_query_context);
-        }
+            query_scope = QueryScope::create(drop_query_context);
 
         String drop_query = fmt::format("DROP DATABASE {}", name_quoted);
         auto res = executeQuery(drop_query, std::move(drop_query_context), QueryFlags{ .internal = true }).second;
@@ -477,11 +474,10 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
     rename_query_context->setCurrentQueryId("");
 
     String rename_query = fmt::format("RENAME DATABASE {} TO {}", tmp_name_quoted, name_quoted);
-    std::unique_ptr<CurrentThread::QueryScope> query_scope;
+    QueryScope query_scope;
     if (!CurrentThread::getGroup())
-    {
-        query_scope = std::make_unique<CurrentThread::QueryScope>(rename_query_context);
-    }
+        query_scope = QueryScope::create(rename_query_context);
+
     auto res = executeQuery(rename_query, std::move(rename_query_context), QueryFlags{ .internal = true }).second;
     executeTrivialBlockIO(res, context);
 
@@ -552,21 +548,19 @@ static void maybeConvertOrdinaryDatabaseToAtomic(ContextMutablePtr context, cons
 
         /// Reload database just in case (and update logger name)
         String detach_query = fmt::format("DETACH DATABASE {}", backQuoteIfNeed(database_name));
-        std::unique_ptr<CurrentThread::QueryScope> query_scope;
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-        {
-            query_scope = std::make_unique<CurrentThread::QueryScope>(detach_query_context);
-        }
+            query_scope = QueryScope::create(detach_query_context);
+
         auto res = executeQuery(detach_query, std::move(detach_query_context), QueryFlags{ .internal = true }).second;
         executeTrivialBlockIO(res, context);
 
         /// Unlock UUID mapping, because it will be locked again on database reload.
-        /// It's safe to do during metadata loading, because cleanup task is not started yet.
         DatabaseCatalog::instance().removeUUIDMappingFinally(db_uuid);
         for (const auto & uuid : tables_uuids)
             DatabaseCatalog::instance().removeUUIDMappingFinally(uuid);
 
-        auto metadata_file_path = fs::path(context->getPath()) / DatabaseCatalog::getMetadataFilePath(database_name);
+        auto metadata_file_path = pathFromString(context->getPath()) / DatabaseCatalog::getMetadataFilePath(database_name);
         /// force_restore_data is needed to re-create metadata symlinks
         loadDatabase(context, database_name, metadata_file_path, /* force_restore_data */ true);
 
@@ -599,7 +593,7 @@ void maybeConvertSystemDatabase(ContextMutablePtr context, LoadTaskPtrs & load_s
 
 void convertDatabasesEnginesIfNeed(const LoadTaskPtrs & load_metadata, ContextMutablePtr context)
 {
-    auto convert_flag_path = fs::path(context->getFlagsPath()) / "convert_ordinary_to_atomic";
+    auto convert_flag_path = pathFromString(context->getFlagsPath()) / "convert_ordinary_to_atomic";
     if (!fs::exists(convert_flag_path))
         return;
 
@@ -617,12 +611,15 @@ void convertDatabasesEnginesIfNeed(const LoadTaskPtrs & load_metadata, ContextMu
 
     LOG_INFO(getLogger("loadMetadata"), "Conversion finished, removing convert_ordinary_to_atomic flag");
     fs::remove(convert_flag_path);
+
+    context->removeWarningMessage(Context::WarningType::DB_ORDINARY_DEPRECATED);
 }
 
-LoadTaskPtrs loadMetadataSystem(ContextMutablePtr context, bool async_load_system_database)
+LoadTaskPtrs loadMetadataSystem(ContextMutablePtr context, bool async_load_system_database, bool persistent_system_database)
 {
+    auto component_guard = Coordination::setCurrentComponent("loadMetadataSystem");
     loadSystemDatabaseImpl(context, DatabaseCatalog::SYSTEM_DATABASE,
-        context->getApplicationType() == Context::ApplicationType::SERVER ? "Atomic" : "Memory");
+        context->getApplicationType() == Context::ApplicationType::SERVER || persistent_system_database ? "Atomic" : "Memory");
     loadSystemDatabaseImpl(context, DatabaseCatalog::INFORMATION_SCHEMA, "Memory");
     loadSystemDatabaseImpl(context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE, "Memory");
 

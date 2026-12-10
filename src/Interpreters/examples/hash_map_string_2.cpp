@@ -3,6 +3,7 @@
 #include <vector>
 
 #include <Common/Stopwatch.h>
+#include <Examples/clickhouse_examples.h>
 
 //#define DBMS_HASH_MAP_COUNT_COLLISIONS
 #define DBMS_HASH_MAP_DEBUG_RESIZES
@@ -46,9 +47,31 @@ done
 */
 
 
-#define DefineStringView(STRUCT) \
-\
-struct STRUCT : public std::string_view {}; \
+namespace
+{
+
+struct StringView_Compare1_Ptrs : public std::string_view {};
+struct StringView_Compare1_Index : public std::string_view {};
+struct StringView_CompareMemcmp : public std::string_view {};
+struct StringView_Compare8_1_byUInt64 : public std::string_view {};
+struct StringView_Compare16_1_byMemcmp : public std::string_view {};
+struct StringView_Compare16_1_byUInt64_logicAnd : public std::string_view {};
+struct StringView_Compare16_1_byUInt64_bitAnd : public std::string_view {};
+
+#ifdef __SSE4_1__
+struct StringView_Compare16_1_byIntSSE : public std::string_view {};
+struct StringView_Compare16_1_byFloatSSE : public std::string_view {};
+struct StringView_Compare16_1_bySSE4 : public std::string_view {};
+struct StringView_Compare16_1_bySSE4_wide : public std::string_view {};
+struct StringView_Compare16_1_bySSE_wide : public std::string_view {};
+#endif
+
+struct StringView_CompareAlwaysTrue : public std::string_view {};
+struct StringView_CompareAlmostAlwaysTrue : public std::string_view {};
+
+} /// close anonymous namespace for ZeroTraits/DefaultHash specializations
+
+#define DefineStringViewTraits(STRUCT) \
 \
 namespace ZeroTraits \
 { \
@@ -68,25 +91,27 @@ struct DefaultHash<STRUCT> \
     } \
 };
 
-DefineStringView(StringView_Compare1_Ptrs)
-DefineStringView(StringView_Compare1_Index)
-DefineStringView(StringView_CompareMemcmp)
-DefineStringView(StringView_Compare8_1_byUInt64)
-DefineStringView(StringView_Compare16_1_byMemcmp)
-DefineStringView(StringView_Compare16_1_byUInt64_logicAnd)
-DefineStringView(StringView_Compare16_1_byUInt64_bitAnd)
+DefineStringViewTraits(StringView_Compare1_Ptrs)
+DefineStringViewTraits(StringView_Compare1_Index)
+DefineStringViewTraits(StringView_CompareMemcmp)
+DefineStringViewTraits(StringView_Compare8_1_byUInt64)
+DefineStringViewTraits(StringView_Compare16_1_byMemcmp)
+DefineStringViewTraits(StringView_Compare16_1_byUInt64_logicAnd)
+DefineStringViewTraits(StringView_Compare16_1_byUInt64_bitAnd)
 
 #ifdef __SSE4_1__
-DefineStringView(StringView_Compare16_1_byIntSSE)
-DefineStringView(StringView_Compare16_1_byFloatSSE)
-DefineStringView(StringView_Compare16_1_bySSE4)
-DefineStringView(StringView_Compare16_1_bySSE4_wide)
-DefineStringView(StringView_Compare16_1_bySSE_wide)
+DefineStringViewTraits(StringView_Compare16_1_byIntSSE)
+DefineStringViewTraits(StringView_Compare16_1_byFloatSSE)
+DefineStringViewTraits(StringView_Compare16_1_bySSE4)
+DefineStringViewTraits(StringView_Compare16_1_bySSE4_wide)
+DefineStringViewTraits(StringView_Compare16_1_bySSE_wide)
 #endif
 
-DefineStringView(StringView_CompareAlwaysTrue)
-DefineStringView(StringView_CompareAlmostAlwaysTrue)
+DefineStringViewTraits(StringView_CompareAlwaysTrue)
+DefineStringViewTraits(StringView_CompareAlmostAlwaysTrue)
 
+namespace
+{
 
 inline bool operator==(StringView_Compare1_Ptrs lhs, StringView_Compare1_Ptrs rhs)
 {
@@ -216,7 +241,6 @@ inline bool compare_byFloatSSE(const char * p1, const char * p2)
 template <bool compare(const char *, const char *)>
 inline bool memequal(const char * p1, const char * p2, size_t size)
 {
-//    const char * p1_end = p1 + size;
     const char * p1_end_16 = p1 + size / 16 * 16;
 
     while (p1 < p1_end_16)
@@ -266,7 +290,6 @@ inline bool memequal(const char * p1, const char * p2, size_t size)
 
 inline bool memequal_sse41(const char * p1, const char * p2, size_t size)
 {
-//    const char * p1_end = p1 + size;
     const char * p1_end_16 = p1 + size / 16 * 16;
 
     __m128i zero16 = _mm_setzero_si128();
@@ -321,7 +344,6 @@ inline bool memequal_sse41(const char * p1, const char * p2, size_t size)
 inline bool memequal_sse41_wide(const char * p1, const char * p2, size_t size)
 {
     __m128i zero16 = _mm_setzero_si128();
-//    const char * p1_end = p1 + size;
 
     while (size >= 64)
     {
@@ -501,7 +523,6 @@ inline bool memequal_sse_wide(const char * p1, const char * p2, size_t size)
 
 #endif
 
-
 #define Op(METHOD) \
 inline bool operator==(StringView_Compare16_1_ ## METHOD lhs, StringView_Compare16_1_ ## METHOD rhs) \
 { \
@@ -583,7 +604,7 @@ void NO_INLINE bench(const std::vector<std::string_view> & data, const char * na
 
     Map map;
     typename Map::LookupResult it;
-    bool inserted;
+    bool inserted = {};
 
     for (const auto & value : data)
     {
@@ -597,15 +618,16 @@ void NO_INLINE bench(const std::vector<std::string_view> & data, const char * na
     std::cerr << std::fixed << std::setprecision(2)
         << "HashMap (" << name << "). Size: " << map.size()
         << ", elapsed: " << watch.elapsedSeconds()
-        << " (" << data.size() / watch.elapsedSeconds() << " elem/sec.)"
+        << " (" << static_cast<double>(data.size()) / watch.elapsedSeconds() << " elem/sec.)"
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS
         << ", collisions: " << map.getCollisions()
 #endif
         << std::endl;
 }
 
+}
 
-int main(int argc, char ** argv)
+int mainEntryExampleHashMapString2(int argc, char ** argv)
 {
     if (argc < 3)
     {
@@ -637,7 +659,7 @@ int main(int argc, char ** argv)
         std::cerr << std::fixed << std::setprecision(2)
             << "Vector. Size: " << n
             << ", elapsed: " << watch.elapsedSeconds()
-            << " (" << n / watch.elapsedSeconds() << " elem/sec.)"
+            << " (" << static_cast<double>(n) / watch.elapsedSeconds() << " elem/sec.)"
             << std::endl;
     }
 

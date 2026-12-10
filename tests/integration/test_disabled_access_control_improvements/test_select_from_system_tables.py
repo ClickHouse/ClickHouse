@@ -1,9 +1,7 @@
-import os
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import TSV
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -100,6 +98,26 @@ def test_system_db():
     assert (
         node.query(
             "SELECT count() FROM system.tables WHERE name='table2'", user="sqluser"
+        )
+        == "1\n"
+    )
+
+
+def test_system_db_authentication_method_grants():
+    node.query(
+        "CREATE USER OR REPLACE sqluser IDENTIFIED WITH plaintext_password BY 'full', plaintext_password BY 'token' GRANTS (SELECT ON mydb.table1)"
+    )
+    node.query("SYSTEM FLUSH LOGS query_log")
+
+    # The GRANTS clause limits the implicit SELECT on the system database even with select_from_system_db_requires_grant disabled.
+    for table in ["system.query_log", "system.user_query_log"]:
+        node.query(f"SELECT count() FROM {table}", user="sqluser", password="full")
+        assert "ACCESS_DENIED" in node.query_and_get_error(
+            f"SELECT count() FROM {table}", user="sqluser", password="token"
+        )
+    assert (
+        node.query(
+            "SELECT count()>0 FROM system.settings", user="sqluser", password="token"
         )
         == "1\n"
     )

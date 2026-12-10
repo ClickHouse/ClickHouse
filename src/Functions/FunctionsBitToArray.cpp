@@ -8,6 +8,7 @@
 #include <Functions/IFunction.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
+#include <base/TypeList.h>
 #include <bit>
 
 
@@ -16,7 +17,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
 
@@ -33,49 +33,41 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionBitmaskToList : public IFunction
+using BitToArrayTypes = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, UInt512, Int8, Int16, Int32, Int64, Int128, Int256, Int512>;
+
+class FunctionBitmaskToList final : public IFunction
 {
 public:
     static constexpr auto name = "bitmaskToList";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitmaskToList>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        const DataTypePtr & type = arguments[0];
+    [[nodiscard]] String getSignatureString() const override { return "(Integer) -> String"; }
 
-        if (!isInteger(type))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot format {} as bitmask string", type->getName());
-
-        return std::make_shared<DataTypeString>();
-    }
-
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeString>();
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr res;
-        if (!((res = executeType<UInt8>(arguments, input_rows_count))
-            || (res = executeType<UInt16>(arguments, input_rows_count))
-            || (res = executeType<UInt32>(arguments, input_rows_count))
-            || (res = executeType<UInt64>(arguments, input_rows_count))
-            || (res = executeType<Int8>(arguments, input_rows_count))
-            || (res = executeType<Int16>(arguments, input_rows_count))
-            || (res = executeType<Int32>(arguments, input_rows_count))
-            || (res = executeType<Int64>(arguments, input_rows_count))))
+        TypeListUtils::forEach(BitToArrayTypes{}, [&]<typename T>(TypeList<T>)
+        {
+            if (!res)
+                res = executeType<T>(arguments, input_rows_count);
+        });
+        if (!res)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
                             arguments[0].column->getName(), getName());
 
@@ -103,7 +95,7 @@ private:
     }
 
     template <typename T>
-    ColumnPtr executeType(const ColumnsWithTypeAndName & columns, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeType(const ColumnsWithTypeAndName & columns, size_t input_rows_count) const
     {
         if (const ColumnVector<T> * col_from = checkAndGetColumn<ColumnVector<T>>(columns[0].column.get()))
         {
@@ -132,31 +124,24 @@ private:
 };
 
 
-class FunctionBitmaskToArray : public IFunction
+class FunctionBitmaskToArray final : public IFunction
 {
 public:
     static constexpr auto name = "bitmaskToArray";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitmaskToArray>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        if (!isInteger(arguments[0]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}",
-                            arguments[0]->getName(), getName());
+    [[nodiscard]] String getSignatureString() const override { return "(T : Integer) -> Array(T)"; }
 
-        return std::make_shared<DataTypeArray>(arguments[0]);
-    }
-
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     template <typename T>
     bool tryExecute(const IColumn * column, ColumnPtr & out_column) const
@@ -196,7 +181,7 @@ public:
         return false;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
         const IColumn * in_column = arguments[0].column.get();
         ColumnPtr out_column;
@@ -205,10 +190,16 @@ public:
             tryExecute<UInt16>(in_column, out_column) ||
             tryExecute<UInt32>(in_column, out_column) ||
             tryExecute<UInt64>(in_column, out_column) ||
+            tryExecute<UInt128>(in_column, out_column) ||
+            tryExecute<UInt256>(in_column, out_column) ||
+            tryExecute<UInt512>(in_column, out_column) ||
             tryExecute<Int8>(in_column, out_column) ||
             tryExecute<Int16>(in_column, out_column) ||
             tryExecute<Int32>(in_column, out_column) ||
-            tryExecute<Int64>(in_column, out_column))
+            tryExecute<Int64>(in_column, out_column) ||
+            tryExecute<Int128>(in_column, out_column) ||
+            tryExecute<Int256>(in_column, out_column) ||
+            tryExecute<Int512>(in_column, out_column))
             return out_column;
 
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
@@ -216,38 +207,29 @@ public:
     }
 };
 
-class FunctionBitPositionsToArray : public IFunction
+class FunctionBitPositionsToArray final : public IFunction
 {
 public:
     static constexpr auto name = "bitPositionsToArray";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitPositionsToArray>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        if (!isInteger(arguments[0]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                            "Illegal type {} of argument of function {}",
-                            getName(),
-                            arguments[0]->getName());
+    [[nodiscard]] String getSignatureString() const override { return "(Integer) -> Array(UInt64)"; }
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
-    }
-
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     template <typename T>
     ColumnPtr executeType(const IColumn * column, size_t input_rows_count) const
@@ -274,15 +256,14 @@ public:
 
             if constexpr (is_big_int_v<UnsignedType>)
             {
-                size_t position = 0;
-
-                while (x)
+                for (unsigned limb = 0; limb < UnsignedType::_impl::item_count; ++limb)
                 {
-                    if (x & 1)
-                        result_array_values_data.push_back(position);
-
-                    x >>= 1;
-                    ++position;
+                    UInt64 item = x.items[UnsignedType::_impl::little(limb)];
+                    while (item)
+                    {
+                        result_array_values_data.push_back(limb * 64 + std::countr_zero(item));
+                        item &= (item - 1);
+                    }
                 }
             }
             else
@@ -307,24 +288,17 @@ public:
         return result_column;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * in_column = arguments[0].column.get();
         ColumnPtr result_column;
 
-        if (!((result_column = executeType<UInt8>(in_column, input_rows_count))
-              || (result_column = executeType<UInt16>(in_column, input_rows_count))
-              || (result_column = executeType<UInt32>(in_column, input_rows_count))
-              || (result_column = executeType<UInt32>(in_column, input_rows_count))
-              || (result_column = executeType<UInt64>(in_column, input_rows_count))
-              || (result_column = executeType<UInt128>(in_column, input_rows_count))
-              || (result_column = executeType<UInt256>(in_column, input_rows_count))
-              || (result_column = executeType<Int8>(in_column, input_rows_count))
-              || (result_column = executeType<Int16>(in_column, input_rows_count))
-              || (result_column = executeType<Int32>(in_column, input_rows_count))
-              || (result_column = executeType<Int64>(in_column, input_rows_count))
-              || (result_column = executeType<Int128>(in_column, input_rows_count))
-              || (result_column = executeType<Int256>(in_column, input_rows_count))))
+        TypeListUtils::forEach(BitToArrayTypes{}, [&]<typename T>(TypeList<T>)
+        {
+            if (!result_column)
+                result_column = executeType<T>(in_column, input_rows_count);
+        });
+        if (!result_column)
         {
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                             "Illegal column {} of first argument of function {}",
@@ -364,15 +338,15 @@ Signed input integers are first casted to an unsigned integer.
             "All bits set",
             "SELECT bitPositionsToArray(toInt8(-1)) AS bit_positions",
             R"(
-┌─bit_positions─────────────┐
-│ [0, 1, 2, 3, 4, 5, 6, 7]  │
-└───────────────────────────┘
+┌─bit_positions─────┐
+│ [0,1,2,3,4,5,6,7] │
+└───────────────────┘
             )"
         }
     };
     FunctionDocumentation::IntroducedIn bitPositionsToArray_introduced_in = {21, 7};
     FunctionDocumentation::Category bitPositionsToArray_category = FunctionDocumentation::Category::Encoding;
-    FunctionDocumentation bitPositionsToArray_documentation = {bitPositionsToArray_description, bitPositionsToArray_syntax, bitPositionsToArray_arguments, bitPositionsToArray_returned_value, bitPositionsToArray_examples, bitPositionsToArray_introduced_in, bitPositionsToArray_category};
+    FunctionDocumentation bitPositionsToArray_documentation = {bitPositionsToArray_description, bitPositionsToArray_syntax, bitPositionsToArray_arguments, {}, bitPositionsToArray_returned_value, bitPositionsToArray_examples, bitPositionsToArray_introduced_in, bitPositionsToArray_category};
 
     FunctionDocumentation::Description bitmaskToArray_description = R"(
 This function decomposes an integer into a sum of powers of two.
@@ -386,9 +360,9 @@ The powers of two are returned as an ascendingly ordered array.
             "Basic example",
             "SELECT bitmaskToArray(50) AS powers_of_two",
             R"(
-┌─powers_of_two───┐
-│ [2, 16, 32]     │
-└─────────────────┘
+┌─powers_of_two─┐
+│ [2,16,32]     │
+└───────────────┘
             )"
         },
         {
@@ -403,7 +377,7 @@ The powers of two are returned as an ascendingly ordered array.
     };
     FunctionDocumentation::IntroducedIn bitmaskToArray_introduced_in = {1, 1};
     FunctionDocumentation::Category bitmaskToArray_category = FunctionDocumentation::Category::Encoding;
-    FunctionDocumentation bitmaskToArray_documentation = {bitmaskToArray_description, bitmaskToArray_syntax, bitmaskToArray_arguments, bitmaskToArray_returned_value, bitmaskToArray_examples, bitmaskToArray_introduced_in, bitmaskToArray_category};
+    FunctionDocumentation bitmaskToArray_documentation = {bitmaskToArray_description, bitmaskToArray_syntax, bitmaskToArray_arguments, {}, bitmaskToArray_returned_value, bitmaskToArray_examples, bitmaskToArray_introduced_in, bitmaskToArray_category};
 
     FunctionDocumentation::Description bitmaskToList_description = R"(
 Like bitmaskToArray but returns the powers of two as a comma-separated string.
@@ -417,15 +391,15 @@ Like bitmaskToArray but returns the powers of two as a comma-separated string.
         {
             "Basic example", "SELECT bitmaskToList(50) AS powers_list",
             R"(
-┌─powers_list───┐
-│ 2, 16, 32     │
-└───────────────┘
+┌─powers_list─┐
+│ 2,16,32     │
+└─────────────┘
            )"
         },
     };
     FunctionDocumentation::IntroducedIn bitmaskToList_introduced_in = {1, 1};
     FunctionDocumentation::Category bitmaskToList_category = FunctionDocumentation::Category::Encoding;
-    FunctionDocumentation bitmaskToList_documentation = {bitmaskToList_description, bitmaskToList_syntax, bitmaskToList_arguments, bitmaskToList_returned_value, bitmaskToList_examples, bitmaskToList_introduced_in, bitmaskToList_category};
+    FunctionDocumentation bitmaskToList_documentation = {bitmaskToList_description, bitmaskToList_syntax, bitmaskToList_arguments, {}, bitmaskToList_returned_value, bitmaskToList_examples, bitmaskToList_introduced_in, bitmaskToList_category};
 
     factory.registerFunction<FunctionBitPositionsToArray>(bitPositionsToArray_documentation);
     factory.registerFunction<FunctionBitmaskToArray>(bitmaskToArray_documentation);

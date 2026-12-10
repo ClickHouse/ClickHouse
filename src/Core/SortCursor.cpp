@@ -1,5 +1,19 @@
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
+#include <Core/callOnTypeIndex.h>
+#include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime64.h>
+#include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
 
 namespace DB
 {
@@ -7,6 +21,20 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// Whether `SortQueueVariants` has the queues of the cursors that are specialized for this type of a column.
+/// It does not have them for the 512-bit types, see the comment at `SortQueueVariants::QueueVariants`.
+template <typename ColumnType>
+constexpr bool has_specialized_sort_queue = true;
+
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
+
 }
 
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
@@ -20,6 +48,7 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
 {
     all_columns.clear();
     sort_columns.clear();
+    sort_value_columns.clear();
 #if USE_EMBEDDED_COMPILER
     raw_sort_columns_data.clear();
 #endif
@@ -35,6 +64,11 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
         size_t column_number = block.getPositionByName(column_desc.column_name);
         sort_columns.push_back(columns[column_number].get());
 
+        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
+            sort_value_columns.push_back({&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()});
+        else
+            sort_value_columns.push_back({sort_columns.back(), nullptr});
+
 #if USE_EMBEDDED_COMPILER
         if (desc.compiled_sort_description)
             raw_sort_columns_data.emplace_back(getColumnData(sort_columns.back()));
@@ -46,6 +80,69 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
     pos = 0;
     rows = num_rows;
     permutation = perm;
+}
+
+SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description)
+{
+    bool has_collation = false;
+    for (const auto & column_description : sort_description)
+    {
+        if (column_description.collator)
+        {
+            has_collation = true;
+            break;
+        }
+    }
+
+    if (has_collation)
+    {
+        initializeQueues<SortCursorWithCollation>();
+        return;
+    }
+    if (sort_description.size() == 1)
+    {
+        bool result = false;
+        if (!sort_description_types[0]->isNullable())
+        {
+            TypeIndex column_type_index = sort_description_types[0]->getTypeId();
+            result = callOnIndexAndDataType<void>(
+                column_type_index,
+                [&](const auto & types)
+                {
+                    using Types = std::decay_t<decltype(types)>;
+                    using ColumnDataType = typename Types::LeftType;
+                    using ColumnType = typename ColumnDataType::ColumnType;
+
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
+                });
+        }
+        else
+        {
+            DataTypePtr denull_type = removeNullable(sort_description_types[0]);
+            TypeIndex column_type_index = denull_type->getTypeId();
+            result = callOnIndexAndDataType<void>(
+                column_type_index,
+                [&](const auto & types)
+                {
+                    using Types = std::decay_t<decltype(types)>;
+                    using ColumnDataType = typename Types::LeftType;
+                    using ColumnType = typename ColumnDataType::ColumnType;
+
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
+                });
+        }
+
+        if (!result)
+            initializeQueues<SimpleSortCursor>();
+    }
+    else
+    {
+        initializeQueues<SortCursor>();
+    }
 }
 
 DataTypes SortQueueVariants::extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description)

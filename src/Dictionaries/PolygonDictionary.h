@@ -2,8 +2,8 @@
 
 #include <atomic>
 #include <Core/Block.h>
-#include <boost/geometry.hpp>
 
+#include <Common/Geometry/Float32Types.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
@@ -13,10 +13,8 @@
 namespace DB
 {
 
-namespace bg = boost::geometry;
-
 /** An interface for polygon dictionaries.
-  * Polygons are read and stored as multi_polygons from boost::geometry in Euclidean coordinates.
+  * Polygons are read and stored in Euclidean coordinates.
   * An implementation should inherit from this base class and preprocess the data upon construction if needed.
   * It must override the find method of this class which retrieves the polygon containing a single point.
   */
@@ -76,7 +74,7 @@ public:
         size_t queries = query_count.load();
         if (!queries)
             return 0;
-        return std::min(1.0, static_cast<double>(found_count.load()) / queries);
+        return std::min(1.0, static_cast<double>(found_count.load()) / static_cast<double>(queries));
     }
 
     double getHitRate() const override { return 1.0; }
@@ -108,14 +106,14 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
-    /** Single coordinate type. */
+    /** Single coordinate type: a dictionary can hold a lot of polygons, so the coordinates are stored in single precision. */
     using Coord = Float32;
     /** A two-dimensional point in Euclidean coordinates. */
-    using Point = bg::model::d2::point_xy<Coord, bg::cs::cartesian>;
-    /** A polygon in boost is a an outer ring of points with zero or more cut out inner rings. */
-    using Polygon = bg::model::polygon<Point>;
-    /** A ring in boost used for describing the polygons. */
-    using Ring = bg::model::ring<Point>;
+    using Point = Geo::Float32Point;
+    /** A ring used for describing the polygons: a closed sequence of points. */
+    using Ring = Geo::Float32Ring;
+    /** A polygon is an outer ring of points with zero or more cut out inner rings. */
+    using Polygon = Geo::Float32Polygon;
 
 protected:
     /** Returns true if the given point can be found in the polygon dictionary.
@@ -124,12 +122,26 @@ protected:
      */
     virtual bool find(const Point & point, size_t & polygon_index) const = 0;
 
-    std::vector<Polygon> polygons;
+    /** Returns the number of bytes allocated by the lookup index built on top of the polygons.
+     *  Overridden by subclasses that build an index. Used by `calculateBytesAllocated` to make
+     *  `system.dictionaries.bytes_allocated` reflect the actual footprint, including the index.
+     */
+    [[nodiscard]] virtual size_t getIndexBytesAllocated() const { return 0; }
+
+    VectorWithMemoryTracking<Polygon> polygons;
 
     const DictionaryStructure dict_struct;
     const DictionarySourcePtr source_ptr;
     const DictionaryLifetime dict_lifetime;
     const Configuration configuration;
+
+    /** Computes `bytes_allocated`, including index bytes via the virtual
+      * `getIndexBytesAllocated`. Must be invoked from a *concrete* subclass'
+      * constructor, after that subclass' index members have been built —
+      * calling it from the base constructor would dispatch through the base
+      * vtable and miss the override.
+      */
+    void calculateBytesAllocated();
 
 private:
     /** Helper functions for loading the data from the configuration.
@@ -140,22 +152,20 @@ private:
     void blockToAttributes(const Block & block);
     void loadData();
 
-    void calculateBytesAllocated();
-
     /** Checks whether a given attribute exists and returns its index */
     size_t getAttributeIndex(const std::string & attribute_name) const;
 
     /** Helper function for retrieving the value of an attribute by key. */
     template <typename AttributeType, typename ValueGetter, typename ValueSetter, typename DefaultValueExtractor>
     void getItemsImpl(
-        const std::vector<IPolygonDictionary::Point> & requested_key_points,
+        const VectorWithMemoryTracking<IPolygonDictionary::Point> & requested_key_points,
         ValueGetter && get_value,
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, typename ValueGetter, typename ValueSetter>
     void getItemsShortCircuitImpl(
-        const std::vector<IPolygonDictionary::Point> & requested_key_points,
+        const VectorWithMemoryTracking<IPolygonDictionary::Point> & requested_key_points,
         ValueGetter && get_value,
         ValueSetter && set_value,
         IColumn::Filter & default_mask) const;
@@ -171,7 +181,7 @@ private:
     /** Since the original data may have been in the form of multi-polygons, an id is stored for each single polygon
      *  corresponding to the row in which any other attributes for this entry are located.
      */
-    std::vector<size_t> polygon_index_to_attribute_value_index;
+    VectorWithMemoryTracking<size_t> polygon_index_to_attribute_value_index;
 
     /** Extracts a list of polygons from a column according to input_type and point_type.
      *  The polygons are appended to the dictionary with the corresponding ids.
@@ -179,7 +189,7 @@ private:
     void extractPolygons(const ColumnPtr & column);
 
     /** Extracts a list of points from two columns representing their x and y coordinates. */
-    static std::vector<Point> extractPoints(const Columns &key_columns);
+    static VectorWithMemoryTracking<Point> extractPoints(const Columns &key_columns);
 };
 
 }

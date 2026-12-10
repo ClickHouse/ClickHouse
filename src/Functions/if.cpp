@@ -1,7 +1,9 @@
+#include <Functions/if.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -14,8 +16,10 @@
 #include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -28,6 +32,7 @@
 #include <Functions/GatherUtils/Algorithms.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/LowCardinalityOfKnownValues.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
@@ -40,6 +45,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
+    extern const SettingsBool optimize_if_transform_strings_to_enum;
+    extern const SettingsBool allow_lossy_numeric_supertype;
 }
 
 namespace ErrorCodes
@@ -67,6 +75,7 @@ concept is_native_int_or_decimal_v
 
 // This macro performs a branch-free conditional assignment for floating point types.
 // It uses bitwise operations to avoid branching, which can be beneficial for performance.
+#pragma clang diagnostic ignored "-Wundefined-reinterpret-cast"
 #define BRANCHFREE_IF_FLOAT(TYPE, vc, va, vb, vr) \
     using UIntType = typename NumberTraits::Construct<false, false, sizeof(TYPE)>::Type; \
     using IntType = typename NumberTraits::Construct<true, false, sizeof(TYPE)>::Type; \
@@ -91,7 +100,7 @@ inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const Arr
             res[i] = !!cond[i] * static_cast<ResultType>(a[i]) + (!cond[i]) * static_cast<ResultType>(b[i]);
         else if constexpr (std::is_floating_point_v<ResultType>)
         {
-            BRANCHFREE_IF_FLOAT(ResultType, cond[i], a[i], b[i], res[i])
+            BRANCHFREE_IF_FLOAT(ResultType, !!cond[i], a[i], b[i], res[i])
         }
         else
         {
@@ -110,7 +119,7 @@ inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, Ar
             res[i] = !!cond[i] * static_cast<ResultType>(a[i]) + (!cond[i]) * static_cast<ResultType>(b);
         else if constexpr (std::is_floating_point_v<ResultType>)
         {
-            BRANCHFREE_IF_FLOAT(ResultType, cond[i], a[i], b, res[i])
+            BRANCHFREE_IF_FLOAT(ResultType, !!cond[i], a[i], b, res[i])
         }
         else
             res[i] = cond[i] ? static_cast<ResultType>(a[i]) : static_cast<ResultType>(b);
@@ -127,7 +136,7 @@ inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, Ar
             res[i] = !!cond[i] * static_cast<ResultType>(a) + (!cond[i]) * static_cast<ResultType>(b[i]);
         else if constexpr (std::is_floating_point_v<ResultType>)
         {
-            BRANCHFREE_IF_FLOAT(ResultType, cond[i], a, b[i], res[i])
+            BRANCHFREE_IF_FLOAT(ResultType, !!cond[i], a, b[i], res[i])
         }
         else
             res[i] = cond[i] ? static_cast<ResultType>(a) : static_cast<ResultType>(b[i]);
@@ -142,10 +151,19 @@ inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult &
     /// We manually optimize the loop for types like (U)Int128|256 or Decimal128/256 to avoid branches
     if constexpr (is_over_big_int<ResultType>)
     {
-        alignas(64) const ResultType ab[2] = {static_cast<ResultType>(a), static_cast<ResultType>(b)};
+        auto new_a = static_cast<ResultType>(a);
+        auto new_b = static_cast<ResultType>(b);
+
         for (size_t i = 0; i < size; ++i)
         {
-            res[i] = ab[!cond[i]];
+            // produces cmpb + sete
+            // results in less uops than ResultType{static_cast<MaskType>(cond[i]) - 1};
+            uint8_t flag = (cond[i] != 0);
+
+            ResultType mask{};
+            std::memset(&mask, flag ? 0xFF : 0x00, sizeof(ResultType));
+
+            res[i] = (mask & new_a) | (~mask & new_b);
         }
     }
     else if constexpr (std::is_same_v<ResultType, Decimal32> || std::is_same_v<ResultType, Decimal64>)
@@ -262,19 +280,30 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
 };
 
 
-class FunctionIf : public FunctionIfBase
+class FunctionIf final : public FunctionIfBase
 {
 public:
     static constexpr auto name = "if";
     static FunctionPtr create(ContextPtr context)
     {
-        return std::make_shared<FunctionIf>(context->getSettingsRef()[Setting::use_variant_as_common_type]);
+        auto const & settings = context->getSettingsRef();
+        auto const use_variant_as_common_type = settings[Setting::use_variant_as_common_type];
+        auto const use_low_cardinality_optimisation = settings[Setting::optimize_if_transform_const_strings_to_lowcardinality] && !settings[Setting::optimize_if_transform_strings_to_enum];
+        return std::make_shared<FunctionIf>(use_variant_as_common_type, settings[Setting::allow_lossy_numeric_supertype], use_low_cardinality_optimisation);
     }
 
-    explicit FunctionIf(bool use_variant_when_no_common_type_ = false) : FunctionIfBase(), use_variant_when_no_common_type(use_variant_when_no_common_type_) {}
+    explicit FunctionIf(bool use_variant_when_no_common_type_ = false, bool allow_lossy_numeric_supertype_ = false, bool use_low_cardinality_optimisation_ = false)
+        : FunctionIfBase()
+        , use_variant_when_no_common_type(use_variant_when_no_common_type_)
+        , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , use_low_cardinality_optimisation(use_low_cardinality_optimisation_)
+    {
+    }
 
 private:
     bool use_variant_when_no_common_type = false;
+    bool allow_lossy_numeric_supertype = false;
+    bool use_low_cardinality_optimisation = false;
 
     template <typename T0, typename T1>
     static UInt32 decimalScale(const ColumnsWithTypeAndName & arguments [[maybe_unused]])
@@ -489,20 +518,25 @@ private:
         {
             right_column = executeConstRightType<T0, T1, ColVecT0, ColVecT1>(cond_col, arguments, col_const_left);
         }
-        else if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
+        else if constexpr (std::is_same_v<T0, T1>)
         {
-            if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+            /// Arrays of numbers of different types do not get here: `executeImpl` converts them to the type of the result.
+            /// So the loops over arrays are compiled for every type, and not for every pair of types.
+            if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
             {
-                right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+                {
+                    right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                }
             }
-        }
-        else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
-        {
-            if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+            else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
             {
-                right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+                {
+                    right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                }
             }
         }
 
@@ -621,7 +655,13 @@ private:
             auto res = result_type->createColumn();
             auto * col_res = assert_cast<ColumnArray *>(res.get());
 
-            if (col_arr_then && col_arr_else)
+            if (typeid_cast<const ColumnString *>(&col_res->getData()))
+            {
+                const ColumnArray & then_array = col_arr_then ? *col_arr_then : assert_cast<const ColumnArray &>(col_arr_then_const->getDataColumn());
+                const ColumnArray & else_array = col_arr_else ? *col_arr_else : assert_cast<const ColumnArray &>(col_arr_else_const->getDataColumn());
+                executeArraysOfStrings(cond_data, then_array, col_arr_then_const != nullptr, else_array, col_arr_else_const != nullptr, *col_res);
+            }
+            else if (col_arr_then && col_arr_else)
                 conditional(GenericArraySource(*col_arr_then), GenericArraySource(*col_arr_else), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
             else if (col_arr_then && col_arr_else_const)
                 conditional(GenericArraySource(*col_arr_then), ConstSource<GenericArraySource>(*col_arr_else_const), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
@@ -637,7 +677,67 @@ private:
         return nullptr;
     }
 
-    ColumnPtr executeTuple(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    static void executeArraysOfStrings(
+        PaddedSpan<const UInt8> cond,
+        const ColumnArray & then_array,
+        bool then_is_const,
+        const ColumnArray & else_array,
+        bool else_is_const,
+        ColumnArray & res)
+    {
+        const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
+        const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
+        const auto & then_offsets = then_array.getOffsets();
+        const auto & else_offsets = else_array.getOffsets();
+
+        auto & res_offsets = res.getOffsets();
+        const size_t rows = cond.size();
+        res_offsets.resize(rows);
+
+        size_t elements = 0;
+        size_t chars = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const auto & string_offsets = from_then ? then_strings.getOffsets() : else_strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            elements += offsets[row] - offsets[row - 1];
+            chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
+            res_offsets[i] = elements;
+        }
+
+        auto & res_strings = assert_cast<ColumnString &>(res.getData());
+        auto & res_chars = res_strings.getChars();
+        auto & res_string_offsets = res_strings.getOffsets();
+        res_chars.resize_exact(chars);
+        res_string_offsets.resize_exact(elements);
+
+        UInt8 * out_chars = res_chars.data();
+        ColumnString::Offset * out_offsets = res_string_offsets.data();
+        ColumnString::Offset out_chars_offset = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const ColumnString & strings = from_then ? then_strings : else_strings;
+            const auto & string_offsets = strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+
+            const ssize_t begin = offsets[row - 1];
+            const size_t size = offsets[row] - offsets[row - 1];
+            const size_t chars_begin = string_offsets[begin - 1];
+            const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
+
+            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            for (size_t k = 0; k < size; ++k)
+                out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
+            out_offsets += size;
+            out_chars_offset += chars_size;
+        }
+    }
+
+    [[nodiscard]] ColumnPtr executeTuple(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         /// Calculate function for each corresponding elements of tuples.
 
@@ -668,7 +768,14 @@ private:
         ColumnsWithTypeAndName temporary_columns(3);
         temporary_columns[0] = arguments[0];
 
-        size_t tuple_size = type1.getElements().size();
+        const size_t tuple_size = tuple_result.getElements().size();
+
+        if (type1.getElements().size() != tuple_size
+            || type2.getElements().size() != tuple_size
+            || col1_contents.size() != tuple_size
+            || col2_contents.size() != tuple_size)
+            return nullptr;
+
         if (tuple_size == 0)
             return ColumnTuple::create(input_rows_count);
 
@@ -679,13 +786,14 @@ private:
             temporary_columns[1] = {col1_contents[i], type1.getElements()[i], {}};
             temporary_columns[2] = {col2_contents[i], type2.getElements()[i], {}};
 
-            tuple_columns[i] = executeImpl(temporary_columns, tuple_result.getElements()[i], input_rows_count);
+            /// The result for one element can be constant (for example NULL in both branches), a tuple element cannot.
+            tuple_columns[i] = executeImpl(temporary_columns, tuple_result.getElements()[i], input_rows_count)->convertToFullColumnIfConst();
         }
 
         return ColumnTuple::create(tuple_columns);
     }
 
-    ColumnPtr executeMap(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeMap(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         auto extract_kv_from_map = [](const ColumnMap * map)
         {
@@ -769,18 +877,22 @@ private:
         return ColumnMap::create(std::move(nested_column));
     }
 
-    static ColumnPtr executeGeneric(
-        const ColumnUInt8 * cond_col, const ColumnsWithTypeAndName & arguments, size_t input_rows_count, bool use_variant_when_no_common_type)
+    static void insertFromThenOrElse(
+        IColumn & result, PaddedSpan<const UInt8> cond, const IColumn & then_col, const IColumn & else_col)
     {
-        /// Convert both columns to the common type (if needed).
+        const bool then_is_const = isColumnConst(then_col);
+        const bool else_is_const = isColumnConst(else_col);
+        const IColumn & then_source = then_is_const ? assert_cast<const ColumnConst &>(then_col).getDataColumn() : then_col;
+        const IColumn & else_source = else_is_const ? assert_cast<const ColumnConst &>(else_col).getDataColumn() : else_col;
+        result.insertFromEither(then_source, then_is_const, else_source, else_is_const, cond);
+    }
+
+    static ColumnPtr executeGenericWithType(
+        const ColumnUInt8 * cond_col, const ColumnsWithTypeAndName & arguments, size_t input_rows_count, const DataTypePtr & common_type)
+    {
+        /// Convert both columns to the given common type.
         const ColumnWithTypeAndName & arg1 = arguments[1];
         const ColumnWithTypeAndName & arg2 = arguments[2];
-
-        DataTypePtr common_type;
-        if (use_variant_when_no_common_type)
-            common_type = getLeastSupertypeOrVariant(DataTypes{arg1.type, arg2.type});
-        else
-            common_type = getLeastSupertype(DataTypes{arg1.type, arg2.type});
 
         ColumnPtr col_then = castColumn(arg1, common_type);
         ColumnPtr col_else = castColumn(arg2, common_type);
@@ -788,63 +900,97 @@ private:
         MutableColumnPtr result_column = common_type->createColumn();
         result_column->reserve(input_rows_count);
 
-        bool then_is_const = isColumnConst(*col_then);
-        bool else_is_const = isColumnConst(*col_else);
-
-        const auto & cond_array = cond_col->getData();
-
-        if (then_is_const && else_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else if (then_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-        else if (else_is_const)
-        {
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-
+        insertFromThenOrElse(*result_column, cond_col->getData(), *col_then, *col_else);
         return result_column;
     }
 
-    ColumnPtr executeForConstAndNullableCondition(
+    static ColumnPtr executeGeneric(
+        const ColumnUInt8 * cond_col,
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count)
+    {
+        /// Use `result_type` (the analyzer's declared return type) directly as the target.
+        /// Re-deriving a common type from the live argument types here can diverge from
+        /// `result_type` when other planner passes (for example `IfConstantConditionPass`
+        /// folding `if(1, X, Y)` to `X`) replace child nodes with semantically-equivalent
+        /// ones whose types still differ in flags that affect supertype inference
+        /// (such as `canUnsignedBeSigned` on `DataTypeUInt64`). See issue #105649.
+        const ColumnWithTypeAndName & arg1 = arguments[1];
+        const ColumnWithTypeAndName & arg2 = arguments[2];
+
+        ColumnPtr col_then = castColumn(arg1, result_type);
+        ColumnPtr col_else = castColumn(arg2, result_type);
+
+        MutableColumnPtr result_column = result_type->createColumn();
+        result_column->reserve(input_rows_count);
+
+        insertFromThenOrElse(*result_column, cond_col->getData(), *col_then, *col_else);
+        return result_column;
+    }
+
+    /// Cast `arg` to `result_type`. Differs from `castColumn` only for `FixedString` -> `String`:
+    /// `castColumn` trims the `FixedString`'s trailing NUL padding, but the non-const dispatch
+    /// in `executeString` (which uses `FixedStringSource` -> `StringSink`) copies all `N` bytes
+    /// verbatim and keeps the padding. The const-cond fast path uses this helper so it matches
+    /// the non-const path and the constness of the condition cannot flip the result. Other
+    /// conversions go through `castColumn` unchanged.
+    static ColumnPtr castForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
+    {
+        const auto src_inner = removeNullable(arg.type);
+        const auto dst_inner = removeNullable(result_type);
+        if (!isFixedString(src_inner) || !isString(dst_inner))
+            return castColumn(arg, result_type);
+
+        /// Unwrap `ColumnConst` and `ColumnNullable` to reach the underlying `ColumnFixedString`.
+        ColumnPtr column = arg.column;
+        const ColumnConst * const_wrapper = checkAndGetColumn<ColumnConst>(column.get());
+        if (const_wrapper)
+            column = const_wrapper->getDataColumnPtr();
+
+        const ColumnNullable * nullable_wrapper = checkAndGetColumn<ColumnNullable>(column.get());
+        if (nullable_wrapper)
+            column = nullable_wrapper->getNestedColumnPtr();
+
+        const ColumnFixedString * fs = checkAndGetColumn<ColumnFixedString>(column.get());
+        if (!fs)
+            return castColumn(arg, result_type);
+
+        const size_t n = fs->getN();
+        const size_t rows = fs->size();
+        const auto & in_chars = fs->getChars();
+
+        /// `ColumnString` stores raw bytes without a NUL terminator (per the comment
+        /// in `ColumnString.h`: "strings are not zero-terminated and could contain
+        /// zero bytes in the middle"). Write exactly `n` bytes per row.
+        auto str_column = ColumnString::create();
+        auto & out_chars = str_column->getChars();
+        auto & out_offsets = str_column->getOffsets();
+        out_chars.resize_exact(rows * n);
+        out_offsets.resize_exact(rows);
+
+        size_t out_offset = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            memcpy(out_chars.data() + out_offset, in_chars.data() + i * n, n);
+            out_offset += n;
+            out_offsets[i] = out_offset;
+        }
+
+        ColumnPtr result = std::move(str_column);
+
+        if (nullable_wrapper)
+            result = ColumnNullable::create(result, nullable_wrapper->getNullMapColumnPtr());
+        else if (result_type->isNullable())
+            result = ColumnNullable::create(result, ColumnUInt8::create(rows, UInt8{0}));
+
+        if (const_wrapper)
+            result = ColumnConst::create(result, const_wrapper->size());
+
+        return result;
+    }
+
+    [[nodiscard]] ColumnPtr executeForConstAndNullableCondition(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const
     {
         const ColumnWithTypeAndName & arg_cond = arguments[0];
@@ -863,13 +1009,13 @@ private:
             {
                 data_column = const_nullable_arg->getNestedColumnPtr();
                 if (!data_column->empty())
-                    cond_is_null = const_nullable_arg->getNullMapData()[0];
+                    cond_is_null = cond_is_null || const_nullable_arg->getNullMapData()[0];
             }
 
-            if (!data_column->empty())
+            if (!cond_is_null && !data_column->empty())
             {
-                cond_is_true = !cond_is_null && checkAndGetColumn<ColumnUInt8>(*data_column).getBool(0);
-                cond_is_false = !cond_is_null && !cond_is_true;
+                cond_is_true = checkAndGetColumn<ColumnUInt8>(*data_column).getBool(0);
+                cond_is_false = !cond_is_true;
             }
         }
 
@@ -877,9 +1023,9 @@ private:
         const auto & column2 = arguments[2];
 
         if (cond_is_true)
-            return castColumn(column1, result_type);
+            return castForIf(column1, result_type);
         if (cond_is_false || cond_is_null)
-            return castColumn(column2, result_type);
+            return castForIf(column2, result_type);
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*not_const_condition))
         {
@@ -924,7 +1070,7 @@ private:
         if (isColumnNullable(*materialized))
             return materialized;
 
-        return ColumnNullable::create(materialized, ColumnUInt8::create(column->size(), 0));
+        return ColumnNullable::create(materialized, ColumnUInt8::create(column->size(), static_cast<UInt8>(0)));
     }
 
     /// Return nested column recursively removing Nullable, examples:
@@ -947,18 +1093,34 @@ private:
         return column;
     }
 
-    ColumnPtr executeForNullableThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    /// Return the null map column from a Nullable column, looking through ColumnConst, examples:
+    /// Nullable(size = N, Int32(size = N), UInt8(size = N)) -> UInt8(size = N)
+    /// Const(size = N, Nullable(size = 1, Int32(size = 1), UInt8(size = 1))) ->
+    /// Const(size = N, UInt8(size = 1))
+    static ColumnPtr recursiveGetNullMapFromNullable(const ColumnPtr & column)
+    {
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*column))
+            return nullable->getNullMapColumnPtr();
+        if (const auto * column_const = checkAndGetColumn<ColumnConst>(&*column))
+        {
+            if (const auto * nullable_inner = checkAndGetColumn<ColumnNullable>(&column_const->getDataColumn()))
+                return ColumnConst::create(nullable_inner->getNullMapColumnPtr(), column_const->size());
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] ColumnPtr executeForNullableThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         /// If result type is Variant/Dynamic, we don't need to remove Nullable.
         if (isVariant(result_type) || isDynamic(result_type))
             return nullptr;
 
         const ColumnWithTypeAndName & arg_cond = arguments[0];
-        const ColumnWithTypeAndName & arg_then = arguments[1];
-        const ColumnWithTypeAndName & arg_else = arguments[2];
+        const ColumnWithTypeAndName arg_then = castNullableEnumToResultType(arguments[1], result_type);
+        const ColumnWithTypeAndName arg_else = castNullableEnumToResultType(arguments[2], result_type);
 
-        const auto * then_is_nullable = checkAndGetColumn<ColumnNullable>(&*arg_then.column);
-        const auto * else_is_nullable = checkAndGetColumn<ColumnNullable>(&*arg_else.column);
+        const bool then_is_nullable = arg_then.type->isNullable();
+        const bool else_is_nullable = arg_else.type->isNullable();
 
         if (!then_is_nullable && !else_is_nullable)
             return nullptr;
@@ -973,14 +1135,14 @@ private:
                 arg_cond,
                 {
                     then_is_nullable
-                        ? then_is_nullable->getNullMapColumnPtr()
+                        ? recursiveGetNullMapFromNullable(arg_then.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
                     std::make_shared<DataTypeUInt8>(),
                     ""
                 },
                 {
                     else_is_nullable
-                        ? else_is_nullable->getNullMapColumnPtr()
+                        ? recursiveGetNullMapFromNullable(arg_else.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
                     std::make_shared<DataTypeUInt8>(),
                     ""
@@ -1015,7 +1177,7 @@ private:
             materializeColumnIfConst(result_nested_column), materializeColumnIfConst(result_null_mask));
     }
 
-    ColumnPtr executeForNullThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeForNullThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         const ColumnWithTypeAndName & arg_cond = arguments[0];
         const ColumnWithTypeAndName & arg_then = arguments[1];
@@ -1040,7 +1202,7 @@ private:
             /// In case when arg_else column type differs with result
             /// column type we should cast it to result type.
             if (removeNullable(arg_else.type)->getName() != removeNullable(result_type)->getName())
-                arg_else_column = castColumn(arg_else, result_type);
+                arg_else_column = castForIf(arg_else, result_type);
             else
                 arg_else_column = arg_else.column;
 
@@ -1086,7 +1248,7 @@ private:
             /// In case when arg_then column type differs with result
             /// column type we should cast it to result type.
             if (removeNullable(arg_then.type)->getName() != removeNullable(result_type)->getName())
-                arg_then_column = castColumn(arg_then, result_type);
+                arg_then_column = castForIf(arg_then, result_type);
             else
                 arg_then_column = arg_then.column;
 
@@ -1151,7 +1313,9 @@ private:
         /// Check if condition is const or null to not create full mask from it.
         if ((isColumnConst(*arguments[0].column) || arguments[0].column->onlyNull()) && !arguments[0].column->empty())
         {
-            bool value = arguments[0].column->getBool(0);
+            /// `onlyNull` columns (e.g. `Const(Nullable(Nothing))`) are treated as the false branch:
+            /// `getBool` would throw on the dummy nested column, but `if(NULL, then, else)` returns `else`.
+            const bool value = !arguments[0].column->onlyNull() && arguments[0].column->getBool(0);
             executeColumnIfNeeded(arguments[1], !value);
             executeColumnIfNeeded(arguments[2], value);
             return;
@@ -1165,15 +1329,15 @@ private:
     }
 
 public:
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
 
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
         settings.arguments_with_disabled_lazy_execution.insert(0);
@@ -1181,38 +1345,224 @@ public:
         settings.force_enable_lazy_execution = false;
         return true;
     }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
-    bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 
-    /// Get result types by argument types. If the function does not apply to these arguments, throw an exception.
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    /// `if(cond, then, else)` accepts UInt8 / Nullable(UInt8) / NULL for `cond`;
+    /// the result is `leastSupertype{,OrVariant}(then, else)`. The Variant
+    /// branch is selected by the `use_variant_when_no_common_type` setting.
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (!arguments[0]->onlyNull())
-        {
-            if (arguments[0]->isNullable())
-                return getReturnTypeImpl({
-                    removeNullable(arguments[0]), arguments[1], arguments[2]});
-
-            if (!WhichDataType(arguments[0]).isUInt8())
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of first argument (condition) of function if. "
-                    "Must be UInt8.", arguments[0]->getName());
-        }
-
         if (use_variant_when_no_common_type)
-            return getLeastSupertypeOrVariant(DataTypes{arguments[1], arguments[2]});
-
-        return getLeastSupertype(DataTypes{arguments[1], arguments[2]});
+            return "(MaybeNullable(UInt8) | Nothing, T1, T2) -> leastSupertypeOrVariant(T1, T2)";
+        return "(MaybeNullable(UInt8) | Nothing, T1, T2) -> leastSupertype(T1, T2)";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
+    static void checkConditionArgType(const DataTypePtr & type)
+    {
+        if (!type->onlyNull())
+        {
+            if (type->isNullable())
+            {
+                checkConditionArgType(removeNullable(type));
+                return;
+            }
+            if (!WhichDataType(type).isUInt8())
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of first argument (condition) of function if. "
+                    "Must be UInt8.",
+                    type->getName());
+        }
+    }
+
+    /// Returns `LowCardinality(String)` or `LowCardinality(Nullable(String))` when both branches are constant strings
+    /// (see `optimize_if_transform_const_strings_to_lowcardinality`), otherwise nullptr.
+    [[nodiscard]] DataTypePtr tryGetLowCardinalityReturnType(const ColumnsWithTypeAndName & arguments) const
+    {
+        if (!use_low_cardinality_optimisation)
+            return nullptr;
+
+        // Some processing - for constant strings - for LowCardinality.
+        // If the condition is constant too, the whole expression is constant and gets folded into a single
+        // `Const(LowCardinality(String))` value. `LowCardinality` gives no benefit for a constant, and functions
+        // that opt out of the default LowCardinality implementation (e.g. `arrayReduce`, `joinGet`,
+        // `tupleElement`) expect their constant string arguments as `Const(String)`, so keep plain `String` then.
+        /// The condition is not the only way for the result to be constant: when both branches carry the same
+        /// constant value, `executeImpl` returns that column as is (see the `arg_then.column == arg_else.column`
+        /// fast path below), so the result is constant regardless of the condition - e.g. in
+        /// `WITH 'sum' AS f SELECT arrayReduce(if(number % 2, f, f), [1, 2, 3])`.
+        /// A condition of type `Nullable(Nothing)` is always NULL, so `executeForConstAndNullableCondition`
+        /// always returns the (constant) else branch - the result is constant even when the condition column
+        /// is not (e.g. `materialize(NULL)`), so treat it as deciding the result too.
+        auto const is_condition_constant = (arguments[0].column && isColumnConst(*arguments[0].column))
+            || arguments[0].type->onlyNull();
+        auto const are_branches_constant = arguments[1].column && arguments[2].column
+            && isColumnConst(*arguments[1].column) && isColumnConst(*arguments[2].column);
+        if (is_condition_constant || !are_branches_constant)
+            return nullptr;
+
+        DataTypePtr result_type;
+        auto const is_string1 = isString(arguments[1].type);
+        auto const is_string2 = isString(arguments[2].type);
+        if (is_string1 && is_string2)
+        {
+            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        }
+        else
+        {
+            // Still, might be a mix of (possibly nullable) strings and NULLs, e.g. `if(cond, 'a', NULL)`
+            // or `if(cond, CAST('a' AS Nullable(String)), CAST('b' AS Nullable(String)))`.
+            // Require at least one constant branch whose value is a non-NULL string: `if(cond, NULL, NULL)`
+            // must keep `Nullable(Nothing)`, and a typed all-NULL case like
+            // `if(cond, CAST(NULL AS Nullable(String)), NULL)` must keep plain `Nullable(String)` -
+            // there is no dictionary-compression benefit when no actual string value exists.
+            auto const is_nullable_string1 = arguments[1].type->isNullable() && isString(removeNullable(arguments[1].type));
+            auto const is_nullable_string2 = arguments[2].type->isNullable() && isString(removeNullable(arguments[2].type));
+            auto const is_string_like1 = is_string1 || is_nullable_string1;
+            auto const is_string_like2 = is_string2 || is_nullable_string2;
+            auto const is_null1 = arguments[1].type->onlyNull();
+            auto const is_null2 = arguments[2].type->onlyNull();
+            auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
+            auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
+            if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
+                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+        }
+
+        if (!result_type)
+            return nullptr;
+
+        /// Only compare the values once both branches are known to be (possibly nullable) strings or NULLs:
+        /// materializing other constants, e.g. large arrays, as `Field` is expensive and may even throw.
+        auto const are_branches_identical = arguments[1].type->equals(*arguments[2].type)
+            && (*arguments[1].column)[0] == (*arguments[2].column)[0];
+        if (are_branches_identical)
+            return nullptr;
+
+        return result_type;
+    }
+
+    /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
+    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
+    /// type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
+    /// It also cannot express the `LowCardinality` result for constant string branches, which depends on
+    /// the constness of the arguments.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        /// Validate the arguments in the same way regardless of the `LowCardinality` optimization.
+        DataTypePtr common_type;
+        if (!allow_lossy_numeric_supertype)
+        {
+            common_type = FunctionIfBase::getReturnTypeImpl(arguments);
+        }
+        else
+        {
+            DataTypes types;
+            types.reserve(arguments.size());
+            for (const auto & arg : arguments)
+                types.push_back(arg.type);
+            common_type = getReturnTypeImpl(types);
+        }
+
+        if (auto low_cardinality_type = tryGetLowCardinalityReturnType(arguments))
+            return low_cardinality_type;
+
+        return common_type;
+    }
+
+    /// Get result types by argument types. If the function does not apply to these arguments, throw an exception.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        checkConditionArgType(arguments[0]);
+
+        if (use_variant_when_no_common_type)
+            return getLeastSupertypeOrVariant(DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype);
+
+        return getLeastSupertype(DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype);
+    }
+
+    /// The `LowCardinality(String)` result for constant string branches (see `tryGetLowCardinalityReturnType`):
+    /// the dictionary holds the two branches, and the index of each row is chosen by the condition.
+    /// Returns nullptr when the branches turned out not constant or the condition constant at execution time.
+    [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        const auto & arg_then = arguments[1];
+        const auto & arg_else = arguments[2];
+        if (!arg_then.column || !arg_else.column || !isColumnConst(*arg_then.column) || !isColumnConst(*arg_else.column))
+            return nullptr;
+
+        ColumnPtr cond_col = arguments[0].column->convertToFullColumnIfLowCardinality();
+        if (isColumnConst(*cond_col) || cond_col->onlyNull())
+            return nullptr;
+
+        const ColumnUInt8 * cond_data_col = nullptr;
+        const NullMap * cond_null_map = nullptr;
+        if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
+        {
+            cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
+            cond_null_map = &cond_nullable->getNullMapData();
+        }
+        else
+            cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
+
+        if (!cond_data_col)
+            return nullptr;
+
+        const auto & low_cardinality_type = assert_cast<const DataTypeLowCardinality &>(*result_type);
+        const auto & dictionary_type = low_cardinality_type.getDictionaryType();
+
+        /// First, whether each row takes the `then` branch.
+        auto indexes = ColumnUInt8::create(input_rows_count);
+        UInt8 * __restrict res = indexes->getData().data();
+        const UInt8 * __restrict cond = cond_data_col->getData().data();
+        if (cond_null_map)
+        {
+            const UInt8 * __restrict null_map = cond_null_map->data();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res[i] = (cond[i] != 0) & (null_map[i] == 0);
+        }
+        else
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res[i] = cond[i] != 0;
+        }
+
+        /// The dictionary holds only the branches that some row takes (see `LowCardinalityOfKnownValues`).
+        const bool has_then = input_rows_count && memchr(res, 1, input_rows_count) != nullptr;
+        const bool has_else = input_rows_count && memchr(res, 0, input_rows_count) != nullptr;
+
+        auto values = dictionary_type->createColumn();
+        for (const auto & [arg, is_taken] : {std::pair{&arg_then, has_then}, std::pair{&arg_else, has_else}})
+        {
+            if (!is_taken)
+                continue;
+            auto value = castColumn(*arg, dictionary_type);
+            values->insertFrom(assert_cast<const ColumnConst &>(*value).getDataColumn(), 0);
+        }
+        LowCardinalityOfKnownValues known_values(low_cardinality_type, *values);
+        /// The dictionary has at most four values: the default value, NULL and the two branches.
+        size_t num_taken = 0;
+        const UInt8 then_index = has_then ? static_cast<UInt8>(known_values.positions[num_taken++]) : 0;
+        const UInt8 else_index = has_else ? static_cast<UInt8>(known_values.positions[num_taken]) : 0;
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res[i] = res[i] ? then_index : else_index;
+
+        return ColumnLowCardinality::create(MutableColumnPtr(std::move(known_values.dictionary)), MutableColumnPtr(std::move(indexes)), /*is_shared=*/false);
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnsWithTypeAndName arguments = args;
         executeShortCircuitArguments(arguments);
-        ColumnPtr res;
-        if (   (res = executeForConstAndNullableCondition(arguments, result_type, input_rows_count))
-            || (res = executeForNullThenElse(arguments, result_type, input_rows_count))
-            || (res = executeForNullableThenElse(arguments, result_type, input_rows_count)))
+        ColumnPtr res = executeForConstAndNullableCondition(arguments, result_type, input_rows_count);
+        if (!res)
+            res = executeForNullThenElse(arguments, result_type, input_rows_count);
+        if (!res)
+            res = executeForNullableThenElse(arguments, result_type, input_rows_count);
+        if (res)
             return res;
 
         const ColumnWithTypeAndName & arg_cond = arguments[0];
@@ -1236,7 +1586,7 @@ public:
             const ColumnWithTypeAndName & arg = value ? arg_then : arg_else;
             if (arg.type->equals(*result_type))
                 return arg.column;
-            return castColumn(arg, result_type);
+            return castForIf(arg, result_type);
         }
 
         if (!cond_col)
@@ -1247,7 +1597,7 @@ public:
         /// Using typed implementations may lead to incorrect result column type when
         /// resulting Variant is created by use_variant_when_no_common_type.
         if (isVariant(result_type))
-            return executeGeneric(cond_col, arguments, input_rows_count, use_variant_when_no_common_type);
+            return executeGeneric(cond_col, arguments, result_type, input_rows_count);
 
         auto call = [&](const auto & types) -> bool
         {
@@ -1255,46 +1605,113 @@ public:
             using T0 = typename Types::LeftType;
             using T1 = typename Types::RightType;
 
-            res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
-            return res != nullptr;
+            /// A pair of different types with a 512-bit type has no kernel of its own: there would be many of them
+            /// for the types that are rarely used. The generic implementation converts both branches to the result type.
+            if constexpr (!std::is_same_v<T0, T1> && (sizeof(T0) == sizeof(Int512) || sizeof(T1) == sizeof(Int512)))
+            {
+                return false;
+            }
+            else
+            {
+                res = executeTyped<T0, T1>(cond_col, arguments, result_type, input_rows_count);
+                return res != nullptr;
+            }
         };
 
         DataTypePtr left_type = arg_then.type;
         DataTypePtr right_type = arg_else.type;
 
-        if (const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get()))
+        const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get());
+        const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get());
+
+        if (left_array)
             left_type = left_array->getNestedType();
 
-        if (const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get()))
+        if (right_array)
             right_type = right_array->getNestedType();
+
+        /// The typed implementations below select the values as they are stored. In two cases the arguments are converted
+        /// to the type of the result first, and then the implementation for two arguments of the same type does the rest:
+        /// - Decimals with different scales, in arrays or not: their values cannot be selected as they are stored.
+        /// - Arrays of numbers that are stored differently (`Array(UInt8)` and `Array(Int32)`). The loops over arrays
+        ///   are compiled for every type, and not for every pair of types: it would be a lot of code for a rare case.
+        const bool different_scales = isDecimal(left_type) && isDecimal(right_type) && getDecimalScale(*left_type) != getDecimalScale(*right_type);
+
+        bool convert_to_result_type = false;
+        if (left_array && right_array)
+        {
+            /// The types that `callOnBasicTypes` below dispatches.
+            auto is_basic_type = [](const DataTypePtr & type) { return isNumber(type) || isEnum(type); };
+
+            convert_to_result_type = isArray(result_type) && is_basic_type(left_type) && is_basic_type(right_type)
+                && (left_type->getTypeId() != right_type->getTypeId() || different_scales);
+        }
+        else if (!left_array && !right_array)
+        {
+            convert_to_result_type = isDecimal(result_type) && different_scales;
+        }
+
+        if (convert_to_result_type)
+        {
+            arguments[1] = ColumnWithTypeAndName(castColumn(arg_then, result_type), result_type, arg_then.name);
+            arguments[2] = ColumnWithTypeAndName(castColumn(arg_else, result_type), result_type, arg_else.name);
+
+            left_type = left_array ? assert_cast<const DataTypeArray &>(*result_type).getNestedType() : result_type;
+            right_type = left_type;
+        }
 
         /// Special case when one column is Integer and another is UInt64 that can be actually Int64.
         /// The result type for this case is Int64 and we need to change UInt64 type to Int64
         /// so the NumberTraits::ResultOfIf will return Int64 instead if Int128.
+        bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
+        {
             right_type = std::make_shared<DataTypeInt64>();
+            uint64_to_int64 = true;
+        }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
+        {
             left_type = std::make_shared<DataTypeInt64>();
+            uint64_to_int64 = true;
+        }
+
+        /// When the result type is Int64 but we have UInt64 and Int32 arguments,
+        /// the canUnsignedBeSigned flag on UInt64 type may have been lost during query plan transformations.
+        /// In this case, we use executeGenericWithType which casts both columns to the expected result type.
+        /// See issue #70017.
+        bool left_is_uint64 = WhichDataType(left_type).isUInt64();
+        bool right_is_uint64 = WhichDataType(right_type).isUInt64();
+        bool result_type_is_int64 = WhichDataType(removeNullable(result_type)).isInt64();
+        if (result_type_is_int64 && (left_is_uint64 || right_is_uint64) && !uint64_to_int64)
+        {
+            /// Cast both columns to Int64 using the pre-computed result type
+            return executeGenericWithType(cond_col, arguments, input_rows_count, removeNullable(result_type));
+        }
 
         TypeIndex left_id = left_type->getTypeId();
         TypeIndex right_id = right_type->getTypeId();
 
         /// TODO optimize for map type
         /// TODO optimize for nullable type
-        if (!(callOnBasicTypes<true, true, true, false>(left_id, right_id, call)
-            || (res = executeTyped<UUID, UUID>(cond_col, arguments, result_type, input_rows_count))
-            || (res = executeString(cond_col, arguments, result_type))
-            || (res = executeGenericArray(cond_col, arguments, result_type))
-            || (res = executeTuple(arguments, result_type, input_rows_count))
-            || (res = executeMap(arguments, result_type, input_rows_count))))
-        {
-            return executeGeneric(cond_col, arguments, input_rows_count, use_variant_when_no_common_type);
-        }
+        if (callOnBasicTypes<true, true, true, false>(left_id, right_id, call))
+            return res;
+
+        res = executeTyped<UUID, UUID>(cond_col, arguments, result_type, input_rows_count);
+        if (!res)
+            res = executeString(cond_col, arguments, result_type);
+        if (!res)
+            res = executeGenericArray(cond_col, arguments, result_type);
+        if (!res)
+            res = executeTuple(arguments, result_type, input_rows_count);
+        if (!res)
+            res = executeMap(arguments, result_type, input_rows_count);
+        if (!res)
+            return executeGeneric(cond_col, arguments, result_type, input_rows_count);
 
         return res;
     }
 
-    ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
         const ColumnWithTypeAndName & arg_cond = arguments[0];
         if (!arg_cond.column || !isColumnConst(*arg_cond.column))
@@ -1313,7 +1730,7 @@ public:
         if (!potential_const_column.column || !isColumnConst(*potential_const_column.column))
             return {};
 
-        auto result = castColumn(potential_const_column, result_type);
+        auto result = castForIf(potential_const_column, result_type);
         if (!isColumnConst(*result))
             return {};
 
@@ -1331,7 +1748,7 @@ Performs conditional branching.
 - If the condition `cond` evaluates to a non-zero value, the function returns the result of the expression `then`.
 - If `cond` evaluates to zero or NULL, the result of the `else` expression is returned.
 
-The setting [`short_circuit_function_evaluation`](/operations/settings/settings#short_circuit_function_evaluation) controls whether short-circuit evaluation is used.
+The setting [`short_circuit_function_evaluation`](/reference/settings/session-settings/short-circuit-function-evaluation#short_circuit_function_evaluation) controls whether short-circuit evaluation is used.
 
 If enabled, the `then` expression is evaluated only on rows where `cond` is true and the `else` expression where `cond` is false.
 
@@ -1362,14 +1779,14 @@ SELECT if(1, 2 + 2, 2 + 6) AS res;
     };
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Conditional;
-    FunctionDocumentation documentation = {description, syntax, arguments, returned_value, examples, introduced_in, category};
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionIf>(documentation, FunctionFactory::Case::Insensitive);
 }
 
-FunctionOverloadResolverPtr createInternalFunctionIfOverloadResolver(bool use_variant_as_common_type)
+FunctionOverloadResolverPtr createInternalFunctionIfOverloadResolver(bool use_variant_as_common_type, bool allow_lossy_numeric_supertype, bool use_low_cardinality_optimisation)
 {
-    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIf>(use_variant_as_common_type));
+    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIf>(use_variant_as_common_type, allow_lossy_numeric_supertype, use_low_cardinality_optimisation));
 }
 
 }

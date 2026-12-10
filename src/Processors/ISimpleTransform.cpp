@@ -25,10 +25,7 @@ ISimpleTransform::Status ISimpleTransform::prepare()
     /// Check can output.
 
     if (output.isFinished())
-    {
-        input.close();
-        return Status::Finished;
-    }
+        return prepareOnOutputFinished();
 
     if (!output.canPush())
     {
@@ -61,6 +58,7 @@ ISimpleTransform::Status ISimpleTransform::prepare()
         if (input.isFinished())
         {
             output.finish();
+            onFinish();
             return Status::Finished;
         }
 
@@ -79,6 +77,13 @@ ISimpleTransform::Status ISimpleTransform::prepare()
 
     /// Now transform.
     return Status::Ready;
+}
+
+ISimpleTransform::Status ISimpleTransform::prepareOnOutputFinished()
+{
+    input.close();
+    onFinish();
+    return Status::Finished;
 }
 
 void ISimpleTransform::work()

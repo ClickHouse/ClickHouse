@@ -2,8 +2,6 @@
 
 #include <cstring>
 
-#include <DataTypes/DataTypeString.h>
-#include <IO/WriteHelpers.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>
 #include <Common/PODArray.h>
@@ -29,6 +27,7 @@ class ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnS
 public:
     using Char = UInt8;
     using Chars = PaddedPODArray<UInt8>;
+    using CharsView = PaddedSpan<const UInt8>;
 
     static constexpr size_t min_size_to_compress = 4096;
 
@@ -110,13 +109,7 @@ public:
         res = std::string_view{reinterpret_cast<const char *>(&chars[offsetAt(n)]), sizeAt(n)};
     }
 
-    DataTypePtr getValueNameAndTypeImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const override
-    {
-
-        if (options.notFull(name_buf))
-            writeQuoted(std::string_view{reinterpret_cast<const char *>(&chars[offsetAt(n)]), sizeAt(n)}, name_buf);
-        return std::make_shared<DataTypeString>();
-    }
+    void getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const override;
 
     std::string_view getDataAt(size_t n) const override
     {
@@ -129,6 +122,10 @@ public:
         chassert(n < size());
         return sizeAt(n) == 0;
     }
+
+    bool hasOnlyTypeDefaults() const override;
+
+    ColumnPtr createWithOffsets(OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
 
     void insert(const Field & x) override
     {
@@ -196,6 +193,9 @@ public:
 
     void popBack(size_t n) override
     {
+        if (n > size())
+            throwCannotPopBack(n, getName(), size());
+
         size_t nested_n = offsets.back() - offsetAt(offsets.size() - n);
         chars.resize(chars.size() - nested_n);
         offsets.resize_assume_reserved(offsets.size() - n);
@@ -212,15 +212,21 @@ public:
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     ALWAYS_INLINE char * serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const override;
 
-    void batchSerializeValueIntoMemory(std::vector<char *> & memories, const IColumn::SerializationSettings * settings) const override;
+    void batchSerializeValueIntoMemory(std::span<char *> memories, size_t start_row, const IColumn::SerializationSettings * settings) const override;
+
+    void serializeAsComparable(size_t n, String & out) const override;
+    void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
-    void skipSerializedInArena(ReadBuffer & in) const override;
+    void gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 * null_map) const override;
+
+    size_t rowStoreOverflowBytes(size_t start, size_t count) const override;
 
     void updateHashWithValue(size_t n, SipHash & hash) const override;
+    void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
 
-    WeakHash32 getWeakHash32() const override;
+    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
 
     void updateHashFast(SipHash & hash) const override;
 
@@ -230,16 +236,25 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    void insertFromEither(
+        const IColumn & src_true,
+        bool src_true_is_const,
+        const IColumn & src_false,
+        bool src_false_is_const,
+        IColumn::FilterView condition) override;
 
-    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    void filter(FilterView filt) override;
+
+    void expand(FilterView mask, bool inverted) override;
+
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
     void insertDefault() override
     {
@@ -249,9 +264,9 @@ public:
 
     void insertManyDefaults(size_t length) override
     {
-        auto last = offsets.back();
-        for (size_t i = 0; i < length; ++i)
-            offsets.push_back(last);
+        /// Only the offsets grow: a default string appends no characters.
+        const auto last = offsets.back(); /// By value: `resize_fill` may reallocate.
+        offsets.resize_fill(offsets.size() + length, last);
     }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -264,8 +279,15 @@ public:
         return memcmpSmallAllowOverflow15(chars.data() + offsetAt(n), sizeAt(n), rhs.chars.data() + rhs.offsetAt(m), rhs.sizeAt(m));
     }
 
+#if USE_EMBEDDED_COMPILER
+    bool isComparatorCompilable() const override;
+    llvm::Value * compileComparator(llvm::IRBuilderBase & b, llvm::Value * lhs, llvm::Value * rhs, llvm::Value * /*nan_direction_hint*/) const override;
+#endif
+
     /// Variant of compareAt for string comparison with respect of collation.
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs_, int, const Collator & collator) const override;
+
+    size_t getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const override;
 
     void getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int nan_direction_hint, Permutation & res) const override;
@@ -280,24 +302,24 @@ public:
     void updatePermutationWithCollation(const Collator & collator, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int, Permutation & res, EqualRanges & equal_ranges) const override;
 
-    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
 
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
 
     ColumnPtr compress(bool force_compression) const override;
 
     void reserve(size_t n) override;
     size_t capacity() const override;
-    void prepareForSquashing(const Columns & source_columns, size_t factor) override;
+    void prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor) override;
     void shrinkToFit() override;
 
-    void getExtremes(Field & min, Field & max) const override;
+    void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
     bool canBeInsideNullable() const override { return true; }
 
     bool structureEquals(const IColumn & rhs) const override
     {
-        return typeid(rhs) == typeid(ColumnString);
+        return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
     Chars & getChars() { return chars; }
@@ -310,6 +332,7 @@ public:
     void validate() const;
 
     bool isCollationSupported() const override { return true; }
+    ColumnPlanes getPlanes() const override;
 
     /// Constructs a ColumnUInt64 representing the `.size` subcolumn, derived from the string offsets.
     ColumnPtr createSizeSubcolumn() const;

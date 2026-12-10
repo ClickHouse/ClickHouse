@@ -1,13 +1,19 @@
 import json
-import logging
 import os
-import sys
+import typing
+import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import wait_condition
 
-from .http_auth_server import GOOD_PASSWORD, USER_RESPONSES
+from .http_auth_server import (
+    EARLY_HINTS_USER,
+    GOOD_PASSWORD,
+    RETRY_USER,
+    USER_RESPONSES,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -19,12 +25,12 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 
 def run_echo_server():
-    tmp = instance.copy_file_to_container(
+    instance.copy_file_to_container(
         os.path.join(SCRIPT_DIR, "http_auth_server.py"),
         "/http_auth_server.py",
     )
 
-    tmp = instance.exec_in_container(
+    instance.exec_in_container(
         [
             "bash",
             "-c",
@@ -34,20 +40,22 @@ def run_echo_server():
         user="root",
     )
 
-    for _ in range(0, 10):
-        ping_response = instance.exec_in_container(
-            ["curl", "-s", f"http://localhost:8000/health"],
+    def check_server() -> str:
+        return instance.exec_in_container(
+            ["curl", "-s", "http://localhost:8000/health"],
             nothrow=True,
         )
-        logging.debug(f"Reply1: {ping_response}")
-        if ping_response == "OK":
-            return
 
-    raise Exception("Echo server is not responding")
+    wait_condition(
+        check_server,
+        lambda response: response == "OK",
+        max_attempts=20,
+        delay=0.5,
+    )
 
 
 @pytest.fixture(scope="module")
-def started_cluster():
+def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
     try:
         cluster.start()
         run_echo_server()
@@ -56,7 +64,7 @@ def started_cluster():
         cluster.shutdown()
 
 
-def test_user_from_config_basic_auth_pass(started_cluster):
+def test_user_from_config_basic_auth_pass(started_cluster: ClickHouseCluster):
     assert (
         instance.query("SHOW CREATE USER good_user")
         == "CREATE USER good_user IDENTIFIED WITH http SERVER \\'basic_server\\' SCHEME \\'BASIC\\' SETTINGS PROFILE `default`\n"
@@ -69,7 +77,7 @@ def test_user_from_config_basic_auth_pass(started_cluster):
     )
 
 
-def test_user_create_basic_auth_pass(started_cluster):
+def test_user_create_basic_auth_pass(started_cluster: ClickHouseCluster):
     instance.query(
         "CREATE USER basic_user IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
     )
@@ -88,20 +96,32 @@ def test_user_create_basic_auth_pass(started_cluster):
     instance.query("DROP USER basic_user")
 
 
-def test_basic_auth_failed(started_cluster):
+def test_basic_auth_failed(started_cluster: ClickHouseCluster):
     assert "good_user: Authentication failed" in instance.query_and_get_error(
         "SELECT currentUser()", user="good_user", password="bad_password"
     )
 
-def test_header_failed(started_cluster):
+
+def test_header_failed(started_cluster: ClickHouseCluster):
     for header_name in ["Custom-Header", "CUSTOM-HEADER", "custom-header"]:
         ping_response = instance.exec_in_container(
-            ["curl", "-s", "-u", "good_user:bad_password", "-H", f"{header_name}: ok",  "--data", f"SELECT 2+2", f"http://localhost:8123"],
+            [
+                "curl",
+                "-s",
+                "-u",
+                "good_user:bad_password",
+                "-H",
+                f"{header_name}: ok",
+                "--data",
+                "SELECT 2+2",
+                "http://localhost:8123",
+            ],
             nothrow=True,
         )
         assert ping_response == "4\n"
 
-def test_session_settings_from_auth_response(started_cluster):
+
+def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster):
     for user, response in USER_RESPONSES.items():
         query_id = f"test_query_{user}"
         assert (
@@ -125,3 +145,50 @@ def test_session_settings_from_auth_response(started_cluster):
         if isinstance(response, dict):
             for key, value in response.get("settings", {}).items():
                 assert query_settings.get(key) == value
+
+
+def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluster):
+    """The authentication server sends `103 Early Hints` before every final response to this user:
+    the client skips it and uses the final response, and the next request on the same connection
+    gets its own response."""
+    instance.query(
+        f"CREATE USER {EARLY_HINTS_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+        assert (
+            f"{EARLY_HINTS_USER}: Authentication failed"
+            in instance.query_and_get_error(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password="bad_password"
+            )
+        )
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {EARLY_HINTS_USER}")
+
+
+def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
+    """The client rejects the first response to this user, which has too many interim responses,
+    and the retry of the request gets the final response."""
+    # A new name for every run: the server rejects the first request per name.
+    user = f"{RETRY_USER}_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE USER {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query("SELECT currentUser()", user=user, password=GOOD_PASSWORD)
+            == f"{user}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {user}")

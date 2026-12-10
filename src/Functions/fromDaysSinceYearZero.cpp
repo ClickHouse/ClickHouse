@@ -8,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/castColumn.h>
 #include <base/int8_to_string.h>
+#include <base/sanitizer_defs.h>
 
 #include <Common/DateLUT.h>
 
@@ -38,7 +39,7 @@ struct DateTraits32
 };
 
 template <typename Traits>
-class FunctionFromDaysSinceYearZero : public IFunction
+class FunctionFromDaysSinceYearZero final : public IFunction
 {
 public:
     static constexpr auto name = Traits::name;
@@ -46,21 +47,17 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionFromDaysSinceYearZero>(); }
 
-    String getName() const override { return name; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors args{{"days", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), nullptr, "Integer"}};
-
-        validateFunctionArguments(*this, arguments, args);
-
-        return std::make_shared<typename Traits::ReturnDataType>();
+        return "(NativeInteger) -> " + typename Traits::ReturnDataType{}.getName();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto res_column = Traits::ReturnDataType::ColumnType::create(input_rows_count);
         const auto & src_column = arguments[0];
@@ -87,6 +84,7 @@ public:
     }
 
     template <typename T, typename ColVecType, typename ResCol>
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void execute(const ColVecType & col, ResCol & result_column, size_t rows_count) const
     {
         const auto & src_data = col.getData();
@@ -113,7 +111,7 @@ REGISTER_FUNCTION(FromDaysSinceYearZero)
     FunctionDocumentation::Description description_fromDaysSinceYearZero = R"(
 For a given number of days elapsed since [1 January 0000](https://en.wikipedia.org/wiki/Year_zero), returns the corresponding date in the [proleptic Gregorian calendar defined by ISO 8601](https://en.wikipedia.org/wiki/Gregorian_calendar#Proleptic_Gregorian_calendar).
 
-The calculation is the same as in MySQL's `FROM_DAYS()` function. The result is undefined if it cannot be represented within the bounds of the [Date](../data-types/date.md) type.
+The calculation is the same as in MySQL's `FROM_DAYS()` function. The result is undefined if it cannot be represented within the bounds of the [Date](/reference/data-types/date) type.
     )";
     FunctionDocumentation::Syntax syntax_fromDaysSinceYearZero = R"(
 fromDaysSinceYearZero(days)
@@ -138,12 +136,12 @@ fromDaysSinceYearZero(toDaysSinceYearZero(toDate('2023-09-08'))) AS date2
     };
     FunctionDocumentation::IntroducedIn introduced_in_fromDaysSinceYearZero = {23, 11};
     FunctionDocumentation::Category category_fromDaysSinceYearZero = FunctionDocumentation::Category::DateAndTime;
-    FunctionDocumentation documentation_fromDaysSinceYearZero = {description_fromDaysSinceYearZero, syntax_fromDaysSinceYearZero, arguments_fromDaysSinceYearZero, returned_value_fromDaysSinceYearZero, examples_fromDaysSinceYearZero, introduced_in_fromDaysSinceYearZero, category_fromDaysSinceYearZero};
+    FunctionDocumentation documentation_fromDaysSinceYearZero = {description_fromDaysSinceYearZero, syntax_fromDaysSinceYearZero, arguments_fromDaysSinceYearZero, {}, returned_value_fromDaysSinceYearZero, examples_fromDaysSinceYearZero, introduced_in_fromDaysSinceYearZero, category_fromDaysSinceYearZero};
     factory.registerFunction<FunctionFromDaysSinceYearZero<DateTraits>>(documentation_fromDaysSinceYearZero);
 
     FunctionDocumentation::Description description_fromDaysSinceYearZero32 = R"(
 For a given number of days elapsed since [1 January 0000](https://en.wikipedia.org/wiki/Year_zero), returns the corresponding date in the [proleptic Gregorian calendar defined by ISO 8601](https://en.wikipedia.org/wiki/Gregorian_calendar#Proleptic_Gregorian_calendar).
-The calculation is the same as in MySQL's `FROM_DAYS()` function. The result is undefined if it cannot be represented within the bounds of the [`Date32`](../data-types/date32.md) type.
+The calculation is the same as in MySQL's `FROM_DAYS()` function. The result is undefined if it cannot be represented within the bounds of the [`Date32`](/reference/data-types/date32) type.
     )";
     FunctionDocumentation::Syntax syntax_fromDaysSinceYearZero32 = R"(
 fromDaysSinceYearZero32(days)
@@ -168,7 +166,7 @@ fromDaysSinceYearZero32(toDaysSinceYearZero(toDate('2023-09-08'))) AS date2
     };
     FunctionDocumentation::IntroducedIn introduced_in_fromDaysSinceYearZero32 = {23, 11};
     FunctionDocumentation::Category category_fromDaysSinceYearZero32 = FunctionDocumentation::Category::DateAndTime;
-    FunctionDocumentation documentation_fromDaysSinceYearZero32 = {description_fromDaysSinceYearZero32, syntax_fromDaysSinceYearZero32, arguments_fromDaysSinceYearZero32, returned_value_fromDaysSinceYearZero32, examples_fromDaysSinceYearZero32, introduced_in_fromDaysSinceYearZero32, category_fromDaysSinceYearZero32};
+    FunctionDocumentation documentation_fromDaysSinceYearZero32 = {description_fromDaysSinceYearZero32, syntax_fromDaysSinceYearZero32, arguments_fromDaysSinceYearZero32, {}, returned_value_fromDaysSinceYearZero32, examples_fromDaysSinceYearZero32, introduced_in_fromDaysSinceYearZero32, category_fromDaysSinceYearZero32};
     factory.registerFunction<FunctionFromDaysSinceYearZero<DateTraits32>>(documentation_fromDaysSinceYearZero32);
 
     factory.registerAlias("FROM_DAYS", FunctionFromDaysSinceYearZero<DateTraits>::name, FunctionFactory::Case::Insensitive);

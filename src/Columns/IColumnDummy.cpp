@@ -26,9 +26,9 @@ void IColumnDummy::get(size_t, Field &) const
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot get value from {}", getName());
 }
 
-DataTypePtr IColumnDummy::getValueNameAndTypeImpl(WriteBufferFromOwnString &, size_t, const Options &) const
+void IColumnDummy::getValueNameImpl(WriteBufferFromOwnString &, size_t, const Options &) const
 {
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot get value name and type from {}", getName());
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot get value name from {}", getName());
 }
 
 void IColumnDummy::insert(const Field &)
@@ -55,23 +55,23 @@ void IColumnDummy::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn:
     in.ignore(1);
 }
 
-void IColumnDummy::skipSerializedInArena(ReadBuffer & in) const
-{
-    in.ignore(1);
-}
-
-ColumnPtr IColumnDummy::filter(const Filter & filt, ssize_t /*result_size_hint*/) const
+ColumnPtr IColumnDummy::filter(FilterView filt, ssize_t /*result_size_hint*/) const
 {
     size_t bytes = countBytesInFilter(filt);
     return cloneDummy(bytes);
 }
 
-void IColumnDummy::expand(const IColumn::Filter & mask, bool)
+void IColumnDummy::filter(FilterView filt)
+{
+    s = countBytesInFilter(filt);
+}
+
+void IColumnDummy::expand(IColumn::FilterView mask, bool)
 {
     s = mask.size();
 }
 
-ColumnPtr IColumnDummy::permute(const Permutation & perm, size_t limit) const
+ColumnPtr IColumnDummy::permute(PermutationView perm, size_t limit) const
 {
     if (s != perm.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of permutation doesn't match size of column.");
@@ -94,7 +94,7 @@ void IColumnDummy::getPermutation(IColumn::PermutationSortDirection /*direction*
     iota(res.data(), s, IColumn::Permutation::value_type(0));
 }
 
-ColumnPtr IColumnDummy::replicate(const Offsets & offsets) const
+ColumnPtr IColumnDummy::replicate(OffsetsView offsets) const
 {
     if (s != offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets doesn't match size of column.");
@@ -102,16 +102,14 @@ ColumnPtr IColumnDummy::replicate(const Offsets & offsets) const
     return cloneDummy(offsets.back());
 }
 
-MutableColumns IColumnDummy::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> IColumnDummy::scatter(size_t num_columns, SelectorView selector) const
 {
     if (s != selector.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of selector doesn't match size of column.");
 
-    std::vector<size_t> counts(num_columns);
-    for (auto idx : selector)
-        ++counts[idx];
+    auto counts = countColumnsSizeInSelector(num_columns, selector);
 
-    MutableColumns res(num_columns);
+    VectorWithMemoryTracking<MutableColumnPtr> res(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
         res[i] = cloneResized(counts[i]);
 

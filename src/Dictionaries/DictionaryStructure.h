@@ -1,9 +1,7 @@
 #pragma once
 
-#include <map>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -11,9 +9,11 @@
 
 #include <Core/Field.h>
 #include <Core/TypeId.h>
-#include <IO/ReadBufferFromString.h>
 #include <DataTypes/IDataType.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/IExternalLoadable.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -28,14 +28,14 @@ using TypeIndexUnderlying = magic_enum::underlying_type_t<TypeIndex>;
 
 enum class AttributeUnderlyingType : TypeIndexUnderlying
 {
-    map_item(Int8), map_item(Int16), map_item(Int32), map_item(Int64), map_item(Int128), map_item(Int256),
-    map_item(UInt8), map_item(UInt16), map_item(UInt32), map_item(UInt64), map_item(UInt128), map_item(UInt256),
+    map_item(Int8), map_item(Int16), map_item(Int32), map_item(Int64), map_item(Int128), map_item(Int256), map_item(Int512),
+    map_item(UInt8), map_item(UInt16), map_item(UInt32), map_item(UInt64), map_item(UInt128), map_item(UInt256), map_item(UInt512),
     map_item(Float32), map_item(Float64),
-    map_item(Decimal32), map_item(Decimal64), map_item(Decimal128), map_item(Decimal256),
+    map_item(Decimal32), map_item(Decimal64), map_item(Decimal128), map_item(Decimal256), map_item(Decimal512),
     map_item(DateTime64),
 
     map_item(UUID), map_item(String), map_item(Array),
-
+    map_item(Map), map_item(Object),
     map_item(IPv4), map_item(IPv6)
 };
 
@@ -58,11 +58,11 @@ using DictionaryLifetime = ExternalLoadableLifetime;
 struct DictionaryAttribute final
 {
     const std::string name;
-    const AttributeUnderlyingType underlying_type;
     const DataTypePtr type;
     const SerializationPtr type_serialization;
     const std::string expression;
     const Field null_value;
+    const AttributeUnderlyingType underlying_type;
     const bool hierarchical;
     const bool bidirectional;
     const bool injective;
@@ -101,9 +101,9 @@ struct DictionaryTypedSpecialAttribute final
 struct DictionaryStructure final
 {
     std::optional<DictionaryTypedSpecialAttribute> id;
-    std::optional<std::vector<DictionaryAttribute>> key;
-    std::vector<DictionaryAttribute> attributes;
-    std::unordered_map<std::string, size_t> attribute_name_to_index;
+    std::optional<VectorWithMemoryTracking<DictionaryAttribute>> key;
+    VectorWithMemoryTracking<DictionaryAttribute> attributes;
+    UnorderedMapWithMemoryTracking<std::string, size_t> attribute_name_to_index;
     std::optional<DictionaryTypedSpecialAttribute> range_min;
     std::optional<DictionaryTypedSpecialAttribute> range_max;
     std::optional<size_t> hierarchical_attribute_index;
@@ -113,24 +113,22 @@ struct DictionaryStructure final
 
     DictionaryStructure(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
 
-    DataTypes getKeyTypes() const;
+    [[nodiscard]] DataTypes getKeyTypes() const;
     void validateKeyTypes(const DataTypes & key_types) const;
 
-    bool hasAttribute(const std::string & attribute_name) const;
-    const DictionaryAttribute & getAttribute(const std::string & attribute_name) const;
-    const DictionaryAttribute & getAttribute(const std::string & attribute_name, const DataTypePtr & type) const;
+    [[nodiscard]] bool hasAttribute(const std::string & attribute_name) const;
+    [[nodiscard]] const DictionaryAttribute & getAttribute(const std::string & attribute_name) const;
+    [[nodiscard]] const DictionaryAttribute & getAttribute(const std::string & attribute_name, const DataTypePtr & type) const;
 
-    Strings getKeysNames() const;
-    size_t getKeysSize() const;
+    [[nodiscard]] Strings getKeysNames() const;
+    [[nodiscard]] size_t getKeysSize() const;
 
-    std::string getKeyDescription() const;
+    [[nodiscard]] std::string getKeyDescription() const;
 
 private:
     /// range_min and range_max have to be parsed before this function call
-    std::vector<DictionaryAttribute> getAttributes(
-        const Poco::Util::AbstractConfiguration & config,
-        const std::string & config_prefix,
-        bool complex_key_attributes);
+    VectorWithMemoryTracking<DictionaryAttribute>
+    getAttributes(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, bool complex_key_attributes);
 
     /// parse range_min and range_max
     void parseRangeConfiguration(const Poco::Util::AbstractConfiguration & config, const std::string & structure_prefix);

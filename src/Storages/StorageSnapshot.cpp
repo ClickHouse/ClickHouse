@@ -1,7 +1,12 @@
-#include <Compression/CompressionFactory.h>
-#include <Compression/ICompressionCodec.h>
 #include <Storages/StorageSnapshot.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/IStorage.h>
+
+#include <Compression/CompressionFactory.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/ISerialization.h>
+#include <Compression/ICompressionCodec.h>
+
 #include <Common/quoteString.h>
 
 #include <base/StringViewHash.h>
@@ -23,17 +28,6 @@ StorageSnapshot::StorageSnapshot(
     StorageMetadataPtr metadata_)
     : storage(storage_)
     , metadata(std::move(metadata_))
-    , virtual_columns(storage_.getVirtualsPtr())
-{
-}
-
-StorageSnapshot::StorageSnapshot(
-    const IStorage & storage_,
-    StorageMetadataPtr metadata_,
-    VirtualsDescriptionPtr virtual_columns_)
-    : storage(storage_)
-    , metadata(std::move(metadata_))
-    , virtual_columns(std::move(virtual_columns_))
 {
 }
 
@@ -43,35 +37,47 @@ StorageSnapshot::StorageSnapshot(
     DataPtr data_)
     : storage(storage_)
     , metadata(std::move(metadata_))
-    , virtual_columns(storage_.getVirtualsPtr())
-    , data(std::move(data_))
-{
-}
-
-StorageSnapshot::StorageSnapshot(
-    const IStorage & storage_,
-    StorageMetadataPtr metadata_,
-    VirtualsDescriptionPtr virtual_columns_,
-    DataPtr data_)
-    : storage(storage_)
-    , metadata(std::move(metadata_))
-    , virtual_columns(std::move(virtual_columns_))
     , data(std::move(data_))
 {
 }
 
 std::shared_ptr<StorageSnapshot> StorageSnapshot::clone(DataPtr data_) const
 {
-    auto res = std::make_shared<StorageSnapshot>(storage, metadata);
+    auto res = std::make_shared<StorageSnapshot>(storage, metadata, std::move(data_));
+    res->storage_holder = storage_holder;
+    return res;
+}
 
-    res->data = std::move(data_);
+std::shared_ptr<StorageSnapshot> StorageSnapshot::clone(StorageMetadataPtr metadata_, DataPtr data_) const
+{
+    auto res = std::make_shared<StorageSnapshot>(storage, std::move(metadata_), std::move(data_));
+    res->storage_holder = storage_holder;
+    return res;
+}
 
+std::shared_ptr<StorageSnapshot> StorageSnapshot::withStorageHolder(ConstStoragePtr holder) const
+{
+    /// Returning a new snapshot rather than installing the holder in place: a snapshot can be shared
+    /// between call sites within one query (the query metadata cache and the pinned snapshot of
+    /// `CREATE MATERIALIZED VIEW ... POPULATE` both hand the same object to several readers).
+    auto res = std::make_shared<StorageSnapshot>(storage, metadata, data);
+    if (storage_holder)
+    {
+        /// An alias chain resolves innermost-first, so an existing holder already owns the storage this
+        /// snapshot references, while `holder` is only an intermediate alias on the way to it.
+        res->storage_holder = storage_holder;
+    }
+    else
+    {
+        chassert(holder && holder.get() == &storage);
+        res->storage_holder = std::move(holder);
+    }
     return res;
 }
 
 ColumnsDescription StorageSnapshot::getAllColumnsDescription() const
 {
-    auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals();
+    auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
     auto column_names_and_types = getColumns(get_column_options);
 
     return ColumnsDescription{column_names_and_types};
@@ -80,35 +86,28 @@ ColumnsDescription StorageSnapshot::getAllColumnsDescription() const
 NamesAndTypesList StorageSnapshot::getColumns(const GetColumnsOptions & options) const
 {
     auto all_columns = metadata->getColumns().get(options);
-    const auto & common_virtual_columns = IStorage::getCommonVirtuals();
 
-    if (options.virtuals_kind != VirtualsKind::None)
+    if (options.virtuals_kind == VirtualsKind::None || metadata->virtuals.empty())
+        return all_columns;
+
+    /// Iterate virtuals directly: skip the `Block` round-trip in `getSampleBlock` and
+    /// the throwaway `NameSet` over every column of the table. There are typically a
+    /// handful of virtuals and many regular columns, so a linear `find` per virtual is
+    /// cheaper than hashing all regular columns up front.
+    auto virtuals_list = metadata->virtuals.getNamesAndTypes(options.virtuals_kind, options.virtuals_place);
+    for (const auto & virtual_column : virtuals_list)
     {
-        NameSet column_names;
-        for (const auto & column : all_columns)
-            column_names.insert(column.name);
-
-        if (!virtual_columns->empty())
+        bool already_present = false;
+        for (const auto & existing : all_columns)
         {
-            auto virtuals_list = virtual_columns->getNamesAndTypesList(options.virtuals_kind);
-            for (const auto & column : virtuals_list)
+            if (existing.name == virtual_column.name)
             {
-                if (column_names.contains(column.name))
-                    continue;
-
-                all_columns.emplace_back(column.name, column.type);
-                column_names.insert(column.name);
+                already_present = true;
+                break;
             }
         }
-
-        auto common_virtuals_list = common_virtual_columns.getNamesAndTypesList(options.virtuals_kind);
-        for (const auto & column : common_virtuals_list)
-        {
-            if (column_names.contains(column.name))
-                continue;
-
-            all_columns.emplace_back(column.name, column.type);
-        }
+        if (!already_present)
+            all_columns.push_back(virtual_column);
     }
 
     return all_columns;
@@ -130,14 +129,9 @@ std::optional<NameAndTypePair> StorageSnapshot::tryGetColumn(const GetColumnsOpt
 
     if (options.virtuals_kind != VirtualsKind::None)
     {
-        auto virtual_column = virtual_columns->tryGet(column_name, options.virtuals_kind);
+        auto virtual_column = metadata->virtuals.tryGet(column_name, options.virtuals_kind, options.virtuals_place);
         if (virtual_column)
             return NameAndTypePair{virtual_column->name, virtual_column->type};
-
-        const auto & common_virtual_columns = IStorage::getCommonVirtuals();
-        auto common_virtual_column = common_virtual_columns.tryGet(column_name, options.virtuals_kind);
-        if (common_virtual_column)
-            return NameAndTypePair{common_virtual_column->name, common_virtual_column->type};
     }
 
     return {};
@@ -152,12 +146,16 @@ NameAndTypePair StorageSnapshot::getColumn(const GetColumnsOptions & options, co
     return *column;
 }
 
+Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
+{
+    return metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, table_id);
+}
+
 Block StorageSnapshot::getSampleBlockForColumns(const Names & column_names) const
 {
     Block res;
 
     const auto & columns = metadata->getColumns();
-    const auto & common_virtual_columns = IStorage::getCommonVirtuals();
     for (const auto & column_name : column_names)
     {
         auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
@@ -165,16 +163,11 @@ Block StorageSnapshot::getSampleBlockForColumns(const Names & column_names) cons
         {
             res.insert({column->type->createColumn(), column->type, column_name});
         }
-        else if (auto virtual_column = virtual_columns->tryGet(column_name))
+        else if (auto virtual_column = metadata->virtuals.tryGet(column_name, VirtualsKind::All, VirtualsMaterializationPlace::All))
         {
             /// Virtual columns must be appended after ordinary, because user can
             /// override them.
             const auto & type = virtual_column->type;
-            res.insert({type->createColumn(), type, column_name});
-        }
-        else if (auto common_virtual_column = common_virtual_columns.tryGet(column_name))
-        {
-            const auto & type = common_virtual_column->type;
             res.insert({type->createColumn(), type, column_name});
         }
         else
@@ -190,7 +183,6 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
-    const auto & common_virtual_columns = IStorage::getCommonVirtuals();
     for (const auto & name : column_names)
     {
         auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
@@ -198,15 +190,11 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
         {
             res.add(*column, "", false, false);
         }
-        else if (auto virtual_column = virtual_columns->tryGet(name))
+        else if (auto virtual_column = metadata->virtuals.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::All))
         {
             /// Virtual columns must be appended after ordinary, because user can
             /// override them.
             res.add({name, virtual_column->type});
-        }
-        else if (auto common_virtual_column = common_virtual_columns.tryGet(name))
-        {
-            res.add({name, common_virtual_column->type});
         }
         else
         {
@@ -223,41 +211,95 @@ namespace
     using DenseHashSet = google::dense_hash_set<std::string_view, StringViewHash>;
 }
 
-void StorageSnapshot::check(const Names & column_names) const
+void StorageSnapshot::check(const Names & column_names, bool list_columns_in_error) const
 {
     const auto & columns = metadata->getColumns();
     auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
-    const auto & common_virtual_columns = IStorage::getCommonVirtuals();
+    auto list_of_columns = [&]
+    {
+        return list_columns_in_error ? fmt::format(". There are columns: {}", listOfColumns(columns.get(options))) : String{};
+    };
 
     if (column_names.empty())
-    {
-        auto list_of_columns = listOfColumns(columns.get(options));
-        throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED,
-            "Empty list of columns queried. There are columns: {}", list_of_columns);
-    }
+        throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
     DenseHashSet unique_names;
     unique_names.set_empty_key(std::string_view());
 
     for (const auto & name : column_names)
     {
-        bool has_column = columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)
-            || virtual_columns->has(name)
-            || common_virtual_columns.has(name);
+        bool has_column = columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name) || metadata->virtuals.has(name);
 
         if (!has_column)
-        {
-            auto list_of_columns = listOfColumns(columns.get(options));
             throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-                "There is no column with name {} in table {}. There are columns: {}",
-                backQuote(name), storage.getStorageID().getNameForLogs(), list_of_columns);
-        }
+                "There is no column with name {} in table {}{}",
+                backQuote(name), storage.getStorageID().getNameForLogs(), list_of_columns());
 
         if (unique_names.count(name))
             throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Column {} queried more than once", name);
 
         unique_names.insert(name);
     }
+}
+
+std::optional<ColumnDefault> StorageSnapshot::getDefault(const String & column_name) const
+{
+    if (auto column_default = metadata->getColumns().getDefault(column_name))
+        return column_default;
+
+    return metadata->virtuals.getDefault(column_name);
+}
+
+/// Two substreams are the same step only if they are the same kind AND name the same element: `type`
+/// alone cannot tell ``TupleElement(j)`` from ``TupleElement(`j.m`)``, nor one JSON path from another.
+static bool isSameSubstream(const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
+{
+    return lhs.type == rhs.type && lhs.name_of_substream == rhs.name_of_substream
+        && lhs.variant_element_name == rhs.variant_element_name
+        && lhs.object_path_name == rhs.object_path_name && lhs.bucket == rhs.bucket;
+}
+
+/// A rewrite descends into the column it started from, so that column's substream path must be a proper
+/// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
+/// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
+bool subcolumnDescendsFromColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const NameAndTypePair & target,
+    const ISerialization::SubstreamPath & target_path)
+{
+    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
+    if (!source || source->getNameInStorage() != target.getNameInStorage())
+        return false;
+
+    ISerialization::SubstreamPath source_path;
+    if (source->isSubcolumn())
+    {
+        auto source_info = source->getTypeInStorage()->tryGetSubcolumnInfo(source->getSubcolumnName());
+        if (!source_info)
+            return false;
+        source_path = source_info->substreams_path;
+    }
+
+    return target_path.size() > source_path.size()
+        && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
+}
+
+std::optional<ISerialization::SubstreamPath> tryGetPathOfSubcolumnOfColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const String & subcolumn_name,
+    const DataTypePtr & expected_type)
+{
+    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
+    if (!resolved || !resolved->isSubcolumn() || !resolved->type->equals(*expected_type))
+        return {};
+
+    auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+    if (!info || !subcolumnDescendsFromColumn(storage_snapshot, source_column_name, *resolved, info->substreams_path))
+        return {};
+
+    return std::move(info->substreams_path);
 }
 
 }

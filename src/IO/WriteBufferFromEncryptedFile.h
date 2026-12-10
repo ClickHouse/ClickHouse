@@ -1,9 +1,10 @@
 #pragma once
 
 #include "config.h"
-#include <Common/assert_cast.h>
 
 #if USE_SSL
+#include <Common/Logger.h>
+#include <Common/assert_cast.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/FileEncryptionCommon.h>
 #include <IO/WriteBufferDecorator.h>
@@ -20,13 +21,17 @@ public:
     WriteBufferFromEncryptedFile(
         size_t buffer_size_,
         std::unique_ptr<WriteBufferFromFileBase> out_,
-        const String & key_,
+        const SecretString & key_,
         const FileEncryption::Header & header_,
-        size_t old_file_size = 0);
+        size_t old_file_size,
+        bool use_adaptive_buffer_size_,
+        size_t adaptive_buffer_initial_size);
 
     ~WriteBufferFromEncryptedFile() override;
 
     void sync() override;
+
+    void preFinalize() override;
 
     std::string getFileName() const override { return assert_cast<WriteBufferFromFileBase *>(out)->getFileName(); }
 
@@ -41,6 +46,7 @@ private:
     FileEncryption::Encryptor encryptor;
 
     LoggerPtr log = getLogger("WriteBufferFromEncryptedFile");
+
 };
 
 }

@@ -19,7 +19,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -54,8 +53,8 @@ struct TranslateImpl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -73,7 +72,7 @@ struct TranslateImpl
         UInt64 data_size = 0;
         for (UInt64 i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * src = data.data() + offsets[i - 1];
+            const UInt8 * src = data.data() + offsets[static_cast<ssize_t>(i) - 1];
             const UInt8 * src_end = data.data() + offsets[i];
 
             while (src < src_end)
@@ -101,7 +100,7 @@ struct TranslateImpl
     }
 
     static void vectorFixed(
-        const ColumnString::Chars & data,
+        ColumnString::CharsView data,
         size_t /*n*/,
         const std::string & map_from,
         const std::string & map_to,
@@ -110,7 +109,7 @@ struct TranslateImpl
         if (map_from.size() != map_to.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Second and third arguments must be the same length");
 
-        std::array<UInt8, 128> map;
+        std::array<UInt8, 128> map{};
         fillMapWithValues(map, map_from, map_to);
 
         res_data.resize(data.size());
@@ -196,8 +195,8 @@ struct TranslateUTF8Impl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -216,7 +215,7 @@ struct TranslateUTF8Impl
 
         for (UInt64 i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * src = data.data() + offsets[i - 1];
+            const UInt8 * src = data.data() + offsets[static_cast<ssize_t>(i) - 1];
             const UInt8 * src_end = data.data() + offsets[i];
 
             while (src < src_end)
@@ -237,7 +236,7 @@ struct TranslateUTF8Impl
                     }
 
                     size_t dst_len = UTF8::convertCodePointToUTF8(map_ascii[*src], reinterpret_cast<char *>(dst), 4);
-                    assert(0 < dst_len && dst_len <= 4);
+                    chassert(0 < dst_len && dst_len <= 4);
 
                     src += 1;
                     dst += dst_len;
@@ -246,7 +245,7 @@ struct TranslateUTF8Impl
                 }
 
                 size_t src_len = UTF8::seqLength(*src);
-                assert(0 < src_len && src_len <= 4);
+                chassert(0 < src_len && src_len <= 4);
 
                 if (src + src_len <= src_end)
                 {
@@ -262,7 +261,7 @@ struct TranslateUTF8Impl
                                 continue;
 
                             size_t dst_len = UTF8::convertCodePointToUTF8(it->getMapped(), reinterpret_cast<char *>(dst), 4);
-                            assert(0 < dst_len && dst_len <= 4);
+                            chassert(0 < dst_len && dst_len <= 4);
 
                             dst += dst_len;
                             data_size += dst_len;
@@ -288,7 +287,7 @@ struct TranslateUTF8Impl
     }
 
     [[noreturn]] static void vectorFixed(
-        const ColumnString::Chars & /*data*/,
+        ColumnString::CharsView /*data*/,
         size_t /*n*/,
         const std::string & /*map_from*/,
         const std::string & /*map_to*/,
@@ -304,39 +303,27 @@ private:
 
 
 template <typename Impl, typename Name>
-class FunctionTranslate : public IFunction
+class FunctionTranslate final : public IFunction
 {
 public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTranslate>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (!isStringOrFixedString(arguments[0]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of first argument of function {}",
-                arguments[0]->getName(), getName());
-
-        if (!isStringOrFixedString(arguments[1]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of second argument of function {}",
-                arguments[1]->getName(), getName());
-
-        if (!isStringOrFixedString(arguments[2]))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of third argument of function {}",
-                arguments[2]->getName(), getName());
-
-        return arguments[0];
+        return "(T : StringOrFixedString, const StringOrFixedString, const StringOrFixedString) -> T";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr column_src = arguments[0].column;
         const ColumnPtr column_map_from = arguments[1].column;
@@ -352,8 +339,8 @@ public:
         String map_from = c1_const->getValue<String>();
         String map_to = c2_const->getValue<String>();
 
-        size_t map_from_size;
-        size_t map_to_size;
+        size_t map_from_size = 0;
+        size_t map_to_size = 0;
         if constexpr (std::is_same_v<Impl, TranslateUTF8Impl>)
         {
             map_from_size = UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(map_from.data()), map_from.size());
@@ -365,7 +352,7 @@ public:
             map_to_size = map_to.size();
         }
         if (map_from_size < map_to_size)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Second argument of function {} must not be shorter than the third argument. Size of the second argument: {}, size of the third argument: {}", getName(), map_from.size(), map_to.size());
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Second argument of function {} must not be shorter than the third argument. Size of the second argument: {}, size of the third argument: {}", getName(), map_from_size, map_to_size);
 
         if (const ColumnString * col = checkAndGetColumn<ColumnString>(column_src.get()))
         {
@@ -441,7 +428,7 @@ Non-ASCII characters in `s` are not modified by the function.
     };
     FunctionDocumentation::IntroducedIn translate_introduced_in = {22, 7};
     FunctionDocumentation::Category translate_category = FunctionDocumentation::Category::StringReplacement;
-    FunctionDocumentation translate_documentation = {translate_description, translate_syntax, translate_arguments, translate_returned_value, translate_examples, translate_introduced_in, translate_category};
+    FunctionDocumentation translate_documentation = {translate_description, translate_syntax, translate_arguments, {}, translate_returned_value, translate_examples, translate_introduced_in, translate_category};
 
     factory.registerFunction<FunctionTranslateASCII>(translate_documentation);
 
@@ -466,7 +453,7 @@ Like [`translate`](#translate) but assumes `s`, `from` and `to` are UTF-8 encode
         )"
     }
     };
-    FunctionDocumentation utf8_documentation = {utf8_description, utf8_syntax, utf8_arguments, utf8_returned_value, utf8_examples, translate_introduced_in, translate_category};
+    FunctionDocumentation utf8_documentation = {utf8_description, utf8_syntax, utf8_arguments, {}, utf8_returned_value, utf8_examples, translate_introduced_in, translate_category};
 
     factory.registerFunction<FunctionTranslateUTF8>(utf8_documentation);
 }

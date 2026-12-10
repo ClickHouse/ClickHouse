@@ -21,10 +21,12 @@ namespace ErrorCodes
 class MongoDBDictionarySource final : public IDictionarySource
 {
 public:
+    /// The remote host filter, if given, must outlive the source and its copies.
     MongoDBDictionarySource(
         const DictionaryStructure & dict_struct_,
         std::shared_ptr<MongoDBConfiguration> configuration_,
-        SharedHeader sample_block_);
+        SharedHeader sample_block_,
+        const RemoteHostFilter * remote_host_filter_);
 
     MongoDBDictionarySource(const MongoDBDictionarySource & other);
 
@@ -37,28 +39,30 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method loadUpdatedAll is unsupported for MongoDBDictionarySource");
     }
 
-    bool supportsSelectiveLoad() const override { return true; }
+    [[nodiscard]] bool supportsSelectiveLoad() const override { return true; }
 
-    BlockIO loadIds(const std::vector<UInt64> & ids) override;
+    BlockIO loadIds(const VectorWithMemoryTracking<UInt64> & ids) override;
 
-    BlockIO loadKeys(const Columns & key_columns, const std::vector<size_t> & requested_rows) override;
+    BlockIO loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows) override;
 
     /// @todo: for MongoDB, modification date can somehow be determined from the `_id` object field
-    bool isModified() const override { return true; }
+    [[nodiscard]] bool isModified() const override { return true; }
 
     /// Not yet supported
-    bool hasUpdateField() const override { return false; }
+    [[nodiscard]] bool hasUpdateField() const override { return false; }
 
-    DictionarySourcePtr clone() const override { return std::make_shared<MongoDBDictionarySource>(*this); }
+    [[nodiscard]] DictionarySourcePtr clone() const override { return std::make_shared<MongoDBDictionarySource>(*this); }
 
-    std::string toString() const override;
+    [[nodiscard]] std::string toString() const override;
 
 private:
-    MongoDBInstanceHolder & instance_holder = MongoDBInstanceHolder::instance();
+    /// Reads the documents that match the query.
+    BlockIO load(BSON::Document query);
 
     const DictionaryStructure dict_struct;
     const std::shared_ptr<MongoDBConfiguration> configuration;
     SharedHeader sample_block;
+    const RemoteHostFilter * remote_host_filter;
 };
 
 }

@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -97,7 +98,7 @@ static DB::ConfigurationPtr get_configuration(const std::string & config_path, b
         /* log_to_console = */ false,
         /* substitutions= */ {},
         /* throw_on_bad_include_from= */ throw_on_bad_include_from);
-    bool has_zk_includes;
+    bool has_zk_includes = {};
     DB::XMLDocumentPtr config_xml = processor.processConfig(&has_zk_includes);
     if (has_zk_includes && process_zk_includes)
     {
@@ -126,9 +127,10 @@ static std::vector<std::string> extractFromConfig(const std::string & config_pat
             throw DB::Exception(DB::ErrorCodes::CANNOT_LOAD_CONFIG, "Can't load config for users");
 
         std::string users_config_path = configuration->getString("user_directories.users_xml.path");
-        const auto config_dir = fs::path{config_path}.remove_filename().string();
-        if (fs::path(users_config_path).is_relative() && fs::exists(fs::path(config_dir) / users_config_path))
-            users_config_path = fs::path(config_dir) / users_config_path;
+        const auto config_dir = pathFromString(config_path).remove_filename();
+        const auto users_config_file = pathFromString(users_config_path);
+        if (users_config_file.is_relative() && fs::exists(config_dir / users_config_file))
+            users_config_path = pathToGenericString(config_dir / users_config_file);
         configuration = get_configuration(users_config_path, process_zk_includes, !ignore_errors);
     }
 
@@ -142,8 +144,7 @@ static std::vector<std::string> extractFromConfig(const std::string & config_pat
     return {configuration->getString(key)};
 }
 
-#pragma clang diagnostic ignored "-Wunused-function"
-#pragma clang diagnostic ignored "-Wmissing-declarations"
+int mainEntryClickHouseExtractFromConfig(int argc, char ** argv);
 
 int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
 {
@@ -180,11 +181,11 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
 
         if (options.contains("help"))
         {
-            std::cerr << "Preprocess config file and extract value of the given key." << std::endl
+            std::cout << "Preprocess config file and extract value of the given key." << std::endl
                 << std::endl;
-            std::cerr << "Usage: clickhouse extract-from-config [options]" << std::endl
+            std::cout << "Usage: clickhouse extract-from-config [options]" << std::endl
                 << std::endl;
-            std::cerr << options_desc << std::endl;
+            std::cout << options_desc << std::endl;
             return 0;
         }
 

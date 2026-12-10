@@ -1,3 +1,4 @@
+#include <base/memmem.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsStringSearchToString.h>
 #include <base/find_symbols.h>
@@ -8,8 +9,8 @@ namespace DB
 
 struct ExtractURLParameterImpl
 {
-    static void vector(const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+    static void vector(ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         std::string pattern,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -103,15 +104,15 @@ The function assumes that the parameter in the `url` parameter is encoded in the
 SELECT extractURLParameter('http://example.com/?param1=value1&param2=value2', 'param1');
         )",
         R"(
-┌─extractURLPa⋯, 'param1')─┐
-│ value1                   │
-└──────────────────────────┘
+┌─extractURLParameter('http://example.com/?param1=value1&param2=value2', 'param1')─┐
+│ value1                                                                           │
+└──────────────────────────────────────────────────────────────────────────────────┘
         )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_extractURLParameter = {1, 1};
     FunctionDocumentation::Category category_extractURLParameter = FunctionDocumentation::Category::URL;
-    FunctionDocumentation documentation_extractURLParameter = {description_extractURLParameter, syntax_extractURLParameter, arguments_extractURLParameter, returned_value_extractURLParameter, examples_extractURLParameter, introduced_in_extractURLParameter, category_extractURLParameter};
+    FunctionDocumentation documentation_extractURLParameter = {description_extractURLParameter, syntax_extractURLParameter, arguments_extractURLParameter, {}, returned_value_extractURLParameter, examples_extractURLParameter, introduced_in_extractURLParameter, category_extractURLParameter};
 
     factory.registerFunction<FunctionExtractURLParameter>(documentation_extractURLParameter);
 }

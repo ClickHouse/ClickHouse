@@ -1,5 +1,9 @@
 #include <Storages/System/StorageSystemProjectionPartsColumns.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 
+#include <Common/assert_cast.h>
 #include <Common/escapeForFileName.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
@@ -68,29 +72,45 @@ StorageSystemProjectionPartsColumns::StorageSystemProjectionPartsColumns(const S
         {"column_data_uncompressed_bytes",             std::make_shared<DataTypeUInt64>(), "Total size of the decompressed data in the column, in bytes."},
         {"column_marks_bytes",                         std::make_shared<DataTypeUInt64>(), "The size of the column with marks, in bytes."},
         {"column_modification_time",                   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The last time the column was modified."},
+        /// TODO: make adaptive codec selection inside projections observable, e.g. by extending the `mergeTreeCodecBlockCounts` table function.
     }
     )
 {
 }
 
-void StorageSystemProjectionPartsColumns::processNextStorage(
-    ContextPtr, MutableColumns & columns, std::vector<UInt8> & columns_mask, const StoragesInfo & info, bool has_state_column)
+struct StorageSystemProjectionPartsColumns::ColumnsProcessingState : StorageProcessingState
 {
-    /// Prepare information about columns in storage.
     struct ColumnInfo
     {
         String default_kind;
         String default_expression;
     };
 
-    auto storage_metadata = info.storage->getInMemoryMetadataPtr();
     std::unordered_map<String, std::unordered_map<String, ColumnInfo>> projection_columns_info;
+    QueryStatusPtr query_status;
+};
+
+StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemProjectionPartsColumns::prepareStorage(
+    ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
+{
+    auto state = std::make_unique<ColumnsProcessingState>();
+    state->query_status = context->getProcessListElement();
+
+    auto storage_metadata = info.storage->getInMemoryMetadataPtr(context, false);
+    size_t metadata_column_number = 0;
     for (const auto & projection : storage_metadata->getProjections())
     {
-        auto & columns_info = projection_columns_info[projection.name];
+        auto & columns_info = state->projection_columns_info[projection.name];
         for (const auto & column : projection.metadata->getColumns())
         {
-            ColumnInfo column_info;
+            /// The prepass alone can take a long time on a table with many projections or many columns.
+            /// A partially filled `projection_columns_info` would report wrong defaults, so give up the whole storage instead.
+            ++metadata_column_number;
+            slowDownSystemPartsMetadataEnumeration(info.table, metadata_column_number);
+            if (state->query_status && metadata_column_number % COLUMNS_CANCELLATION_CHECK_PERIOD == 0 && !state->query_status->checkTimeLimit())
+                return nullptr;
+
+            ColumnsProcessingState::ColumnInfo column_info;
             if (column.default_desc.expression)
             {
                 column_info.default_kind = toString(column.default_desc.kind);
@@ -101,162 +121,186 @@ void StorageSystemProjectionPartsColumns::processNextStorage(
         }
     }
 
-    /// Go through the list of projection parts.
-    MergeTreeData::DataPartStateVector all_parts_state;
-    MergeTreeData::ProjectionPartsVector all_parts = info.getProjectionParts(all_parts_state, has_state_column);
-    for (size_t part_number = 0; part_number < all_parts.projection_parts.size(); ++part_number)
+    return state;
+}
+
+void StorageSystemProjectionPartsColumns::processPart(
+    ContextPtr /*context*/,
+    MutableColumns & columns,
+    const std::vector<UInt8> & columns_mask,
+    const StoragesInfo & info,
+    const MergeTreeData::DataPartPtr & part,
+    MergeTreeData::DataPartState part_state,
+    bool has_state_column,
+    StorageProcessingState & storage_state)
+{
+    auto & state = assert_cast<ColumnsProcessingState &>(storage_state);
+    const auto & query_status = state.query_status;
+
+    const auto * parent_part = part->getParentPart();
+    chassert(parent_part);
+
+    auto columns_size = part->getTotalColumnsSize();
+    auto parent_columns_size = parent_part->getTotalColumnsSize();
+
+    /// Don't count the reference held by the enumeration in the returned refcount.
+    auto use_count = part.use_count() - 1;
+
+    auto min_max_date = parent_part->getMinMaxDate();
+    auto min_max_time = parent_part->getMinMaxTime();
+
+    auto index_size_in_bytes = part->getIndexSizeInBytes();
+    auto index_size_in_allocated_bytes = part->getIndexSizeInAllocatedBytes();
+
+    using State = MergeTreeDataPartState;
+
+    /// The rendered text is identical for every column of a part.
+    String partition_str;
+    if (columns_mask[0])
+        partition_str = part->partition.serializeToString(state.partition_key_samples.get(*part));
+
+    size_t column_position = 0;
+    auto & columns_info = state.projection_columns_info[part->name];
+    for (const auto & column : part->getColumns())
     {
-        const auto & part = all_parts.projection_parts[part_number];
-        const auto * parent_part = part->getParentPart();
-        chassert(parent_part);
+        ++column_position;
+        slowDownSystemPartsColumnsEnumeration(info.table, column_position);
+        /// The limit stays exceeded, so the source stops before the next part as well.
+        if (query_status && column_position % COLUMNS_CANCELLATION_CHECK_PERIOD == 0 && !query_status->checkTimeLimit())
+            return;
 
-        auto part_state = all_parts_state[part_number];
-        auto columns_size = part->getTotalColumnsSize();
-        auto parent_columns_size = parent_part->getTotalColumnsSize();
+        size_t src_index = 0;
+        size_t res_index = 0;
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(partition_str);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->name);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->getTypeName());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->name);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->uuid);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->getTypeName());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part_state == State::Active);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->getMarksCount());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->rows_count);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->getBytesOnDisk());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(columns_size.data_compressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(columns_size.data_uncompressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(columns_size.marks);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->getMarksCount());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->rows_count);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->getBytesOnDisk());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_columns_size.data_compressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_columns_size.data_uncompressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_columns_size.marks);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(UInt64(part->modification_time));
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
 
-        /// For convenience, in returned refcount, don't add references that was due to local variables in this method: all_parts, active_parts.
-        auto use_count = part.use_count() - 1;
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(UInt64(use_count));
 
-        auto min_max_date = parent_part->getMinMaxDate();
-        auto min_max_time = parent_part->getMinMaxTime();
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(min_max_date.first);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(min_max_date.second);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.first));
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.second));
 
-        auto index_size_in_bytes = part->getIndexSizeInBytes();
-        auto index_size_in_allocated_bytes = part->getIndexSizeInAllocatedBytes();
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->info.getPartitionId());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->info.min_block);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->info.max_block);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(parent_part->info.level);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(UInt64(parent_part->info.getDataVersion()));
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(index_size_in_bytes);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(index_size_in_allocated_bytes);
 
-        using State = MergeTreeDataPartState;
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(info.database);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(info.table);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(info.engine);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->getDataPartStorage().getDiskName());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(part->getDataPartStorage().getFullPath());
 
-        size_t column_position = 0;
-        auto & columns_info = projection_columns_info[part->name];
-        for (const auto & column : part->getColumns())
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column.name);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column.type->getName());
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column_position);
+
+        auto column_info_it = columns_info.find(column.name);
+        if (column_info_it != columns_info.end())
         {
-            ++column_position;
-            size_t src_index = 0;
-            size_t res_index = 0;
             if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->partition.serializeToString(part->getMetadataSnapshot()));
+                columns[res_index++]->insert(column_info_it->second.default_kind);
             if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->name);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->getTypeName());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->name);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->uuid);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->getTypeName());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part_state == State::Active);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->getMarksCount());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->rows_count);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->getBytesOnDisk());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(columns_size.data_compressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(columns_size.data_uncompressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(columns_size.marks);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->getMarksCount());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->rows_count);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->getBytesOnDisk());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_columns_size.data_compressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_columns_size.data_uncompressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_columns_size.marks);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(UInt64(part->modification_time));
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
-
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(UInt64(use_count));
-
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(min_max_date.first);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(min_max_date.second);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(static_cast<UInt32>(min_max_time.first));
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(static_cast<UInt32>(min_max_time.second));
-
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->info.getPartitionId());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->info.min_block);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->info.max_block);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(parent_part->info.level);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(UInt64(parent_part->info.getDataVersion()));
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(index_size_in_bytes);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(index_size_in_allocated_bytes);
-
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(info.database);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(info.table);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(info.engine);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->getDataPartStorage().getDiskName());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->getDataPartStorage().getFullPath());
-
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column.name);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column.type->getName());
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_position);
-
-            auto column_info_it = columns_info.find(column.name);
-            if (column_info_it != columns_info.end())
-            {
-                if (columns_mask[src_index++])
-                    columns[res_index++]->insert(column_info_it->second.default_kind);
-                if (columns_mask[src_index++])
-                    columns[res_index++]->insert(column_info_it->second.default_expression);
-            }
-            else
-            {
-                if (columns_mask[src_index++])
-                    columns[res_index++]->insertDefault();
-                if (columns_mask[src_index++])
-                    columns[res_index++]->insertDefault();
-            }
-
-            ColumnSize column_size = part->getColumnSize(column.name);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_size.data_compressed + column_size.marks);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_size.data_compressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_size.data_uncompressed);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_size.marks);
-            if (columns_mask[src_index++])
-            {
-                if (auto column_modification_time = part->getColumnModificationTime(column.name))
-                    columns[res_index++]->insert(UInt64(column_modification_time.value()));
-                else
-                    columns[res_index++]->insertDefault();
-            }
-
-            if (has_state_column)
-                columns[res_index++]->insert(part->stateString());
+                columns[res_index++]->insert(column_info_it->second.default_expression);
         }
+        else
+        {
+            if (columns_mask[src_index++])
+                columns[res_index++]->insertDefault();
+            if (columns_mask[src_index++])
+                columns[res_index++]->insertDefault();
+        }
+
+        ColumnSize column_size;
+        if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2] || columns_mask[src_index + 3])
+            column_size = part->getColumnSize(column.name);
+
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column_size.data_compressed + column_size.marks);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column_size.data_compressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column_size.data_uncompressed);
+        if (columns_mask[src_index++])
+            columns[res_index++]->insert(column_size.marks);
+        if (columns_mask[src_index++])
+        {
+            if (auto column_modification_time = part->getColumnModificationTime(column.name))
+                columns[res_index++]->insert(UInt64(column_modification_time.value()));
+            else
+                columns[res_index++]->insertDefault();
+        }
+
+        if (has_state_column)
+            columns[res_index++]->insert(part->stateString());
     }
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemProjectionPartsColumns) }

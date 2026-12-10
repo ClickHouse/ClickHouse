@@ -7,13 +7,17 @@
 namespace BuzzHouse
 {
 
+/// Replaced by the partition id in the path of a partitioned write
+static const constexpr String PARTITION_STR = "{_partition_id}";
+
 enum class ColumnSpecial
 {
     NONE = 0,
     SIGN = 1,
     IS_DELETED = 2,
     VERSION = 3,
-    TTL_COL = 4
+    TTL_COL = 4,
+    ID_COL = 5
 };
 
 enum class DetachStatus
@@ -57,7 +61,8 @@ enum class LakeFormat
 {
     All = 0,
     Iceberg = 1,
-    DeltaLake = 2
+    DeltaLake = 2,
+    Paimon = 3
 };
 
 enum class LakeStorage
@@ -77,11 +82,12 @@ enum class LakeCatalog
     Unity = 4
 };
 
+
 struct SQLColumn
 {
 public:
-    uint32_t cname = 0;
-    SQLType * tp = nullptr;
+    String cname;
+    std::unique_ptr<SQLType> tp;
     ColumnSpecial special = ColumnSpecial::NONE;
     std::optional<bool> nullable;
     std::optional<DModifier> dmod;
@@ -90,19 +96,12 @@ public:
     SQLColumn(const SQLColumn & c)
     {
         this->cname = c.cname;
-        this->tp = c.tp->typeDeepCopy();
+        this->tp = c.tp ? c.tp->typeDeepCopy() : nullptr;
         this->special = c.special;
         this->nullable = std::optional<bool>(c.nullable);
         this->dmod = std::optional<DModifier>(c.dmod);
     }
-    SQLColumn(SQLColumn && c) noexcept
-    {
-        this->cname = c.cname;
-        this->tp = c.tp->typeDeepCopy();
-        this->special = c.special;
-        this->nullable = std::optional<bool>(c.nullable);
-        this->dmod = std::optional<DModifier>(c.dmod);
-    }
+    SQLColumn(SQLColumn && c) noexcept = default;
     SQLColumn & operator=(const SQLColumn & c)
     {
         if (this == &c)
@@ -110,374 +109,409 @@ public:
             return *this;
         }
         this->cname = c.cname;
-        delete this->tp;
-        this->tp = c.tp->typeDeepCopy();
+        this->tp = c.tp ? c.tp->typeDeepCopy() : nullptr;
         this->special = c.special;
         this->nullable = std::optional<bool>(c.nullable);
         this->dmod = std::optional<DModifier>(c.dmod);
         return *this;
     }
-    SQLColumn & operator=(SQLColumn && c) noexcept
-    {
-        if (this == &c)
-        {
-            return *this;
-        }
-        this->cname = c.cname;
-        delete this->tp;
-        this->tp = c.tp;
-        c.tp = nullptr;
-        this->special = c.special;
-        this->nullable = std::optional<bool>(c.nullable);
-        this->dmod = std::optional<DModifier>(c.dmod);
-        return *this;
-    }
-    ~SQLColumn() { delete tp; }
+    SQLColumn & operator=(SQLColumn && c) noexcept = default;
+    ~SQLColumn() = default;
 
-    bool canBeInserted() const { return !dmod.has_value() || dmod.value() == DModifier::DEF_DEFAULT; }
+    [[nodiscard]] bool canBeInserted() const;
 
-    String getColumnName() const;
+    [[nodiscard]] String getColumnName() const;
 };
 
-struct SQLIndex
+struct WithCluster
 {
 public:
-    uint32_t iname = 0;
+    String name;
+    std::optional<String> cluster;
+
+    [[nodiscard]] const std::optional<String> & getCluster() const { return cluster; }
+
+    void setName(SQLIdentifier * f) const;
 };
 
-struct SQLDatabase
+struct SQLDatabase : WithCluster
 {
 public:
     bool random_engine = false;
-    uint32_t dname = 0, nparams = 0;
-    DatabaseEngineValues deng;
-    std::optional<String> cluster;
+    String keeper_path;
+    String shard_name;
+    String replica_name;
+    uint32_t replica_counter = 0;
+    uint32_t shard_counter = 0;
+    uint32_t backup_number = 0;
+    DatabaseEngineValues deng{};
     DetachStatus attached = DetachStatus::ATTACHED;
     IntegrationCall integration = IntegrationCall::None;
     /// For DataLakeCatalog
     LakeCatalog catalog = LakeCatalog::None;
     LakeStorage storage = LakeStorage::All;
     LakeFormat format = LakeFormat::All;
+    /// For Cluster and Remote, the database they proxy (for Overlay, its first source)
+    String proxy_target;
 
-    static void setRandomDatabase(RandomGenerator & rg, SQLDatabase & d) { d.random_engine = rg.nextMediumNumber() < 4; }
+    static void setRandomDatabase(RandomGenerator & rg, SQLDatabase & d);
 
-    static void setName(Database * db, const uint32_t name) { db->set_database("d" + std::to_string(name)); }
+    static void setName(SQLIdentifier * db, const String & name);
 
-    bool isAtomicDatabase() const { return deng == DatabaseEngineValues::DAtomic; }
+    [[nodiscard]] bool isReplicatedDatabase() const;
 
-    bool isMemoryDatabase() const { return deng == DatabaseEngineValues::DMemory; }
+    [[nodiscard]] bool isSharedDatabase() const;
 
-    bool isReplicatedDatabase() const { return deng == DatabaseEngineValues::DReplicated; }
+    [[nodiscard]] bool isBackupDatabase() const;
 
-    bool isSharedDatabase() const { return deng == DatabaseEngineValues::DShared; }
+    [[nodiscard]] bool isOrdinaryDatabase() const;
 
-    bool isLazyDatabase() const { return deng == DatabaseEngineValues::DLazy; }
+    [[nodiscard]] bool isDataLakeCatalogDatabase() const;
 
-    bool isOrdinaryDatabase() const { return deng == DatabaseEngineValues::DOrdinary; }
+    [[nodiscard]] bool isClusterDatabase() const;
 
-    bool isDataLakeCatalogDatabase() const { return deng == DatabaseEngineValues::DDataLakeCatalog; }
+    [[nodiscard]] bool isRemoteDatabase() const;
 
-    bool isReplicatedOrSharedDatabase() const { return isReplicatedDatabase() || isSharedDatabase(); }
+    [[nodiscard]] bool isOverlayDatabase() const;
 
-    const std::optional<String> & getCluster() const { return cluster; }
+    /// Cluster, Remote, RemoteSecure or Overlay: a read-through view of databases elsewhere
+    [[nodiscard]] bool isProxyDatabase() const;
 
-    bool isAttached() const { return attached == DetachStatus::ATTACHED; }
+    [[nodiscard]] bool isReplicatedOrSharedDatabase() const;
 
-    bool isDettached() const { return attached != DetachStatus::ATTACHED; }
+    [[nodiscard]] bool isAttached() const;
 
-    void setName(Database * db) const { SQLDatabase::setName(db, dname); }
+    [[nodiscard]] bool isDettached() const;
 
-    String getName() const { return "d" + std::to_string(dname); }
+    void setName(SQLIdentifier * db) const;
 
-    String getSparkCatalogName() const;
+    [[nodiscard]] String getName() const;
+
+    [[nodiscard]] String getSparkCatalogName() const;
 
     void setDatabasePath(RandomGenerator & rg, const FuzzConfig & fc);
 
-    void finishDatabaseSpecification(DatabaseEngine * de, bool add_params);
+    void finishDatabaseSpecification(DatabaseEngine * de);
 };
 
-struct SQLBase
+/// Bundles a table engine value with its optional engine option (Replicated/Shared), so the main
+/// engine and an alias/distributed sub-engine can be classified through the same helpers.
+struct TableEngineDescriptor
 {
-public:
-    String prefix;
-    bool is_temp = false, is_deterministic = false, has_metadata = false, has_partition_by = false, has_order_by = false,
-         random_engine = false, can_run_merges = true;
-    uint32_t tname = 0;
-    std::shared_ptr<SQLDatabase> db = nullptr;
-    std::optional<String> cluster, file_comp, partition_strategy, partition_columns_in_data_file, storage_class_name, host_params,
-        bucket_path;
-    DetachStatus attached = DetachStatus::ATTACHED;
-    std::optional<TableEngineOption> toption;
-    TableEngineValues teng = TableEngineValues::Null, sub = TableEngineValues::Null;
-    PeerTableDatabase peer_table = PeerTableDatabase::None;
-    std::optional<InOutFormat> file_format;
-    IntegrationCall integration = IntegrationCall::None;
+    TableEngineValues value = TableEngineValues::Null;
+    std::optional<TableEngineOption> option;
+    bool is_deterministic = false;
+    /// An insert into a UNIQUE KEY table overwrites the rows with the same key
+    bool has_unique_key = false;
 
-    SQLBase() = default;
-    explicit SQLBase(const String && p)
-        : prefix(p)
+    TableEngineDescriptor() = default;
+    explicit TableEngineDescriptor(const TableEngineValues value_)
+        : value(value_)
     {
     }
+
+    [[nodiscard]] bool isMergeTreeFamily() const;
+
+    [[nodiscard]] bool isLogFamily() const;
+
+    [[nodiscard]] bool isShared() const;
+
+    [[nodiscard]] bool isReplicated() const;
+
+    [[nodiscard]] bool supportsFinal() const;
+
+    [[nodiscard]] bool hasSignColumn() const;
+
+    [[nodiscard]] bool hasVersionColumn() const;
+
+    [[nodiscard]] bool areInsertsAppends() const;
+
+    [[nodiscard]] bool isDeterministic() const { return is_deterministic; }
+};
+
+struct SQLBase : WithCluster
+{
+public:
+    uint32_t counter = 0;
+    bool is_temp = false;
+    bool has_partition_by = false;
+    bool has_order_by = false;
+    bool random_engine = false;
+    bool can_run_merges = true;
+    uint32_t replica_counter = 0;
+    uint32_t shard_counter = 0;
+    std::shared_ptr<SQLDatabase> db = nullptr;
+    std::optional<String> file_comp;
+    std::optional<String> partition_strategy;
+    std::optional<String> partition_columns_in_data_file;
+    /// The PARTITION BY of an Iceberg table, which `system.tables` does not show
+    std::optional<String> iceberg_partition_key;
+    std::optional<String> storage_class_name;
+    std::optional<String> host_params;
+    std::optional<String> bucket_path;
+    std::optional<String> topic;
+    std::optional<String> group;
+    String keeper_path;
+    String shard_name;
+    String replica_db;
+    String replica_table;
+    String replica_name;
+    DetachStatus attached = DetachStatus::ATTACHED;
+    TableEngineDescriptor engine;
+    std::optional<TableEngineDescriptor> subengine;
+    PeerTableDatabase peer_table = PeerTableDatabase::None;
+    std::optional<String> file_format;
+    IntegrationCall integration = IntegrationCall::None;
+    /// The database and table names la Casa del Dolor registered the table with. Its registries of lake and file
+    /// tables are keyed by these names, and they don't follow a `RENAME` or an `EXCHANGE` done in ClickHouse.
+    std::optional<String> dolor_database_name;
+    std::optional<String> dolor_table_name;
+
+    SQLBase() = default;
+    explicit SQLBase(const String && n) { name = n; }
     virtual ~SQLBase() = default;
     SQLBase(const SQLBase &) = default;
     SQLBase & operator=(const SQLBase &) = default;
     SQLBase(SQLBase &&) = default;
     SQLBase & operator=(SQLBase &&) = default;
 
-    static void setDeterministic(const FuzzConfig & fc, RandomGenerator & rg, SQLBase & b)
+    static void setDeterministic(const FuzzConfig & fc, RandomGenerator & rg, SQLBase & b);
+
+    /// Assign a synthetic sub-engine that does not correspond to a concrete target table
+    /// (Distributed placeholder, ExternalDistributed remote kind, random engine). It inherits this
+    /// table's determinism so isDeterministic() is not dragged to false by the descriptor default.
+    void setSyntheticSubengine(const TableEngineValues sub_value)
     {
-        b.is_deterministic = rg.nextMediumNumber() <= fc.deterministic_prob;
-        b.random_engine = !b.is_deterministic && rg.nextMediumNumber() < 6;
+        subengine = TableEngineDescriptor{sub_value};
+        subengine->is_deterministic = engine.is_deterministic;
     }
 
-    static bool supportsFinal(const TableEngineValues teng)
+    [[nodiscard]] bool isDeterministic() const;
+
+    [[nodiscard]] bool isMergeTreeFamily(bool as_alias = false) const;
+
+    [[nodiscard]] bool isLogFamily(bool as_alias = false) const;
+
+    [[nodiscard]] bool isSharedMergeTree(bool as_alias = false) const;
+
+    [[nodiscard]] bool isReplicatedMergeTree(bool as_alias = false) const;
+
+    [[nodiscard]] bool isReplicatedOrSharedMergeTree(bool as_alias = false) const;
+
+    [[nodiscard]] bool isShared(bool as_alias = false) const;
+
+    /// The engine is `v`, or with `as_alias` an `Alias` of a `v` table
+    [[nodiscard]] bool hasEngine(const TableEngineValues v, const bool as_alias) const
     {
-        return teng >= TableEngineValues::ReplacingMergeTree && teng <= TableEngineValues::VersionedCollapsingMergeTree;
+        return engine.value == v
+            || (as_alias && engine.value == TableEngineValues::Alias && subengine.has_value() && subengine->value == v);
     }
 
-    bool isMergeTreeFamily() const
+    [[nodiscard]] bool isFileEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::File, as_alias); }
+    [[nodiscard]] bool isSummingMergeTree(const bool as_alias = false) const { return hasEngine(TableEngineValues::SummingMergeTree, as_alias); }
+    [[nodiscard]] bool isJoinEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Join, as_alias); }
+    [[nodiscard]] bool isNullEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Null, as_alias); }
+    [[nodiscard]] bool isSetEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Set, as_alias); }
+    [[nodiscard]] bool isBufferEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Buffer, as_alias); }
+    [[nodiscard]] bool isRocksEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::EmbeddedRocksDB, as_alias); }
+    [[nodiscard]] bool isMySQLEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isPostgreSQLEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isSQLiteEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::SQLite, as_alias); }
+    [[nodiscard]] bool isMongoDBEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::MongoDB, as_alias); }
+    [[nodiscard]] bool isRedisEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Redis, as_alias); }
+    [[nodiscard]] bool isS3Engine(const bool as_alias = false) const { return hasEngine(TableEngineValues::S3, as_alias); }
+    [[nodiscard]] bool isS3QueueEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::S3Queue, as_alias); }
+    [[nodiscard]] bool isAnyS3Engine(bool as_alias = false) const;
+    [[nodiscard]] bool isAzureEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::AzureBlobStorage, as_alias); }
+    [[nodiscard]] bool isAzureQueueEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::AzureQueue, as_alias); }
+    [[nodiscard]] bool isAnyAzureEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isAnyQueueEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isHudiEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Hudi, as_alias); }
+    [[nodiscard]] bool isDeltaLakeS3Engine(const bool as_alias = false) const { return hasEngine(TableEngineValues::DeltaLakeS3, as_alias); }
+    [[nodiscard]] bool isDeltaLakeAzureEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::DeltaLakeAzure, as_alias); }
+    [[nodiscard]] bool isDeltaLakeLocalEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::DeltaLakeLocal, as_alias); }
+    [[nodiscard]] bool isAnyDeltaLakeEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isIcebergS3Engine(const bool as_alias = false) const { return hasEngine(TableEngineValues::IcebergS3, as_alias); }
+    [[nodiscard]] bool isIcebergAzureEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::IcebergAzure, as_alias); }
+    [[nodiscard]] bool isIcebergLocalEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::IcebergLocal, as_alias); }
+    [[nodiscard]] bool isAnyIcebergEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isPaimonS3Engine(const bool as_alias = false) const { return hasEngine(TableEngineValues::PaimonS3, as_alias); }
+    [[nodiscard]] bool isPaimonAzureEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::PaimonAzure, as_alias); }
+    [[nodiscard]] bool isPaimonLocalEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::PaimonLocal, as_alias); }
+    [[nodiscard]] bool isAnyPaimonEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isAnyLakeEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isOnS3() const;
+    [[nodiscard]] bool isOnAzure() const;
+    [[nodiscard]] bool isOnLocal() const;
+    [[nodiscard]] bool isMergeEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Merge, as_alias); }
+    [[nodiscard]] bool isDistributedEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Distributed, as_alias); }
+    [[nodiscard]] bool isRemoteSecureEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::RemoteSecure, as_alias); }
+    [[nodiscard]] bool isAnyRemoteEngine(bool as_alias = false) const;
+    [[nodiscard]] bool isDictionaryEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Dictionary, as_alias); }
+    [[nodiscard]] bool isGenerateRandomEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::GenerateRandom, as_alias); }
+    [[nodiscard]] bool isURLEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::URL, as_alias); }
+    [[nodiscard]] bool isKeeperMapEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::KeeperMap, as_alias); }
+    [[nodiscard]] bool isExternalDistributedEngine(const bool as_alias = false) const
     {
-        return teng >= TableEngineValues::MergeTree && teng <= TableEngineValues::VersionedCollapsingMergeTree;
+        return hasEngine(TableEngineValues::ExternalDistributed, as_alias);
     }
-
-    bool isLogFamily() const { return teng >= TableEngineValues::StripeLog && teng <= TableEngineValues::TinyLog; }
-
-    bool isSharedMergeTree() const { return isMergeTreeFamily() && toption.has_value() && toption.value() == TableEngineOption::TShared; }
-
-    bool isReplicatedMergeTree() const
+    [[nodiscard]] bool isMaterializedPostgreSQLEngine(const bool as_alias = false) const
     {
-        return isMergeTreeFamily() && toption.has_value() && toption.value() == TableEngineOption::TReplicated;
+        return hasEngine(TableEngineValues::MaterializedPostgreSQL, as_alias);
     }
+    [[nodiscard]] bool isArrowFlightEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::ArrowFlight, as_alias); }
+    [[nodiscard]] bool isAliasEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Alias, as_alias); }
+    [[nodiscard]] bool isKafkaEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::Kafka, as_alias); }
+    [[nodiscard]] bool isNATSEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::NATS, as_alias); }
+    [[nodiscard]] bool isRabbitMQEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::RabbitMQ, as_alias); }
 
-    bool isReplicatedOrSharedMergeTree() const { return isReplicatedMergeTree() || isSharedMergeTree(); }
+    /// Kafka, NATS or RabbitMQ: a broker that la Casa del Dolor feeds
+    [[nodiscard]] bool isAnyStreamingEngine(bool as_alias = false) const;
 
-    bool isShared() const { return toption.has_value() && toption.value() == TableEngineOption::TShared; }
+    /// File, S3, AzureBlobStorage or URL: one data file that la Casa del Dolor may write
+    [[nodiscard]] bool isDataFileEngine() const;
 
-    bool isFileEngine() const { return teng == TableEngineValues::File; }
+    /// The name la Casa del Dolor gives the engine of a table it handles
+    [[nodiscard]] String getDolorEngineName() const;
 
-    bool isJoinEngine() const { return teng == TableEngineValues::Join; }
+    /// Whether la Casa del Dolor can find the table by its current name. It looks up lake and file tables in its
+    /// registries and fails for an unknown name, while for the streaming engines it falls back to another table.
+    [[nodiscard]] bool isKnownToDolorByCurrentName() const;
 
-    bool isNullEngine() const { return teng == TableEngineValues::Null; }
+    [[nodiscard]] bool isTimeSeriesEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::TimeSeries, as_alias); }
 
-    bool isSetEngine() const { return teng == TableEngineValues::Set; }
+    [[nodiscard]] bool isFileLogEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::FileLog, as_alias); }
 
-    bool isBufferEngine() const { return teng == TableEngineValues::Buffer; }
+    [[nodiscard]] bool isNotTruncableEngine() const;
 
-    bool isRocksEngine() const { return teng == TableEngineValues::EmbeddedRocksDB; }
+    [[nodiscard]] bool isEngineReplaceable() const;
 
-    bool isMySQLEngine() const
-    {
-        return teng == TableEngineValues::MySQL || (isExternalDistributedEngine() && sub == TableEngineValues::MySQL);
-    }
+    [[nodiscard]] bool isAnotherRelationalDatabaseEngine() const;
 
-    bool isPostgreSQLEngine() const
-    {
-        return teng == TableEngineValues::PostgreSQL || teng == TableEngineValues::MaterializedPostgreSQL
-            || (isExternalDistributedEngine()
-                && (sub == TableEngineValues::PostgreSQL || sub == TableEngineValues::MaterializedPostgreSQL));
-    }
+    [[nodiscard]] bool hasDatabasePeer() const;
 
-    bool isSQLiteEngine() const { return teng == TableEngineValues::SQLite; }
+    [[nodiscard]] bool hasMySQLPeer() const;
 
-    bool isMongoDBEngine() const { return teng == TableEngineValues::MongoDB; }
+    [[nodiscard]] bool hasPostgreSQLPeer() const;
 
-    bool isRedisEngine() const { return teng == TableEngineValues::Redis; }
+    [[nodiscard]] bool hasSQLitePeer() const;
 
-    bool isS3Engine() const { return teng == TableEngineValues::S3; }
+    [[nodiscard]] bool hasClickHousePeer() const;
 
-    bool isS3QueueEngine() const { return teng == TableEngineValues::S3Queue; }
+    [[nodiscard]] bool isAttached() const;
 
-    bool isAnyS3Engine() const { return isS3Engine() || isS3QueueEngine(); }
+    [[nodiscard]] bool isDettached() const;
 
-    bool isAzureEngine() const { return teng == TableEngineValues::AzureBlobStorage; }
+    [[nodiscard]] String getDatabaseName() const;
 
-    bool isAzureQueueEngine() const { return teng == TableEngineValues::AzureQueue; }
+    [[nodiscard]] String getBaseName(bool full = true) const;
 
-    bool isAnyAzureEngine() const { return isAzureEngine() || isAzureQueueEngine(); }
+    [[nodiscard]] String getFullName(bool setdbname) const;
 
-    bool isAnyQueueEngine() const { return isS3QueueEngine() || isAzureQueueEngine(); }
-
-    bool isHudiEngine() const { return teng == TableEngineValues::Hudi; }
-
-    bool isDeltaLakeS3Engine() const { return teng == TableEngineValues::DeltaLakeS3; }
-
-    bool isDeltaLakeAzureEngine() const { return teng == TableEngineValues::DeltaLakeAzure; }
-
-    bool isDeltaLakeLocalEngine() const { return teng == TableEngineValues::DeltaLakeLocal; }
-
-    bool isAnyDeltaLakeEngine() const { return teng >= TableEngineValues::DeltaLakeS3 && teng <= TableEngineValues::DeltaLakeLocal; }
-
-    bool isIcebergS3Engine() const { return teng == TableEngineValues::IcebergS3; }
-
-    bool isIcebergAzureEngine() const { return teng == TableEngineValues::IcebergAzure; }
-
-    bool isIcebergLocalEngine() const { return teng == TableEngineValues::IcebergLocal; }
-
-    bool isAnyIcebergEngine() const { return teng >= TableEngineValues::IcebergS3 && teng <= TableEngineValues::IcebergLocal; }
-
-    bool isOnS3() const { return isIcebergS3Engine() || isDeltaLakeS3Engine() || isAnyS3Engine(); }
-
-    bool isOnAzure() const { return isIcebergAzureEngine() || isDeltaLakeAzureEngine() || isAnyAzureEngine(); }
-
-    bool isOnLocal() const { return isIcebergLocalEngine() || isDeltaLakeLocalEngine(); }
-
-    bool isMergeEngine() const { return teng == TableEngineValues::Merge; }
-
-    bool isDistributedEngine() const { return teng == TableEngineValues::Distributed; }
-
-    bool isDictionaryEngine() const { return teng == TableEngineValues::Dictionary; }
-
-    bool isGenerateRandomEngine() const { return teng == TableEngineValues::GenerateRandom; }
-
-    bool isURLEngine() const { return teng == TableEngineValues::URL; }
-
-    bool isKeeperMapEngine() const { return teng == TableEngineValues::KeeperMap; }
-
-    bool isExternalDistributedEngine() const { return teng == TableEngineValues::ExternalDistributed; }
-
-    bool isMaterializedPostgreSQLEngine() const { return teng == TableEngineValues::MaterializedPostgreSQL; }
-
-    bool isArrowFlightEngine() const { return teng == TableEngineValues::ArrowFlight; }
-
-    bool isAliasEngine() const { return teng == TableEngineValues::Alias; }
-
-    bool isNotTruncableEngine() const;
-
-    bool isEngineReplaceable() const;
-
-    bool isAnotherRelationalDatabaseEngine() const;
-
-    bool hasDatabasePeer() const;
-
-    bool hasMySQLPeer() const { return peer_table == PeerTableDatabase::MySQL; }
-
-    bool hasPostgreSQLPeer() const { return peer_table == PeerTableDatabase::PostgreSQL; }
-
-    bool hasSQLitePeer() const { return peer_table == PeerTableDatabase::SQLite; }
-
-    bool hasClickHousePeer() const { return peer_table == PeerTableDatabase::ClickHouse; }
-
-    const std::optional<String> & getCluster() const { return cluster; }
-
-    bool isAttached() const;
-
-    bool isDettached() const;
-
-    String getDatabaseName() const;
-
-    String getTableName(bool full = true) const;
-
-    String getFullName(bool setdbname) const;
-
-    String getSparkCatalogName() const;
+    [[nodiscard]] String getSparkCatalogName() const;
 
     void setTablePath(RandomGenerator & rg, const FuzzConfig & fc, bool has_dolor);
 
-    String getTablePath(const FuzzConfig & fc) const;
+    [[nodiscard]] String getTablePath() const;
 
-    String getTablePath(RandomGenerator & rg, const FuzzConfig & fc, bool allow_not_deterministic) const;
+    String getTablePath(RandomGenerator & rg, bool allow_not_deterministic) const;
 
-    String getMetadataPath(const FuzzConfig & fc) const;
+    [[nodiscard]] LakeCatalog getLakeCatalog() const;
 
-    LakeCatalog getLakeCatalog() const { return db ? db->catalog : LakeCatalog::None; }
+    [[nodiscard]] LakeStorage getPossibleLakeStorage() const;
 
-    LakeStorage getPossibleLakeStorage() const { return db ? db->storage : LakeStorage::All; }
+    [[nodiscard]] LakeFormat getPossibleLakeFormat() const;
 
-    LakeFormat getPossibleLakeFormat() const { return db ? db->format : LakeFormat::All; }
+    static void setName(ExprSchemaTable * est, const String & name, bool setdbname, std::shared_ptr<SQLDatabase> database);
 
-    static void
-    setName(ExprSchemaTable * est, const String & prefix, const bool setdbname, std::shared_ptr<SQLDatabase> database, const uint32_t name)
-    {
-        String res;
+    void setName(ExprSchemaTable * est, bool setdbname) const;
 
-        if (database || setdbname)
-        {
-            est->mutable_database()->set_database("d" + (database ? std::to_string(database->dname) : "efault"));
-        }
-        if (database && database->catalog != LakeCatalog::None)
-        {
-            res += "test.";
-        }
-        res += prefix + std::to_string(name);
-        est->mutable_table()->set_table(std::move(res));
-    }
-
-    void setName(ExprSchemaTable * est, const bool setdbname) const { SQLBase::setName(est, this->prefix, setdbname, db, tname); }
-
-    void setName(TableEngine * te) const
-    {
-        te->add_params()->mutable_database()->set_database(getDatabaseName());
-        te->add_params()->mutable_table()->set_table(getTableName());
-    }
+    void setName(TableEngine * te) const;
 };
 
 struct SQLTable : SQLBase
 {
 public:
-    uint32_t col_counter = 0, idx_counter = 0, proj_counter = 0, constr_counter = 0, freeze_counter = 0;
-    std::unordered_map<uint32_t, SQLColumn> cols, staged_cols;
-    std::unordered_map<uint32_t, SQLIndex> idxs, staged_idxs;
-    std::unordered_set<uint32_t> projs, staged_projs, constrs, staged_constrs;
-    std::unordered_map<uint32_t, String> frozen_partitions;
+    uint32_t col_counter = 0;
+    uint32_t idx_counter = 0;
+    uint32_t hidx_counter = 0;
+    uint32_t proj_counter = 0;
+    uint32_t hproj_counter = 0;
+    uint32_t constr_counter = 0;
+    std::unordered_map<String, SQLColumn> cols;
+    std::unordered_map<String, SQLColumn> staged_cols;
+    std::unordered_map<String, String> frozen_partitions;
+    /// Names of hypothetical (WHAT-IF) indexes and projections created on this table. They are
+    /// session scoped on the server, so this is best effort only.
+    std::unordered_set<String> hypothetical_indexes;
+    std::unordered_set<String> hypothetical_projections;
 
     SQLTable()
         : SQLBase("t")
     {
     }
 
-    size_t numberOfInsertableColumns(bool all) const;
+    [[nodiscard]] size_t numberOfInsertableColumns(bool all) const;
 
-    bool supportsFinal() const
-    {
-        return SQLBase::supportsFinal(teng) || isBufferEngine() || (isDistributedEngine() && SQLBase::supportsFinal(sub));
-    }
+    [[nodiscard]] bool supportsFinal(bool as_alias = false) const;
 
-    bool hasSignColumn() const
-    {
-        return teng >= TableEngineValues::CollapsingMergeTree && teng <= TableEngineValues::VersionedCollapsingMergeTree;
-    }
+    [[nodiscard]] bool hasSignColumn(bool as_alias = false) const;
 
-    bool hasVersionColumn() const { return teng == TableEngineValues::VersionedCollapsingMergeTree; }
+    [[nodiscard]] bool hasVersionColumn(bool as_alias = false) const;
+
+    [[nodiscard]] bool areInsertsAppends(bool as_alias = false) const;
 };
 
 struct SQLView : SQLBase
 {
 public:
-    bool is_materialized = false, is_refreshable = false, has_with_cols = false;
+    bool is_materialized = false;
+    bool is_refreshable = false;
+    bool has_with_cols = false;
     uint32_t staged_ncols = 0;
-    std::unordered_set<uint32_t> cols;
+    std::unordered_set<String> cols;
 
     SQLView()
         : SQLBase("v")
     {
     }
 
-    bool supportsFinal() const { return !this->is_materialized; }
+    [[nodiscard]] bool supportsFinal() const;
 };
 
 struct SQLDictionary : SQLBase
 {
 public:
-    std::unordered_map<uint32_t, SQLColumn> cols;
+    std::unordered_map<String, SQLColumn> cols;
 
     SQLDictionary()
         : SQLBase("d")
     {
     }
 
-    bool supportsFinal() const { return false; }
+    [[nodiscard]] bool supportsFinal() const;
 };
 
-struct SQLFunction
+struct SQLFunction : WithCluster
 {
 public:
     bool is_deterministic = false;
-    uint32_t fname = 0, nargs = 0;
-    std::optional<String> cluster;
+    uint32_t nargs = 0;
+};
 
-    const std::optional<String> & getCluster() const { return cluster; }
+struct SQLPolicy : WithCluster
+{
+public:
+    bool is_row = true;
+    String table_key;
+    /// USING predicate stored at creation time; absent means the policy allows all rows.
+    std::optional<WhereStatement> where_expr;
+    /// True when the policy was created with `TO buzzhouse_oracle_role` — eligible for the row policy oracle.
+    bool targets_oracle_role = false;
 
-    void setName(Function * f) const { f->set_function("f" + std::to_string(fname)); }
+    SQLPolicy() = default;
+    SQLPolicy(const SQLPolicy & other) = default;
+    SQLPolicy & operator=(const SQLPolicy & other) = default;
 };
 
 struct ColumnPathChainEntry
@@ -510,11 +544,15 @@ public:
     {
     }
 
-    const String & getBottomName() const { return path[path.size() - 1].cname; }
+    [[nodiscard]] const String & getBottomName() const;
 
-    SQLType * getBottomType() const { return path[path.size() - 1].tp; }
+    /// Returns the bottom name as a backtick-quoted SQL identifier: `escaped_name`.
+    [[nodiscard]] String getBottomNameSQL() const;
 
-    String columnPathRef(const String & quote = "`") const;
+    [[nodiscard]] SQLType * getBottomType() const;
+
+    /// The dotted path inside `quote`, each name escaped for it, or raw with an empty `quote`
+    [[nodiscard]] String columnPathRef(const String & quote = "`") const;
 };
 
 }

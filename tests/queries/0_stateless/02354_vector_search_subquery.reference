@@ -1,8 +1,8 @@
-Expression (Project names)
-  LazilyRead (Lazily Read)
+Expression ((Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))
+  JoinLazyColumnsStep
     Limit (preliminary LIMIT)
       Sorting (Sorting for ORDER BY)
-        Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+        Expression (((Before ORDER BY + (Projection + Change column names to column identifiers)) + Calculate global row index))
           ReadFromMergeTree (default.tab)
           Indexes:
             PrimaryKey
@@ -15,11 +15,12 @@ Expression (Project names)
               Parts: 1/1
               Granules: 2/4
             Ranges: 1
-Expression (Project names)
-  LazilyRead (Lazily Read)
+    LazilyReadFromMergeTree
+Expression ((Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))
+  JoinLazyColumnsStep
     Limit (preliminary LIMIT)
       Sorting (Sorting for ORDER BY)
-        Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+        Expression (((Before ORDER BY + (Projection + Change column names to column identifiers)) + Calculate global row index))
           ReadFromMergeTree (default.tab)
           Indexes:
             PrimaryKey
@@ -32,11 +33,12 @@ Expression (Project names)
               Parts: 1/1
               Granules: 2/4
             Ranges: 2
-Expression (Project names)
-  LazilyRead (Lazily Read)
+    LazilyReadFromMergeTree
+Expression ((Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))
+  JoinLazyColumnsStep
     Limit (preliminary LIMIT)
       Sorting (Sorting for ORDER BY)
-        Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+        Expression (((Before ORDER BY + (Projection + Change column names to column identifiers)) + Calculate global row index))
           ReadFromMergeTree (default.tab)
           Indexes:
             PrimaryKey
@@ -49,3 +51,4 @@ Expression (Project names)
               Parts: 1/1
               Granules: 2/4
             Ranges: 1
+    LazilyReadFromMergeTree

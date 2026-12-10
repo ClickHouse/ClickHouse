@@ -1,5 +1,5 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
-#include <Processors/Executors/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/createExecutor.h>
 #include <Processors/ISource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
@@ -7,6 +7,7 @@
 #include <Common/setThreadName.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Poco/Event.h>
 
 namespace DB
@@ -21,8 +22,8 @@ namespace ErrorCodes
 class PushingAsyncSource : public ISource
 {
 public:
-    explicit PushingAsyncSource(SharedHeader header)
-        : ISource(header)
+    explicit PushingAsyncSource(SharedHeader header, bool enable_auto_progress)
+        : ISource(header, enable_auto_progress)
     {}
 
     String getName() const override { return "PushingAsyncSource"; }
@@ -75,7 +76,7 @@ private:
 
 struct PushingAsyncPipelineExecutor::Data
 {
-    PipelineExecutorPtr executor;
+    ExecutorPtr executor;
     std::exception_ptr exception;
     PushingAsyncSource * source = nullptr;
     std::atomic_bool is_finished = false;
@@ -96,13 +97,10 @@ struct PushingAsyncPipelineExecutor::Data
     }
 };
 
-static void threadFunction(
-    PushingAsyncPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
+static void threadFunction(PushingAsyncPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
 {
     try
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::PUSHING_ASYNC_EXECUTOR);
-
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -119,12 +117,12 @@ static void threadFunction(
 }
 
 
-PushingAsyncPipelineExecutor::PushingAsyncPipelineExecutor(QueryPipeline & pipeline_) : pipeline(pipeline_)
+PushingAsyncPipelineExecutor::PushingAsyncPipelineExecutor(QueryPipeline & pipeline_, bool report_read_progress) : pipeline(pipeline_)
 {
     if (!pipeline.pushing())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Pipeline for PushingPipelineExecutor must be pushing");
 
-    pushing_source = std::make_shared<PushingAsyncSource>(pipeline.input->getSharedHeader());
+    pushing_source = std::make_shared<PushingAsyncSource>(pipeline.input->getSharedHeader(), report_read_progress);
     connect(pushing_source->getPort(), *pipeline.input);
     pipeline.processors->emplace_back(pushing_source);
 }
@@ -157,22 +155,23 @@ void PushingAsyncPipelineExecutor::start()
     started = true;
 
     data = std::make_unique<Data>();
-    data->executor = std::make_shared<PipelineExecutor>(pipeline.processors, pipeline.process_list_element);
+    data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
+    data->executor->setStepProfiler(pipeline.getStepProfiler());
+    data->executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
     data->source = pushing_source.get();
 
-    auto func = [&, thread_group = CurrentThread::getGroup()]()
+    auto func = [&]()
     {
-        threadFunction(*data, thread_group, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
+        threadFunction(*data, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
     };
 
-    data->thread = ThreadFromGlobalPool(std::move(func));
+    data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::PUSHING_ASYNC_EXECUTOR, std::move(func)));
 }
 
-[[noreturn]] static void throwOnExecutionStatus(PipelineExecutor::ExecutionStatus status)
+[[noreturn]] static void throwOnUnexpectedPipelineFinish(const IProcessor & pushing_source)
 {
-    if (status == PipelineExecutor::ExecutionStatus::CancelledByTimeout
-        || status == PipelineExecutor::ExecutionStatus::CancelledByUser)
+    if (pushing_source.isCancelled())
         throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
 
     throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -188,7 +187,7 @@ void PushingAsyncPipelineExecutor::push(Chunk chunk)
     data->rethrowExceptionIfHas();
 
     if (!is_pushed)
-        throwOnExecutionStatus(data->executor->getExecutionStatus());
+        throwOnUnexpectedPipelineFinish(*pushing_source);
 }
 
 void PushingAsyncPipelineExecutor::push(Block block)
@@ -217,7 +216,7 @@ void PushingAsyncPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
     if (data && !data->is_finished && data->executor)
-        data->executor->cancel();
+        data->executor->cancel(IProcessor::CancelReason::CancelledByUser);
 
     finish();
 }

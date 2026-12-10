@@ -215,8 +215,28 @@ namespace Net
         /// Returns true if the next operation corresponding to
         /// mode will not block, false otherwise.
 
-        bool pollImpl(Poco::Timespan & timeout, int mode);
+        virtual bool pollImpl(Poco::Timespan & timeout, int mode);
         /// Modifies `timeout`
+
+        /// Non-blocking calls, for one thread that sends data and watches for data from the peer.
+        /// A send error is held until the caller has read what arrived. Socket types that buffer
+        /// data or wait in their own way override them.
+
+        virtual int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        /// Returns the ready directions of `mode`, or 0 on timeout; a closed connection is ready for
+        /// both. Lowers `timeout`. A negative `timeout` waits without a limit, a zero one only checks.
+
+        virtual int sendNow(const void * buffer, int length);
+        /// Returns the bytes accepted, 0 when nothing fits, or -1 when a send error is held.
+        /// Waits only for the send throttler. After 0, repeat with the same data and at least the
+        /// same length. A TLS socket can hold accepted bytes; the next call on it sends them, also
+        /// a wait for data.
+
+        virtual int receiveNow(void * buffer, int length);
+        /// Returns the bytes received, 0 when nothing has arrived, or -1 at the end of the stream.
+
+        virtual void throwHeldSendError();
+        /// Throws the held send error, as `sendBytes` would.
 
         virtual void setSendBufferSize(int size);
         /// Sets the size of the send buffer.
@@ -387,6 +407,18 @@ namespace Net
         /// Returns true iff the socket's connection is secure
         /// (using SSL or TLS).
 
+        virtual bool supportsExternalPolling() const;
+        /// Returns true iff an external poller can drive this socket's
+        /// readiness (the non-blocking / EAGAIN model).
+
+        virtual bool supportsNonBlocking() const;
+        /// Returns true iff setBlocking(false) is accepted. A socket that does
+        /// its own waiting rejects it and has to stay in blocking mode.
+
+        virtual bool connectionOpen();
+        /// Returns true iff the peer has not closed the connection,
+        /// checked without consuming pending data or blocking.
+
         int socketError();
         /// Returns the value of the SO_ERROR socket option.
 
@@ -412,6 +444,9 @@ namespace Net
         /// Returns true iff the underlying socket is initialized.
 
         static void error(int code);
+        /// Throws an appropriate exception for the given error code.
+
+        static void error(int code, const std::string & arg);
         /// Throws an appropriate exception for the given error code.
 
     protected:
@@ -461,9 +496,6 @@ namespace Net
         static void error(const std::string & arg);
         /// Throws an appropriate exception for the last error.
 
-        static void error(int code, const std::string & arg);
-        /// Throws an appropriate exception for the given error code.
-
         void throttleSend(size_t length, bool blocking);
         /// Properly throttles the send operation.
 
@@ -476,6 +508,21 @@ namespace Net
         void useRecvThrottlerBudget(int rc);
         /// Checks the return code `rc` and updates recv throttler budget.
 
+        bool emulatedDontWaitWouldBlock(int flags, int mode);
+        /// Reproduces the per-call contract of `MSG_DONTWAIT` where the platform has no such
+        /// flag - see `MSG_DONTWAIT` in SocketDefs.h. Returns true, with the platform's
+        /// would-block error already set, when the caller asked not to wait and the socket is
+        /// not ready; the caller must then report the would-block result instead of issuing the
+        /// syscall, which would block because the socket itself is still in blocking mode.
+        ///
+        /// Returns false when there is nothing to emulate: the flag was not requested, the
+        /// socket is nonblocking anyway, the socket is ready, or the platform honours the flag
+        /// itself, which is the case everywhere except Windows.
+
+        int sendNowUnthrottled(const void * buffer, int length);
+        int receiveNowUnthrottled(void * buffer, int length);
+        /// `sendNow` and `receiveNow` without the throttler, for a caller that throttles the data itself.
+
     protected:
         SocketImpl(const SocketImpl &);
         SocketImpl & operator=(const SocketImpl &);
@@ -484,16 +531,20 @@ namespace Net
         Poco::Timespan _recvTimeout;
         Poco::Timespan _sndTimeout;
         bool _blocking;
-        bool _isBrokenTimeout;
 
         static constexpr size_t THROTTLER_QUANTUM = 32 * 1024;
+        static constexpr size_t THROTTLER_MAX_BLOCK_NS = 20'000'000'000ull;
         size_t _recvThrottlerBudget;
         size_t _sndThrottlerBudget;
         ThrottlerPtr _recvThrottler;
         ThrottlerPtr _sndThrottler;
 
+        /// The `errno` of the failed `sendNow`, or 0; cleared with a new descriptor.
+        int _heldSendError = 0;
+
         friend class Socket;
         friend class SecureSocketImpl;
+        friend class NonBlockingFilterBIO;
         friend class PollSetImpl;
     };
 
@@ -515,7 +566,12 @@ namespace Net
 
     inline int SocketImpl::lastError()
     {
+#if defined(POCO_OS_FAMILY_WINDOWS)
+        /// Winsock reports errors through its own channel, not through `errno`.
+        return WSAGetLastError();
+#else
         return errno;
+#endif
     }
 
 

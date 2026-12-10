@@ -2,18 +2,16 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <mutex>
 #include <utility>
-#include <vector>
 
 #include <pcg_random.hpp>
 
 
-#include <Common/randomSeed.h>
-#include <Common/ThreadPool.h>
-#include <Common/SharedMutex.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/SharedMutex.h>
+#include <Common/ThreadPool.h>
+#include <Common/randomSeed.h>
 
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>
@@ -21,6 +19,7 @@
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -66,6 +65,7 @@ public:
         DictionarySourcePtr source_ptr_,
         CacheDictionaryStoragePtr cache_storage_ptr_,
         CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+        ThreadPool & update_thread_pool_,
         CacheDictionaryConfiguration configuration_);
 
     ~CacheDictionary() override;
@@ -85,7 +85,7 @@ public:
         size_t queries = query_count.load();
         if (!queries)
             return 0;
-        return std::min(1.0, static_cast<double>(found_count.load()) / queries);
+        return std::min(1.0, static_cast<double>(found_count.load()) / static_cast<double>(queries));
     }
 
     double getHitRate() const override
@@ -93,7 +93,7 @@ public:
         size_t queries = query_count.load();
         if (!queries)
             return 0;
-        return static_cast<double>(hit_count.load()) / queries;
+        return static_cast<double>(hit_count.load()) / static_cast<double>(queries);
     }
 
     bool supportUpdates() const override { return false; }
@@ -106,6 +106,7 @@ public:
                 getSourceAndUpdateIfNeeded()->clone(),
                 cache_storage_ptr,
                 update_queue.getConfiguration(),
+                update_queue.getThreadPool(),
                 configuration);
     }
 
@@ -145,6 +146,8 @@ public:
 
     std::exception_ptr getLastException() const override;
 
+    void shutdown() const override;
+
     bool hasHierarchy() const override { return dictionary_key_type == DictionaryKeyType::Simple && dict_struct.hierarchical_attribute_index.has_value(); }
 
     ColumnPtr getHierarchy(ColumnPtr key_column, const DataTypePtr & key_type) const override;
@@ -158,17 +161,17 @@ private:
     using FetchResult = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, SimpleKeysStorageFetchResult, ComplexKeysStorageFetchResult>;
 
     MutableColumns aggregateColumnsInOrderOfKeys(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns,
-        const PaddedPODArray<KeyState> & key_index_to_state,
+        PaddedSpan<const KeyState> key_index_to_state,
         IColumn::Filter * default_mask = nullptr) const;
 
     MutableColumns aggregateColumns(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
+        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask = nullptr) const;

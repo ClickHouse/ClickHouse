@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Interpreters/Context.h>
 #include <Common/DNSResolver.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -17,7 +18,10 @@ static DataTypePtr getIPFamilyEnumType()
         {
             {"IPv4",           static_cast<Int8>(Poco::Net::AddressFamily::IPv4)},
             {"IPv6",           static_cast<Int8>(Poco::Net::AddressFamily::IPv6)},
-            {"UNIX_LOCAL",     static_cast<Int8>(Poco::Net::AddressFamily::UNIX_LOCAL)},
+            /// Poco declares `UNIX_LOCAL` only where it has UNIX domain sockets, but this enum is
+            /// the column's type and so part of the table's schema, which must be the same
+            /// everywhere. It is the enumerator that follows `IPv6`.
+            {"UNIX_LOCAL",     static_cast<Int8>(Poco::Net::AddressFamily::IPv6) + 1},
         });
 }
 
@@ -59,3 +63,6 @@ void StorageSystemDNSCache::fillData(MutableColumns & res_columns, ContextPtr, c
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemDNSCache) }

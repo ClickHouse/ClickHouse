@@ -1,18 +1,14 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
-
+#include <Disks/DiskObjectStorage/MetadataStorages/StaticDirectoryIterator.h>
 #include <Disks/IDisk.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StaticDirectoryIterator.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
-#include <Storages/PartitionCommands.h>
+
 #include <Common/ObjectStorageKey.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
-
 #include <Common/filesystemHelpers.h>
-#include <IO/Expect404ResponseScope.h>
 
-#include <filesystem>
+#include <IO/Expect404ResponseScope.h>
 
 
 namespace DB
@@ -21,6 +17,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int FILE_DOESNT_EXIST;
+    extern const int CANNOT_RMDIR;
 }
 
 namespace
@@ -37,7 +34,7 @@ MetadataStorageFromPlainObjectStorage::MetadataStorageFromPlainObjectStorage(
     ObjectStoragePtr object_storage_, String storage_path_prefix_, size_t object_metadata_cache_size)
     : object_storage(object_storage_)
     , storage_path_prefix(std::move(storage_path_prefix_))
-    , storage_path_full(fs::path(object_storage->getRootPrefix()) / storage_path_prefix)
+    , storage_path_full(appendObjectStorageKeySegment(object_storage->getRootPrefix(), storage_path_prefix))
 {
     if (object_metadata_cache_size)
         object_metadata_cache = std::make_shared<CacheBase<UInt128, ObjectMetadataEntry>>(CurrentMetrics::end(), CurrentMetrics::end(), object_metadata_cache_size);
@@ -57,15 +54,15 @@ bool MetadataStorageFromPlainObjectStorage::existsFile(const std::string & path)
 
     /// The path does not correspond to a directory.
     /// This check is required for a local object storage since it supports hierarchy.
-    auto directory = std::filesystem::path(object_key.serialize()) / "";
-    ObjectStorageKey directory_key = getKeyForPath(object_storage->getCommonKeyPrefix(), directory);
-    return !object_storage->exists(StoredObject(directory_key.serialize(), directory));
+    /// The object key already includes the common key prefix, so it is not applied again.
+    auto directory = appendObjectStorageKeySegment(object_key.serialize(), "");
+    return !object_storage->exists(StoredObject(directory, directory));
 }
 
 bool MetadataStorageFromPlainObjectStorage::existsDirectory(const std::string & path) const
 {
     auto key_prefix = getKeyForPath(object_storage->getCommonKeyPrefix(), path).serialize();
-    auto directory = std::filesystem::path(std::move(key_prefix)) / "";
+    auto directory = appendObjectStorageKeySegment(key_prefix, "");
     return object_storage->existsOrHasAnyChild(directory);
 }
 
@@ -114,7 +111,7 @@ std::vector<std::string> MetadataStorageFromPlainObjectStorage::listDirectory(co
 
     RelativePathsWithMetadata files;
     std::string absolute_key = key_prefix;
-    if (!absolute_key.ends_with('/'))
+    if (!absolute_key.empty() && !absolute_key.ends_with('/'))
         absolute_key += '/';
 
     object_storage->listObjects(absolute_key, files, 0);
@@ -141,9 +138,8 @@ DirectoryIteratorPtr MetadataStorageFromPlainObjectStorage::iterateDirectory(con
     auto paths = listDirectory(path);
 
     /// Prepend path, since iterateDirectory() includes path, unlike listDirectory()
-    std::for_each(paths.begin(), paths.end(), [&](auto & child) { child = fs::path(path) / child; });
-    std::vector<std::filesystem::path> fs_paths(paths.begin(), paths.end());
-    return std::make_unique<StaticDirectoryIterator>(std::move(fs_paths));
+    std::for_each(paths.begin(), paths.end(), [&](auto & child) { child = appendObjectStorageKeySegment(path, child); });
+    return std::make_unique<StaticDirectoryIterator>(std::move(paths));
 }
 
 StoredObjects MetadataStorageFromPlainObjectStorage::getStorageObjects(const std::string & path) const
@@ -193,17 +189,16 @@ MetadataStorageFromPlainObjectStorageTransaction::MetadataStorageFromPlainObject
 {
 }
 
-const IMetadataStorage & MetadataStorageFromPlainObjectStorageTransaction::getStorageForNonTransactionalReads() const
+void MetadataStorageFromPlainObjectStorageTransaction::commit(const TransactionCommitOptionsVariant &)
 {
-    return metadata_storage;
 }
 
-std::optional<StoredObjects> MetadataStorageFromPlainObjectStorageTransaction::tryGetBlobsFromTransactionIfExists(const std::string & path) const
+TransactionCommitOutcomeVariant MetadataStorageFromPlainObjectStorageTransaction::tryCommit(const TransactionCommitOptionsVariant &)
 {
-    return metadata_storage.getStorageObjectsIfExist(path);
+    return true;
 }
 
-void MetadataStorageFromPlainObjectStorageTransaction::unlinkFile(const std::string & path)
+void MetadataStorageFromPlainObjectStorageTransaction::unlinkFile(const std::string & path, bool /*if_exists*/, bool /*should_remove_objects*/)
 {
     if (metadata_storage.object_metadata_cache)
     {
@@ -215,29 +210,35 @@ void MetadataStorageFromPlainObjectStorageTransaction::unlinkFile(const std::str
 
     auto object_key = getKeyForPath(object_storage->getCommonKeyPrefix(), path);
     metadata_storage.object_storage->removeObjectIfExists(StoredObject(object_key.serialize()));
-}
-
-UnlinkMetadataFileOperationOutcomePtr MetadataStorageFromPlainObjectStorageTransaction::unlinkMetadata(const std::string & path)
-{
-    unlinkFile(path);
-    return std::make_shared<UnlinkMetadataFileOperationOutcome>(UnlinkMetadataFileOperationOutcome{0});
+    objects_to_remove.push_back(StoredObject(object_key.serialize()));
 }
 
 void MetadataStorageFromPlainObjectStorageTransaction::removeDirectory(const std::string & path)
 {
-    for (auto it = metadata_storage.iterateDirectory(path); it->isValid(); it->next())
-        metadata_storage.object_storage->removeObjectIfExists(StoredObject(it->path()));
+    if (metadata_storage.iterateDirectory(path)->isValid())
+        throw Exception(ErrorCodes::CANNOT_RMDIR, "Cannot remove non-empty directory {} on {}", path, object_storage->getName());
 }
 
-void MetadataStorageFromPlainObjectStorageTransaction::removeRecursive(const std::string & path)
+void MetadataStorageFromPlainObjectStorageTransaction::removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects)
 {
-    /// TODO: Implement recursive listing.
-    removeDirectory(path);
+    for (auto it = metadata_storage.iterateDirectory(path); it->isValid(); it->next())
+    {
+        const auto & child = it->path();
+        if (metadata_storage.existsFile(child))
+            unlinkFile(child, /*if_exists=*/true, /*should_remove_objects=*/true);
+        else
+            removeRecursive(child, should_remove_objects);
+    }
 }
 
-ObjectStorageKey MetadataStorageFromPlainObjectStorageTransaction::generateObjectKeyForPath(const std::string & path) const
+ObjectStorageKey MetadataStorageFromPlainObjectStorageTransaction::generateObjectKeyForPath(const std::string & path)
 {
     return getKeyForPath(object_storage->getCommonKeyPrefix(), path);
+}
+
+StoredObjects MetadataStorageFromPlainObjectStorageTransaction::getSubmittedForRemovalBlobs()
+{
+    return objects_to_remove;
 }
 
 }

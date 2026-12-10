@@ -11,12 +11,22 @@ class ReplicatedDatabaseQueryStatusSource final : public DistributedQueryStatusS
 {
 public:
     ReplicatedDatabaseQueryStatusSource(
-        const String & zk_node_path, const String & zk_replicas_path, ContextPtr context_, const Strings & hosts_to_wait);
+        const String & zookeeper_name_,
+        const String & zk_node_path,
+        const String & zk_replicas_path,
+        ContextPtr context_,
+        const Strings & hosts_to_wait,
+        DDLGuardPtr && database_guard_);
 
     String getName() const override { return "ReplicatedDatabaseQueryStatus"; }
 
 protected:
     ExecutionStatus checkStatus(const String & host_id) override;
+    /// Only opt into the atomic list-with-data when we wait on finished/<host_id> (whose payload is a serialized
+    /// ExecutionStatus). Under database_replicated_enforce_synchronous_settings getNodesToWait() waits on synced/,
+    /// whose nodes carry an empty payload; caching that would make checkStatus deserialize "" and keep the (-1)
+    /// sentinel, so fall back to the per-host finished/ get in that mode.
+    bool wantsFinishedNodeData() const override;
     Chunk generateChunkWithUnfinishedHosts() const override;
     Strings getNodesToWait() override;
     Chunk handleTimeoutExceeded() override;
@@ -26,6 +36,8 @@ protected:
 
 private:
     static Block getSampleBlock();
+    /// A kind of read lock for the database which prevents dropping the database (and its metadata from zk that we use for getting the query status)
+    DDLGuardPtr database_guard;
 
 
 };

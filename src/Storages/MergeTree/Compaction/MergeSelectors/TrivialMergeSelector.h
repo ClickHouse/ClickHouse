@@ -21,9 +21,9 @@ public:
         size_t num_ranges_to_choose = 100;
     };
 
-    PartsRanges select(
+    [[nodiscard]] PartsRanges select(
         const PartsRanges & parts_ranges,
-        const MergeSizes & max_merge_sizes,
+        const MergeConstraints & merge_constraints,
         const RangeFilter & range_filter) const override;
 
 private:

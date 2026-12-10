@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
 
@@ -16,7 +17,11 @@
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
+#include <Interpreters/Context.h>
+
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTSubquery.h>
@@ -25,6 +30,7 @@
 #include <Parsers/ASTSetQuery.h>
 
 #include <Analyzer/ColumnNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/InterpolateNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -36,13 +42,32 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNSUPPORTED_METHOD;
 }
 
-QueryNode::QueryNode(ContextMutablePtr context_, SettingsChanges settings_changes_)
-    : IQueryTreeNode(children_size)
+namespace
+{
+
+ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions & options)
+{
+    auto key_ast = key->toAST(options);
+    /// The analyzer expands a `tuple` GROUP BY key into its arguments, so wrap it to keep it as one key.
+    const auto * function_node = key->as<FunctionNode>();
+    if (function_node && function_node->isResolved() && function_node->getFunctionName() == "tuple")
+        return makeASTFunction("tuple", std::move(key_ast));
+    return key_ast;
+}
+
+}
+
+QueryNode::QueryNode(
+    ContextMutablePtr context_, SettingsChanges settings_changes_, std::vector<String> default_settings_, NameToNameVector query_parameters_)
+    : ITableExpressionNode(children_size)
     , context(std::move(context_))
     , settings_changes(std::move(settings_changes_))
+    , default_settings(std::move(default_settings_))
+    , query_parameters(std::move(query_parameters_))
 {
     children[with_child_index] = std::make_shared<ListNode>();
     children[projection_child_index] = std::make_shared<ListNode>();
@@ -95,7 +120,8 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     projection_nodes.erase(projection_nodes.begin() + write_index, projection_nodes.end());
     projection_columns.erase(projection_columns.begin() + write_index, projection_columns.end());
 
-    if (hasInterpolate())
+    /// A bare `INTERPOLATE` has an empty list and interpolates every column that is not a sort key, so there is nothing to remove from it.
+    if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
     {
         std::unordered_set<String> used_projection_columns;
         for (const auto & projection : projection_columns)
@@ -164,8 +190,11 @@ DataTypePtr QueryNode::getResultType() const
             return makeNullableOrLowCardinalityNullableSafe(projection_columns[0].type);
         }
         else
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "Method getResultType is supported only for correlated query node with 1 column, but got {}",
+            /// Reachable from plain SQL: dropping `EXISTS` from `NOT EXISTS (SELECT * FROM t WHERE t.a = o.b)`
+            /// leaves a correlated subquery of several columns where a single value is expected, so describe
+            /// the query rather than the method that could not answer for it.
+            throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
+                "A correlated subquery used as an expression must return exactly one column, but it returns {}",
                 projection_columns.size());
     }
     throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Method getResultType is supported only for correlated query node");
@@ -183,6 +212,9 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
 
     if (is_cte)
         buffer << ", is_cte: " << is_cte;
+
+    if (is_materialized)
+        buffer << ", is_materialized: " << is_materialized;
 
     if (is_recursive_with)
         buffer << ", is_recursive_with: " << is_recursive_with;
@@ -204,6 +236,11 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
 
     if (is_limit_by_all)
         buffer << ", is_limit_by_all: " << is_limit_by_all;
+
+    if (is_shuffle)
+        buffer << ", is_shuffle: " << is_shuffle;
+    if (is_limit_after_all)
+        buffer << ", is_limit_after_all: " << is_limit_after_all;
 
     std::string group_by_type;
     if (is_group_by_with_rollup)
@@ -250,10 +287,10 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     buffer << std::string(indent + 2, ' ') << "PROJECTION\n";
     getProjection().dumpTreeImpl(buffer, format_state, indent + 4);
 
-    if (getJoinTree())
+    if (children[join_tree_child_index])
     {
         buffer << '\n' << std::string(indent + 2, ' ') << "JOIN TREE\n";
-        getJoinTree()->dumpTreeImpl(buffer, format_state, indent + 4);
+        children[join_tree_child_index]->dumpTreeImpl(buffer, format_state, indent + 4);
     }
 
     if (getPrewhere())
@@ -328,6 +365,18 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         getLimit()->dumpTreeImpl(buffer, format_state, indent + 4);
     }
 
+    if (hasLimitAfter())
+    {
+        buffer << '\n' << std::string(indent + 2, ' ') << "LIMIT AFTER\n";
+        getLimitAfter()->dumpTreeImpl(buffer, format_state, indent + 4);
+    }
+
+    if (hasLimitUntil())
+    {
+        buffer << '\n' << std::string(indent + 2, ' ') << "LIMIT UNTIL\n";
+        getLimitUntil()->dumpTreeImpl(buffer, format_state, indent + 4);
+    }
+
     if (hasOffset())
     {
         buffer << '\n' << std::string(indent + 2, ' ') << "OFFSET\n";
@@ -338,7 +387,11 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     {
         buffer << '\n' << std::string(indent + 2, ' ') << "SETTINGS";
         for (const auto & change : settings_changes)
-            buffer << fmt::format(" {}={}", change.name, toString(change.value));
+            buffer << fmt::format(" {}={}", change.name, fieldToString(change.value));
+        for (const auto & setting_name : default_settings)
+            buffer << fmt::format(" {}=DEFAULT", setting_name);
+        for (const auto & [name, value] : query_parameters)
+            buffer << fmt::format(" param_{}={}", name, quoteString(value));
     }
 }
 
@@ -347,7 +400,7 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
     const auto & rhs_typed = assert_cast<const QueryNode &>(rhs);
 
     return is_subquery == rhs_typed.is_subquery &&
-        (options.ignore_cte || (is_cte == rhs_typed.is_cte && cte_name == rhs_typed.cte_name)) &&
+        (options.ignore_cte || (is_cte == rhs_typed.is_cte && cte_name == rhs_typed.cte_name && is_materialized == rhs_typed.is_materialized)) &&
         is_recursive_with == rhs_typed.is_recursive_with &&
         is_distinct == rhs_typed.is_distinct &&
         is_limit_with_ties == rhs_typed.is_limit_with_ties &&
@@ -358,8 +411,12 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_group_by_all == rhs_typed.is_group_by_all &&
         is_order_by_all == rhs_typed.is_order_by_all &&
         is_limit_by_all == rhs_typed.is_limit_by_all &&
+        is_shuffle == rhs_typed.is_shuffle &&
+        is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
-        settings_changes == rhs_typed.settings_changes;
+        settings_changes == rhs_typed.settings_changes &&
+        default_settings == rhs_typed.default_settings &&
+        query_parameters == rhs_typed.query_parameters;
 }
 
 void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) const
@@ -394,6 +451,7 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         state.update(projection_alias);
     }
 
+    state.update(is_materialized);
     state.update(is_recursive_with);
     state.update(is_distinct);
     state.update(is_limit_with_ties);
@@ -404,6 +462,8 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
     state.update(is_group_by_all);
     state.update(is_order_by_all);
     state.update(is_limit_by_all);
+    state.update(is_shuffle);
+    state.update(is_limit_after_all);
 
     state.update(settings_changes.size());
 
@@ -411,10 +471,27 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
     {
         state.update(setting_change.name.size());
         state.update(setting_change.name);
+        state.update(setting_change.shorthand);
 
         auto setting_change_value_dump = setting_change.value.dump();
         state.update(setting_change_value_dump.size());
         state.update(setting_change_value_dump);
+    }
+
+    state.update(default_settings.size());
+    for (const auto & setting_name : default_settings)
+    {
+        state.update(setting_name.size());
+        state.update(setting_name);
+    }
+
+    state.update(query_parameters.size());
+    for (const auto & [name, value] : query_parameters)
+    {
+        state.update(name.size());
+        state.update(name);
+        state.update(value.size());
+        state.update(value);
     }
 }
 
@@ -424,6 +501,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 
     result_query_node->is_subquery = is_subquery;
     result_query_node->is_cte = is_cte;
+    result_query_node->is_materialized = is_materialized;
     result_query_node->is_recursive_with = is_recursive_with;
     result_query_node->is_distinct = is_distinct;
     result_query_node->is_limit_with_ties = is_limit_with_ties;
@@ -434,9 +512,13 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_group_by_all = is_group_by_all;
     result_query_node->is_order_by_all = is_order_by_all;
     result_query_node->is_limit_by_all = is_limit_by_all;
+    result_query_node->is_shuffle = is_shuffle;
+    result_query_node->is_limit_after_all = is_limit_after_all;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
     result_query_node->settings_changes = settings_changes;
+    result_query_node->default_settings = default_settings;
+    result_query_node->query_parameters = query_parameters;
     result_query_node->projection_aliases_to_override = projection_aliases_to_override;
 
     return result_query_node;
@@ -444,8 +526,9 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 
 ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    auto select_query = std::make_shared<ASTSelectQuery>();
-    select_query->recursive_with = is_recursive_with;
+    auto select_query = make_intrusive<ASTSelectQuery>();
+    /// Preserve the parser invariant `recursive_with -> with() != nullptr`.
+    select_query->recursive_with = is_recursive_with && hasWith();
     select_query->distinct = is_distinct;
     select_query->limit_with_ties = is_limit_with_ties;
     select_query->group_by_with_totals = is_group_by_with_totals;
@@ -454,12 +537,15 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     select_query->group_by_with_grouping_sets = is_group_by_with_grouping_sets;
     select_query->group_by_all = is_group_by_all;
     select_query->order_by_all = is_order_by_all;
+    select_query->shuffle = is_shuffle;
     select_query->limit_by_all = is_limit_by_all;
+    select_query->limit_after_all = is_limit_after_all;
+    select_query->is_view_inner_query = getContext()->isViewInnerQuery();
 
     if (hasWith())
     {
         const auto & with = getWith();
-        auto expression_list_ast = std::make_shared<ASTExpressionList>();
+        auto expression_list_ast = make_intrusive<ASTExpressionList>();
         expression_list_ast->children.reserve(with.getNodes().size());
 
         for (const auto & with_node : with)
@@ -482,10 +568,23 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
             if (with_node_ast_subquery)
                 with_node_ast_subquery->cte_name = "";
 
-            auto with_element_ast = std::make_shared<ASTWithElement>();
+            auto with_element_ast = make_intrusive<ASTWithElement>();
             with_element_ast->name = with_node_cte_name;
             with_element_ast->subquery = std::move(with_node_ast);
             with_element_ast->children.push_back(with_element_ast->subquery);
+            with_element_ast->is_materialized = with_query_node ? with_query_node->isMaterialized() : with_union_node->isMaterialized();
+
+            /// The parser leaves `ASTWithElement::aliases` out of `children`, so match it here.
+            const auto & cte_column_aliases = getColumnAliasesToRestore(with_node);
+            if (!cte_column_aliases.empty())
+            {
+                auto cte_column_aliases_ast = make_intrusive<ASTExpressionList>();
+                cte_column_aliases_ast->children.reserve(cte_column_aliases.size());
+                for (const auto & cte_column_alias : cte_column_aliases)
+                    cte_column_aliases_ast->children.push_back(make_intrusive<ASTIdentifier>(cte_column_alias));
+
+                with_element_ast->aliases = std::move(cte_column_aliases_ast);
+            }
 
             expression_list_ast->children.back() = std::move(with_element_ast);
         }
@@ -512,8 +611,8 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 
     select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(projection_ast));
 
-    ASTPtr tables_in_select_query_ast = std::make_shared<ASTTablesInSelectQuery>();
-    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, getJoinTree(), options);
+    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[join_tree_child_index], options);
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));
 
     if (getPrewhere())
@@ -523,7 +622,30 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
         select_query->setExpression(ASTSelectQuery::Expression::WHERE, getWhere()->toAST(options));
 
     if (!is_group_by_all && hasGroupBy())
-        select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, getGroupBy().toAST(options));
+    {
+        auto keys_to_ast = [&options](const ListNode & keys)
+        {
+            auto keys_ast = make_intrusive<ASTExpressionList>();
+            keys_ast->children.reserve(keys.getNodes().size());
+            for (const auto & key : keys)
+                keys_ast->children.push_back(groupByKeyToAST(key, options));
+            return keys_ast;
+        };
+
+        ASTPtr group_by_ast;
+        if (is_group_by_with_grouping_sets)
+        {
+            auto grouping_sets_ast = make_intrusive<ASTExpressionList>();
+            grouping_sets_ast->children.reserve(getGroupBy().getNodes().size());
+            for (const auto & grouping_set : getGroupBy())
+                grouping_sets_ast->children.push_back(keys_to_ast(grouping_set->as<const ListNode &>()));
+            group_by_ast = std::move(grouping_sets_ast);
+        }
+        else
+            group_by_ast = keys_to_ast(getGroupBy());
+
+        select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by_ast));
+    }
 
     if (hasHaving())
         select_query->setExpression(ASTSelectQuery::Expression::HAVING, getHaving()->toAST(options));
@@ -552,21 +674,30 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     if (hasLimit())
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, getLimit()->toAST(options));
 
+    if (hasLimitAfter())
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_AFTER, getLimitAfter()->toAST(options));
+
+    if (hasLimitUntil())
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_UNTIL, getLimitUntil()->toAST(options));
+
     if (hasOffset())
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, getOffset()->toAST(options));
 
+
     if (hasSettingsChanges())
     {
-        auto settings_query = std::make_shared<ASTSetQuery>();
+        auto settings_query = make_intrusive<ASTSetQuery>();
         settings_query->changes = settings_changes;
+        settings_query->default_settings = default_settings;
+        settings_query->query_parameters = query_parameters;
         settings_query->is_standalone = false;
         select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_query));
     }
 
-    auto result_select_query = std::make_shared<ASTSelectWithUnionQuery>();
+    auto result_select_query = make_intrusive<ASTSelectWithUnionQuery>();
     result_select_query->union_mode = SelectUnionMode::UNION_DEFAULT;
 
-    auto list_of_selects = std::make_shared<ASTExpressionList>();
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
     list_of_selects->children.push_back(std::move(select_query));
 
     result_select_query->children.push_back(std::move(list_of_selects));
@@ -574,7 +705,7 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 
     if (is_subquery)
     {
-        auto subquery = std::make_shared<ASTSubquery>(std::move(result_select_query));
+        auto subquery = make_intrusive<ASTSubquery>(std::move(result_select_query));
         if (options.set_subquery_cte_name)
             subquery->cte_name = cte_name;
         return subquery;

@@ -37,13 +37,25 @@ public:
     bool or_replace = false;
     String storage_name;
 
-    std::shared_ptr<ASTRowPolicyNames> names;
+    boost::intrusive_ptr<ASTRowPolicyNames> names;
     String new_short_name;
 
     std::optional<bool> is_restrictive;
-    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters; /// `nullptr` means set to NONE.
+    /// `nullptr` means set to NONE. The expressions are among `children` as well, so add a filter with `addFilter`.
+    /// A filter is stored, and is evaluated later in the context of the query reading the table.
+    /// The settings of the query that creates the policy fix the meaning of the expression, as they do for
+    /// every stored expression (the division of integers, the mode of `UNION`). But a pass that replaces
+    /// something with its value in the session of that query has to skip the filters: `currentDatabase`
+    /// in a filter is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
+    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
 
-    std::shared_ptr<ASTRolesOrUsersSet> roles;
+    /// A query can set the filter of one type more than once (`USING a, USING b`). The last one is in effect:
+    /// `InterpreterCreateRowPolicyQuery` applies them in order. Every one of them is kept and is formatted,
+    /// in this order: a filter that is replaced is still a part of the text of the query, and what has to be
+    /// hidden in the logs is searched for in the tree.
+    void addFilter(RowPolicyFilterType filter_type, ASTPtr expression);
+
+    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     String getID(char) const override;
     ASTPtr clone() const override;
@@ -56,6 +68,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        for (auto & [_, filter] : filters)
+            f(nullptr, &filter);
+    }
 };
 
 }

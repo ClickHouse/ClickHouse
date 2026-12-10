@@ -1,8 +1,11 @@
 #pragma once
 
 #include <chrono>
+#include <Common/Logger_fwd.h>
+#include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <base/types.h>
@@ -27,6 +30,9 @@ namespace DB
 
 class VirtualColumnsDescription;
 struct KafkaSettings;
+class AlterCommands;
+class ASTSQLSecurity;
+struct StorageInMemoryMetadata;
 
 namespace StorageKafkaUtils
 {
@@ -66,6 +72,12 @@ struct ConsumerStatistics // system.kafka_consumers data
 Names parseTopics(String topic_list);
 String getDefaultClientId(const StorageID & table_id);
 
+/// Parses a broker list value, checks every broker against the remote host filter, and returns the list
+/// rebuilt from the parsed entries - the string to hand to librdkafka in place of the original value.
+/// Throws `UNACCEPTABLE_URL` for a broker the filter does not allow and `BAD_ARGUMENTS` for an entry
+/// whose parse could disagree with librdkafka's.
+String validateBrokerList(const String & broker_list, const ContextPtr & context);
+
 using ErrorHandler = std::function<void(const cppkafka::Error &)>;
 
 void consumerGracefulStop(
@@ -94,6 +106,36 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
 bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
+
+/// Given the full write header and the Kafka virtual column mapping setting, splits columns into
+/// those that should appear in the produced message payload and their positions in the original
+/// header. When `map_virtual_columns_on_write` is `false`, the whole header is used as-is.
+struct PayloadSplit
+{
+    Block format_header;
+    std::vector<size_t> format_column_indices;
+};
+PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
+
+/// `SQL SECURITY NONE` is not supported. A definer runs the schema query, which `ALTER NAMED COLLECTION` must not
+/// change: when the schema in use comes from the table's named collection, a definer is refused.
+void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name);
+
+void checkAlterIsPossible(
+    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name);
+
+void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id);
+
+/// The format settings of the background consumer: with `SQL SECURITY DEFINER` the schema query of
+/// `format_schema_source = 'query'` runs as the definer. `nullopt` means the defaults of `consumer_context`.
+std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
+    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection);
+
+/// Deadline for every offset commit, passed to `cppkafka::Consumer::commit`. Far above
+/// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
+/// rather than the case where no broker is reachable to send one to, so only an undeliverable commit
+/// reaches this one.
+inline constexpr auto COMMIT_TIMEOUT_MS = std::chrono::milliseconds{30000};
 }
 }
 
