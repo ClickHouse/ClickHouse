@@ -500,6 +500,9 @@ private:
             band = std::max(m.height - top - m.padding, 1.0) / static_cast<Float64>(num_categories);
             thickness = (band * BAR_GROUP_SHARE - m.bar_gap * (num_series - 1)) / num_series;
             thickness = std::clamp(thickness, 0.5, m.max_bar_thickness);
+            /// The bars are not thinner than that, and the gaps between them are not smaller.
+            /// If the requested height is not enough for the bars of a category, the chart gets higher.
+            band = std::max(band, thickness * num_series + m.bar_gap * (num_series - 1));
         }
 
         Float64 group_height = thickness * num_series + m.bar_gap * (num_series - 1);
@@ -1347,6 +1350,15 @@ private:
             }
         }
 
+        /// The bars of a value of X, as thin as they can be, with the gaps between them. They have to be inside the plot:
+        /// if the requested width is not enough for them, the chart gets wider.
+        const Float64 min_bar_thickness = m.cells ? 1 : 0.5;
+        if (bars)
+        {
+            auto num_series = static_cast<Float64>(data.series.size());
+            plot_right = std::max(plot_right, plot_left + min_bar_thickness * num_series + m.bar_gap * (num_series - 1));
+        }
+
         const Float64 plot_width = plot_right - plot_left;
         const Float64 x_span = snapped_span > 0 ? snapped_span : plot_width - 2 * x_inset;
         const Float64 y_base = plot_bottom - (centered ? 0.5 : 0);
@@ -1397,9 +1409,10 @@ private:
 
             Float64 thickness = 0;
             if (m.cells)
-                thickness = std::clamp(std::floor(slot_width * BAR_GROUP_SHARE / num_series), 1.0, m.max_bar_thickness);
+                thickness = std::clamp(std::floor(slot_width * BAR_GROUP_SHARE / num_series), min_bar_thickness, m.max_bar_thickness);
             else
-                thickness = std::clamp((slot_width * BAR_GROUP_SHARE - m.bar_gap * (num_series - 1)) / num_series, 0.5, m.max_bar_thickness);
+                thickness = std::clamp(
+                    (slot_width * BAR_GROUP_SHARE - m.bar_gap * (num_series - 1)) / num_series, min_bar_thickness, m.max_bar_thickness);
 
             Float64 group_width = thickness * num_series + m.bar_gap * (num_series - 1);
             Float64 base = map_y(0);
@@ -1411,7 +1424,9 @@ private:
                 {
                     Float64 group_left = map_x(series.x[i]) - group_width / 2;
                     if (m.cells)
-                        group_left = std::clamp(std::round(group_left), plot_left, std::max(plot_right - group_width, plot_left));
+                        group_left = std::round(group_left);
+                    /// The bars that cannot be thinner can take more than the place of their value of X. They stay inside the plot.
+                    group_left = std::clamp(group_left, plot_left, std::max(plot_right - group_width, plot_left));
 
                     ChartScene::Bar bar;
                     bar.series = series_index;

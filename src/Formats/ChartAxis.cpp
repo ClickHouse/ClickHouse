@@ -228,6 +228,22 @@ void addDatesUnderTimes(VectorWithMemoryTracking<ChartTick> & ticks, const DateL
     }
 }
 
+/// The first time after `from` when the offset of the time zone is not the one at `from`.
+/// The offset at `to` is already another one.
+DateLUTImpl::Time firstTimeWithAnotherOffset(const DateLUTImpl & time_zone, DateLUTImpl::Time from, DateLUTImpl::Time to)
+{
+    auto offset = time_zone.timezoneOffset(from);
+    while (to - from > 1)
+    {
+        auto middle = from + (to - from) / 2;
+        if (time_zone.timezoneOffset(middle) == offset)
+            from = middle;
+        else
+            to = middle;
+    }
+    return to;
+}
+
 VectorWithMemoryTracking<ChartTick> makeSubsecondTicks(Float64 min, Float64 max, size_t max_ticks, const DateLUTImpl & time_zone)
 {
     VectorWithMemoryTracking<ChartTick> ticks;
@@ -414,39 +430,36 @@ VectorWithMemoryTracking<ChartTick> makeTimeTicks(Float64 min, Float64 max, size
         case TimeUnit::Minute:
         case TimeUnit::Hour:
         {
-            /// The ticks are at the round times of day of every day, so that they stay round
-            /// after the time zone changes its offset.
+            /// The ticks are at the times when the clock of the time zone shows a round time of day, in the order
+            /// of the time itself. So they stay round after the time zone changes its offset, the hour that is repeated
+            /// when the clocks are set back has its ticks twice, and the hour that is skipped has none.
+            /// Every step is a divisor of a day, so the time of day is round when the local time is.
             auto step_seconds = static_cast<Int64>(step->seconds);
-            Int64 first_day = time_zone.toDayNum(min_time).toUnderType();
-            Int64 last_day = time_zone.toDayNum(max_time).toUnderType();
-
-            for (Int64 day = first_day; day <= last_day; ++day)
+            DateLUTImpl::Time time = min_time;
+            while (time <= max_time)
             {
-                ExtendedDayNum day_num(static_cast<Int32>(day));
-                auto year = time_zone.toYear(day_num);
-                auto month = time_zone.toMonth(day_num);
-                auto day_of_month = time_zone.toDayOfMonth(day_num);
+                auto offset = time_zone.timezoneOffset(time);
+                Int64 local = time + offset;
+                Int64 remainder = local - floorToMultiple(local, step_seconds);
 
-                Int64 second_of_day = 0;
-                if (day == first_day)
-                    second_of_day = std::clamp<Int64>(
-                        floorToMultiple(min_time - time_zone.fromDayNum(day_num), step_seconds) - step_seconds, 0, SECONDS_PER_DAY);
-
-                for (; second_of_day < SECONDS_PER_DAY; second_of_day += step_seconds)
+                DateLUTImpl::Time next = time + step_seconds - remainder;
+                if (remainder == 0)
                 {
+                    Int64 second_of_day = local - floorToMultiple(local, SECONDS_PER_DAY);
                     Int64 hour = second_of_day / 3600;
                     Int64 minute = second_of_day / 60 % 60;
                     Int64 second = second_of_day % 60;
-
-                    auto time = time_zone.makeDateTime(
-                        year, month, day_of_month, static_cast<UInt8>(hour), static_cast<UInt8>(minute), static_cast<UInt8>(second));
-                    if (time > max_time)
-                        break;
 
                     add(time, step->unit == TimeUnit::Second
                         ? fmt::format("{:02}:{:02}:{:02}", hour, minute, second)
                         : fmt::format("{:02}:{:02}", hour, minute));
                 }
+
+                /// If the offset changes on the way, continue from the time of the change:
+                /// the clock can show a round time right after it.
+                if (time_zone.timezoneOffset(next) != offset)
+                    next = firstTimeWithAnotherOffset(time_zone, time, next);
+                time = next;
             }
 
             addDatesUnderTimes(ticks, time_zone);
