@@ -1,0 +1,119 @@
+---
+title: '¿Por qué `system.parts` está vacía para un usuario que tiene `SELECT` sobre ella?'
+sidebarTitle: 'Tables del sistema vacías tras GRANT SELECT'
+slug: /resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select
+description: 'Las filas de system.parts, system.tables y otras tables del sistema se filtran según los privilegios SHOW, por lo que un permiso SELECT únicamente sobre la table del sistema devuelve un resultado vacío.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Troubleshooting']
+keywords: ['system.parts', 'GRANT SELECT', 'SHOW TABLES', 'resultado vacío', 'control de acceso']
+---
+
+`GRANT SELECT ON system.parts` permite a un usuario consultar la table, pero esta solo devuelve las filas correspondientes a las tables que el usuario tiene permiso para ver. Un usuario sin el privilegio `SHOW TABLES` sobre esas tables obtiene un resultado vacío, sin ningún error. Conceda `SHOW TABLES` (o cualquier otro privilegio) sobre las tables cuyas partes necesita ver el usuario.
+
+## Ejemplo {#example}
+
+Como administrador, cree una table y un usuario que pueda leer `system.parts`:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.events SELECT number, 'event' FROM numbers(1000);
+
+CREATE USER monitoring IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT SELECT ON system.parts TO monitoring;
+```
+
+Conéctese como `monitoring` y ejecute:
+
+```sql
+SELECT database, table, name, rows
+FROM system.parts
+WHERE active;
+```
+
+La consulta se ejecuta correctamente y no devuelve ninguna fila. Ahora, como administrador, añada el privilegio que falta:
+
+```sql
+GRANT SHOW TABLES ON db1.* TO monitoring;
+```
+
+La misma consulta, ejecutada como `monitoring`, ahora devuelve la parte:
+
+```text
+   ┌─database─┬─table──┬─name──────┬─rows─┐
+1. │ db1      │ events │ all_1_1_0 │ 1000 │
+   └──────────┴────────┴───────────┴──────┘
+```
+
+`SHOW TABLES` solo muestra metadata. La lectura de la propia tabla `db1.events` se sigue rechazando con `ACCESS_DENIED` hasta que otorgue el permiso `SELECT` sobre ella.
+
+## Por qué ocurre esto {#why-this-happens}
+
+`system.parts` expone los nombres de las bases de datos y las tables, por lo que solo muestra una parte si el usuario actual tiene el privilegio `SHOW TABLES` sobre la table a la que pertenece dicha parte. La comprobación se realiza table por table: un usuario puede ver las partes de algunas tables, pero no las de otras.
+
+Puede conceder `SHOW TABLES` sobre una table, sobre una base de datos o sobre todo:
+
+```sql
+GRANT SHOW TABLES ON db1.events TO monitoring;
+GRANT SHOW TABLES ON db1.* TO monitoring;
+GRANT SHOW TABLES ON *.* TO monitoring;
+```
+
+Un usuario también tiene implícitamente los privilegios `SHOW` sobre un objeto cuando tiene cualquier otro privilegio sobre él. Por ejemplo, un usuario con `SELECT` sobre `db1.events` puede ver las partes de `db1.events` sin necesidad de un permiso `SHOW TABLES` aparte.
+
+## Otras tables del sistema que ocultan filas {#other-system-tables-that-hide-rows}
+
+El mismo filtrado se aplica a otras tables del sistema que describen bases de datos, tables, columnas y diccionarios:
+
+| Tables del sistema                                                                                                                                           | Privilegio que hace visible una fila     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `system.databases`                                                                                                                                           | `SHOW DATABASES` sobre la base de datos  |
+| `system.tables`, `system.detached_tables`                                                                                                                    | `SHOW TABLES` sobre la table             |
+| `system.columns`                                                                                                                                             | `SHOW COLUMNS` sobre la columna          |
+| `system.dictionaries`                                                                                                                                        | `SHOW DICTIONARIES` sobre el diccionario |
+| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` sobre la table             |
+| `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` sobre la table             |
+| `system.data_skipping_indices`, `system.projections`                                                                                                         | `SHOW TABLES` sobre la table             |
+
+`SHOW COLUMNS` implica `SHOW TABLES`, y `SHOW TABLES` o `SHOW DICTIONARIES` implican `SHOW DATABASES`. Para que un usuario de monitorización pueda ver todos los metadata, otorgue el grupo completo:
+
+```sql
+GRANT SHOW ON *.* TO monitoring;
+```
+
+Cualquier usuario puede leer `system.databases`, `system.tables` y `system.columns` sin tener el permiso `SELECT`, y estas tables se filtran de la misma manera.
+
+## Cómo distinguir la falta de un permiso `SELECT` de filas ocultas {#how-to-tell-a-missing-select-grant-from-hidden-rows}
+
+Con el valor predeterminado del parámetro de configuración [`select_from_system_db_requires_grant`](/es/reference/settings/server-settings/settings/access-control#access_control_improvements), la falta de un permiso `SELECT` sobre una tabla del sistema produce un error, no un resultado vacío:
+
+```text
+Code: 497. DB::Exception: monitoring: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+Si la consulta se ejecuta correctamente pero faltan filas, revise los privilegios `SHOW` del usuario:
+
+```sql
+SHOW GRANTS FOR monitoring;
+```
+
+```text
+GRANT SHOW TABLES ON db1.* TO monitoring
+GRANT SELECT ON system.parts TO monitoring
+```
+
+## Documentación relacionada {#related-documentation}
+
+* [`GRANT`: privilegios `SHOW`](/es/reference/statements/grant#show)
+* [`system.parts`](/es/reference/system-tables/parts)
+* [Control de acceso y gestión de cuentas](/es/concepts/features/security/access-rights)
