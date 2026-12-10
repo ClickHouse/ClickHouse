@@ -68,6 +68,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     std::optional<NameSet> supportedPrewhereColumnsForSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;

@@ -469,6 +469,17 @@ HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collecti
     return headers;
 }
 
+bool isNamedCollectionHeaderKey(const String & key)
+{
+    static const re2::RE2 header_key(R"(headers\.header(\[[0-9]*\])?\.(name|value))");
+    return re2::RE2::FullMatch(key, header_key);
+}
+
+bool isNamedCollectionHeaderValueKey(const String & key)
+{
+    return key.ends_with(".value") && isNamedCollectionHeaderKey(key);
+}
+
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
 {
     return {

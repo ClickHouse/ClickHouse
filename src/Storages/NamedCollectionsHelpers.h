@@ -105,6 +105,14 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
 
+/// Whether `key` is a key of the headers that `getHeadersFromNamedCollection` reads: `headers.header.name` and
+/// `headers.header.value`, or `headers.header[N].name` and `headers.header[N].value` (Poco lists the repeated
+/// `header` elements of a configuration file as `header`, `header[1]`, `header[2]`).
+bool isNamedCollectionHeaderKey(const String & key);
+
+/// Whether `key` is a header key (see `isNamedCollectionHeaderKey`) that sets a header value, which is secret.
+bool isNamedCollectionHeaderValueKey(const String & key);
+
 struct ExternalDatabaseEqualKeysSet
 {
     static constexpr std::array<std::pair<std::string_view, std::string_view>, 5> equal_keys{
@@ -175,7 +183,7 @@ void validateNamedCollection(
     const NamedCollection & collection,
     const Keys & required_keys,
     const Keys & optional_keys,
-    const std::vector<std::shared_ptr<re2::RE2>> & optional_regex_keys = {})
+    const std::function<bool(const String &)> & is_optional_key = {})
 {
     NamedCollection::Keys keys = collection.getKeys();
     auto required_keys_copy = required_keys;
@@ -196,12 +204,7 @@ void validateNamedCollection(
         if (required_keys.contains(key))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key {} in named collection", key);
 
-        auto match = std::find_if(
-            optional_regex_keys.begin(), optional_regex_keys.end(),
-            [&](const std::shared_ptr<re2::RE2> & regex) { return re2::RE2::PartialMatch(key, *regex); })
-            != optional_regex_keys.end();
-
-        if (!match)
+        if (!is_optional_key || !is_optional_key(key))
         {
              throw Exception(
                  ErrorCodes::BAD_ARGUMENTS,

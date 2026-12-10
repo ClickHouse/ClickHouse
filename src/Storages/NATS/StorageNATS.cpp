@@ -783,9 +783,23 @@ ActionLock StorageNATS::getActionLock(StorageActionBlockType action_type)
 }
 
 
+void StorageNATS::stopBackgroundWrites()
+{
+    /// The consumers initialization task activates streaming, so it stops first.
+    deactivateTask(initialize_consumers_task);
+    /// Blocking lets the in-flight cycle finish instead of streaming until the time limit, and stopping the consumers
+    /// closes its batch with the rows already read instead of waiting for the flush interval.
+    auto lock = stream_control.block();
+    consumers_stopped = true;
+    deactivateTask(streaming_task);
+    /// The stopped task cannot unsubscribe, and a subscribed consumer keeps taking messages away from its queue group.
+    unsubscribeConsumers(/* discard_unread */ true);
+}
+
 void StorageNATS::shutdown(bool /* is_drop */)
 {
     shutdown_called = true;
+    consumers_stopped = true;
 
     deactivateTask(idle_consumers_task);
     deactivateTask(reconnect_consumers_task);
@@ -860,13 +874,13 @@ INATSConsumerPtr StorageNATS::createConsumer()
     {
         auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group].changed ? (*nats_settings)[NATSSetting::nats_queue_group].value
                                                                                   : getStorageID().getFullTableName();
-        return std::make_shared<NATSCoreConsumer>(configuration, subjects, queue_name, log, shutdown_called);
+        return std::make_shared<NATSCoreConsumer>(configuration, subjects, queue_name, log, consumers_stopped);
     }
 
     auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group];
 
     return std::make_shared<NATSJetStreamConsumer>(
-        configuration, std::move(stream_name), getConsumerName(), subjects, queue_name, log, shutdown_called);
+        configuration, std::move(stream_name), getConsumerName(), subjects, queue_name, log, consumers_stopped);
 }
 
 INATSProducerPtr StorageNATS::createProducer(String subject)
