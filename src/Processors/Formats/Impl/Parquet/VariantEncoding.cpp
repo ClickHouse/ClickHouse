@@ -228,6 +228,7 @@ struct DecodeContext
     size_t max_depth;
     bool escape_dots_in_json_keys;
     bool check_conversion_from_numbers_to_enum;
+    TypedPathCasts * typed_path_casts;
 };
 
 void checkDepth(const DecodeContext & context, size_t depth)
@@ -699,22 +700,26 @@ void decodeValueIntoTypedPath(
     std::string_view data, size_t pos, const DecodeContext & context, size_t depth, const DataTypePtr & typed_type, IColumn & target)
 {
     const String type_name = getValueTypeName(data, pos);
-    if (type_name == typed_type->getName())
+    const String typed_type_name = typed_type->getName();
+    if (type_name == typed_type_name)
     {
         decodeValueIntoColumn(data, pos, context, depth, target);
         return;
     }
 
-    /// TODO: Add a fast path for simple conversions (number -> number, string -> number,
-    /// number -> string, etc.) that doesn't create a column and call castColumn: that is too
-    /// expensive to do per single value.
     const DataTypePtr type = getDataTypesCache().getType(type_name);
+    /// Types can be equal under different names, e.g. `Decimal(9, 2)` and `Decimal(5, 2)`.
+    if (type->equals(*typed_type))
+    {
+        decodeValueIntoColumn(data, pos, context, depth, target);
+        return;
+    }
+
+    /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    const ColumnPtr casted = castColumn(
-        {std::move(value_column), type, ""},
-        typed_type,
-        InternalCastSettings{.check_conversion_from_numbers_to_enum = context.check_conversion_from_numbers_to_enum});
+    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
+    const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
 }
 
@@ -1109,7 +1114,10 @@ const ColumnString & unwrapLeaf(const IColumn & column, const NullMap *& out_nul
         out_null_map = &nullable->getNullMapData();
         inner = &nullable->getNestedColumn();
     }
-    return assert_cast<const ColumnString &>(*inner);
+    const auto * string = typeid_cast<const ColumnString *>(inner);
+    if (!string)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed Parquet variant: metadata and value leaves must be binary strings");
+    return *string;
 }
 
 struct JSONNode
@@ -1458,7 +1466,7 @@ private:
             ReadBufferFromMemory buf(dynamic.getSharedVariant().getDataAt(variant.offsetAt(row)));
             const DataTypePtr value_type = decodeDataType(buf);
             auto value_column = value_type->createColumn();
-            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, FormatSettings{});
+            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, getDefaultFormatSettings());
             encode(*value_column, *value_type, 0, out);
             return;
         }
@@ -1609,14 +1617,15 @@ VariantValueDecoder::VariantValueDecoder(DataTypePtr output_type_, String column
         chassert(isDynamic(inner_type));
 }
 
-void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output) const
+void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_view value_blob, IColumn & output)
 {
     const Metadata parsed_metadata = parseMetadata(metadata_blob);
     const DecodeContext context{
         .metadata = parsed_metadata,
         .max_depth = settings.max_depth,
         .escape_dots_in_json_keys = settings.escape_dots_in_json_keys,
-        .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum};
+        .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+        .typed_path_casts = &typed_path_casts};
 
     /// `Nullable(JSON)`: values are decoded into the nested column, nulls (of the whole group or a variant
     /// null) get the default of `output_type`, NULL for a nullable column.
@@ -1677,7 +1686,7 @@ void decodeVariantColumn(
     const NullMap * value_nulls = nullptr;
     const ColumnString & value_strings = unwrapLeaf(value, value_nulls);
 
-    const VariantValueDecoder decoder(output_type, column_name, settings);
+    VariantValueDecoder decoder(output_type, column_name, settings);
 
     for (size_t row = 0; row < num_rows; ++row)
     {

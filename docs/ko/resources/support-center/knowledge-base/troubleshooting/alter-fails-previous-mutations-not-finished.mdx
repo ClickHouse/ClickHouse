@@ -1,0 +1,163 @@
+---
+title: 'ALTER 실행 시 발생하는 "Previous mutation queries are not finished yet" 오류 해결'
+sidebarTitle: '미완료 뮤테이션(unfinished mutations)으로 인한 ALTER 차단'
+slug: /resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished
+description: '테이블의 이전 뮤테이션이 완료되지 않아 ALTER가 거부되거나 실패하는 경우의 해결 방법입니다. system.mutations에서 멈춘 뮤테이션을 찾아 KILL MUTATION으로 제거하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['mutation', 'ALTER', 'KILL MUTATION', 'system.mutations', 'latest_fail_reason', 'DROP PROJECTION', 'UNFINISHED', 'stuck mutation']
+---
+
+동일한 테이블의 이전 뮤테이션이 아직 완료되지 않아 `ALTER`가 실행되지 않습니다. 흔한 원인은 시도할 때마다 실패하는 뮤테이션입니다. 이 경우 그 이후에 제출된 모든 작업이 해당 뮤테이션 뒤에서 큐에 쌓여 대기하게 됩니다. [`system.mutations`](/ko/reference/system-tables/mutations)에서 해당 뮤테이션을 찾아 `latest_fail_reason`을 확인한 후, 완료될 때까지 기다리거나 [`KILL MUTATION`](/ko/reference/statements/kill#kill-mutation)으로 제거하십시오.
+
+## 오류 {#the-error}
+
+ClickHouse Cloud에서는 `DROP PROJECTION`과 같은 `ALTER` 문이 다음과 같은 형식의 메시지와 함께 거부될 수 있습니다:
+
+```text
+Previous <N> mutation queries are not finished yet. First not done mutation ID: <mutation_id>, first not done mutation query '<command>'. Last not done mutation ID: <mutation_id>, last not done mutation query: '<command>' Probably too many alters executing concurrently (highly not recommended). You can retry this error.
+```
+
+이 메시지는 테이블의 미완료 뮤테이션(unfinished mutations) 중 가장 오래된 것과 가장 최근 것을 알려 주고, 재시도를 권장합니다. 재시도는 이러한 뮤테이션이 진행될 때에만 효과가 있습니다. 미완료 뮤테이션(unfinished mutations) 중 하나가 시도할 때마다 실패한다면 그 뮤테이션부터 처리하십시오.
+
+같은 상황에서 자가 관리형 `MergeTree` 테이블은 아래 예시와 같이 이를 다른 방식으로 보고합니다. 진단 방법과 해결 방법은 동일합니다.
+
+## 예시 {#example}
+
+테이블을 생성하고, 성공할 수 없는 뮤테이션을 만듭니다:
+
+```sql
+CREATE TABLE page_views
+(
+    view_date Date,
+    user_id UInt64,
+    duration_text String,
+    duration UInt32 DEFAULT 0,
+    PROJECTION by_user (SELECT user_id, count() GROUP BY user_id)
+)
+ENGINE = MergeTree
+ORDER BY (view_date, user_id);
+
+INSERT INTO page_views (view_date, user_id, duration_text) VALUES
+    ('2026-11-01', 1, '12'),
+    ('2026-11-01', 2, '48'),
+    ('2026-11-02', 1, 'n/a');
+
+-- 'n/a' is not a number, so this mutation fails on every attempt.
+ALTER TABLE page_views UPDATE duration = toUInt32(duration_text) WHERE 1;
+```
+
+뮤테이션은 기본적으로 비동기로 실행되므로 `UPDATE`는 오류 없이 반환됩니다. 그러나 이후에 실행하는 `ALTER`는 실패합니다.
+
+```sql
+ALTER TABLE page_views DROP PROJECTION by_user;
+```
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutations 'mutation_2.txt, mutation_3.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query. (UNFINISHED)
+```
+
+이 자가 관리형 테이블에서는 `ALTER`가 롤백되지 않습니다. `SHOW CREATE TABLE page_views`의 결과에는 더 이상 프로젝션(projection)이 표시되지 않으며, `DROP PROJECTION by_user`는 실패 중인 뮤테이션 뒤에 `mutation_3.txt`로 큐에 추가됩니다. 실패한 뮤테이션은 재시도 간격을 점차 늘려 가며 재시도되므로, 타이밍에 따라서는 SQL 문이 이 오류를 반환하기까지 오래 대기할 수도 있습니다.
+
+## 큐를 막고 있는 뮤테이션 찾기 {#find-the-mutation-that-blocks-the-queue}
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views' AND NOT is_done
+ORDER BY create_time
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+mutation_id:        mutation_2.txt
+command:            (UPDATE duration = toUInt32(duration_text) WHERE 1)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+
+Row 2:
+──────
+mutation_id:        mutation_3.txt
+command:            (DROP PROJECTION by_user)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+```
+
+여기서는 긴 `latest_fail_reason` 값을 줄여서 표시합니다. 결과(result)는 다음과 같이 해석하십시오.
+
+* 실패는 같은 시도에서 파트에 적용된 모든 뮤테이션에 대해 기록되므로, 모든 행(rows)에 동일한 `latest_fail_reason`이 표시될 수 있습니다. 행의 위치만으로는 어떤 뮤테이션이 실패하는지 알 수 없습니다. 실패하는 뮤테이션보다 먼저 제출되었지만 아직 적용되지 않은 정상 뮤테이션도 같은 사유를 보고하기 때문입니다.
+* 실패하는 뮤테이션은 `command`로 찾으십시오. 사유의 전체 텍스트에는 `while executing` 뒤에 실패한 표현식이 나옵니다. 이 예시에서는 `toUInt32(duration_text)`이며, 이를 포함하는 것은 `mutation_2.txt`뿐입니다. 사유만으로 판단하기 어렵다면 완료되지 않은 각 명령의 표현식을 `SELECT`로 테스트하십시오.
+* `latest_fail_reason`이 비어 있고 쿼리를 두 번 실행하는 사이에 `parts_to_do` 값이 줄어든다면 뮤테이션이 정상적으로 진행 중이라는 뜻입니다. 완료될 때까지 기다린 후 `ALTER`를 다시 실행하십시오.
+* 실행할 때마다 동일한 `latest_fail_reason`이 나타난다면 뮤테이션이 저절로 완료되지 않는다는 뜻입니다.
+
+ClickHouse Cloud에서는 어느 노드에서든 `system.mutations`를 조회하면 모든 뮤테이션을 확인할 수 있습니다. 자가 관리형 클러스터에서는 `clusterAllReplicas`를 사용해 모든 레플리카에 쿼리하십시오.
+
+## 멈춘 뮤테이션 제거 {#remove-the-stuck-mutation}
+
+```sql
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'page_views' AND mutation_id = 'mutation_2.txt';
+```
+
+```text
+   ┌─kill_status─┬─database─┬─table──────┬─mutation_id────┬─command─────────────────────────────────────────────┐
+1. │ waiting     │ default  │ page_views │ mutation_2.txt │ (UPDATE duration = toUInt32(duration_text) WHERE 1) │
+   └─────────────┴──────────┴────────────┴────────────────┴─────────────────────────────────────────────────────┘
+```
+
+이제 그 뒤에서 큐에 대기 중이던 뮤테이션이 완료됩니다.
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views'
+ORDER BY create_time;
+```
+
+```text
+   ┌─mutation_id────┬─command───────────────────┬─is_done─┬─parts_to_do─┐
+1. │ mutation_3.txt │ (DROP PROJECTION by_user) │       1 │           0 │
+   └────────────────┴───────────────────────────┴─────────┴─────────────┘
+```
+
+다음 사항에 유의하십시오.
+
+* `KILL MUTATION`은 뮤테이션이 이미 재작성한 파트를 롤백하지 않습니다.
+* ClickHouse Cloud에서는 앞에 다른 장기 실행 뮤테이션이 있으면, 중지된 뮤테이션이 한동안 `is_killed = 1` 및 `is_done = 0` 상태로 남아 있을 수 있습니다.
+* 실패한 `ALTER`를 다시 실행하기 전에 `SHOW CREATE TABLE`과 `system.mutations`를 확인하십시오. 이 예시처럼 이미 적용되었거나 큐에서 대기 중일 수 있습니다.
+
+그런 다음 원인을 해결하고 뮤테이션을 다시 제출하십시오. 이 예시에서는 특정 행 하나에서 예외를 발생시키는 함수가 원인입니다.
+
+```sql
+ALTER TABLE page_views UPDATE duration = toUInt32OrZero(duration_text) WHERE 1
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM page_views ORDER BY view_date, user_id;
+```
+
+```text
+   ┌──view_date─┬─user_id─┬─duration_text─┬─duration─┐
+1. │ 2026-11-01 │       1 │ 12            │       12 │
+2. │ 2026-11-01 │       2 │ 48            │       48 │
+3. │ 2026-11-02 │       1 │ n/a           │        0 │
+   └────────────┴─────────┴───────────────┴──────────┘
+```
+
+## 관련 오류 {#a-related-error}
+
+미완료 뮤테이션(Unfinished Mutation)에서 사용 중인 컬럼을 삭제하거나 이름을 변경하는 `ALTER`는 즉시 거부되며, 해결 방법은 동일합니다.
+
+```text
+Code: 36. DB::Exception: Cannot drop column duration_text because it's affected by mutation with ID 'mutation_2.txt' which is not finished yet. Wait this mutation, or KILL it with command "KILL MUTATION WHERE mutation_id = 'mutation_2.txt'". (BAD_ARGUMENTS)
+```
+
+## 방지 방법 {#how-to-avoid-it}
+
+* 뮤테이션을 제출하기 전에 `UPDATE` 또는 `DELETE`의 표현식을 `SELECT`로 먼저 테스트하십시오. 예시에서 `SELECT count() FROM page_views WHERE toUInt32OrNull(duration_text) IS NULL`은 `1`을 반환하는데, 이것이 바로 `toUInt32`를 실패하게 만드는 행입니다.
+* 하나의 테이블에 여러 `ALTER` SQL 문을 동시에 보내지 마십시오. [하나의 테이블에 대한 동시 `ALTER` 할당](/ko/reference/statements/alter/index#concurrent-alter-assignment-on-one-table)에 설명된 대로 하나의 SQL 문으로 합치거나, 하나씩 순서대로 실행하면서 각 SQL 문이 완료될 때까지 기다리십시오.
+* 미완료 뮤테이션(unfinished mutations)의 수를 모니터링하십시오. 자세한 내용은 [활성 또는 큐에 대기 중인 뮤테이션 수는 어떻게 확인합니까?](/ko/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations)를 참고하십시오.

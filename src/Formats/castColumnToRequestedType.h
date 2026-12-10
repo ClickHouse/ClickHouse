@@ -4,6 +4,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -35,7 +36,7 @@ void castColumnToRequestedType(ColumnWithTypeAndName & column, const DataTypePtr
 
 /// Same, but only the rows that `null_map` leaves unset are converted; the others get the default of `requested_type`.
 void castColumnToRequestedType(ColumnWithTypeAndName & column, const DataTypePtr & requested_type,
-    const PaddedPODArray<UInt8> & null_map, const RequestedTypeCastSettings & settings = {});
+    PaddedSpan<const UInt8> null_map, const RequestedTypeCastSettings & settings = {});
 
 /// Defaults of `header_column`'s type for a column the data lacks, marked as missing; THERE_IS_NO_COLUMN unless `allow_missing_columns`.
 ColumnPtr createMissingColumn(const ColumnWithTypeAndName & header_column, size_t num_rows, bool allow_missing_columns, size_t column_i,

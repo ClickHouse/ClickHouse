@@ -39,7 +39,7 @@ void castImpl(
 ColumnPtr castRowsNotInNullMap(
     const ColumnWithTypeAndName & column,
     const DataTypePtr & requested_type,
-    const NullMap & null_map,
+    NullMapView null_map,
     const RequestedTypeCastSettings & settings)
 {
     IColumn::Filter visible_rows(null_map.size());
@@ -285,7 +285,7 @@ void castColumnToRequestedType(
 void castColumnToRequestedType(
     ColumnWithTypeAndName & column,
     const DataTypePtr & requested_type,
-    const NullMap & null_map,
+    NullMapView null_map,
     const RequestedTypeCastSettings & settings)
 {
     if (column.type->equals(*requested_type))

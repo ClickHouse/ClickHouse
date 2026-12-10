@@ -146,4 +146,28 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     return result;
 }
 
+CastColumnToType::CastColumnToType(DataTypePtr type_)
+    : type(std::move(type_))
+{
+}
+
+ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
+{
+    if (arg.type->equals(*type))
+        return castColumn(arg, type);
+
+    const size_t rows = arg.column->size();
+    if (!type_name.column || type_name.column->size() != rows)
+        type_name = {DataTypeString().createColumnConst(rows, type->getName()), std::make_shared<DataTypeString>(), ""};
+
+    ColumnsWithTypeAndName arguments{arg, type_name};
+    PreparedCast & cast = casts[arg.type->getName()];
+    if (!cast.executable)
+    {
+        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr);
+        cast.executable = cast.function->prepare(arguments);
+    }
+    return cast.executable->execute(arguments, type, rows, /* dry_run = */ false);
+}
+
 }
