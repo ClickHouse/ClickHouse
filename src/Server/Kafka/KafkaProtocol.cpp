@@ -11,6 +11,7 @@
 #include <snappy.h>
 
 #include <bit>
+#include <limits>
 
 
 namespace DB
@@ -259,6 +260,10 @@ void Writer::string(std::string_view s)
 {
     if (flexible)
         unsignedVarInt(s.size() + 1);
+    else if (s.size() > static_cast<size_t>(std::numeric_limits<Int16>::max()))
+        /// A wrapped length would make the response unreadable for the client.
+        throw Error(ErrorCode::UNKNOWN_SERVER_ERROR, ErrorCodes::TOO_LARGE_STRING_SIZE,
+            "A string of {} bytes does not fit into a Kafka response of this version", s.size());
     else
         int16(static_cast<Int16>(s.size()));
     out.append(s);
@@ -284,6 +289,9 @@ void Writer::bytes(std::string_view s)
 {
     if (flexible)
         unsignedVarInt(s.size() + 1);
+    else if (s.size() > static_cast<size_t>(std::numeric_limits<Int32>::max()))
+        throw Error(ErrorCode::UNKNOWN_SERVER_ERROR, ErrorCodes::TOO_LARGE_STRING_SIZE,
+            "A byte array of {} bytes does not fit into a Kafka response", s.size());
     else
         int32(static_cast<Int32>(s.size()));
     out.append(s);
