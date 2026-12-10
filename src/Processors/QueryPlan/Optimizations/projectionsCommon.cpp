@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -16,6 +17,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -23,6 +25,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 namespace DB
@@ -137,6 +140,28 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading)
     }
 
     return {};
+}
+
+bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
+{
+    if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
+        return false;
+    const auto * const_col = typeid_cast<const ColumnConst *>(node.column.get());
+    if (!const_col)
+        return false;
+
+    /// The same value of another type is another argument: `a + 1.0` is not `a + 1`.
+    /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
+    if (applyVisitor(FieldToDataType(), literal)->getName() != node.result_type->getName())
+        return false;
+
+    const Field value = const_col->getField();
+    /// `-0.` equals `0.`, but `divide` tells them apart.
+    if (value.getType() == Field::Types::Float64 && literal.getType() == Field::Types::Float64
+        && std::signbit(value.safeGet<Float64>()) != std::signbit(literal.safeGet<Float64>()))
+        return false;
+
+    return accurateEquals(value, literal);
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)
