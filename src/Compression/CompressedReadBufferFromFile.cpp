@@ -33,12 +33,17 @@ bool CompressedReadBufferFromFile::startPartialDecompression(size_t size_decompr
 
     const char * frame = compressed_buffer + header_size;
     const size_t frame_size = size_compressed_without_checksum - header_size;
+    const bool copy_frame
+        = frame < own_compressed_buffer.data() || frame + frame_size > own_compressed_buffer.data() + own_compressed_buffer.size();
+    /// Before `start`: a throwing allocation must not leave a frame in progress whose source is in `file_in`'s buffer.
+    if (copy_frame)
+        own_compressed_buffer.resize(frame_size);
+
     if (!partial_decompressor.start(frame, frame_size, memory.data(), size_decompressed))
         return false;
 
-    if (frame < own_compressed_buffer.data() || frame + frame_size > own_compressed_buffer.data() + own_compressed_buffer.size())
+    if (copy_frame)
     {
-        own_compressed_buffer.resize(frame_size);
         memcpy(own_compressed_buffer.data(), frame, frame_size);
         own_compressed_buffer_header_init = false;
         partial_decompressor.relocateSource(own_compressed_buffer.data());
