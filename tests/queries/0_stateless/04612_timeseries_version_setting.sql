@@ -9,6 +9,8 @@
 SET allow_experimental_time_series_table = 1;
 
 DROP TABLE IF EXISTS ts_version;
+DROP TABLE IF EXISTS ts_version_12;
+DROP TABLE IF EXISTS ts_version_11;
 DROP TABLE IF EXISTS ts_version_10;
 DROP TABLE IF EXISTS ts_version_9;
 DROP TABLE IF EXISTS ts_version_8;
@@ -42,6 +44,8 @@ SELECT extract(create_table_query, 'version = (\d+)'),
     FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version';
 
 SELECT '--- PromQL works on tables of every supported version ---';
+CREATE TABLE ts_version_12 ENGINE = TimeSeries SETTINGS version = 12;
+CREATE TABLE ts_version_11 ENGINE = TimeSeries SETTINGS version = 11;
 CREATE TABLE ts_version_10 ENGINE = TimeSeries SETTINGS version = 10;
 CREATE TABLE ts_version_9 ENGINE = TimeSeries SETTINGS version = 9;
 CREATE TABLE ts_version_8 ENGINE = TimeSeries SETTINGS version = 8;
@@ -64,6 +68,8 @@ SELECT count() FROM prometheusQuery(ts_version_7, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_8, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_9, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_10, 'up', 1000);
+SELECT count() FROM prometheusQuery(ts_version_11, 'up', 1000);
+SELECT count() FROM prometheusQuery(ts_version_12, 'up', 1000);
 
 DROP TABLE ts_version_0;
 DROP TABLE ts_version_1;
@@ -76,4 +82,6 @@ DROP TABLE ts_version_7;
 DROP TABLE ts_version_8;
 DROP TABLE ts_version_9;
 DROP TABLE ts_version_10;
+DROP TABLE ts_version_11;
+DROP TABLE ts_version_12;
 DROP TABLE ts_version;
