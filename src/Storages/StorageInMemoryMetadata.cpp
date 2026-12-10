@@ -199,6 +199,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());

@@ -55,6 +55,10 @@ public:
     /// with the definer's default roles), so such a query reads it transparently.
     bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
+    /// `EXPLAIN` shows the plan of the query, so there a view that runs with other privileges and is transparent otherwise
+    /// is sealed as well if the user may not see its plan.
+    bool isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
     StoragePtr tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const;
