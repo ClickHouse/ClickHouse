@@ -1,0 +1,23 @@
+-- an unused aggregate is not calculated when the CTE is ordered by another column
+0
+1
+2
+-- the same with LIMIT BY and HAVING of another column
+0
+1
+2
+-- a column used by ORDER BY is calculated anyway, so the CTE stays materialized
+1
+-- the same for a column used by another column
+1
+-- a CTE read only under LIMIT 0 in the plan of a CTE that is read is not calculated
+0
+0
+-- the same under an always-false filter
+0
+0
+-- that CTE is calculated when it is also read by a live branch
+0
+0
+3
+3
