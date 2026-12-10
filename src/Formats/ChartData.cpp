@@ -12,6 +12,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST.h>
 #include <Parsers/parseQuery.h>
+#include <Common/Arena.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/UTF8Helpers.h>
@@ -168,6 +169,8 @@ struct TextColumn
 {
     ColumnPtr holder;
     SerializationPtr serialization;
+    /// The place where a key is written before it is copied.
+    Arena arena;
 
     TextColumn(const ColumnPtr & column, const DataTypePtr & type)
         : holder(column->convertToFullIfWrapped())
@@ -175,14 +178,22 @@ struct TextColumn
     {
     }
 
-    /// What tells the values apart: the key of a category or of a series. It is the value itself, in its binary form,
-    /// and not its text: two different values can have the same text, such as the two times of the hour
+    /// What tells the values apart: the key of a category or of a series. It is the value itself, in the form
+    /// that `GROUP BY` has for its keys, so the values that are one group there are one category here.
+    /// It is not the text of the value: two different values can have the same text, such as the two times of the hour
     /// that is repeated when the clocks are set back, or two strings that differ in a control character.
-    [[nodiscard]] String key(size_t row, const FormatSettings & settings) const
+    /// And it is not the binary format of the value: for the same `JSON` object, it depends on how the column keeps its paths.
+    [[nodiscard]] String key(size_t row)
     {
-        WriteBufferFromOwnString buf;
-        serialization->serializeBinary(*holder, row, buf, settings);
-        return std::move(buf.str());
+        const char * begin = nullptr;
+        auto serialized = holder->serializeValueIntoArena(row, arena, begin, nullptr);
+        String res(serialized);
+
+        /// The key is the last allocation of the arena, as it is for the keys of `GROUP BY`. The memory is taken back,
+        /// so the arena does not grow with the number of the rows.
+        [[maybe_unused]] void * head = arena.rollback(serialized.size());
+        chassert(head == serialized.data());
+        return res;
     }
 
     /// The text of the value as it is shown.
@@ -419,7 +430,7 @@ void fillHeatmapData(
 
             if (y_texts)
             {
-                auto [it, inserted] = row_indices.try_emplace(y_texts->key(row, settings), data.y_categories.size());
+                auto [it, inserted] = row_indices.try_emplace(y_texts->key(row), data.y_categories.size());
                 if (inserted)
                 {
                     if (data.y_categories.size() >= MAX_HEATMAP_ROWS)
@@ -435,7 +446,7 @@ void fillHeatmapData(
             size_t first_series = 0;
             if (series_texts)
             {
-                auto [it, inserted] = series_indices.try_emplace(series_texts->key(row, settings), data.series.size());
+                auto [it, inserted] = series_indices.try_emplace(series_texts->key(row), data.series.size());
                 if (inserted)
                 {
                     if (data.series.size() >= MAX_SERIES)
@@ -765,7 +776,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             Float64 x = 0;
             if (x_texts)
             {
-                auto [it, inserted] = category_indices.try_emplace(x_texts->key(row, settings), data.categories.size());
+                auto [it, inserted] = category_indices.try_emplace(x_texts->key(row), data.categories.size());
                 if (inserted)
                     data.categories.push_back(x_texts->text(row, settings));
                 x = static_cast<Float64>(it->second);
@@ -794,7 +805,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             size_t first_series = 0;
             if (series_texts)
             {
-                auto [it, inserted] = first_series_of_key.try_emplace(series_texts->key(row, settings), data.series.size());
+                auto [it, inserted] = first_series_of_key.try_emplace(series_texts->key(row), data.series.size());
                 if (inserted)
                 {
                     if (data.series.size() + y_names.size() > MAX_SERIES)

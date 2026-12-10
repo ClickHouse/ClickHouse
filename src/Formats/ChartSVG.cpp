@@ -425,6 +425,7 @@ ChartMetrics getChartMetricsSVG(size_t width, size_t height, bool auto_height, s
     metrics.auto_height = auto_height;
     metrics.char_width = CHARACTER_WIDTH;
     metrics.line_height = LINE_HEIGHT;
+    metrics.title_char_width = CHARACTER_WIDTH * TITLE_FONT_SIZE / FONT_SIZE;
     metrics.title_height = TITLE_HEIGHT;
     metrics.padding = 12;
     metrics.label_gap = 6;

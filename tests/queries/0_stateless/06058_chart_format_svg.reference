@@ -118,7 +118,7 @@
 <rect class="bg" width="100%" height="100%"/>
 <path class="bar s0" d="M102 73H211Q215 73 215 77V93Q215 97 211 97H102Z"><title>&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;&apos;: 1</title></path>
 <path class="axis" d="M102 62V108"/>
-<text x="12" y="27.2" class="title">&lt;/title&gt;&lt;script&gt;alert(2)&lt;/scr…</text>
+<text x="12" y="27.2" class="title">&lt;/title&gt;&lt;script&gt;alert(2)&lt;…</text>
 <text x="12" y="45.6">&lt;/text&gt;&lt;script&gt;</text>
 <text x="96" y="88.6" text-anchor="end">&lt;script&gt;ale…</text>
 <text x="221" y="88.6" class="value">1</text>

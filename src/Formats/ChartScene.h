@@ -23,6 +23,8 @@ struct ChartMetrics
     /// The advance of a character (approximate, if the font is not known) and the height of a line of text.
     Float64 char_width = 1;
     Float64 line_height = 1;
+    /// The same for the title, which can have a larger font.
+    Float64 title_char_width = 1;
     Float64 title_height = 1;
 
     /// Empty space around the chart.

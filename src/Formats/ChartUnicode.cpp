@@ -595,6 +595,7 @@ ChartMetrics getChartMetricsUnicode(size_t width, size_t height, bool auto_heigh
     metrics.auto_height = auto_height;
     metrics.char_width = 1;
     metrics.line_height = 1;
+    metrics.title_char_width = 1;
     metrics.title_height = 1;
     metrics.padding = 0;
     metrics.label_gap = 1;

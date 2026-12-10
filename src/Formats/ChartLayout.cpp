@@ -312,8 +312,8 @@ private:
     ChartScene scene;
     bool with_tooltips = false;
 
-    /// The place in the caption for the key of a heatmap of a single series, after its name.
-    std::optional<ChartScene::Point> ramp_place;
+    /// The text of the name of the single series of a heatmap, in the caption. The key of the colors is after it.
+    std::optional<size_t> key_name;
 
     [[nodiscard]] Float64 textWidth(const String & text) const
     {
@@ -366,8 +366,10 @@ private:
 
         if (!data.title.empty())
         {
+            /// The title can have a larger font than the other texts.
+            auto max_title_characters = static_cast<size_t>(std::max((right - left) / m.title_char_width, 1.0));
             scene.title = data.title;
-            addText(left, y, truncate(data.title, max_characters), Anchor::Start, TextRole::Title);
+            addText(left, y, truncate(data.title, max_title_characters), Anchor::Start, TextRole::Title);
             y += m.title_height;
         }
 
@@ -395,15 +397,11 @@ private:
         else if (data.series.size() == 1 && !data.series.front().name.empty())
         {
             /// A single series needs no legend: its name is enough.
-            String name = data.series.front().name;
+            /// In a heatmap, it is followed by the key of the colors with the smallest and the largest value at its ends.
+            /// The largest value is not known yet: see `layoutHeatmap`.
             if (data.type == ChartType::Heatmap)
-            {
-                /// It is followed by the key of the colors with the smallest and the largest value at its ends.
-                auto reserved = static_cast<size_t>((m.ramp_width + 2 * m.label_gap) / m.char_width) + 10;
-                name = truncate(name, std::max<size_t>(max_characters, reserved + 8) - reserved);
-                ramp_place = ChartScene::Point{.x = left + textWidth(name) + m.char_width, .y = y};
-            }
-            addText(left, y, truncate(name, max_characters), Anchor::Start, TextRole::Label);
+                key_name = scene.texts.size();
+            addText(left, y, truncate(data.series.front().name, max_characters), Anchor::Start, TextRole::Label);
             y += m.line_height;
         }
 
@@ -1062,14 +1060,27 @@ private:
         scene.tiles.push_back(std::move(tiles));
 
         /// The key of a single series: its colors, with zero and the largest sum at the ends.
-        if (ramp_place && num_series == 1)
+        Float64 key_right = 0;
+        if (key_name)
         {
-            Float64 x = ramp_place->x;
-            addText(x, ramp_place->y, "0", Anchor::Start, TextRole::Label);
+            String largest_label = formatChartNumber(largest.front());
+            Float64 key_width = textWidth("0") + m.label_gap + m.ramp_width + m.label_gap + textWidth(largest_label);
+
+            /// The name is shortened to leave a place for the key after it, but not below eight characters.
+            Float64 place_for_name = right_edge - left_edge - key_width - m.char_width;
+            size_t max_name_characters = place_for_name > 0 ? static_cast<size_t>(place_for_name / m.char_width) : 0;
+            String name = truncate(data.series.front().name, std::max<size_t>(max_name_characters, 8));
+
+            Float64 x = scene.texts[*key_name].x + textWidth(name) + m.char_width;
+            Float64 y = scene.texts[*key_name].y;
+            scene.texts[*key_name].text = std::move(name);
+
+            addText(x, y, "0", Anchor::Start, TextRole::Label);
             x += textWidth("0") + m.label_gap;
-            scene.ramps.push_back({.x = x, .y = ramp_place->y, .width = m.ramp_width, .series = 0});
+            scene.ramps.push_back({.x = x, .y = y, .width = m.ramp_width, .series = 0});
             x += m.ramp_width + m.label_gap;
-            addText(x, ramp_place->y, formatChartNumber(largest.front()), Anchor::Start, TextRole::Label);
+            key_right = x + textWidth(largest_label);
+            addText(x, y, std::move(largest_label), Anchor::Start, TextRole::Label);
         }
 
         /// The vertical axis.
@@ -1126,7 +1137,10 @@ private:
         scene.plot_top = top;
         scene.plot_right = plot_right;
         scene.plot_bottom = plot_bottom;
-        scene.width = std::max(m.width, plot_right + m.padding);
+        /// The key of the colors has a fixed width, and the largest sum at its end is written in full.
+        /// If the requested width is not enough for them after a short name, the chart gets wider:
+        /// a key that is cut says nothing, and a number that is cut is another number.
+        scene.width = std::max({m.width, plot_right + m.padding, key_right + m.padding});
         scene.height = bottom + m.padding;
     }
 
