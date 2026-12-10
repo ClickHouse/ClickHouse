@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <iostream>
 #include <filesystem>
 #include <optional>
@@ -6,6 +7,8 @@
 
 #include <csignal>
 #include <sys/stat.h>
+#include <poll.h>
+#include <array>
 
 #if defined(OS_LINUX)
     #include <syscall.h>
@@ -43,6 +46,7 @@
 #include <Poco/Util/XMLConfiguration.h>
 
 #include "config.h"
+#include "config_tools.h"
 
 /// Embedded configuration files used inside the install program
 constexpr unsigned char resource_config_xml[] =
@@ -95,6 +99,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int CANNOT_KILL;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_POLL;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
 }
 
 }
@@ -117,17 +124,81 @@ namespace po = boost::program_options;
 namespace fs = std::filesystem;
 
 
+/// Forward stdout and stderr of a child command to our own streams concurrently.
+/// Draining one of them to EOF before reading the other one deadlocks when the command
+/// (or a process it spawns that inherits the pipes, like `clickhouse-server --daemon`)
+/// fills the pipe of the other stream and blocks on writing to it.
+static void forwardCommandOutput(int child_stdout, int child_stderr)
+{
+    struct Stream
+    {
+        int from = -1;
+        int to = -1;
+        bool open = true;
+    };
+    std::array<Stream, 2> streams{{{child_stdout, STDOUT_FILENO}, {child_stderr, STDERR_FILENO}}};
+    std::array<char, 16384> buf{};
+
+    while (streams[0].open || streams[1].open)
+    {
+        std::array<pollfd, 2> fds{};
+        std::array<Stream *, 2> polled{};
+        nfds_t num_fds = 0;
+        for (auto & stream : streams)
+        {
+            if (!stream.open)
+                continue;
+            fds[num_fds] = {.fd = stream.from, .events = POLLIN, .revents = 0};
+            polled[num_fds] = &stream;
+            ++num_fds;
+        }
+
+        if (::poll(fds.data(), num_fds, -1) < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the output of a command");
+        }
+
+        for (nfds_t i = 0; i < num_fds; ++i)
+        {
+            if (fds[i].revents == 0)
+                continue;
+
+            Stream & stream = *polled[i];
+            ssize_t bytes_read = ::read(stream.from, buf.data(), buf.size());
+            if (bytes_read < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN)
+                    continue;
+                throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read the output of a command");
+            }
+            if (bytes_read == 0)
+            {
+                stream.open = false;
+                continue;
+            }
+
+            for (ssize_t written = 0; written < bytes_read;)
+            {
+                ssize_t res = ::write(stream.to, buf.data() + written, bytes_read - written);
+                if (res < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    throw ErrnoException(ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Cannot forward the output of a command");
+                }
+                written += res;
+            }
+        }
+    }
+}
+
 static auto executeScript(const std::string & command, bool throw_on_error = false)
 {
     auto sh = ShellCommand::execute(command);
 
-    WriteBufferFromFileDescriptor wb_stdout(STDOUT_FILENO);
-    copyData(sh->out, wb_stdout);
-    wb_stdout.finalize();
-
-    WriteBufferFromFileDescriptor wb_stderr(STDERR_FILENO);
-    copyData(sh->err, wb_stderr);
-    wb_stderr.finalize();
+    forwardCommandOutput(sh->out.getFD(), sh->err.getFD());
 
     if (throw_on_error)
     {
@@ -170,7 +241,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
         return true;
 
     for (const auto * key : {"no_password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex",
-             "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods", "time_based_one_time_password"})
+             "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods",
+             "time_based_one_time_password"})
         if (config.has(user_path + "." + key))
             return true;
 
@@ -180,7 +252,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
 /// Whether a flat authentication method at `path` in a users config is a non-empty password.
 static bool hasPasswordAt(const Poco::Util::AbstractConfiguration & config, const std::string & path)
 {
-    for (const auto * key : {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex"})
+    for (const auto * key :
+         {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex", "password_bcrypt_hash"})
         if (!config.getString(path + "." + key, "").empty())
             return true;
     return false;
@@ -642,6 +715,9 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
             "clickhouse-format",
             "clickhouse-extract-from-config",
             "clickhouse-keeper",
+#if ENABLE_CLICKHOUSE_KEEPER_CLIENT
+            "clickhouse-keeper-client",
+#endif
             "clickhouse-keeper-converter",
             "clickhouse-disks",
 #if USE_CHDIG
@@ -829,7 +905,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 /// Override the default paths.
 
                 /// Data paths.
-                const std::string data_file = config_d / "data-paths.xml";
+                const std::string data_file = pathToGenericString(config_d / "data-paths.xml");
                 if (!fs::exists(data_file))
                 {
                     WriteBufferFromFile out(data_file);
@@ -846,7 +922,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 }
 
                 /// Logger.
-                const std::string logger_file = config_d / "logger.xml";
+                const std::string logger_file = pathToGenericString(config_d / "logger.xml");
                 if (!fs::exists(logger_file))
                 {
                     WriteBufferFromFile out(logger_file);
@@ -863,7 +939,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 }
 
                 /// User directories.
-                const std::string user_directories_file = config_d / "user-directories.xml";
+                const std::string user_directories_file = pathToGenericString(config_d / "user-directories.xml");
                 if (!fs::exists(user_directories_file))
                 {
                     WriteBufferFromFile out(user_directories_file);
@@ -881,7 +957,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 }
 
                 /// OpenSSL.
-                const std::string openssl_file = config_d / "openssl.xml";
+                const std::string openssl_file = pathToGenericString(config_d / "openssl.xml");
                 if (!fs::exists(openssl_file))
                 {
                     WriteBufferFromFile out(openssl_file);
@@ -1174,11 +1250,11 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
         }
 
         /// Chmod and chown data and log directories
-        changeOwnership(log_path, user, group);
-        changeOwnership(pid_path, user, group);
+        changeOwnership(pathToGenericString(log_path), user, group);
+        changeOwnership(pathToGenericString(pid_path), user, group);
 
         /// Not recursive, because there can be a huge number of files and it will be slow.
-        changeOwnership(data_path, user, group, /* recursive= */ false);
+        changeOwnership(pathToGenericString(data_path), user, group, /* recursive= */ false);
 
         /// All users are allowed to read pid file (for clickhouse status command).
         fs::permissions(pid_path, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read, fs::perm_options::replace);
@@ -1198,9 +1274,9 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
             createUser(DEFAULT_CLICKHOUSE_BRIDGE_USER, DEFAULT_CLICKHOUSE_BRIDGE_GROUP);
 
             if (fs::exists(odbc_bridge_path))
-                changeOwnership(odbc_bridge_path, DEFAULT_CLICKHOUSE_BRIDGE_USER, DEFAULT_CLICKHOUSE_BRIDGE_GROUP);
+                changeOwnership(pathToGenericString(odbc_bridge_path), DEFAULT_CLICKHOUSE_BRIDGE_USER, DEFAULT_CLICKHOUSE_BRIDGE_GROUP);
             if (fs::exists(library_bridge_path))
-                changeOwnership(library_bridge_path, DEFAULT_CLICKHOUSE_BRIDGE_USER, DEFAULT_CLICKHOUSE_BRIDGE_GROUP);
+                changeOwnership(pathToGenericString(library_bridge_path), DEFAULT_CLICKHOUSE_BRIDGE_USER, DEFAULT_CLICKHOUSE_BRIDGE_GROUP);
         }
 
         bool stdin_is_a_tty = isatty(STDIN_FILENO);
@@ -1281,7 +1357,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                     fmt::print("Creating config directory {} that is used for tweaks of users configuration.\n", default_user_users_d.string());
                     fs::create_directories(default_user_users_d);
                 }
-                std::string password_file = default_user_users_d / "default-password.xml";
+                std::string password_file = pathToGenericString(default_user_users_d / "default-password.xml");
                 WriteBufferFromFile out(password_file);
 #if USE_SSL
                 std::vector<uint8_t> hash;
@@ -1352,7 +1428,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
         {
             if (ask("Allow server to accept connections from the network (default is localhost only), [y/N]: "))
             {
-                std::string listen_file = config_d / "listen.xml";
+                std::string listen_file = pathToGenericString(config_d / "listen.xml");
                 WriteBufferFromFile out(listen_file);
                 out << "<clickhouse>\n"
                     "    <listen_host>::</listen_host>\n"
@@ -1364,7 +1440,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
         }
 
         /// Chmod and chown configs
-        changeOwnership(config_dir, user, group);
+        changeOwnership(pathToGenericString(config_dir), user, group);
 
         /// The server reads every XML users config together with its merge directories (`<name>.d` and `conf.d`, like `ConfigProcessor`),
         /// and they may live outside the config directory, so it needs to read them as well.
@@ -1537,7 +1613,7 @@ namespace
             /// All users are allowed to read pid file (for clickhouse status command).
             fs::permissions(pid_path, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read, fs::perm_options::replace);
 
-            changeOwnership(pid_path, user);
+            changeOwnership(pathToGenericString(pid_path), user);
         }
 
         std::string command = fmt::format("{} --config-file {} --pid-file {} --daemon",

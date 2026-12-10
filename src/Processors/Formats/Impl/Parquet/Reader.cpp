@@ -1,8 +1,9 @@
 
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/logger_useful.h>
+#include <base/arithmeticOverflow.h>
 #include <Common/Allocator.h>
 #include <Formats/ColumnNameMaps.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -31,6 +32,7 @@
 #include <Common/SipHash.h>
 #include <Common/findExtreme.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Functions/FunctionTopKFilter.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
@@ -39,7 +41,9 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <IO/CompressionMethod.h>
-#include <IO/Libdeflate.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/DeflateOneShot.h>
+#include <IO/ZstdContext.h>
 #include <Processors/Formats/Impl/Parquet/Decoding.h>
 #include <Processors/Formats/Impl/Parquet/GeoFilter.h>
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
@@ -47,7 +51,9 @@
 #include <Processors/Formats/Impl/Parquet/Reader.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
 #include <Storages/SelectQueryInfo.h>
+#include <base/find_symbols.h>
 #include <base/scope_guard.h>
+#include <base/sanitizer_defs.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -58,7 +64,7 @@
 #include <numeric>
 #include <fmt/ranges.h>
 #include <lz4.h>
-#include <zlib.h>
+#include <zstd.h>
 
 #if USE_SNAPPY
 #include <snappy.h>
@@ -81,6 +87,7 @@ namespace ProfileEvents
     extern const Event ParquetColumnsFilterExpression;
     extern const Event ParquetReadPages;
     extern const Event ParquetPrunedPages;
+    extern const Event ParquetColumnChunksPagesLocatedFromHeaders;
     extern const Event ParquetRowsDecodedAsDictionaryIndexes;
     extern const Event ParquetFooterReadMicroseconds;
     extern const Event ParquetDecompressedBytes;
@@ -88,8 +95,11 @@ namespace ProfileEvents
     extern const Event ColumnsCacheHits;
     extern const Event ColumnsCacheMisses;
     extern const Event ParquetRuntimeFilterPrunedRowGroups;
+    extern const Event ParquetRowGroupsFullyMatchingPrewhere;
     extern const Event ParquetRuntimeFilterPrunedPages;
     extern const Event ParquetTopKRowGroupsBoundedByDictionary;
+    extern const Event ParquetMetadataCacheOffsetIndexHits;
+    extern const Event ParquetMetadataCacheColumnIndexHits;
 }
 
 namespace DB::Parquet
@@ -110,18 +120,6 @@ static bool writesCompressedV2PagesAsUncompressed(std::string_view created_by)
     for (size_t i = 0; i < created_by.size() && isNumericASCII(created_by[i]) && major < 2; ++i)
         major = major * 10 + static_cast<UInt64>(created_by[i] - '0');
     return major < 2;
-}
-
-/// Thrift deserialization can store an out-of-range value into an unscoped enum field when the
-/// input file is malformed. Loading such an enum directly is undefined behavior (caught by
-/// -fsanitize=enum); reading the raw underlying integer via memcpy is well-defined. We use it to
-/// validate page-header enums up front, so the rest of the reader only ever loads valid values.
-template <typename E>
-static int thriftEnumToInt(const E & e)
-{
-    std::underlying_type_t<E> v;
-    memcpy(&v, &e, sizeof(v));
-    return static_cast<int>(v);
 }
 
 /// The smallest memory limit in effect for the current thread: of the query, of the user, or of the server.
@@ -164,8 +162,25 @@ static void checkSchemaElementEnums(const parq::FileMetaData & file_metadata)
         };
         check(element.type, parq::_Type_VALUES_TO_NAMES, "physical type");
         check(element.repetition_type, parq::_FieldRepetitionType_VALUES_TO_NAMES, "repetition type");
-        check(element.converted_type, parq::_ConvertedType_VALUES_TO_NAMES, "converted type");
+        if (thriftEnumToInt(element.converted_type) != LEGACY_NULL_CONVERTED_TYPE)
+            check(element.converted_type, parq::_ConvertedType_VALUES_TO_NAMES, "converted type");
     }
+}
+
+/// Whether the advisory `encoding_stats` of a column chunk count exactly one data page.
+static bool hasOneDataPage(const parq::ColumnMetaData & meta)
+{
+    if (!meta.__isset.encoding_stats)
+        return false;
+    Int64 data_pages = 0;
+    for (const parq::PageEncodingStats & s : meta.encoding_stats)
+    {
+        if (s.count < 0 || !isValidThriftEnum(s.page_type, parq::_PageType_VALUES_TO_NAMES))
+            return false;
+        if (s.page_type == parq::PageType::DATA_PAGE || s.page_type == parq::PageType::DATA_PAGE_V2)
+            data_pages += s.count;
+    }
+    return data_pages == 1;
 }
 
 static void decompressLZ4Raw(const char * data, size_t compressed_size, size_t uncompressed_size, char * out)
@@ -214,6 +229,57 @@ static bool tryDecompressLZ4Hadoop(const char * data, size_t compressed_size, si
     return uncompressed_size == 0;
 }
 
+/// Decodes the ZSTD frames at the start of the page until `uncompressed_size` bytes are produced; the rest of the page
+/// is not read. Returns the produced size or a zstd error code.
+static size_t decompressZSTDFramesUntilFull(ZSTD_DCtx * ctx, const char * data, size_t compressed_size, char * out, size_t uncompressed_size)
+{
+    size_t consumed = 0;
+    size_t produced = 0;
+    while (produced < uncompressed_size && consumed < compressed_size)
+    {
+        size_t frame_size = ZSTD_findFrameCompressedSize(data + consumed, compressed_size - consumed);
+        if (ZSTD_isError(frame_size))
+            return frame_size;
+        size_t res = ZSTD_decompressDCtx(ctx, out + produced, uncompressed_size - produced, data + consumed, frame_size);
+        if (ZSTD_isError(res))
+            return res;
+        consumed += frame_size;
+        produced += res;
+    }
+    return produced;
+}
+
+namespace
+{
+
+/// The context shared by the ZSTD pages that the current `decodePrimitiveColumn` call decodes on this thread.
+thread_local ZstdDCtxPtr * current_zstd_context = nullptr;
+
+class ScopedZstdContext
+{
+public:
+    ScopedZstdContext() : outer(current_zstd_context)
+    {
+        if (!outer)
+            current_zstd_context = &ctx;
+    }
+
+    ~ScopedZstdContext()
+    {
+        if (!outer)
+            current_zstd_context = nullptr;
+    }
+
+    ScopedZstdContext(const ScopedZstdContext &) = delete;
+    ScopedZstdContext & operator=(const ScopedZstdContext &) = delete;
+
+private:
+    ZstdDCtxPtr ctx;
+    ZstdDCtxPtr * outer;
+};
+
+}
+
 static void decompress(const char * data, size_t compressed_size, size_t uncompressed_size, parq::CompressionCodec::type codec, char * out)
 {
     /// Some writers store no bytes for an empty values section (all-null DataPageV2); most codecs reject that.
@@ -245,15 +311,10 @@ static void decompress(const char * data, size_t compressed_size, size_t uncompr
             throw Exception(ErrorCodes::FEATURE_IS_NOT_ENABLED_AT_BUILD_TIME, "Cannot decompress Snappy: ClickHouse was compiled without Snappy support");
 #endif
         case parq::CompressionCodec::GZIP:
-#if USE_LIBDEFLATE
-            /// One-shot libdeflate: the whole page is in memory and the uncompressed size is known,
-            /// which is faster than the streaming zlib path.
-            Libdeflate::decompress(CompressionMethod::Gzip, data, compressed_size, out, uncompressed_size);
+            /// The whole page is in memory and the uncompressed size is known, so it is decompressed at once,
+            /// which is faster than through a buffer.
+            DeflateOneShot::decompress(CompressionMethod::Gzip, data, compressed_size, out, uncompressed_size);
             return;
-#else
-            method = CompressionMethod::Gzip;
-            break;
-#endif
         case parq::CompressionCodec::LZO:
             /// Arrow also doesn't support it.
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LZO decompression is not supported");
@@ -261,8 +322,24 @@ static void decompress(const char * data, size_t compressed_size, size_t uncompr
             method = CompressionMethod::Brotli;
             break;
         case parq::CompressionCodec::ZSTD:
-            method = CompressionMethod::Zstd;
-            break;
+        {
+            ZstdDCtxPtr own_ctx;
+            ZstdDCtxPtr & ctx = current_zstd_context ? *current_zstd_context : own_ctx;
+            if (!ctx)
+            {
+                ctx.reset(ZSTD_createDCtx());
+                if (!ctx)
+                    throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot create a ZSTD decompression context");
+            }
+            size_t res = ZSTD_decompressDCtx(ctx.get(), out, uncompressed_size, data, compressed_size);
+            if (ZSTD_isError(res))
+                res = decompressZSTDFramesUntilFull(ctx.get(), data, compressed_size, out, uncompressed_size);
+            if (ZSTD_isError(res))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed ZSTD compressed page: {}", ZSTD_getErrorName(res));
+            if (res != uncompressed_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected uncompressed page size");
+            return;
+        }
         case parq::CompressionCodec::LZ4_RAW:
         {
             /// LZ4 block.
@@ -325,10 +402,14 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (file_size <= 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet file too short: {} bytes", file_size);
 
-    /// A second read of a local file is cheap. Elsewhere a tail sized to the file (1%, clamped to [128 KiB, 2 MiB])
-    /// usually covers the whole footer in one round trip. A non-zero `footer_read_size` is a fixed read size.
+    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
-        footer_read_size = prefetcher.isLocalFile() ? 64ul << 10 : std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20);
+    {
+        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        const bool second_read_is_cheap = prefetcher.isLocalFile()
+            || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
+        footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
+    }
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
     size_t initial_read_size = std::min(file_size, std::max<size_t>(footer_read_size, 8));
@@ -360,7 +441,21 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     deserializeFileMetaDataWithoutColumnChunks(
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
+    checkSchemaTree(footer->metadata);
     return footer;
+}
+
+/// The length of the dictionary page of a column chunk with a declared `dictionary_page_offset`.
+static size_t getDictionaryPageLength(const parq::ColumnChunk & column_meta)
+{
+    /// We assume that the dictionary page is immediately followed by the first data page.
+    size_t dict_page_offset = size_t(column_meta.meta_data.dictionary_page_offset);
+    size_t data_page_offset = size_t(column_meta.meta_data.data_page_offset);
+    if (data_page_offset < dict_page_offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Invalid Parquet metadata: the dictionary page offset {} of a column chunk is after its data page offset {}",
+            dict_page_offset, data_page_offset);
+    return data_page_offset - dict_page_offset;
 }
 
 void Reader::fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_duckdb)
@@ -389,14 +484,32 @@ void Reader::fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_du
     }
 }
 
+static void parseColumnChunksOfFooter(
+    const FileFooter & footer, const ColumnIndices & column_indices, VectorWithMemoryTracking<FileColumnChunks> & parsed)
+{
+    deserializeColumnChunks(footer.serialized.data(), footer.serialized.size(), footer.column_chunk_offsets, column_indices, parsed);
+    const bool written_by_old_duckdb = footer.metadata.created_by == "DuckDB";
+    for (auto & columns : parsed)
+        for (auto & column : columns.chunks)
+            Reader::fixUpColumnChunk(column, written_by_old_duckdb);
+}
+
 void Reader::setFileFooter(
     std::shared_ptr<const FileFooter> footer,
     VectorWithMemoryTracking<FileColumnChunksPtr> cached_column_chunks_,
-    SharedFileColumnChunksPtr shared_column_chunks_)
+    SharedFileColumnChunksPtr shared_column_chunks_,
+    KeptOffsetIndexesPtr kept_offset_indexes_)
 {
     file_footer = std::move(footer);
     cached_column_chunks = std::move(cached_column_chunks_);
     shared_column_chunks = std::move(shared_column_chunks_);
+    kept_offset_indexes = std::move(kept_offset_indexes_);
+}
+
+VectorWithMemoryTracking<KeptOffsetIndexes::Entry> Reader::takeReadOffsetIndexes()
+{
+    std::lock_guard lock(read_offset_indexes_mutex);
+    return std::exchange(read_offset_indexes, {});
 }
 
 size_t Reader::numColumnChunks(size_t row_group_idx) const
@@ -454,15 +567,9 @@ void Reader::ensureColumnChunks(const ColumnIndices & column_indices)
     if (!indices_to_parse.empty())
     {
         VectorWithMemoryTracking<FileColumnChunks> parsed;
-        deserializeColumnChunks(
-            file_footer->serialized.data(), file_footer->serialized.size(), file_footer->column_chunk_offsets, indices_to_parse, parsed);
-        const bool written_by_old_duckdb = file_metadata().created_by == "DuckDB";
+        parseColumnChunksOfFooter(*file_footer, indices_to_parse, parsed);
         for (size_t k = 0; k < indices_to_parse.size(); ++k)
-        {
-            for (auto & column : parsed[k].chunks)
-                fixUpColumnChunk(column, written_by_old_duckdb);
             column_chunks[indices_to_parse[k]] = std::make_shared<const FileColumnChunks>(std::move(parsed[k]));
-        }
 
         if (shared)
         {
@@ -493,10 +600,7 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(
     VectorWithMemoryTracking<FileColumnChunks> parsed;
     if (!first_column)
     {
-        deserializeColumnChunks(footer.serialized.data(), footer.serialized.size(), footer.column_chunk_offsets, {0}, parsed);
-        const bool written_by_old_duckdb = footer.metadata.created_by == "DuckDB";
-        for (auto & column : parsed[0].chunks)
-            fixUpColumnChunk(column, written_by_old_duckdb);
+        parseColumnChunksOfFooter(footer, {0}, parsed);
         first_column = parsed.data();
     }
 
@@ -547,38 +651,18 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
                             (column_info.levels.back().rep > 0 || column_meta.num_values == file_metadata().row_groups.at(row_group_idx).num_rows);
             bool can_be_null = !column_meta.statistics.__isset.null_count ||
                             column_meta.statistics.null_count != 0;
-            bool null_as_default = options.format.null_as_default && !column_info.output_nullable;
-
-            if (nullable && always_null)
-            {
-                /// Single-point range containing either the default value or one of the infinities.
-                if (null_as_default)
-                    range.right = range.left = output_block_type.getDefault();
-                else
-                    range.right = range.left;
-                continue;
-            }
 
             const bool has_min = column_meta.statistics.__isset.min_value;
             const bool has_max = column_meta.statistics.__isset.max_value;
             const auto & converter = column_info.decoder.fixed_size_converter;
-            if ((!has_min || !has_max) && converter && converter->statsNeedBothBounds())
+            if (!(nullable && always_null) && (!has_min || !has_max) && converter && converter->statsNeedBothBounds())
                 continue;
 
-            bool stats_usable = true;
-            if (has_min)
-                stats_usable = column_info.decoder.decodeField(column_meta.statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
-            if (stats_usable && has_max)
-                stats_usable = column_info.decoder.decodeField(column_meta.statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
-
-            if (!stats_usable)
-            {
-                range = Range::createWholeUniverse();
-                continue;
-            }
-
-            if (!adjustRangeFromIndexIfNeeded(range, column_info, can_be_null))
-                range = Range::createWholeUniverse();
+            setRangeFromStatistics(
+                range, column_info, output_block_type,
+                has_min ? &column_meta.statistics.min_value : nullptr,
+                has_max ? &column_meta.statistics.max_value : nullptr,
+                always_null, can_be_null);
         }
         catch (Exception & e)
         {
@@ -599,6 +683,30 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
             throw;
         }
     }
+}
+
+static std::optional<Range> decodeExactStatisticsRange(
+    const Reader::PrimitiveColumnInfo & column_info, const parq::Statistics & statistics, const IDataType & output_block_type)
+{
+    Range range = Range::createWholeUniverse();
+    column_info.decoder.decodeField(statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
+    column_info.decoder.decodeField(statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
+
+    /// One unusable bound (`nan`, rescale overflow, sign mismatch) voids the other: the value behind it
+    /// lands anywhere after `castColumn`, so the other bound no longer encloses what the query sees.
+    if (range.left.isNull() || range.right.isNull())
+        return std::nullopt;
+
+    /// Under a narrowing type hint `decodeField` keeps the raw physical value while `castColumn` wraps the
+    /// values (https://github.com/ClickHouse/ClickHouse/issues/118383); bounds exactly representable in
+    /// the output type enclose no value the cast could move.
+    Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+    Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
+    if (left.isNull() || right.isNull())
+        return std::nullopt;
+    range.left = std::move(left);
+    range.right = std::move(right);
+    return range;
 }
 
 std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
@@ -645,40 +753,14 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
         if (WhichDataType(removeNullable(removeLowCardinality(output_block_type_ptr))).isUUID())
             return std::nullopt;
 
-        const IDataType & output_block_type = *output_block_type_ptr;
-        Range range = Range::createWholeUniverse();
-        column_info.decoder.decodeField(column_meta.statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left);
-        column_info.decoder.decodeField(column_meta.statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
-
-        /// `decodeField` leaves a bound at the `Range` infinity sentinel when the statistic cannot
-        /// be turned into a usable value (a `nan`, a rescale overflow, a signed/unsigned
-        /// mismatch, ...). One unusable bound invalidates the other one too: a `min_value` that
-        /// the output type cannot hold means the row group stores a value that `castColumn` wraps
-        /// or clamps to an arbitrary place in the output value space, and then the decoded
-        /// `max_value` is no longer an upper bound of what the sort sees. Give up on the whole row
-        /// group rather than on one side of the range.
-        if (range.left.isNull() || range.right.isNull())
+        auto range = decodeExactStatisticsRange(column_info, column_meta.statistics, *output_block_type_ptr);
+        if (!range)
             return std::nullopt;
-
-        /// `decodeField` produces a `Field` in the output block type's value space only where a
-        /// `castColumn` over the values would rescale them (`cast_stats_to_output_type`); under a
-        /// narrowing type hint - an `INT32` column read as `UInt16`, say - it keeps the raw
-        /// physical value, while the values themselves reach the sort wrapped around by
-        /// `castColumn` (https://github.com/ClickHouse/ClickHouse/issues/118383). Comparing such a
-        /// bound against the threshold compares two different value spaces, so require both bounds
-        /// to be exactly representable in the output block type: an interval whose ends both are
-        /// representable holds no value that the cast could move.
-        Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-        Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-        if (left.isNull() || right.isNull())
-            return std::nullopt;
-        range.left = std::move(left);
-        range.right = std::move(right);
 
         /// Same validation as the static min/max pruning path: self-contradictory statistics
         /// (`min_value > max_value`) must fail closed rather than become pruning input. We get here
         /// only for chunks proven to have no nulls, hence `can_be_null = false`.
-        if (!adjustRangeFromIndexIfNeeded(range, column_info, /*can_be_null=*/ false))
+        if (!adjustRangeFromIndexIfNeeded(*range, column_info, /*can_be_null=*/ false))
             return std::nullopt;
 
         return range;
@@ -806,13 +888,9 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
             || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER)
             return std::nullopt;
 
-        /// Statistics of these types are the exact extremes in `min` / `max` order; strings may be truncated, floats
-        /// omit `nan`, and `Bool` or physical `BOOLEAN` statistics can hold integers above 1.
-        const DataTypePtr type = removeNullable(sample_block->getByPosition(i).type);
-        const WhichDataType which(type);
-        if (isBool(type) || column_info.decoder.physical_type == parq::Type::BOOLEAN
-            || !(which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32()
-                || which.isDateTime() || which.isDateTime64() || which.isDecimal()))
+        /// Physical `BOOLEAN` statistics can hold integers above 1, like those of `Bool`.
+        if (!FormatFilterInfo::canTakeMinMaxFromStatistics(sample_block->getByPosition(i).type)
+            || column_info.decoder.physical_type == parq::Type::BOOLEAN)
             return std::nullopt;
 
         columns_info[i] = &column_info;
@@ -875,22 +953,16 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
             try
             {
                 /// Both bounds must be exactly representable in the output type, so the conversion moves no value across them.
-                Range range = Range::createWholeUniverse();
-                column_info.decoder.decodeField(statistics.min_value, /*is_max=*/ false, *column_info.decoded_type, output_type, range.left);
-                column_info.decoder.decodeField(statistics.max_value, /*is_max=*/ true, *column_info.decoded_type, output_type, range.right);
-                if (range.left.isNull() || range.right.isNull())
+                auto range = decodeExactStatisticsRange(column_info, statistics, output_type);
+                if (!range)
                     return std::nullopt;
-                Field left = tryConvertFieldToType(range.left, output_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-                Field right = tryConvertFieldToType(range.right, output_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*strict=*/ true);
-                if (left.isNull() || right.isNull())
-                    return std::nullopt;
-                if (accurateLess(right, left))
+                if (accurateLess(range->right, range->left))
                     return std::nullopt;
 
-                if (mins[i].isNull() || accurateLess(left, mins[i]))
-                    mins[i] = std::move(left);
-                if (maxs[i].isNull() || accurateLess(maxs[i], right))
-                    maxs[i] = std::move(right);
+                if (mins[i].isNull() || accurateLess(range->left, mins[i]))
+                    mins[i] = std::move(range->left);
+                if (maxs[i].isNull() || accurateLess(maxs[i], range->right))
+                    maxs[i] = std::move(range->right);
             }
             catch (Exception & e)
             {
@@ -993,6 +1065,71 @@ static size_t heapBytesOfField(const Field & field)
     return field.getType() == Field::Types::String ? field.safeGet<String>().size() : 0;
 }
 
+/// A `FIXED_LEN_BYTE_ARRAY` read as `String`: its statistics keep the trailing zero bytes the cast strips.
+static bool statisticsKeepStrippedZeroBytes(const Reader::PrimitiveColumnInfo & column, const DataTypePtr & output_type)
+{
+    return isFixedString(column.decoded_type) && isString(removeNullable(removeLowCardinality(output_type)));
+}
+
+void Reader::prepareFilterPassCondition()
+{
+    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down)
+        return;
+
+    /// Do not skip a row policy on the statistics of the file. Wrong statistics would show the rows that
+    /// the policy hides. For the same reason the storages do not count rows from the metadata under a row
+    /// policy, see `need_only_count` in `StorageFile::read`.
+    if (format_filter_info->row_level_filter)
+        return;
+
+    if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
+        return;
+
+    /// All the files of the query share the condition. Only the checks of the columns of this file are done here.
+    auto condition = format_filter_info->getPrewherePassCondition(*sample_block);
+    if (!condition)
+        return;
+
+    for (size_t idx_in_output_block : condition->getUsedColumns())
+    {
+        const OutputColumnInfo & output_info = output_columns[*sample_block_to_output_columns_idx.at(idx_in_output_block)];
+        if (!output_info.is_primitive || output_info.is_missing_column || output_info.primitive_start == output_info.primitive_end)
+            return;
+
+        /// The statistics have to bound the values as the filter sees them. They do not in the cases below,
+        /// see also `getTopKSortColumnRange`. A `nan` is absent from min/max, and `UUID` is ordered differently in Parquet.
+        const PrimitiveColumnInfo & column_info = primitive_columns[output_info.primitive_start];
+        const DataTypePtr & type = extended_sample_block_data_types.at(idx_in_output_block);
+        if (!column_info.decoder.allow_stats || !column_info.used_by_key_condition
+            || statisticsKeepStrippedZeroBytes(column_info, output_info.output_type)
+            || hasTypeThatCanContainFloat(column_info.decoded_type) || hasTypeThatCanContainFloat(type)
+            || WhichDataType(removeNullable(removeLowCardinality(type))).isUUID())
+            return;
+    }
+
+    filter_pass_condition = std::move(condition);
+}
+
+bool Reader::filterPassesAllRows(const Hyperrectangle & hyperrectangle) const
+{
+    if (!filter_pass_condition)
+        return false;
+
+    /// `getHyperrectangleForRowGroup` leaves a bound infinite when the statistics do not give it,
+    /// and moves the left bound to the negative infinity when the chunk can have a NULL that is not
+    /// read as the default value. A NULL passes neither a comparison nor its negation, and
+    /// `KeyCondition` does not take that infinity for a NULL. With both bounds finite, the range
+    /// holds every value of the chunk as the filter sees it.
+    for (size_t idx_in_output_block : filter_pass_condition->getUsedColumns())
+    {
+        const Range & range = hyperrectangle[idx_in_output_block];
+        if (range.left.isNull() || range.right.isNull())
+            return false;
+    }
+
+    return !filter_pass_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
+}
+
 void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection)
 {
     extended_sample_block = *sample_block;
@@ -1054,7 +1191,9 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     /// name (as an earlier version of this code did) breaks the match against
     /// `primitive_columns[i].name` for any bbox sub-column that was itself renamed.
     std::optional<ColumnNameMap> clickhouse_to_parquet_name;
-    auto get_clickhouse_to_parquet_name = [&]() -> const ColumnNameMap &
+    /// `geo_meta` and `rowGroupFailsSpatialFilters` (via `primitive_columns[i].name`) use raw names;
+    /// untranslated, a renamed geometry column silently loses spatial pruning.
+    auto to_raw_geometry_name = [&](const String & ch_name) -> String
     {
         if (!clickhouse_to_parquet_name)
         {
@@ -1066,27 +1205,21 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 *clickhouse_to_parquet_name
                     = query_side_column_mapper->makeMapping(format_filter_info->column_mapper->getFieldIdToClickHouseName()).first;
         }
-        return *clickhouse_to_parquet_name;
-    };
-    auto resolve_geo_meta = [&](const String & ch_name) -> UnorderedMapWithMemoryTracking<String, DB::GeoColumnMetadata>::const_iterator
-    {
-        const auto & mapping = get_clickhouse_to_parquet_name();
-        if (auto it = mapping.find(ch_name); it != mapping.end())
-            return geo_meta->find(it->second);
-        return geo_meta->find(ch_name);
-    };
-    /// `rowGroupFailsSpatialFilters` (the `geospatial_statistics.bbox` fallback) matches
-    /// `filter.geometry_column_name` directly against `primitive_columns[i].name`, which - like
-    /// the `covering.bbox` sub-columns above - is a raw/file-side name in the per-file
-    /// `column_mapper` case. Translate it the same way `resolve_geo_meta` does, or a renamed
-    /// geometry column with only `geospatial_statistics.bbox` (no `covering.bbox`) silently loses
-    /// pruning.
-    auto to_raw_geometry_name = [&](const String & ch_name) -> String
-    {
-        const auto & mapping = get_clickhouse_to_parquet_name();
-        if (auto it = mapping.find(ch_name); it != mapping.end())
+        if (auto it = clickhouse_to_parquet_name->find(ch_name); it != clickhouse_to_parquet_name->end())
             return it->second;
         return ch_name;
+    };
+
+    /// The filter geometry column's `covering.bbox` columns, as raw names (see above).
+    auto covering_bbox_columns = [&](const SpatialFilter & sf) -> std::optional<std::array<String, 4>>
+    {
+        auto geo_it = geo_meta->find(to_raw_geometry_name(sf.geometry_column_name));
+        if (geo_it == geo_meta->end() || !geo_it->second.covering_bbox.has_value())
+            return std::nullopt;
+        const auto & bbox_cov = *geo_it->second.covering_bbox;
+        return std::array<String, 4>{
+            bbox_cov.xmin_column, bbox_cov.ymin_column,
+            bbox_cov.xmax_column, bbox_cov.ymax_column};
     };
 
     /// Phase A: inject covering.bbox sub-columns into extended_sample_block BEFORE
@@ -1101,84 +1234,23 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     {
         all_spatial_filters = extractSpatialFilters(*format_filter_info->filter_actions_dag, extended_sample_block);
 
-        /// Collect all leaf column paths from the Parquet schema.
-        /// Used below to guard covering.bbox injection: a bbox path from GeoParquet metadata
-        /// might not exist in the actual file schema (stale/malformed metadata). Without this
-        /// check, SchemaConverter throws THERE_IS_NO_COLUMN for the injected column when
-        /// input_format_parquet_allow_missing_columns = 0, turning a readable file into an exception.
-        UnorderedSetWithMemoryTracking<String> schema_leaf_paths;
-        {
-            const auto & schema = file_metadata().schema;
-            if (schema.size() >= 2 && schema.at(0).num_children > 0)
-            {
-                size_t schema_idx = 1;
-                std::function<void(const String &)> dfs = [&](const String & parent)
-                {
-                    if (schema_idx >= schema.size())
-                        return;
-                    const auto & elem = schema.at(schema_idx++);
-                    String path = parent.empty() ? String(elem.name) : parent + "." + elem.name;
-                    bool is_primitive = !elem.__isset.num_children || (elem.num_children == 0 && elem.__isset.type);
-                    if (is_primitive)
-                        schema_leaf_paths.insert(path);
-                    else
-                        for (int i = 0; i < elem.num_children; ++i)
-                            dfs(path);
-                };
-                for (int i = 0; i < schema.at(0).num_children; ++i)
-                    dfs({});
-            }
-        }
-
         auto float64 = std::make_shared<DataTypeFloat64>();
         for (const auto & sf : all_spatial_filters)
         {
-            auto geo_it = resolve_geo_meta(sf.geometry_column_name);
-            if (geo_it == geo_meta->end() || !geo_it->second.covering_bbox.has_value())
-            {
-                SpatialFilter raw_sf = sf;
-                raw_sf.geometry_column_name = to_raw_geometry_name(sf.geometry_column_name);
-                geostats_spatial_filters.push_back(std::move(raw_sf));
-                continue;
-            }
-
-            const auto & bbox_cov = *geo_it->second.covering_bbox;
-
-            const std::array<const String *, 4> raw_bbox_col_ptrs = {
-                &bbox_cov.xmin_column, &bbox_cov.ymin_column,
-                &bbox_cov.xmax_column, &bbox_cov.ymax_column};
-
-            /// Skip injection if any bbox column is absent from the actual file schema. Checked
-            /// against raw parquet-side paths, matching `schema_leaf_paths` (built from the file's
-            /// own schema). Falls back to geostats pruning; avoids THERE_IS_NO_COLUMN when
+            auto bbox_cols = covering_bbox_columns(sf);
+            /// Skip injection if any bbox column is absent from the actual file schema (stale or
+            /// malformed GeoParquet metadata). Checked against raw parquet-side paths. Falls back to
+            /// geostats pruning; avoids THERE_IS_NO_COLUMN when
             /// input_format_parquet_allow_missing_columns = 0 with stale metadata.
-            bool all_bbox_in_schema = true;
-            for (const String * col : raw_bbox_col_ptrs)
-                if (!schema_leaf_paths.contains(*col))
-                { all_bbox_in_schema = false; break; }
-            if (!all_bbox_in_schema)
-            {
-                SpatialFilter raw_sf = sf;
-                raw_sf.geometry_column_name = to_raw_geometry_name(sf.geometry_column_name);
-                geostats_spatial_filters.push_back(std::move(raw_sf));
-                continue;
-            }
-
-            /// Raw parquet-side names, matching what SchemaConverter will produce for these
-            /// primitives (see comment above on the per-file column_mapper).
-            const std::array<String, 4> bbox_cols = {
-                bbox_cov.xmin_column, bbox_cov.ymin_column,
-                bbox_cov.xmax_column, bbox_cov.ymax_column};
-
             /// Skip injection if parent struct column (e.g. "location_bbox") is already in block.
-            bool conflict = false;
-            for (const String & col : bbox_cols)
-            {
-                auto dot = col.find('.');
-                if (dot != String::npos && extended_sample_block.has(col.substr(0, dot)))
-                { conflict = true; break; }
-            }
-            if (conflict)
+            const bool inject = bbox_cols
+                && std::ranges::all_of(*bbox_cols, [&](const String & col) { return schemaHasLeaf(file_metadata(), col); })
+                && std::ranges::none_of(*bbox_cols, [&](const String & col)
+                {
+                    auto dot = col.find('.');
+                    return dot != String::npos && extended_sample_block.has(col.substr(0, dot));
+                });
+            if (!inject)
             {
                 SpatialFilter raw_sf = sf;
                 raw_sf.geometry_column_name = to_raw_geometry_name(sf.geometry_column_name);
@@ -1186,7 +1258,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 continue;
             }
 
-            for (const String & col : bbox_cols)
+            for (const String & col : *bbox_cols)
                 if (!extended_sample_block.has(col))
                 {
                     extended_sample_block.insert({float64->createColumn(), float64, col});
@@ -1222,6 +1294,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     schemer.column_mapper = format_filter_info->column_mapper.get();
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
+    for (PrimitiveColumnInfo & column_info : primitive_columns)
+        column_info.only_for_prewhere = column_info.idx_in_output_block >= sample_block->columns();
     total_primitive_columns_in_file = schemer.primitive_column_idx;
     output_columns = std::move(schemer.output_columns);
     parseColumnChunks();
@@ -1268,15 +1342,25 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         auto condition = format_filter_info->tryGetJoinRuntimeFilterKeyCondition(*sample_block);
         if (condition && *condition && !(*condition)->alwaysUnknownOrTrue())
         {
-            join_runtime_filter_key_condition = *condition;
-            for (size_t idx_in_output_block : join_runtime_filter_key_condition->getUsedColumns())
+            VectorWithMemoryTracking<size_t> used_primitives;
+            bool statistics_usable = true;
+            for (size_t idx_in_output_block : (*condition)->getUsedColumns())
             {
                 const auto & output_idx = sample_block_to_output_columns_idx.at(idx_in_output_block);
                 if (!output_idx.has_value())
                     continue;
                 const OutputColumnInfo & output_info = output_columns[output_idx.value()];
-                if (output_info.is_primitive)
-                    primitive_columns[output_info.primitive_start].used_by_join_runtime_filter = true;
+                if (!output_info.is_primitive)
+                    continue;
+                if (statisticsKeepStrippedZeroBytes(primitive_columns[output_info.primitive_start], output_info.output_type))
+                    statistics_usable = false;
+                used_primitives.push_back(output_info.primitive_start);
+            }
+            if (statistics_usable)
+            {
+                join_runtime_filter_key_condition = *condition;
+                for (size_t primitive_idx : used_primitives)
+                    primitive_columns[primitive_idx].used_by_join_runtime_filter = true;
             }
         }
     }
@@ -1294,20 +1378,16 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         {
             for (const auto & sf : all_spatial_filters)
             {
-                auto geo_it = resolve_geo_meta(sf.geometry_column_name);
-                if (geo_it == geo_meta->end() || !geo_it->second.covering_bbox.has_value())
-                    continue; // already in geostats_spatial_filters
-
-                const auto & bbox_cov = *geo_it->second.covering_bbox;
                 /// Raw parquet-side bbox paths - matches Phase A, and what extended_sample_block /
                 /// primitive_columns[i].name actually use (see comment above on the per-file
                 /// column_mapper).
-                const std::array<String, 4> bbox_cols = {
-                    bbox_cov.xmin_column, bbox_cov.ymin_column,
-                    bbox_cov.xmax_column, bbox_cov.ymax_column};
+                auto bbox_cols = covering_bbox_columns(sf);
+                if (!bbox_cols)
+                    continue; // already in geostats_spatial_filters
+
                 auto sc = buildBboxKeyCondition(sf,
-                    bbox_cols[0], bbox_cols[1],
-                    bbox_cols[2], bbox_cols[3],
+                    (*bbox_cols)[0], (*bbox_cols)[1],
+                    (*bbox_cols)[2], (*bbox_cols)[3],
                     ctx, extended_sample_block);
                 if (!sc)
                     continue;
@@ -1319,28 +1399,20 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 std::array<size_t, 4> bbox_pc_indices = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
                 for (size_t bi = 0; bi < 4; ++bi)
                     for (size_t ci = 0; ci < primitive_columns.size(); ++ci)
-                        if (primitive_columns[ci].name == bbox_cols[bi])
-                        {
+                    {
+                        PrimitiveColumnInfo & pc = primitive_columns[ci];
+                        if (pc.name != (*bbox_cols)[bi])
+                            continue;
+                        if (bbox_pc_indices[bi] == SIZE_MAX)
                             bbox_pc_indices[bi] = ci;
-                            break;
-                        }
+                        pc.used_by_key_condition = true;
+                        pc.is_spatial_bbox_column = true;
+                        /// Phase A's injected columns are statistics-only: SIZE_MAX is a step
+                        /// index ReadManager never matches, so their data is never decoded.
+                        if (injected_bbox_columns.contains(pc.name))
+                            pc.first_step_to_calculate = SIZE_MAX;
+                    }
                 spatial_key_condition_bbox_col_indices.push_back(bbox_pc_indices);
-
-                for (const String & col : bbox_cols)
-                    for (auto & pc : primitive_columns)
-                        if (pc.name == col)
-                        {
-                            pc.used_by_key_condition = true;
-                            pc.is_spatial_bbox_column = true;
-                            /// Columns that Phase A injected are statistics-only: they are not
-                            /// user outputs and not needed for filter evaluation. Suppress data
-                            /// decoding by using SIZE_MAX as a sentinel step index that
-                            /// ReadManager never matches. Columns already present before Phase A
-                            /// (user-selected or used in WHERE/PREWHERE) are not in
-                            /// injected_bbox_columns and keep their normal scheduling.
-                            if (injected_bbox_columns.contains(col))
-                                pc.first_step_to_calculate = SIZE_MAX;
-                        }
             }
         }
         else
@@ -1380,13 +1452,11 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 /// query's collation order, so a row group could be skipped while still holding
                 /// values that sort before the threshold under the collator. The per-row
                 /// `__topKFilter` (which does compare with the collator) stays.
-                /// Same for a `FIXED_LEN_BYTE_ARRAY` read as `String`: its statistics keep the trailing zero bytes the cast strips.
                 if (top_k_column_is_read
                     && !format_filter_info->top_k_filter->threshold_tracker->getCollator()
                     && output_info.is_primitive
                     && primitive_columns[output_info.primitive_start].decoder.allow_stats
-                    && !(isFixedString(primitive_columns[output_info.primitive_start].decoded_type)
-                         && isString(removeNullable(removeLowCardinality(output_info.output_type)))))
+                    && !statisticsKeepStrippedZeroBytes(primitive_columns[output_info.primitive_start], output_info.output_type))
                     top_k_primitive_idx = output_info.primitive_start;
 
                 if (top_k_column_is_read && format_filter_info->top_k_filter->track_row_group_best_values)
@@ -1413,6 +1483,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             }
         }
     }
+
+    prepareFilterPassCondition();
 
     /// Populate row_groups. Skip row groups based on column chunk min/max statistics.
     struct RowGroupCandidate
@@ -1612,6 +1684,9 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         row_group.columns.resize(primitive_columns.size());
         row_group.hyperrectangle = std::move(candidate.hyperrectangle);
         row_group.top_k_sort_column_range = std::move(candidate.top_k_sort_column_range);
+        row_group.filter_passes_all_rows = filterPassesAllRows(row_group.hyperrectangle);
+        if (row_group.filter_passes_all_rows && row_group.need_to_process)
+            ProfileEvents::increment(ProfileEvents::ParquetRowGroupsFullyMatchingPrewhere);
 
         for (size_t column_idx = 0; column_idx < primitive_columns.size(); ++column_idx)
         {
@@ -1784,16 +1859,17 @@ void Reader::prepareBloomFilterCondition()
 
             PrimitiveColumnInfo & column_info = primitive_columns[primitive_idx];
             column_info.use_bloom_filter = true;
+            ++column_info.hash_filter_atoms;
             column_info.bloom_filter_hashes.push_back(*hash);
             any_column_uses_bf = true;
             return hash;
         };
 
-        auto hash_many = [&](size_t column_idx, const ColumnPtr & column) -> std::optional<VectorWithMemoryTracking<uint64_t>>
+        auto hash_many = [&](size_t column_idx, const ColumnPtr & column) -> KeyCondition::BloomFilterData::Hashes
         {
             const auto & pair = bf_eligible_columns.at(column_idx);
             if (!pair.has_value())
-                return std::nullopt;
+                return nullptr;
             /// The `bloom_filter_max_set_size` cutoff exists because a large queried set is unlikely to
             /// be ruled out by a probabilistic bloom filter and would make us read many filter blocks
             /// for nothing. The dictionary filter is exact and reads no extra data per value, so that
@@ -1804,14 +1880,22 @@ void Reader::prepareBloomFilterCondition()
             /// set so the dictionary filter can use it, but must not let the bloom filter probe it.
             bool exceeds_bloom_filter_cap = column->size() > options.bloom_filter_max_set_size;
             if (exceeds_bloom_filter_cap && !dict_filter_eligible_columns[column_idx])
-                return std::nullopt;
+                return nullptr;
             const auto & [primitive_idx, schema_element] = *pair;
-            auto hashes = parquetTryHashColumn(column.get(), *schema_element);
-            if (!hashes.has_value())
-                return std::nullopt;
+            auto hashes = format_filter_info->getOrComputeSetHashes(column, parquetHashKind(*schema_element),
+                [&]() -> KeyCondition::BloomFilterData::Hashes
+                {
+                    auto result = parquetTryHashColumn(column.get(), *schema_element);
+                    if (!result.has_value())
+                        return nullptr;
+                    return KeyCondition::BloomFilterData::makeHashes(std::move(*result));
+                });
+            if (!hashes)
+                return nullptr;
 
             PrimitiveColumnInfo & column_info = primitive_columns[primitive_idx];
             column_info.use_bloom_filter = true;
+            ++column_info.hash_filter_atoms;
             if (!exceeds_bloom_filter_cap)
                 /// Register the hashes for bloom-filter prefetching. For an over-cap set we skip this:
                 /// the hashes are still returned (and reach the exact dictionary filter via the
@@ -1875,6 +1959,8 @@ void Reader::initializePrefetches()
         || (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows && top_k_column_is_read)
         || std::any_of(primitive_columns.begin(), primitive_columns.end(), [](const auto & c) { return !c.column_index_conditions.empty(); });
     bool need_to_find_bloom_filter_lengths_the_hard_way = false;
+    /// The bytes of the column indexes registered below that `max_read_column_indexes_bytes` can keep.
+    size_t column_indexes_to_keep_bytes = 0;
 
     for (RowGroup & row_group : row_groups)
     {
@@ -1886,14 +1972,15 @@ void Reader::initializePrefetches()
             /// The data pages of a column served from the columns cache are not read. Its bloom filter,
             /// dictionary filter and column index are still used, as they prune row groups and pages
             /// for the other columns too: the dictionary page is read only for the dictionary filter.
+            /// The same holds for a column that is skipped together with the filter.
+            const bool data_not_read = column.served_from_cache || isSkippedWithFilter(row_group, column_idx);
 
             /// Dictionary page.
             size_t dict_page_length = 0;
             if (column.meta->meta_data.__isset.dictionary_page_offset)
             {
-                /// We assume that the dictionary page is immediately followed by the first data page.
                 size_t start = size_t(column.meta->meta_data.dictionary_page_offset);
-                dict_page_length = size_t(column.meta->meta_data.data_page_offset) - start;
+                dict_page_length = getDictionaryPageLength(*column.meta);
 
                 /// Dictionary filter. We only enable it if prepareBloomFilterCondition produced query
                 /// hashes for this column (use_bloom_filter), i.e. the condition has an equality/IN on
@@ -1915,7 +2002,7 @@ void Reader::initializePrefetches()
                 /// request it explicitly when it is actually needed (`Prefetcher::startPrefetch` then
                 /// allows coalescing it with the other requested ranges again). A page shorter than
                 /// `min_bytes_for_seek` can still be read incidentally, which costs less than a seek.
-                if (!column.served_from_cache || column.use_dictionary_filter)
+                if (!data_not_read || column.use_dictionary_filter)
                     column.dictionary_page_prefetch = prefetcher.registerRange(
                         start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter);
                 if (column.top_k_bound_from_dictionary)
@@ -1986,29 +2073,67 @@ void Reader::initializePrefetches()
                     max_header_length, /*likely_to_be_used=*/ true);
             }
 
-            /// Offset index. A column served from the columns cache needs it only for the column index.
-            if (use_offset_index && (!column.served_from_cache || !primitive_columns[column_idx].column_index_conditions.empty()) &&
+            /// Offset index. A column whose data pages are not read needs it only for the column index.
+            if (use_offset_index && (!data_not_read || !primitive_columns[column_idx].column_index_conditions.empty()) &&
                 column.meta->__isset.offset_index_offset && column.meta->__isset.offset_index_length)
             {
-                column.offset_index_prefetch = prefetcher.registerRange(
-                    size_t(column.meta->offset_index_offset),
-                    size_t(column.meta->offset_index_length), /*likely_to_be_used*/ true);
+                /// An offset index read before is kept with the cached footer, already validated.
+                auto kept_offset_index = kept_offset_indexes
+                    ? kept_offset_indexes->get(row_group.row_group_idx, primitive_columns[column_idx].column_idx) : nullptr;
+                if (kept_offset_index)
+                {
+                    column.offset_index = *kept_offset_index;
+                    ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheOffsetIndexHits);
+                }
+                else
+                    column.offset_index_prefetch = prefetcher.registerRange(
+                        size_t(column.meta->offset_index_offset),
+                        size_t(column.meta->offset_index_length), /*likely_to_be_used*/ true);
             }
+
+            /// Locate the pages holding `rows_to_read` from page headers: cheap in a local file, nothing to skip in one data page.
+            if (format_filter_info->rows_to_read && !data_not_read && !column.offset_index_prefetch
+                && !column.meta->__isset.offset_index_offset && prefetcher.isLocalFile()
+                && primitive_columns[column_idx].levels.back().rep == 0 && !hasOneDataPage(column.meta->meta_data))
+                column.locate_pages_from_headers = true;
 
             /// Column index.
             column.use_column_index = !primitive_columns[column_idx].column_index_conditions.empty()
-                && column.offset_index_prefetch
+                && (column.offset_index_prefetch || !column.offset_index.page_locations.empty())
                 && column.meta->__isset.column_index_offset && column.meta->__isset.column_index_length;
             if (column.use_column_index)
-                column.column_index_prefetch = prefetcher.registerRange(
-                    size_t(column.meta->column_index_offset),
-                    size_t(column.meta->column_index_length), /*likely_to_be_used=*/ true);
+            {
+                const size_t column_index_bytes = KeptOffsetIndexes::columnIndexEntryBytes(size_t(column.meta->column_index_length));
+                const bool can_keep = column_indexes_to_keep_bytes + column_index_bytes <= max_read_column_indexes_bytes;
+                column.kept_column_index = kept_offset_indexes
+                    ? kept_offset_indexes->getColumnIndex(row_group.row_group_idx, primitive_columns[column_idx].column_idx) : nullptr;
+                if (column.kept_column_index)
+                    ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheColumnIndexHits);
+                /// With the offset index taken from the cache, this column index would be a read of its own on every read of the file.
+                else if (!can_keep && !column.offset_index_prefetch && !format_filter_info->join_runtime_filter_reads_uncached_column_index
+                         && std::ranges::all_of(
+                             primitive_columns[column_idx].column_index_conditions,
+                             &PrimitiveColumnInfo::ColumnIndexCondition::from_join_runtime_filter))
+                    column.use_column_index = false;
+                else
+                {
+                    if (can_keep)
+                        column_indexes_to_keep_bytes += column_index_bytes;
+                    column.column_index_prefetch = prefetcher.registerRange(
+                        size_t(column.meta->column_index_offset),
+                        size_t(column.meta->column_index_length), /*likely_to_be_used=*/ true);
+                }
+            }
 
             /// Data pages.
 
-            if (column.served_from_cache)
+            if (data_not_read)
                 continue;
 
+            if (size_t(column.meta->meta_data.total_compressed_size) < dict_page_length)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Invalid Parquet metadata: the dictionary page of a column chunk is longer than its total compressed size ({} > {})",
+                    dict_page_length, size_t(column.meta->meta_data.total_compressed_size));
             column.data_pages_bytes = size_t(column.meta->meta_data.total_compressed_size) - dict_page_length;
 
             /// Old versions of parquet-mr wrote incorrect total_compressed_size, see PARQUET-816.
@@ -2017,7 +2142,13 @@ void Reader::initializePrefetches()
             /// more pages to read, and we don't want to start reading a page inside these 100 bytes.
             size_t data_pages_extra_bytes = 0;
             if (file_metadata().created_by == "parquet-mr" && !column.meta->meta_data.__isset.dictionary_page_offset && !column.meta->__isset.offset_index_offset)
-                data_pages_extra_bytes = std::min(100ul, prefetcher.getFileSize() - size_t(column.meta->meta_data.data_page_offset) - column.data_pages_bytes);
+            {
+                /// No extra bytes if the column chunk of a corrupted file already reaches past the end of the file.
+                const size_t file_size = prefetcher.getFileSize();
+                const size_t data_page_offset = size_t(column.meta->meta_data.data_page_offset);
+                if (data_page_offset <= file_size && column.data_pages_bytes < file_size - data_page_offset)
+                    data_pages_extra_bytes = std::min(100uz, file_size - data_page_offset - column.data_pages_bytes);
+            }
 
             column.data_pages_prefetch = prefetcher.registerRange(
                 size_t(column.meta->meta_data.data_page_offset),
@@ -2075,11 +2206,8 @@ void Reader::preparePrewhere()
     const auto & prewhere_info = format_filter_info->prewhere_info;
     UnorderedSetWithMemoryTracking<size_t> prewhere_output_column_idxs;
 
-    /// TODO [parquet]: We currently run prewhere after reading all prewhere columns of the row
-    ///     subgroup, in one thread per row group. Instead, we could extract single-column conditions
-    ///     and run them after decoding the corresponding columns, in parallel.
-    ///     (Still run multi-column conditions, like `col1 = 42 or col2 = 'yes'`, after reading all columns.)
-    ///     Probably reuse tryBuildPrewhereSteps from MergeTree for splitting the expression.
+    /// TODO [parquet]: Steps run one after another, each after all of its columns are decoded.
+    ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
 
     /// Convert ActionsDAG to ExpressionActions.
     std::optional<ExpressionActionsSettings> actions_settings;
@@ -2101,14 +2229,10 @@ void Reader::preparePrewhere()
             {
                 OutputColumnInfo & output_info = output_columns[output_idx.value()];
                 output_info.step_idx = step_idx + 1;
-                bool only_for_prewhere = idx_in_output_block >= sample_block->columns();
 
                 for (size_t primitive_idx = output_info.primitive_start; primitive_idx < output_info.primitive_end; ++primitive_idx)
-                {
                     if (primitive_columns[primitive_idx].first_step_to_calculate == 0)
                         primitive_columns[primitive_idx].first_step_to_calculate = steps.size() + 1;
-                    primitive_columns[primitive_idx].only_for_prewhere = only_for_prewhere;
-                }
             }
             else
             {
@@ -2231,8 +2355,15 @@ void Reader::preparePrewhere()
 
     if (row_level_filter)
         add_step(row_level_filter->actions, row_level_filter->column_name, true);
+    const size_t first_prewhere_step = steps.size();
     if (prewhere_info)
         add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);
+    for (size_t i = first_prewhere_step; i < steps.size(); ++i)
+    {
+        steps[i].is_query_filter = true;
+        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`.
+        chassert(!filter_pass_condition || (steps[i].filter_column_name.has_value() && steps[i].idxs_in_output_block.empty()));
+    }
 
     /// Assert that we found all columns of the sample block, either in the file or in prewhere outputs.
     for (size_t i = 0; i < sample_block_to_output_columns_idx.size(); ++i)
@@ -2446,8 +2577,9 @@ bool Reader::decodeDictionaryPage(
         /// fall back to a full scan; the dictionary is re-decoded later, unbounded and throttled, on the
         /// data-read path if the column is actually read.
         if (header.compressed_page_size < 0 || header.uncompressed_page_size < 0
-            || header.dictionary_page_header.num_values < 0)
-            return false; /// Malformed header sizes; the data-read path (unbounded) surfaces the error.
+            || header.dictionary_page_header.num_values < 0
+            || !isValidThriftEnum(column.meta->meta_data.codec, parq::_CompressionCodec_VALUES_TO_NAMES))
+            return false; /// Malformed header sizes or codec; the data-read path (unbounded) surfaces the error.
         /// The size of the payload `Dictionary::decode` will see, which is what the bound is about:
         /// `decodeDictionaryPageImpl` decompresses a compressed chunk into a `decompressed_buf` of
         /// exactly `uncompressed_page_size` bytes, while for an `UNCOMPRESSED` chunk it points the
@@ -2577,6 +2709,7 @@ void Reader::decodeDictionaryPageImpl(
     }
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 bool Reader::BloomFilterLookup::findAnyHash(const VectorWithMemoryTracking<uint64_t> & hashes)
 {
     probed = true;
@@ -2607,7 +2740,7 @@ bool Reader::BloomFilterLookup::probe(const VectorWithMemoryTracking<uint64_t> &
         bool miss = false;
         for (size_t i = 0; i < 8; ++i)
         {
-            size_t bit_idx = (UInt32(h) * salt[i]) >> 27;
+            size_t bit_idx = common::mulIgnoreOverflow(UInt32(h), salt[i]) >> 27;
             UInt32 word = unalignedLoad<UInt32>(data.data() + i * 4);
             if (!(word & (1u << bit_idx)))
             {
@@ -2634,8 +2767,7 @@ bool Reader::columnChunkCanUseDictionaryFilter(const parq::ColumnChunk & column_
     /// missed optimization (a full row-group scan), never a wrong result.
     if (!column_meta.meta_data.__isset.dictionary_page_offset)
         return false;
-    /// We assume that the dictionary page is immediately followed by the first data page.
-    size_t dict_page_length = size_t(column_meta.meta_data.data_page_offset) - size_t(column_meta.meta_data.dictionary_page_offset);
+    size_t dict_page_length = getDictionaryPageLength(column_meta);
     /// The limit is the maximum dictionary page size for which pruning applies, so the boundary is
     /// inclusive: a dictionary page of exactly `dictionary_filter_limit_bytes` is still eligible.
     if (dict_page_length > options.dictionary_filter_limit_bytes)
@@ -2699,9 +2831,10 @@ struct DictionaryValueHashes
     size_t scanned_probes = 0;
 
     /// Whether any of `probes` is among the dictionary's values.
+    /// `only_atom`: no other atom of the condition probes this column chunk.
     /// Sorting costs about log2(n) scans, so the first max(8, log2(n)) probes scan the unsorted `hashes`.
     ///
-    /// For a sorted probe sequence - which is what `KeyCondition::prepareBloomFilterData` produces -
+    /// For a sorted probe sequence - which is what `KeyCondition::BloomFilterData::makeHashes` produces -
     /// this is an intersection of two sorted sequences rather than a sequence of independent binary
     /// searches: every probe continues where the previous one stopped. A handful of query constants
     /// then costs a binary search each, while a large probe set degrades to a linear merge of the two
@@ -2709,17 +2842,26 @@ struct DictionaryValueHashes
     /// because a probe set is not always small: `prepareBloomFilterCondition` deliberately keeps
     /// hashing `IN` sets that are over the bloom filter's cap, so that the exact dictionary filter can
     /// still prune them, which means `findAnyHash` can be called with thousands of probes for one
-    /// column chunk. An out-of-order probe merely restarts the window, so the result does not depend
-    /// on the probes being sorted.
-    bool containsAny(const VectorWithMemoryTracking<UInt64> & probes)
+    /// column chunk.
+    bool containsAny(const VectorWithMemoryTracking<UInt64> & probes, bool only_atom)
     {
-        for (UInt64 probe : probes)
-            if (probe == default_value_hash)
-                return true;
+        chassert(std::is_sorted(probes.begin(), probes.end()));
+        if (default_value_hash && std::binary_search(probes.begin(), probes.end(), *default_value_hash))
+            return true;
+
+        const size_t max_scanned_probes = std::max<size_t>(8, static_cast<size_t>(std::bit_width(hashes.size())));
+
+        /// Searching the probes for each dictionary value needs no sort; several atoms on one column share one sort instead.
+        if (probes.size() > hashes.size() || (only_atom && probes.size() > max_scanned_probes))
+        {
+            for (UInt64 hash : hashes)
+                if (std::binary_search(probes.begin(), probes.end(), hash))
+                    return true;
+            return false;
+        }
 
         if (!sorted)
         {
-            const size_t max_scanned_probes = std::max<size_t>(8, static_cast<size_t>(std::bit_width(hashes.size())));
             if (scanned_probes + probes.size() <= max_scanned_probes)
             {
                 scanned_probes += probes.size();
@@ -2749,12 +2891,23 @@ struct DictionaryValueHashes
     }
 };
 
+static MutableColumnPtr materializeDictionary(Dictionary & dictionary, const IDataType & type)
+{
+    auto indexes = ColumnUInt32::create(dictionary.count);
+    std::iota(indexes->getData().begin(), indexes->getData().end(), UInt32(0));
+    auto values = type.createColumn();
+    values->reserve(dictionary.count);
+    /// One entry per distinct value says nothing about scan frequency, so it must not feed `StringValueFilter` statistics.
+    dictionary.index(*indexes, *values, /*use_string_value_filter*/ false);
+    return values;
+}
+
 /// Hash all values of an already-decoded dictionary the same way query constants are hashed for
 /// bloom filters, so the two can be compared. Returns nullopt if the values can't be hashed (in
 /// which case the dictionary can't be used for filtering).
 static std::optional<DictionaryValueHashes> hashDictionaryValues(
     const parq::FileMetaData & file_metadata, const ReadOptions & options,
-    Reader::ColumnChunk & column, const Reader::PrimitiveColumnInfo & column_info,
+    Reader::ColumnChunk & column, const Reader::PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
     const PruningMemoryReservation & reservation, size_t & held_pruning_bytes)
 {
     held_pruning_bytes = 0;
@@ -2833,18 +2986,7 @@ static std::optional<DictionaryValueHashes> hashDictionaryValues(
     {
         /// FixedSize / StringPlain dictionaries hold raw bytes rather than an `IColumn`, so we must
         /// materialize the values into a column of the decoded type before hashing.
-        auto indexes = ColumnUInt32::create();
-        auto & indexes_data = indexes->getData();
-        indexes_data.resize_exact(count);
-        for (size_t i = 0; i < count; ++i)
-            indexes_data[i] = static_cast<UInt32>(i);
-
-        auto values = column_info.decoded_type->createColumn();
-        values->reserve(count);
-        /// Pruning sees each distinct value once, which says nothing about how often the scan will
-        /// meet it, so this materialization must not feed the shared `StringValueFilter` statistics.
-        column.dictionary.index(*indexes, *values, /*use_string_value_filter*/ false);
-        hashes = parquetTryHashColumn(values.get(), schema_element);
+        hashes = parquetTryHashColumn(materializeDictionary(column.dictionary, *column_info.decoded_type).get(), schema_element);
     }
     if (!hashes.has_value())
         return std::nullopt;
@@ -2867,11 +3009,11 @@ static std::optional<DictionaryValueHashes> hashDictionaryValues(
     {
         if (options.format.null_as_default)
         {
-            /// Under `input_format_null_as_default`, null values are decoded as the type's default
+            /// Under `input_format_null_as_default`, null values are decoded as the requested type's default
             /// value, which is not in the dictionary; without accounting for it we'd wrongly skip a
             /// row group whose nulls match the queried default (e.g. `WHERE x = 0` over an optional
             /// column read as non-nullable `UInt64`). So add the default value's hash.
-            auto default_hash = parquetTryHashField(column_info.output_type->getDefault(), schema_element);
+            auto default_hash = parquetTryHashField(output_block_type.getDefault(), schema_element);
             /// If the default value can't be hashed, we can't rule out a match.
             if (!default_hash.has_value())
                 return std::nullopt;
@@ -2958,14 +3100,16 @@ bool Reader::DictionaryLookup::findAnyHash(const VectorWithMemoryTracking<uint64
 {
     if (!computed)
     {
-        value_hashes = hashDictionaryValues(reader.file_metadata(), reader.options, column, column_info, reservation, reserved_bytes);
+        value_hashes = hashDictionaryValues(
+            reader.file_metadata(), reader.options, column, column_info,
+            *reader.extended_sample_block_data_types.at(column_info.idx_in_output_block), reservation, reserved_bytes);
         computed = true;
     }
     /// If the dictionary values couldn't be hashed (e.g. the value set didn't fit the pruning budget),
     /// fall back to the column chunk's bloom filter if it has one; otherwise we can't rule out a match.
     if (!value_hashes.has_value())
         return bloom_fallback ? bloom_fallback->findAnyHash(hashes) : true;
-    return value_hashes->containsAny(hashes);
+    return value_hashes->containsAny(hashes, /*only_atom=*/ column_info.hash_filter_atoms <= 1);
 }
 
 bool Reader::applyBloomFilters(RowGroup & row_group)
@@ -3052,17 +3196,30 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         chassert(column.use_column_index);
         chassert(!column_info.column_index_conditions.empty());
 
-        auto data = prefetcher.getRangeData(column.column_index_prefetch);
+        auto data = column.kept_column_index ? std::span<const char>(*column.kept_column_index)
+                                             : prefetcher.getRangeData(column.column_index_prefetch);
         parq::ColumnIndex column_index;
         deserializeThriftStruct(column_index, data.data(), data.size());
 
         size_t num_pages = column.offset_index.page_locations.size();
-        bool nullable = column_info.levels.back().def > 0;
-        bool null_as_default = options.format.null_as_default && !column_info.output_nullable;
         if (column_index.min_values.size() != num_pages || column_index.max_values.size() != num_pages ||
             (column_index.null_pages.size() != num_pages && !column_index.null_pages.empty()) ||
             (column_index.__isset.null_counts && column_index.null_counts.size() != num_pages))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of pages: {} null_pages, {} null_counts, {} min_values, {} max_values, {} pages in offset index", column_index.null_pages.size(), column_index.null_counts.size(), column_index.min_values.size(), column_index.max_values.size(), num_pages);
+
+        if (max_read_column_indexes_bytes && !column.kept_column_index)
+        {
+            size_t bytes = KeptOffsetIndexes::entryBytes(data);
+            std::lock_guard lock(read_offset_indexes_mutex);
+            if (read_column_indexes_bytes + bytes <= max_read_column_indexes_bytes)
+            {
+                read_offset_indexes.push_back(
+                    {.row_group_idx = row_group.row_group_idx,
+                     .column_idx = column_info.column_idx,
+                     .column_index = std::make_shared<const StringWithMemoryTracking>(data.data(), data.size())});
+                read_column_indexes_bytes += bytes;
+            }
+        }
 
         /// The Range must be in terms of the type that checkInHyperrectangle compares it
         /// against, which may differ from decoded_type - see cast_stats_to_output_type.
@@ -3080,23 +3237,10 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
 
-            if (nullable && always_null)
-            {
-                /// Single-point range containing either the default value or one of the infinities.
-                if (null_as_default)
-                    range.right = range.left = output_block_type.getDefault();
-                else
-                    range.right = range.left;
-            }
-            else
-            {
-                const bool stats_usable
-                    = column_info.decoder.decodeField(column_index.min_values[page_idx], /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left)
-                    && column_info.decoder.decodeField(column_index.max_values[page_idx], /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right);
-
-                if (!stats_usable || !adjustRangeFromIndexIfNeeded(range, column_info, can_be_null))
-                    range = Range::createWholeUniverse();
-            }
+            setRangeFromStatistics(
+                range, column_info, output_block_type,
+                &column_index.min_values[page_idx], &column_index.max_values[page_idx],
+                always_null, can_be_null);
 
             /// All conjunctive predicates on this column (e.g. two `pointInPolygon` calls sharing
             /// the same bbox column) must agree the page can match; any one of them ruling it out
@@ -3172,6 +3316,31 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         e.addMessage("in column index; use input_format_parquet_page_filter_push_down=0 to ignore");
         throw;
     }
+}
+
+void Reader::setRangeFromStatistics(
+    Range & range, const PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
+    const std::string * min, const std::string * max, bool always_null, bool can_be_null) const
+{
+    bool nullable = column_info.levels.back().def > 0;
+    bool null_as_default = options.format.null_as_default && !column_info.output_nullable;
+
+    if (nullable && always_null)
+    {
+        /// Single-point range containing either the default value or one of the infinities.
+        if (null_as_default)
+            range.right = range.left = output_block_type.getDefault();
+        else
+            range.right = range.left;
+        return;
+    }
+
+    const bool stats_usable
+        = (!min || column_info.decoder.decodeField(*min, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left))
+        && (!max || column_info.decoder.decodeField(*max, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right));
+
+    if (!stats_usable || !adjustRangeFromIndexIfNeeded(range, column_info, can_be_null))
+        range = Range::createWholeUniverse();
 }
 
 bool Reader::adjustRangeFromIndexIfNeeded(Range & range, const PrimitiveColumnInfo & column_info, bool can_be_null) const
@@ -3306,7 +3475,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// A row group that is read from the columns cache or written to it is read in its chunks: a row
     /// subgroup that is a whole chunk is served the cached column itself, or written to the cache as
     /// decoded, without a copy. The chunk is read whole even if the block size settings ask for less,
-    /// since the cache holds those rows anyway, and never together with another chunk.
+    /// since the cache holds those rows anyway (but see below), and never together with another chunk.
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty();
     if (aligned_with_columns_cache)
     {
@@ -3320,7 +3489,9 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         /// When the size of the decoded strings of a column is not known, a whole chunk is not risked: the dictionary
         /// of such a column is decoded in advance (see `ColumnChunk::decode_dictionary_early`), unless it does not
         /// fit the memory budget of the reader either.
-        double bytes_per_row = 0;
+        /// The columns that the caller adds to every chunk after the reader (e.g. the `initial-default` of a field
+        /// that the file does not have, materialized by the schema transform of the source) are counted too.
+        double bytes_per_row = static_cast<double>(options.bytes_per_row_added_after_reading);
         bool size_unknown = false;
         for (size_t i = 0; i < primitive_columns.size(); ++i)
         {
@@ -3346,9 +3517,15 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         const size_t memory_limit = memoryLimitOfCurrentThread();
         const bool chunk_too_large = memory_limit != 0 && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS
             && (size_unknown || bytes_per_row * static_cast<double>(COLUMNS_CACHE_CHUNK_ROWS) > static_cast<double>(memory_limit) / 4);
+        /// A row group that is only served from the cache, and not written to it, is also read in the blocks the settings
+        /// ask for, when a whole chunk is more than twice as many rows: the rows are cut out of the cached chunk, which
+        /// costs a copy, but a chunk served whole is a single block, processed by a single thread. E.g. a file of wide
+        /// rows that fits in one chunk was processed by one thread from the cache, but by all of them when decoded.
+        const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
+        const bool serve_requested_blocks = row_group.columns_cache_writes.empty() && 2 * rows_per_subgroup < chunk_rows;
         if (chunk_too_large)
             row_group.columns_cache_writes.clear();
-        else
+        else if (!serve_requested_blocks)
             rows_per_subgroup = COLUMNS_CACHE_CHUNK_ROWS;
     }
     chassert(rows_per_subgroup > 0);
@@ -3415,7 +3592,113 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     row_group.intersected_row_ranges_after_column_index = std::move(row_ranges);
 }
 
-void Reader::decodeOffsetIndex(ColumnChunk & column, const RowGroup & row_group)
+void Reader::locatePagesFromHeaders(ColumnChunk & column, const RowGroup & row_group, const PrimitiveColumnInfo & column_info)
+{
+    column.locate_pages_from_headers = false;
+
+    /// Only without repetition does every page start a row, and is `num_values` of a V1 page its number of rows.
+    if (column_info.levels.back().rep != 0)
+        return;
+
+    const auto & meta = column.meta->meta_data;
+    if (meta.data_page_offset < 0)
+        return;
+    const size_t chunk_begin = size_t(meta.data_page_offset);
+    if (column.data_pages_bytes > prefetcher.getFileSize() || chunk_begin > prefetcher.getFileSize() - column.data_pages_bytes)
+        return;
+    const size_t chunk_end = chunk_begin + column.data_pages_bytes;
+    const size_t num_rows = size_t(row_group.meta->num_rows);
+
+    /// One 4 KiB read per header, more if the header continues past it.
+    PaddedPODArray<char> buf;
+    size_t buf_begin = 0;
+
+    decltype(column.offset_index.page_locations) locations;
+    size_t pos = chunk_begin;
+    size_t row_idx = 0;
+    size_t small_pages = 0;
+    while (pos < chunk_end)
+    {
+        std::optional<parq::PageHeader> parsed_header;
+        size_t header_size = 0;
+        size_t read_bytes = 4096;
+        while (true)
+        {
+            if (pos >= buf_begin && pos < buf_begin + buf.size())
+            {
+                size_t available = buf_begin + buf.size() - pos;
+                try
+                {
+                    parsed_header.emplace();
+                    header_size = decodePageHeader(*parsed_header, buf.data() + (pos - buf_begin), available);
+                    break;
+                }
+                catch (const Exception & e)
+                {
+                    /// The header may continue past what was read.
+                    if (e.code() != ErrorCodes::INCORRECT_DATA)
+                        throw;
+                    if (pos + available >= chunk_end)
+                        return;
+                    read_bytes = std::max(read_bytes, available * 16);
+                }
+            }
+            buf.resize(std::min(chunk_end, pos + read_bytes) - pos);
+            prefetcher.readSync(buf.data(), buf.size(), pos);
+            buf_begin = pos;
+            read_bytes *= 16;
+        }
+        const parq::PageHeader & header = *parsed_header;
+
+        if (header.compressed_page_size < 0 || size_t(header.compressed_page_size) > chunk_end - pos - header_size)
+            return;
+        size_t page_size = header_size + size_t(header.compressed_page_size);
+        if (page_size > size_t(std::numeric_limits<Int32>::max()))
+            return;
+
+        size_t rows_in_page = 0;
+        switch (header.type)
+        {
+            case parq::PageType::DATA_PAGE:
+                if (header.data_page_header.num_values <= 0)
+                    return;
+                rows_in_page = size_t(header.data_page_header.num_values);
+                break;
+            case parq::PageType::DATA_PAGE_V2:
+                if (header.data_page_header_v2.num_rows <= 0)
+                    return;
+                rows_in_page = size_t(header.data_page_header_v2.num_rows);
+                break;
+            case parq::PageType::DICTIONARY_PAGE:
+                /// An undeclared dictionary page (see `fixUpColumnChunk`) is registered by `determinePagesToPrefetch`.
+                if (pos != chunk_begin || meta.__isset.dictionary_page_offset)
+                    return;
+                pos += page_size;
+                continue;
+            default:
+                return;
+        }
+
+        if (rows_in_page > num_rows - row_idx)
+            return;
+        /// With small pages the walk would read about the whole chunk, and then the pages again.
+        if (page_size < 16384 && pos + page_size < chunk_end && ++small_pages == 2)
+            return;
+        auto & location = locations.emplace_back();
+        location.offset = Int64(pos);
+        location.compressed_page_size = Int32(page_size);
+        location.first_row_index = Int64(row_idx);
+        row_idx += rows_in_page;
+        pos += page_size;
+    }
+
+    if (row_idx != num_rows || locations.empty())
+        return;
+    column.offset_index.page_locations = std::move(locations);
+    ProfileEvents::increment(ProfileEvents::ParquetColumnChunksPagesLocatedFromHeaders);
+}
+
+void Reader::decodeOffsetIndex(ColumnChunk & column, const PrimitiveColumnInfo & column_info, const RowGroup & row_group)
 {
     auto data = prefetcher.getRangeData(column.offset_index_prefetch);
     deserializeThriftStruct(column.offset_index, data.data(), data.size());
@@ -3459,6 +3742,21 @@ void Reader::decodeOffsetIndex(ColumnChunk & column, const RowGroup & row_group)
     {
         column.offset_index.page_locations.clear();
         column.use_column_index = false;
+        return;
+    }
+
+    if (max_read_offset_indexes_bytes)
+    {
+        size_t bytes = KeptOffsetIndexes::entryBytes(column.offset_index);
+        std::lock_guard lock(read_offset_indexes_mutex);
+        if (read_offset_indexes_bytes + bytes <= max_read_offset_indexes_bytes)
+        {
+            read_offset_indexes_bytes += bytes;
+            read_offset_indexes.push_back(
+                {.row_group_idx = row_group.row_group_idx,
+                 .column_idx = column_info.column_idx,
+                 .offset_index = std::make_shared<const parq::OffsetIndex>(column.offset_index)});
+        }
     }
 }
 
@@ -3617,8 +3915,33 @@ size_t Reader::memoryEstimateLimit() const
     return std::min(watermark, MAX_ALLOCATION_SIZE / 4) + 1;
 }
 
+namespace
+{
+
+/// May read `verdicts[verdicts.size()]`, which is in the padding.
+void narrowFilterByVerdicts(IColumnFilter & filter, IColumnFilterView verdicts)
+{
+    size_t verdict_idx = 0;
+    for (auto & row : filter)
+    {
+        const bool passed = row != 0;
+        row = passed ? verdicts.data()[verdict_idx] : 0;
+        verdict_idx += passed;
+    }
+    chassert(verdict_idx == verdicts.size(), fmt::format("{} verdicts for {} passing rows", verdicts.size(), verdict_idx));
+}
+
+}
+
+/// A gap of failing values up to this size is decoded and dropped rather than skipped.
+static constexpr size_t max_gap_bytes_to_coalesce = 128;
+/// Wider values cost more to copy again when dropping the gap than the skip saves.
+static constexpr size_t max_coalesced_value_bytes = 8;
+
 void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnInfo & column_info, ColumnSubchunk & subchunk, RowGroup & row_group, RowSubgroup & row_subgroup)
 {
+    ScopedZstdContext zstd_context;
+
     /// Allocate columns for values, null map, and array offsets.
     /// Size hints from the metadata are trusted only if their reserves stay below the allocator's size limit.
     constexpr double estimate_limit = static_cast<double>(MAX_ALLOCATION_SIZE) / 4;
@@ -3691,19 +4014,21 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         column.data_pages.empty() &&
         !column.need_null_map;
     const size_t subgroup_end_row_idx = row_subgroup.start_row_idx + row_subgroup.filter.rows_total;
+    bool coalesced_runs = false;
 
-    if (use_filter_in_decoder)
+    auto read_rows = [&](size_t end_row_idx, const RowSubgroup * filter_subgroup)
     {
-        skipToRowOrNextPage(row_subgroup.start_row_idx, column, column_info);
-
         while (true) // loop over pages
         {
-            readRowsInPage(subgroup_end_row_idx, subchunk, column, column_info, &row_subgroup);
+            readRowsInPage(end_row_idx, subchunk, column, column_info, filter_subgroup);
 
+            /// Without the offset index a repeated column's page may not end a row (arrow-go continues it on a num_rows 0 page).
             auto & page = column.page;
-            if (page.next_row_idx == subgroup_end_row_idx &&
+            const bool page_ends_row = page.end_row_idx.has_value() &&
+                (column_info.levels.back().rep == 0 || !column.data_pages.empty());
+            if (page.next_row_idx == end_row_idx &&
                 (page.value_idx < page.num_values ||
-                 page.end_row_idx.has_value() ||
+                 page_ends_row ||
                  column.next_page_offset >= column.data_pages_bytes))
                 break;
 
@@ -3711,50 +4036,86 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
             skipToRowOrNextPage(std::nullopt, column, column_info);
             chassert(page.value_idx == 0);
         }
+    };
+
+    if (use_filter_in_decoder)
+    {
+        skipToRowOrNextPage(row_subgroup.start_row_idx, column, column_info);
+        read_rows(subgroup_end_row_idx, &row_subgroup);
     }
     else
     {
+        const IColumnFilter & mask = row_subgroup.filter.filter;
+        const char * mask_begin = reinterpret_cast<const char *>(mask.data());
+        const char * mask_end = mask_begin + mask.size();
+        auto find_next = [&](size_t row, bool passes)
+        {
+            const char * pos = mask_begin + row;
+            return size_t((passes ? find_first_not_symbols<'\0'>(pos, mask_end) : find_first_symbols<'\0'>(pos, mask_end)) - mask_begin);
+        };
+
+        /// Only values copied as is: converting a failing row could throw.
+        const auto & converter = column_info.decoder.fixed_size_converter;
+        const bool can_coalesce_runs = !mask.empty() && column_info.levels.back().rep == 0 && !column_info.group_nullable
+            && converter && converter->isTrivial() && converter->input_size <= max_coalesced_value_bytes;
+        IColumnFilter decoded_rows_filter;
+        size_t passing_rows_decoded = 0;
+
         size_t row_subidx = 0;
         while (true) // loop over row ranges that pass the filter
         {
             size_t num_rows = row_subgroup.filter.rows_total - row_subidx;
-            if (!row_subgroup.filter.filter.empty())
+            if (!mask.empty())
             {
-                while (row_subidx < row_subgroup.filter.rows_total && !row_subgroup.filter.filter[row_subidx])
-                    row_subidx += 1;
-                num_rows = 0;
-                while (row_subidx + num_rows < row_subgroup.filter.rows_total && row_subgroup.filter.filter[row_subidx + num_rows])
-                    num_rows += 1;
+                row_subidx = find_next(row_subidx, true);
+                num_rows = find_next(row_subidx, false) - row_subidx;
             }
             if (!num_rows)
                 break;
             size_t start_row_idx = row_subgroup.start_row_idx + row_subidx;
-            size_t end_row_idx = start_row_idx + num_rows;
-            row_subidx += num_rows;
 
             skipToRowOrNextPage(start_row_idx, column, column_info);
 
-            while (true) // loop over pages
+            if (can_coalesce_runs)
             {
-                readRowsInPage(end_row_idx, subchunk, column, column_info);
-
-                /// Without the offset index, a page's row count doesn't prove that the next page starts a
-                /// row (arrow-go continues a row in a page with num_rows 0), so that page is checked.
-                auto & page = column.page;
-                const bool page_ends_row = page.end_row_idx.has_value() &&
-                    (column_info.levels.back().rep == 0 || !column.data_pages.empty());
-                if (page.next_row_idx == end_row_idx &&
-                    (page.value_idx < page.num_values ||
-                     page_ends_row ||
-                     column.next_page_offset >= column.data_pages_bytes))
-                    break;
-
-                chassert(page.value_idx == page.num_values);
-                skipToRowOrNextPage(std::nullopt, column, column_info);
-                chassert(page.value_idx == 0);
+                const size_t page_end = std::min(row_subgroup.filter.rows_total,
+                    column.page.end_row_idx.value_or(subgroup_end_row_idx) - row_subgroup.start_row_idx);
+                size_t range_end = row_subidx + num_rows;
+                while (range_end < page_end)
+                {
+                    const size_t next_run = find_next(range_end, true);
+                    if (next_run >= page_end || (next_run - range_end) * converter->input_size > max_gap_bytes_to_coalesce)
+                        break;
+                    range_end = find_next(next_run, false);
+                    if (!coalesced_runs)
+                        decoded_rows_filter.resize_fill(passing_rows_decoded, 1);
+                    coalesced_runs = true;
+                }
+                if (coalesced_runs)
+                    decoded_rows_filter.insert(mask.begin() + row_subidx, mask.begin() + range_end);
+                else
+                    passing_rows_decoded += num_rows;
+                num_rows = range_end - row_subidx;
             }
+            size_t end_row_idx = start_row_idx + num_rows;
+            row_subidx += num_rows;
+
+            read_rows(end_row_idx, nullptr);
+        }
+
+        if (coalesced_runs)
+        {
+            if (subchunk.null_map)
+            {
+                const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
+                subchunk.column->expand(null_map, /*inverted*/ true);
+                subchunk.null_map = subchunk.null_map->filter(decoded_rows_filter, row_subgroup.filter.rows_pass)->assumeMutable();
+            }
+            subchunk.column = subchunk.column->filter(decoded_rows_filter, row_subgroup.filter.rows_pass)->assumeMutable();
         }
     }
+
+    column.dictionary.flushStringValueFilterStats();
 
     for (const auto & offsets : subchunk.arrays_offsets)
     {
@@ -3779,7 +4140,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         subchunk.null_map = nullptr;
     }
 
-    if (subchunk.null_map)
+    if (subchunk.null_map && !coalesced_runs)
     {
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
         /// Fill defaults at null rows so the column reaches full size. For a group_nullable leaf,
@@ -3801,16 +4162,18 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
 
     if (subchunk.dictionary_values)
     {
-        if (column_info.last_step_can_throw)
-        {
-            /// Drop the values no read row references: the step must not evaluate them.
-            ColumnIndex indexes(std::move(subchunk.column));
-            ColumnPtr values = indexes.removeUnusedRowsInIndexedData(subchunk.dictionary_values);
-            subchunk.column = ColumnReplicated::create(values->assumeMutable(), indexes.detachIndexes());
-        }
-        else
-            subchunk.column = ColumnReplicated::create(subchunk.dictionary_values->assumeMutable(), std::move(subchunk.column));
+        /// `dictionary_values` is still shared with the column chunk (other row subgroups read it too),
+        /// so it must not be aliased as mutable, and copying it for every row subgroup would be
+        /// expensive. Use the immutable `ColumnReplicated::create` overload, which shares the values.
+        /// The resulting `ColumnReplicated` itself is exclusively owned, so the outer `assumeMutable`
+        /// is sound; any later mutation has to go through `IColumn::mutate`, which unshares the values.
+        ColumnPtr values = std::move(subchunk.dictionary_values);
         subchunk.dictionary_values = nullptr;
+        ColumnIndex indexes(std::move(subchunk.column));
+        /// Drop the values no read row references: the step must not evaluate them.
+        if (column_info.last_step_can_throw)
+            values = indexes.removeUnusedRowsInIndexedData(values);
+        subchunk.column = ColumnReplicated::create(values, std::move(indexes))->assumeMutable();
         ProfileEvents::increment(ProfileEvents::ParquetRowsDecodedAsDictionaryIndexes, row_subgroup.filter.rows_pass);
     }
 
@@ -3829,7 +4192,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
 
     if (column_info.levels_only_arrays)
     {
-        /// Nothing takes the values, and the row subgroup keeps its columns until the end of the read.
+        /// Nothing takes the values: free them now instead of when the row subgroup is delivered.
         subchunk.column.reset();
         subchunk.null_map.reset();
         subchunk.arrays_offsets.resize(column_info.levels_only_arrays);
@@ -3929,10 +4292,9 @@ void Reader::skipToRowOrNextPage(std::optional<size_t> row_idx, ColumnChunk & co
     }
 }
 
-std::tuple<parq::PageHeader, std::span<const char>> Reader::decodeAndCheckPageHeader(const char * & data_ptr, const char * data_end) const
+size_t Reader::decodePageHeader(parq::PageHeader & header, const char * data, size_t size) const
 {
-    parq::PageHeader header;
-    data_ptr += deserializeThriftStruct(header, data_ptr, data_end - data_ptr);
+    size_t header_size = deserializeThriftStruct(header, data, size);
 
     /// Validate enum fields before anything loads them (a malformed file can carry out-of-range
     /// values, and loading an unscoped enum out of range is undefined behavior).
@@ -3954,6 +4316,14 @@ std::tuple<parq::PageHeader, std::span<const char>> Reader::decodeAndCheckPageHe
             break;
     }
 
+    return header_size;
+}
+
+std::tuple<parq::PageHeader, std::span<const char>> Reader::decodeAndCheckPageHeader(const char * & data_ptr, const char * data_end) const
+{
+    parq::PageHeader header;
+    data_ptr += decodePageHeader(header, data_ptr, data_end - data_ptr);
+
     size_t compressed_page_size = size_t(header.compressed_page_size);
     if (header.compressed_page_size < 0 || compressed_page_size > size_t(data_end - data_ptr))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Page size out of bounds: {} > {}", header.compressed_page_size, data_end - data_ptr);
@@ -3963,7 +4333,7 @@ std::tuple<parq::PageHeader, std::span<const char>> Reader::decodeAndCheckPageHe
 
     if (header.__isset.crc && options.format.parquet.verify_checksums)
     {
-        uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(page_data.data()), page_data.size()));
+        uint32_t crc = Deflate::crc32(0, page_data.data(), page_data.size());
         if (crc != uint32_t(header.crc))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Page CRC checksum verification failed");
     }
@@ -4252,7 +4622,7 @@ void Reader::createPageDecoder(PageState & page, ColumnChunk & column, const Pri
     if (page.is_dictionary_encoded)
         page.decoder = makeDictionaryIndicesDecoder(page.encoding, column.dictionary.count, page.data);
     else
-        page.decoder = column_info.decoder.makeDecoder(page.encoding, page.data, column_info.string_value_filter.get());
+        page.decoder = column_info.decoder.makeDecoder(page.encoding, page.data, page.num_values, column_info.string_value_filter.get());
 }
 
 /// Returns true if this row is found in this page, and value_idx is at the first value of this row.
@@ -4414,7 +4784,6 @@ static UInt64 processRepDefLevelsForArray(
     ///  * `def[i] == array_def - 1` means this array is empty,
     ///  * `parent_array_def <= def[i] < array_def - 1` means this array is null,
     ///    which we convert to empty array because clickhouse doesn't support nullable arrays.
-    ///    TODO [parquet]: Should we throw an error in this case if !options.format.null_as_default?
     /// `def` equals the level's index in `levels`, so array levels have strictly increasing def and
     /// `def[i] >= array_def` implies `def[i] >= parent_array_def`; the element count below therefore
     /// needs no separate check against parent_array_def.
@@ -4660,14 +5029,7 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
 const ColumnPtr & Reader::getDictionaryValues(ColumnChunk & column, const PrimitiveColumnInfo & column_info)
 {
     if (!column.dictionary_values)
-    {
-        auto indexes = ColumnUInt32::create(column.dictionary.count);
-        std::iota(indexes->getData().begin(), indexes->getData().end(), UInt32(0));
-        auto values = column_info.decoded_type->createColumn();
-        values->reserve(column.dictionary.count);
-        column.dictionary.index(*indexes, *values, /*use_string_value_filter*/ false);
-        column.dictionary_values = std::move(values);
-    }
+        column.dictionary_values = materializeDictionary(column.dictionary, *column_info.decoded_type);
     return column.dictionary_values;
 }
 
@@ -4690,10 +5052,18 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
     const OutputColumnInfo & output_info = output_columns.at(output_column_idx);
     MutableColumnPtr res;
 
+    if (output_info.is_missing_column && output_info.missing_column_default)
+    {
+        /// Not a missing value: `AddingDefaultsTransform` must not replace it.
+        res = output_info.output_type->createColumn();
+        res->insertMany(*output_info.missing_column_default, num_rows);
+        return res;
+    }
+
     if (output_info.is_missing_column)
     {
         res = output_info.output_type->createColumn();
-        res->insertManyDefaults(num_rows);
+        output_info.output_type->insertManyDefaultsInto(*res, num_rows);
 
         if (output_info.idx_in_output_block.has_value() &&
             /// If block_missing_values is enabled (not empty), and this column is not prewhere-only
@@ -4710,26 +5080,11 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         && *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns())
         row_subgroup.block_missing_values.setBits(*output_info.idx_in_output_block, num_rows);
 
-    /// Physically-nullable struct read as Nullable(Tuple(...)). input_type is Nullable(Tuple), but
-    /// we assemble the inner ColumnTuple from the leaves and then wrap it in ColumnNullable using
-    /// the group null map. Every leaf shares the same def-level null map (the subtree is
-    /// all-REQUIRED), which decodePrimitiveColumn moved into `group_null_map` on each leaf before
-    /// any leaf-level Nullable wrapping could consume it. Take it from the first leaf. Dispatch on
-    /// the unwrapped type.
-    MutableColumnPtr nullable_group_null_map;
-    if (output_info.nullable_group)
-    {
-        ColumnSubchunk & first_leaf = row_subgroup.columns.at(output_info.primitive_start);
-        if (first_leaf.group_null_map)
-            nullable_group_null_map = IColumn::mutate(std::move(first_leaf.group_null_map));
-        else
-            /// No struct-level nulls (all rows defined): all-non-null map.
-            nullable_group_null_map = ColumnUInt8::create(num_rows, UInt8(0));
-    }
-
     /// Nullable wraps the type of a physically nullable tuple group and of a variant read as `Nullable(JSON)`.
     TypeIndex kind = removeNullable(output_info.input_type)->getColumnType();
 
+    /// Rows of a primitive column whose values are not data: NULLs filled with defaults, or rows of a NULL struct around the leaf.
+    ColumnPtr rows_without_values;
     if (output_info.is_primitive)
     {
         /// Primitive column.
@@ -4745,7 +5100,10 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
             const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map.get()).getData();
             row_subgroup.block_missing_values.setBitsFromNullMap(*output_info.idx_in_output_block, null_map);
         }
-        subchunk.null_map.reset();
+        if (subchunk.null_map)
+            rows_without_values = std::move(subchunk.null_map);
+        else if (subchunk.group_null_map)
+            rows_without_values = subchunk.group_null_map->getPtr();
     }
     else if (kind == TypeIndex::Array)
     {
@@ -4780,7 +5138,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         else
             res = ColumnTuple::create(std::move(columns));
     }
-    else if (kind == TypeIndex::Dynamic || kind == TypeIndex::Object)
+    else if (kind == TypeIndex::Dynamic || kind == TypeIndex::Object || kind == TypeIndex::Variant)
     {
         chassert(output_info.nested_columns.size() == 2);
         MutableColumnPtr metadata = formOutputColumn(row_subgroup, output_info.nested_columns[0], num_rows);
@@ -4788,7 +5146,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
         res = output_info.input_type->createColumn();
         res->reserve(num_rows);
-        decodeVariantColumn(*metadata, *value, *res, output_info.input_type, output_info.name, num_rows, options.format);
+        decodeVariantColumn(*metadata, *value, *res, output_info.input_type, output_info.name, num_rows, VariantSettings(options.format));
     }
     else
     {
@@ -4800,7 +5158,18 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
     if (output_info.nullable_group)
     {
-        /// Wrap the assembled ColumnTuple in ColumnNullable using the reconstructed group null map.
+        /// Physically-nullable struct read as Nullable(Tuple(...)). input_type is Nullable(Tuple), but
+        /// we assemble the inner ColumnTuple from the leaves and then wrap it in ColumnNullable using
+        /// the group null map. Every leaf shares the same def-level null map (the subtree is
+        /// all-REQUIRED), which decodePrimitiveColumn moved into `group_null_map` on each leaf before
+        /// any leaf-level Nullable wrapping could consume it. Take it from the first leaf.
+        ColumnSubchunk & first_leaf = row_subgroup.columns.at(output_info.primitive_start);
+        MutableColumnPtr nullable_group_null_map;
+        if (first_leaf.group_null_map)
+            nullable_group_null_map = IColumn::mutate(std::move(first_leaf.group_null_map));
+        else
+            /// No struct-level nulls (all rows defined): all-non-null map.
+            nullable_group_null_map = ColumnUInt8::create(num_rows, UInt8(0));
         chassert(nullable_group_null_map->size() == res->size());
         res = ColumnNullable::create(std::move(res), std::move(nullable_group_null_map));
     }
@@ -4809,10 +5178,14 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
     if (output_info.needs_cast)
     {
-        auto col = castColumn(
-            {std::move(res), output_info.input_type, output_info.name}, output_info.output_type);
-        chassert(col->use_count() == 1);
-        res = IColumn::mutate(std::move(col));
+        ColumnWithTypeAndName column{std::move(res), output_info.input_type, output_info.name};
+        const auto * null_map = rows_without_values ? &assert_cast<const ColumnUInt8 &>(*rows_without_values).getData() : nullptr;
+        if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
+            castColumnToRequestedType(column, output_info.output_type, *null_map);
+        else
+            column.column = castColumn(column, output_info.output_type);
+        chassert(column.column->use_count() == 1);
+        res = IColumn::mutate(std::move(column.column));
     }
 
     return res;
@@ -4894,6 +5267,31 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
     {
         const Step & step = steps.at(step_idx - 1);
 
+        /// After the last prewhere step, deallocate the columns that were only needed for prewhere.
+        auto remove_prewhere_only_columns = [&]
+        {
+            if (step_idx == steps.size())
+                while (row_subgroup.output.size() > sample_block->columns())
+                    row_subgroup.output.pop_back(); // because OutputColumnState has no move constructor
+        };
+
+        auto materialize_replicated = [&]
+        {
+            if (step_idx == steps.size())
+                for (auto & state : row_subgroup.output)
+                    if (state.column)
+                        state.column = state.column->convertToFullColumnIfReplicated();
+        };
+
+        /// The statistics of the row group prove that the step passes every row,
+        /// and the columns that only the filter reads were not read.
+        if (row_group.filter_passes_all_rows && step.is_query_filter)
+        {
+            remove_prewhere_only_columns();
+            materialize_replicated();
+            return;
+        }
+
         Block block;
         for (size_t idx_in_output_block : step.input_idxs)
         {
@@ -4919,20 +5317,7 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
             state.column = block.getByName(name).column;
         }
 
-        /// If it's the last prewhere step, deallocate the columns that were only needed for prewhere.
-        if (step_idx == steps.size())
-        {
-            while (row_subgroup.output.size() > sample_block->columns())
-                row_subgroup.output.pop_back(); // because OutputColumnState has no move constructor
-        }
-
-        auto materialize_replicated = [&]
-        {
-            if (step_idx == steps.size())
-                for (auto & state : row_subgroup.output)
-                    if (state.column)
-                        state.column = state.column->convertToFullColumnIfReplicated();
-        };
+        remove_prewhere_only_columns();
 
         if (!step.filter_column_name.has_value())
         {
@@ -4979,11 +5364,14 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
 
         /// Expand the filter to correspond to all column subchunk rows, rather than only rows that
         /// passed previous filters (previous prewhere steps).
-        auto mut_col = IColumn::mutate(std::move(filter_column));
-        auto & mut_filter = typeid_cast<ColumnUInt8 &>(*mut_col);
         if (row_subgroup.filter.rows_pass != row_subgroup.filter.rows_total)
-            mut_filter.expand(row_subgroup.filter.filter, /*inverted*/ false);
-        row_subgroup.filter.filter = std::move(mut_filter.getData());
+            narrowFilterByVerdicts(row_subgroup.filter.filter, filter);
+        else
+        {
+            auto mut_col = IColumn::mutate(std::move(filter_column));
+            auto & mut_filter = typeid_cast<ColumnUInt8 &>(*mut_col);
+            row_subgroup.filter.filter = std::move(mut_filter.getData());
+        }
         row_subgroup.filter.rows_pass = rows_pass;
     }
 }
@@ -5005,6 +5393,10 @@ void Reader::initColumnsCache()
     /// in `system.columns_cache`.
     columns_cache_identities.assign(extended_sample_block.columns(), 0);
     bool any_column = false;
+    /// A tuple can have elements absent from the file, filled with these defaults.
+    const UInt64 defaults_hash = format_filter_info && format_filter_info->column_mapper
+        ? format_filter_info->column_mapper->getIcebergInitialDefaultsHash()
+        : 0;
     for (size_t idx = 0; idx < extended_sample_block.columns(); ++idx)
     {
         const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
@@ -5019,6 +5411,7 @@ void Reader::initColumnsCache()
         hash.update(info.input_type->getName());
         hash.update(info.output_type->getName());
         hash.update(info.nullable_group);
+        hash.update(defaults_hash);
         bool decoded = true;
         for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
         {
@@ -5065,6 +5458,10 @@ void Reader::initColumnsCache()
             if (identity == 0)
                 continue;
             const OutputColumnInfo & info = output_columns.at(*sample_block_to_output_columns_idx[idx]);
+
+            /// Nothing forms this column in this row group, so it is neither taken from the cache nor written to it.
+            if (isSkippedWithFilter(row_group, info.primitive_start))
+                continue;
 
             /// An entry holds a chunk of the column of a row group, see `COLUMNS_CACHE_CHUNK_ROWS`. The column
             /// is served from the cache only if all its chunks are there: otherwise the column chunk is read
@@ -5208,7 +5605,7 @@ void Reader::addToColumnsCacheWrite(
     auto entry = makeColumnsCacheEntry();
     {
         /// The rest of the entry is the server's from the start, see `makeColumnsCacheEntry`.
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+        ServerOwnedMemoryScope not_charged_to_query_or_user;
         entry->part_name = cache_options.file_path;
         entry->column_name = extended_sample_block.getByPosition(idx_in_output_block).name;
     }

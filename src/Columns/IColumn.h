@@ -7,6 +7,7 @@
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 #include <Common/typeid_cast.h>
 
 #include "config.h"
@@ -39,6 +40,9 @@ class RowDataStore;
 using DataTypePtr = std::shared_ptr<const IDataType>;
 using IColumnPermutation = PaddedPODArray<size_t>;
 using IColumnFilter = PaddedPODArray<UInt8>;
+/// The code that only reads a permutation or a filter should take them as spans (by value) instead of references to the arrays.
+using IColumnPermutationView = PaddedSpan<const size_t>;
+using IColumnFilterView = PaddedSpan<const UInt8>;
 class WriteBufferFromOwnString;
 
 /// A range of column values between row indexes `from` and `to`. The name "equal range" is due to table sorting as its main use case: With
@@ -50,7 +54,7 @@ struct EqualRange
     size_t from;   /// inclusive
     size_t to;     /// exclusive
     EqualRange(size_t from_, size_t to_) : from(from_), to(to_) { chassert(from <= to); }
-    size_t size() const { return to - from; }
+    [[nodiscard]] size_t size() const { return to - from; }
 };
 
 /// The planes a column's rows live in, for a reader that copies rows by number straight from
@@ -118,18 +122,8 @@ struct ColumnCheckpointWithMultipleNested : public ColumnCheckpoint
     ColumnCheckpoints nested;
 };
 
-struct RowStorePointers
-{
-    /// Either `ptrs` or `base_ptr` should be used.
-    /// Pre-resolved pointers into `RowDataStore` rows, one entry per output row.
-    /// A nullptr entry is interpreted as a default value.
-    VectorWithMemoryTracking<const char *> ptrs;
-    /// Whether `ptrs` contains any nullptr entry.
-    bool has_defaults = false;
-    /// A contiguous run of rows: row `i` is `base_ptr + i * row_length`.
-    const char * base_ptr = nullptr;
-    size_t row_length = 0;
-};
+/// Pre-resolved pointers to rows, one entry per output row.
+using RowPointers = VectorWithMemoryTracking<const char *>;
 
 /// Helper throw functions so Column headers don't need to include Exception.h.
 [[noreturn]] void throwCannotPopBack(size_t n, const std::string & column_name, size_t column_size);
@@ -437,6 +431,7 @@ public:
     /// `num_rows` entries each < `size()`; `null_map` (if non-null) has at
     /// least `size()` elements. The caller must validate; no bounds checking.
     using Permutation = IColumnPermutation;
+    using PermutationView = IColumnPermutationView;
     virtual void batchSerializeAsComparable(
         size_t num_rows,
         VectorWithMemoryTracking<String> & out,
@@ -501,11 +496,12 @@ public:
       * otherwise (i.e. < 0), makes reserve() using size of source column.
       */
     using Filter = IColumnFilter;
-    [[nodiscard]] virtual Ptr filter(const Filter & filt, ssize_t result_size_hint) const = 0;
+    using FilterView = IColumnFilterView;
+    [[nodiscard]] virtual Ptr filter(FilterView filt, ssize_t result_size_hint) const = 0;
 
     /// In-place filter that modifies the current column directly.
     /// Elements that don't match the filter are removed from the current column.
-    virtual void filter(const Filter & filt) = 0;
+    virtual void filter(FilterView filt) = 0;
 
     /** Expand column by mask inplace. After expanding column will
       * satisfy the following: if we filter it by given mask, we will
@@ -513,11 +509,18 @@ public:
       * shouldn't be used after expanding.
       * If inverted is true, inverted mask will be used.
       */
-    virtual void expand(const Filter & /*mask*/, bool /*inverted*/) = 0;
+    virtual void expand(FilterView /*mask*/, bool /*inverted*/) = 0;
+
+    /// Appends `condition.size()` rows: row `i` of `src_true` where `condition[i]` is non-zero and row `i` of
+    /// `src_false` otherwise. A source with `*_is_const` set has a single row, used for every row it provides
+    /// (e.g. the data column of a `ColumnConst`, or a default value). The sources must have the type of this
+    /// column and must not be this column. Is used in `if` and to fill the non-joined rows of a `JOIN`.
+    virtual void insertFromEither(
+        const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition);
 
     /// Permutes elements using specified permutation. Is used in sorting.
     /// limit - if it isn't 0, puts only first limit elements in the result.
-    [[nodiscard]] virtual Ptr permute(const Permutation & perm, size_t limit) const = 0;
+    [[nodiscard]] virtual Ptr permute(PermutationView perm, size_t limit) const = 0;
 
     /// Creates new column with values column[indexes[:limit]]. If limit is 0, all indexes are used.
     /// Indexes must be one of the ColumnUInt. For default implementation, see selectIndexImpl from ColumnsCommon.h
@@ -653,22 +656,24 @@ public:
         EqualRanges & /*equal_ranges*/) const;
 
     /// Estimate the cardinality (number of unique values) of the values in 'equal_range' after permutation, formally: |{ column[permutation[r]] : r in equal_range }|.
-    virtual size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const;
+    virtual size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const;
 
     /** Copies each element according offsets parameter.
-      * (i-th element should be copied offsets[i] - offsets[i - 1] times.)
+      * (i-th element should be copied offsets[i] - offsets[static_cast<ssize_t>(i) - 1] times.)
       * It is necessary in ARRAY JOIN operation.
       */
     using Offset = UInt64;
     using Offsets = PaddedPODArray<Offset>;
-    [[nodiscard]] virtual Ptr replicate(const Offsets & offsets) const = 0;
+    using OffsetsView = PaddedSpan<const Offset>;
+    [[nodiscard]] virtual Ptr replicate(OffsetsView offsets) const = 0;
 
     /** Split column to smaller columns. Each value goes to column index, selected by corresponding element of 'selector'.
       * Selector must contain values from 0 to num_columns - 1.
       * For default implementation, see scatterImpl.
       */
     using Selector = PaddedPODArray<UInt64>;
-    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, const Selector & selector) const = 0;
+    using SelectorView = PaddedSpan<const UInt64>;
+    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, SelectorView selector) const = 0;
 
     /// Insert data from several other columns according to source mask (used in vertical merge).
     /// For now it is a helper to de-virtualize calls to insert*() functions inside gather loop
@@ -780,7 +785,7 @@ public:
     /// Other values are filled by value from @column_with_default_value.
     /// @shift means how much rows to skip from the beginning of current column.
     /// Used to create full column from sparse.
-    [[nodiscard]] virtual Ptr createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const;
+    [[nodiscard]] virtual Ptr createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const;
 
     using Version = UInt64;
     using Versions = PaddedPODArray<Version>;
@@ -832,12 +837,13 @@ public:
         return getPtr();
     }
 
-    /// Fills column values from pre-resolved row-store pointers.
-    virtual void fillFromRowStorePtrs(const DataTypePtr & type, const RowStorePointers & row_store_ptrs, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map);
+    /// Appends the field at `field_offset` of rows `[begin, begin + count)` of `rows`.
+    /// With `null_map`, the field starts with the null byte.
+    virtual void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map);
 
-    void fillFromRowStorePtrs(const DataTypePtr & type, const RowStorePointers & row_store_ptrs, size_t field_offset, size_t field_size, size_t begin, size_t count)
+    void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count)
     {
-        fillFromRowStorePtrs(type, row_store_ptrs, field_offset, field_size, begin, count, /*null_map=*/ nullptr);
+        gatherFromRows(rows, field_offset, field_size, begin, count, /*null_map=*/ nullptr);
     }
 
     /// Writes rows `[start, start + count)` into the row at `field_offset` of consecutive rows of `row_length` bytes.
@@ -861,12 +867,66 @@ public:
         return finalized;
     }
 
-    [[nodiscard]] static MutablePtr mutate(Ptr ptr)
+    /// Implementation detail of `mutate`: makes every sub-column of an already-mutable column
+    /// exclusively owned, and does it without ever leaving a sub-column slot empty.
+    /// A sub-column that is already exclusively owned is mutated in place - nothing is cloned,
+    /// so the walk stays free for the unshared case. A shared sub-column has to be copied
+    /// anyway, and the copy is built completely (including its own recursion) before it is
+    /// published into the slot, so an exception leaves the original sub-column tree untouched.
+    /// Nothing here holds an extra reference to a sub-column, so a shared sub-column is still
+    /// reported as shared and the ownership assertions still surface the sites we look for.
+    static void mutateSubcolumnsDeeply(IColumn & column)
     {
-        MutablePtr res = ptr->shallowMutate(); /// Now use_count is 2.
+        column.forEachMutableSubcolumn([](WrappedPtr & subcolumn)
+        {
+            if (std::as_const(subcolumn)->use_count() == 1)
+            {
+                mutateSubcolumnsDeeply(*subcolumn);
+            }
+            else
+            {
+                MutablePtr replacement = std::as_const(subcolumn)->shallowMutate();
+                mutateSubcolumnsDeeply(*replacement);
+                subcolumn = std::move(replacement);
+            }
+
+            chassert(std::as_const(subcolumn)->use_count() == 1);
+        });
+    }
+
+    /// The rvalue overload leaves the source intact if anything throws. This is important for
+    /// owning slots: callers can move a slot into `mutate` without publishing a null slot when
+    /// allocation fails. The caller's slot is released only after the whole deep-ownership walk
+    /// has succeeded, and the walk itself never takes a sub-column out of its slot, so no part of
+    /// the source tree is null or half-built while a cloning step can still throw.
+    [[nodiscard]] static MutablePtr mutate(Ptr && ptr)
+    {
+        MutablePtr res = ptr->shallowMutate(); /// Now use_count is 2 for an exclusively owned source.
+        mutateSubcolumnsDeeply(*res);
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        /// Verify that all sub-columns, at every depth, are exclusively owned. This is done once for
+        /// the whole tree here rather than at every level of `mutateSubcolumnsDeeply`: a check of the
+        /// whole subtree at every level costs O(depth * size) and makes deeply nested columns
+        /// (e.g. nested `Dynamic`) extremely slow in debug and sanitizer builds.
+        /// Use the recursive callback that takes `const IColumn &` directly: passing a `WrappedPtr`
+        /// to a callback for columns that store children as `ColumnPtr` (e.g.
+        /// `ColumnFunction::captured_columns`) would construct a temporary `WrappedPtr` that itself
+        /// holds a reference, making the `use_count() == 1` check over-count by one.
+        std::as_const(*res).forEachSubcolumnRecursively([](const IColumn & sub)
+        {
+            chassert(sub.use_count() == 1);
+        });
+#endif
+        /// Only now the source can be released: until this point an exception has to leave it valid.
+        /// Keeping it alive does not affect the sub-column counters, so it does not hide sharing.
         ptr.reset(); /// Reset use_count to 1.
-        res->forEachMutableSubcolumn([](WrappedPtr & subcolumn) { subcolumn = IColumn::mutate(std::move(subcolumn).detach()); });
         return res;
+    }
+
+    [[nodiscard]] static MutablePtr mutate(const Ptr & ptr)
+    {
+        Ptr copy = ptr;
+        return mutate(std::move(copy));
     }
 
     /// Checks if column has dynamic internal structure (like JSON or Dynamic).
@@ -1090,10 +1150,18 @@ private:
     IColumnHelper(const IColumnHelper &) = default;
 
     /// Devirtualize insertFrom.
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const IColumn::Selector & selector) const override;
+    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, IColumn::SelectorView selector) const override;
 
     /// Devirtualize insertFrom and insertRangeFrom.
     void gather(ColumnGathererStream & gatherer) override;
+
+    /// Devirtualize insertFrom, insertRangeFrom and insertManyFrom.
+    void insertFromEither(
+        const IColumn & src_true,
+        bool src_true_is_const,
+        const IColumn & src_false,
+        bool src_false_is_const,
+        IColumn::FilterView condition) override;
 
     /// Devirtualize compareAt.
     void compareColumn(
@@ -1105,19 +1173,19 @@ private:
         int nan_direction_hint) const override;
 
     /// Devirtualize compareAt.
-    bool hasEqualValues() const override;
+    [[nodiscard]] bool hasEqualValues() const override;
 
     /// Devirtualize compareAt.
     [[nodiscard]] Int64 compareTrackAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 
     /// Devirtualize isDefaultAt.
-    double getRatioOfDefaultRows(double sample_ratio) const override;
+    [[nodiscard]] double getRatioOfDefaultRows(double sample_ratio) const override;
 
     /// Devirtualize isDefaultAt.
-    UInt64 getNumberOfDefaultRows() const override;
+    [[nodiscard]] UInt64 getNumberOfDefaultRows() const override;
 
     /// Devirtualize isDefaultAt — early-exit loop.
-    bool hasOnlyTypeDefaults() const override;
+    [[nodiscard]] bool hasOnlyTypeDefaults() const override;
 
     /// Devirtualize isDefaultAt.
     void getIndicesOfNonDefaultRows(IColumn::Offsets & indices, size_t from, size_t limit) const override;
@@ -1126,13 +1194,13 @@ private:
     void collectSerializedValueSizes(PaddedPODArray<UInt64> & sizes, const UInt8 * is_null, const IColumn::SerializationSettings * settings) const override;
 
     /// Devirtualize insertFrom.
-    ColumnPtr updateFrom(const IColumn::Patch & patch) const override;
+    [[nodiscard]] ColumnPtr updateFrom(const IColumn::Patch & patch) const override;
 
     /// Devirtualize updateAt.
     void updateInplaceFrom(const IColumn::Patch & patch) override;
 
-    /// Fills column values from pre-resolved row-store pointers
-    void fillFromRowStorePtrs(const DataTypePtr & type, const RowStorePointers & row_store_ptrs, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
+    /// Appends the field at `field_offset` of rows `[begin, begin + count)` of `rows`.
+    void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
 
     /// Move common implementations into the same translation unit to ensure they are properly inlined.
     char * serializeValueIntoMemoryWithNull(size_t n, char * memory, const UInt8 * is_null, const IColumn::SerializationSettings * settings) const override;

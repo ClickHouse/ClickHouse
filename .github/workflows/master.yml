@@ -156,6 +156,44 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (multiplatform manifest)' --workflow "MasterCI" --ci --timestamp
 
+  fast_test:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RmFzdCB0ZXN0') }}
+    name: "Fast test"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Fast test' --workflow "MasterCI" --ci --timestamp
+
   build_arm_tidy_1_4:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
@@ -460,44 +498,6 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_msan)' --workflow "MasterCI" --ci --timestamp
 
-  build_amd_binary:
-    runs-on: [self-hosted, arm-medium-cpu]
-    needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9iaW5hcnkp') }}
-    name: "Build (amd_binary)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_binary)' --workflow "MasterCI" --ci --timestamp
-
   build_arm_debug:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
@@ -649,44 +649,6 @@ jobs:
         run: |
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_msan)' --workflow "MasterCI" --ci --timestamp
-
-  build_arm_binary:
-    runs-on: [self-hosted, arm-medium-cpu]
-    needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9iaW5hcnkp') }}
-    name: "Build (arm_binary)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_binary)' --workflow "MasterCI" --ci --timestamp
 
   build_amd_release:
     runs-on: [self-hosted, arm-large]
@@ -844,12 +806,10 @@ jobs:
     runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -896,12 +856,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -948,12 +906,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1000,12 +956,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1052,12 +1006,10 @@ jobs:
     runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1104,12 +1056,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1156,12 +1106,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1204,68 +1152,14 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_compat)' --workflow "MasterCI" --ci --timestamp
 
-  build_amd_musl:
-    runs-on: [self-hosted, arm-medium-cpu]
-    needs:
-    - build_amd_asan_ubsan
-    - build_amd_binary
-    - build_amd_debug
-    - build_amd_msan
-    - build_amd_tsan
-    - build_arm_asan_ubsan
-    - build_arm_binary
-    - build_arm_debug
-    - build_arm_msan
-    - build_arm_tidy_1_4
-    - build_arm_tidy_2_4
-    - build_arm_tidy_3_4
-    - build_arm_tidy_4_4
-    - build_arm_tsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9tdXNsKQ==') }}
-    name: "Build (amd_musl)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_musl)' --workflow "MasterCI" --ci --timestamp
-
   build_riscv64:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1312,12 +1206,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1364,12 +1256,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1416,12 +1306,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1468,12 +1356,10 @@ jobs:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
     - build_arm_tidy_1_4
@@ -1554,16 +1440,15 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (wasm_parser)' --workflow "MasterCI" --ci --timestamp
 
-  unit_tests_amd_debug:
+  build_amd_windows:
     runs-on: [self-hosted, amd-large]
     needs:
-    - build_amd_debug
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX2RlYnVnKQ==') }}
-    name: "Unit tests (amd_debug)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF93aW5kb3dzKQ==') }}
+    name: "Build (amd_windows)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1591,18 +1476,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_debug)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_windows)' --workflow "MasterCI" --ci --timestamp
 
-  unit_tests_asan_ubsan:
-    runs-on: [self-hosted, amd-large]
+  unit_tests_arm_debug:
+    runs-on: [self-hosted, arm-large]
     needs:
-    - build_amd_asan_ubsan
+    - build_arm_debug
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXNhbl91YnNhbik=') }}
-    name: "Unit tests (asan_ubsan)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2RlYnVnKQ==') }}
+    name: "Unit tests (arm_debug)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1630,18 +1515,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (asan_ubsan)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_debug)' --workflow "MasterCI" --ci --timestamp
 
-  unit_tests_tsan:
-    runs-on: [self-hosted, amd-large]
+  unit_tests_arm_asan_ubsan:
+    runs-on: [self-hosted, arm-large]
     needs:
-    - build_amd_tsan
+    - build_arm_asan_ubsan
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAodHNhbik=') }}
-    name: "Unit tests (tsan)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4p') }}
+    name: "Unit tests (arm_asan_ubsan)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1669,18 +1554,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (tsan)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan)' --workflow "MasterCI" --ci --timestamp
 
-  unit_tests_msan:
-    runs-on: [self-hosted, amd-large]
+  unit_tests_arm_tsan:
+    runs-on: [self-hosted, arm-large]
     needs:
-    - build_amd_msan
+    - build_arm_tsan
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAobXNhbik=') }}
-    name: "Unit tests (msan)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4p') }}
+    name: "Unit tests (arm_tsan)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1708,87 +1593,9 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (msan)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_tsan)' --workflow "MasterCI" --ci --timestamp
 
-  unit_tests_asan_ubsan_function_prop_fuzzer:
-    runs-on: [self-hosted, amd-large]
-    needs:
-    - build_amd_asan_ubsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXNhbl91YnNhbiwgZnVuY3Rpb25fcHJvcF9mdXp6ZXIp') }}
-    name: "Unit tests (asan_ubsan, function_prop_fuzzer)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (asan_ubsan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
-
-  unit_tests_tsan_function_prop_fuzzer:
-    runs-on: [self-hosted, amd-large]
-    needs:
-    - build_amd_tsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAodHNhbiwgZnVuY3Rpb25fcHJvcF9mdXp6ZXIp') }}
-    name: "Unit tests (tsan, function_prop_fuzzer)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (tsan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
-
-  unit_tests_msan_function_prop_fuzzer:
+  unit_tests_amd_msan:
     runs-on: [self-hosted, amd-large]
     needs:
     - build_amd_msan
@@ -1796,8 +1603,8 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAobXNhbiwgZnVuY3Rpb25fcHJvcF9mdXp6ZXIp') }}
-    name: "Unit tests (msan, function_prop_fuzzer)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4p') }}
+    name: "Unit tests (amd_msan)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1825,7 +1632,280 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (msan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_msan)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_arm_asan_ubsan_function_prop_fuzzer:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - build_arm_asan_ubsan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
+    name: "Unit tests (arm_asan_ubsan, function_prop_fuzzer)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_arm_tsan_function_prop_fuzzer:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - build_arm_tsan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
+    name: "Unit tests (arm_tsan, function_prop_fuzzer)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_tsan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_amd_msan_function_prop_fuzzer:
+    runs-on: [self-hosted, amd-large]
+    needs:
+    - build_amd_msan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
+    name: "Unit tests (amd_msan, function_prop_fuzzer)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_msan, function_prop_fuzzer)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_arm_debug_wyrd:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - build_arm_debug
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2RlYnVnLCB3eXJkKQ==') }}
+    name: "Unit tests (arm_debug, wyrd)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_debug, wyrd)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_arm_asan_ubsan_wyrd:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - build_arm_asan_ubsan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4sIHd5cmQp') }}
+    name: "Unit tests (arm_asan_ubsan, wyrd)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan, wyrd)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_arm_tsan_wyrd:
+    runs-on: [self-hosted, arm-large]
+    needs:
+    - build_arm_tsan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4sIHd5cmQp') }}
+    name: "Unit tests (arm_tsan, wyrd)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_tsan, wyrd)' --workflow "MasterCI" --ci --timestamp
+
+  unit_tests_amd_msan_wyrd:
+    runs-on: [self-hosted, amd-large]
+    needs:
+    - build_amd_msan
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4sIHd5cmQp') }}
+    name: "Unit tests (amd_msan, wyrd)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_msan, wyrd)' --workflow "MasterCI" --ci --timestamp
 
   docker_server_image:
     runs-on: [self-hosted, amd-tiny]
@@ -3077,7 +3157,7 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, parallel)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_release_sequential:
+  stateless_tests_arm_release_sequential_1_2:
     runs-on: [self-hosted, arm-small]
     needs:
     - build_arm_release
@@ -3085,8 +3165,8 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCk=') }}
-    name: "Stateless tests (arm_release, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMS8yKQ==') }}
+    name: "Stateless tests (arm_release, sequential, 1/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3114,18 +3194,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, sequential)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, sequential, 1/2)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_amd_release_parallel_1_2:
-    runs-on: [self-hosted, amd-medium-cpu]
+  stateless_tests_arm_release_sequential_2_2:
+    runs-on: [self-hosted, arm-small]
     needs:
-    - build_amd_release
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgcGFyYWxsZWwsIDEvMik=') }}
-    name: "Stateless tests (amd_release, parallel, 1/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMi8yKQ==') }}
+    name: "Stateless tests (arm_release, sequential, 2/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3153,18 +3233,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, parallel, 1/2)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, sequential, 2/2)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_amd_release_parallel_2_2:
-    runs-on: [self-hosted, amd-medium-cpu]
+  stateless_tests_arm_release_s3_storage_dbreplicated_parallel_1_2:
+    runs-on: [self-hosted, arm-medium]
     needs:
-    - build_amd_release
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgcGFyYWxsZWwsIDIvMik=') }}
-    name: "Stateless tests (amd_release, parallel, 2/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBwYXJhbGxlbCwgMS8yKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 1/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3192,18 +3272,135 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, parallel, 2/2)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 1/2)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_amd_release_sequential_1_2:
+  stateless_tests_arm_release_s3_storage_dbreplicated_parallel_2_2:
+    runs-on: [self-hosted, arm-medium]
+    needs:
+    - build_arm_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBwYXJhbGxlbCwgMi8yKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 2/2)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 2/2)' --workflow "MasterCI" --ci --timestamp
+
+  stateless_tests_arm_release_s3_storage_dbreplicated_sequential:
+    runs-on: [self-hosted, arm-small]
+    needs:
+    - build_arm_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBzZXF1ZW50aWFsKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, sequential)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, sequential)' --workflow "MasterCI" --ci --timestamp
+
+  stateless_tests_amd_debug_parallelreplicas_s3_storage_parallel:
+    runs-on: [self-hosted, amd-medium]
+    needs:
+    - build_amd_debug
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIFBhcmFsbGVsUmVwbGljYXMsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsKQ==') }}
+    name: "Stateless tests (amd_debug, ParallelReplicas, s3 storage, parallel)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, parallel)' --workflow "MasterCI" --ci --timestamp
+
+  stateless_tests_amd_debug_parallelreplicas_s3_storage_sequential:
     runs-on: [self-hosted, amd-small]
     needs:
-    - build_amd_release
+    - build_amd_debug
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgc2VxdWVudGlhbCwgMS8yKQ==') }}
-    name: "Stateless tests (amd_release, sequential, 1/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIFBhcmFsbGVsUmVwbGljYXMsIHMzIHN0b3JhZ2UsIHNlcXVlbnRpYWwp') }}
+    name: "Stateless tests (amd_debug, ParallelReplicas, s3 storage, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3231,57 +3428,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, sequential, 1/2)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, sequential)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_amd_release_sequential_2_2:
-    runs-on: [self-hosted, amd-small]
-    needs:
-    - build_amd_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgc2VxdWVudGlhbCwgMi8yKQ==') }}
-    name: "Stateless tests (amd_release, sequential, 2/2)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, sequential, 2/2)' --workflow "MasterCI" --ci --timestamp
-
-  stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_1_2:
+  stateless_tests_arm_release_asyncinsert_s3_storage_parallel:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHBhcmFsbGVsLCAxLzIp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 1/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsKQ==') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3309,57 +3467,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 1/2)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_2_2:
-    runs-on: [self-hosted, arm-medium]
-    needs:
-    - build_arm_binary
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHBhcmFsbGVsLCAyLzIp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 2/2)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 2/2)' --workflow "MasterCI" --ci --timestamp
-
-  stateless_tests_arm_binary_s3_storage_dbreplicated_sequential:
+  stateless_tests_arm_release_asyncinsert_s3_storage_sequential:
     runs-on: [self-hosted, arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHNlcXVlbnRpYWwp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHNlcXVlbnRpYWwp') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3387,18 +3506,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, sequential)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, sequential)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_binary_parallelreplicas_s3_storage_parallel:
+  stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_parallel:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBQYXJhbGxlbFJlcGxpY2FzLCBzMyBzdG9yYWdlLCBwYXJhbGxlbCk=') }}
-    name: "Stateless tests (arm_binary, ParallelReplicas, s3 storage, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgUGFyYWxsZWxSZXBsaWNhcywgcGxhbi1iYXNlZCwgczMgc3RvcmFnZSwgcGFyYWxsZWwp') }}
+    name: "Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3426,18 +3545,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, ParallelReplicas, s3 storage, parallel)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, parallel)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_binary_parallelreplicas_s3_storage_sequential:
+  stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_sequential:
     runs-on: [self-hosted, arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBQYXJhbGxlbFJlcGxpY2FzLCBzMyBzdG9yYWdlLCBzZXF1ZW50aWFsKQ==') }}
-    name: "Stateless tests (arm_binary, ParallelReplicas, s3 storage, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgUGFyYWxsZWxSZXBsaWNhcywgcGxhbi1iYXNlZCwgczMgc3RvcmFnZSwgc2VxdWVudGlhbCk=') }}
+    name: "Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3465,18 +3584,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, ParallelReplicas, s3 storage, sequential)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, sequential)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_binary_asyncinsert_s3_storage_parallel:
+  stateless_tests_arm_release_clock_offset_parallel:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBBc3luY0luc2VydCwgczMgc3RvcmFnZSwgcGFyYWxsZWwp') }}
-    name: "Stateless tests (arm_binary, AsyncInsert, s3 storage, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBwYXJhbGxlbCk=') }}
+    name: "Stateless tests (arm_release, clock offset, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3504,18 +3623,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, AsyncInsert, s3 storage, parallel)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, parallel)' --workflow "MasterCI" --ci --timestamp
 
-  stateless_tests_arm_binary_asyncinsert_s3_storage_sequential:
+  stateless_tests_arm_release_clock_offset_sequential:
     runs-on: [self-hosted, arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBBc3luY0luc2VydCwgczMgc3RvcmFnZSwgc2VxdWVudGlhbCk=') }}
-    name: "Stateless tests (arm_binary, AsyncInsert, s3 storage, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBzZXF1ZW50aWFsKQ==') }}
+    name: "Stateless tests (arm_release, clock offset, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3543,7 +3662,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, AsyncInsert, s3 storage, sequential)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, sequential)' --workflow "MasterCI" --ci --timestamp
 
   stateless_tests_arm_asan_ubsan_azure_parallel:
     runs-on: [self-hosted, arm-large]
@@ -3974,16 +4093,16 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_asan_ubsan, db disk, 8/8)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_distributed_plan_1_4:
+  integration_tests_arm_release_distributed_plan_1_4:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIGRpc3RyaWJ1dGVkIHBsYW4sIDEvNCk=') }}
-    name: "Integration tests (arm_binary, distributed plan, 1/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCBkaXN0cmlidXRlZCBwbGFuLCAxLzQp') }}
+    name: "Integration tests (arm_release, distributed plan, 1/4)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4011,18 +4130,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, distributed plan, 1/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, distributed plan, 1/4)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_distributed_plan_2_4:
+  integration_tests_arm_release_distributed_plan_2_4:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIGRpc3RyaWJ1dGVkIHBsYW4sIDIvNCk=') }}
-    name: "Integration tests (arm_binary, distributed plan, 2/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCBkaXN0cmlidXRlZCBwbGFuLCAyLzQp') }}
+    name: "Integration tests (arm_release, distributed plan, 2/4)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4050,18 +4169,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, distributed plan, 2/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, distributed plan, 2/4)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_distributed_plan_3_4:
+  integration_tests_arm_release_distributed_plan_3_4:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIGRpc3RyaWJ1dGVkIHBsYW4sIDMvNCk=') }}
-    name: "Integration tests (arm_binary, distributed plan, 3/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCBkaXN0cmlidXRlZCBwbGFuLCAzLzQp') }}
+    name: "Integration tests (arm_release, distributed plan, 3/4)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4089,18 +4208,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, distributed plan, 3/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, distributed plan, 3/4)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_distributed_plan_4_4:
+  integration_tests_arm_release_distributed_plan_4_4:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIGRpc3RyaWJ1dGVkIHBsYW4sIDQvNCk=') }}
-    name: "Integration tests (arm_binary, distributed plan, 4/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCBkaXN0cmlidXRlZCBwbGFuLCA0LzQp') }}
+    name: "Integration tests (arm_release, distributed plan, 4/4)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4128,7 +4247,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, distributed plan, 4/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, distributed plan, 4/4)' --workflow "MasterCI" --ci --timestamp
 
   integration_tests_amd_tsan_1_8:
     runs-on: [self-hosted, amd-medium]
@@ -4754,16 +4873,16 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_msan, 8/8)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_1_4:
+  integration_tests_arm_release_1_5:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDEvNCk=') }}
-    name: "Integration tests (arm_binary, 1/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAxLzUp') }}
+    name: "Integration tests (arm_release, 1/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4791,18 +4910,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 1/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 1/5)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_2_4:
+  integration_tests_arm_release_2_5:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDIvNCk=') }}
-    name: "Integration tests (arm_binary, 2/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAyLzUp') }}
+    name: "Integration tests (arm_release, 2/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4830,18 +4949,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 2/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 2/5)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_3_4:
+  integration_tests_arm_release_3_5:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDMvNCk=') }}
-    name: "Integration tests (arm_binary, 3/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAzLzUp') }}
+    name: "Integration tests (arm_release, 3/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4869,18 +4988,18 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 3/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 3/5)' --workflow "MasterCI" --ci --timestamp
 
-  integration_tests_arm_binary_4_4:
+  integration_tests_arm_release_4_5:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDQvNCk=') }}
-    name: "Integration tests (arm_binary, 4/4)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCA0LzUp') }}
+    name: "Integration tests (arm_release, 4/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4908,7 +5027,46 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 4/4)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 4/5)' --workflow "MasterCI" --ci --timestamp
+
+  integration_tests_arm_release_5_5:
+    runs-on: [self-hosted, arm-medium]
+    needs:
+    - build_arm_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCA1LzUp') }}
+    name: "Integration tests (arm_release, 5/5)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 5/5)' --workflow "MasterCI" --ci --timestamp
 
   stress_test_amd_debug:
     runs-on: [self-hosted, amd-medium]
@@ -6440,19 +6598,17 @@ jobs:
     - ast_fuzzer_amd_tsan
     - ast_fuzzer_arm_asan_ubsan
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_compat
     - build_amd_darwin
     - build_amd_debug
     - build_amd_freebsd
     - build_amd_illumos
     - build_amd_msan
-    - build_amd_musl
     - build_amd_release
     - build_amd_release_performance_reference
     - build_amd_tsan
+    - build_amd_windows
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_darwin
     - build_arm_debug
     - build_arm_fuzzers
@@ -6482,6 +6638,7 @@ jobs:
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - docs_examples
+    - fast_test
     - install_packages_amd_release_deb
     - install_packages_amd_release_rpm
     - install_packages_amd_release_tgz
@@ -6512,14 +6669,15 @@ jobs:
     - integration_tests_amd_tsan_6_8
     - integration_tests_amd_tsan_7_8
     - integration_tests_amd_tsan_8_8
-    - integration_tests_arm_binary_1_4
-    - integration_tests_arm_binary_2_4
-    - integration_tests_arm_binary_3_4
-    - integration_tests_arm_binary_4_4
-    - integration_tests_arm_binary_distributed_plan_1_4
-    - integration_tests_arm_binary_distributed_plan_2_4
-    - integration_tests_arm_binary_distributed_plan_3_4
-    - integration_tests_arm_binary_distributed_plan_4_4
+    - integration_tests_arm_release_1_5
+    - integration_tests_arm_release_2_5
+    - integration_tests_arm_release_3_5
+    - integration_tests_arm_release_4_5
+    - integration_tests_arm_release_5_5
+    - integration_tests_arm_release_distributed_plan_1_4
+    - integration_tests_arm_release_distributed_plan_2_4
+    - integration_tests_arm_release_distributed_plan_3_4
+    - integration_tests_arm_release_distributed_plan_4_4
     - la_casa_del_dolor_amd_debug
     - la_casa_del_dolor_amd_msan
     - la_casa_del_dolor_amd_tsan
@@ -6546,16 +6704,14 @@ jobs:
     - stateless_tests_amd_debug_distributed_plan_s3_storage_parallel
     - stateless_tests_amd_debug_distributed_plan_s3_storage_sequential
     - stateless_tests_amd_debug_parallel
+    - stateless_tests_amd_debug_parallelreplicas_s3_storage_parallel
+    - stateless_tests_amd_debug_parallelreplicas_s3_storage_sequential
     - stateless_tests_amd_debug_sequential
     - stateless_tests_amd_msan_parallel_1_3
     - stateless_tests_amd_msan_parallel_2_3
     - stateless_tests_amd_msan_parallel_3_3
     - stateless_tests_amd_msan_sequential_1_2
     - stateless_tests_amd_msan_sequential_2_2
-    - stateless_tests_amd_release_parallel_1_2
-    - stateless_tests_amd_release_parallel_2_2
-    - stateless_tests_amd_release_sequential_1_2
-    - stateless_tests_amd_release_sequential_2_2
     - stateless_tests_amd_tsan_parallel
     - stateless_tests_amd_tsan_s3_storage_parallel_1_3
     - stateless_tests_amd_tsan_s3_storage_parallel_2_3
@@ -6567,15 +6723,18 @@ jobs:
     - stateless_tests_arm_asan_ubsan_azure_parallel
     - stateless_tests_arm_asan_ubsan_azure_sequential_1_2
     - stateless_tests_arm_asan_ubsan_azure_sequential_2_2
-    - stateless_tests_arm_binary_asyncinsert_s3_storage_parallel
-    - stateless_tests_arm_binary_asyncinsert_s3_storage_sequential
-    - stateless_tests_arm_binary_parallelreplicas_s3_storage_parallel
-    - stateless_tests_arm_binary_parallelreplicas_s3_storage_sequential
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_1_2
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_2_2
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_sequential
+    - stateless_tests_arm_release_asyncinsert_s3_storage_parallel
+    - stateless_tests_arm_release_asyncinsert_s3_storage_sequential
+    - stateless_tests_arm_release_clock_offset_parallel
+    - stateless_tests_arm_release_clock_offset_sequential
     - stateless_tests_arm_release_parallel
-    - stateless_tests_arm_release_sequential
+    - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_parallel
+    - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_sequential
+    - stateless_tests_arm_release_s3_storage_dbreplicated_parallel_1_2
+    - stateless_tests_arm_release_s3_storage_dbreplicated_parallel_2_2
+    - stateless_tests_arm_release_s3_storage_dbreplicated_sequential
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - stress_test_amd_asan_ubsan
     - stress_test_amd_debug
     - stress_test_amd_msan
@@ -6588,13 +6747,17 @@ jobs:
     - stress_test_arm_tsan
     - stress_test_azure_amd_msan
     - stress_test_azure_amd_tsan
-    - unit_tests_amd_debug
-    - unit_tests_asan_ubsan
-    - unit_tests_asan_ubsan_function_prop_fuzzer
-    - unit_tests_msan
-    - unit_tests_msan_function_prop_fuzzer
-    - unit_tests_tsan
-    - unit_tests_tsan_function_prop_fuzzer
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
+    - unit_tests_arm_debug
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:

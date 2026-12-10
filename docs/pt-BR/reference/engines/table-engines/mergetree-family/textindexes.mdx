@@ -63,7 +63,7 @@ Dado um token de busca, essa estrutura de índice permite localizar rapidamente 
 ## Criando um índice de texto {#creating-a-text-index}
 
 Os índices de texto estão disponíveis de forma geral (GA) no ClickHouse 26.2 e versões mais recentes.
-Nessas versões, não é necessário configurar nenhuma opção especial para usar o índice de texto.
+Nessas versões, não é necessário configurar nenhuma configuração especial para usar o índice de texto.
 Recomendamos fortemente usar versões do ClickHouse &gt;= 26.2 em produção.
 
 <Note>
@@ -94,6 +94,7 @@ CREATE TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- experimental
+                                [, position_increment_gap = G ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -135,6 +136,7 @@ ALTER TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- experimental
+                                [, position_increment_gap = G ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -572,36 +574,39 @@ Para funções de busca por token (`hasToken`, `hasAllTokens`, `hasAnyTokens`), 
 Sem `support_phrase_search`, `hasPhrase` usa o índice apenas como uma dica e verifica cada linha restante com o predicado original; um pós-processador também normaliza a frase e os tokens do texto pesquisado da mesma forma, para que o resultado seja independente do caminho de leitura, e os tokens descartados pelo pós-processador não quebrem a adjacência da frase. Com `support_phrase_search = 1`, `hasPhrase` usa leituras diretas exatas (ainda aplicando o pós-processador, se houver). Esse suporte ao pós-processador não se estende ao tokenizador `splitByRegexp`: `hasPhrase` em um índice `splitByRegexp` combinado com um pós-processador é rejeitado (consulte a nota de rodapé ³ abaixo).
 Os tokens de busca que o pós-processador mapeia para uma string vazia são ignorados, ou seja, tratados como ausentes da frase de busca.
 
-| Função                                                                                                  | Suporta pré-processador                               | Tokenizadores compatíveis⁵                                                        | Suporta pós-processador |
-| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
-| `=`                                                                                                     | sim                                                   | todos                                                                             | sim                     |
-| `IN`                                                                                                    | sim                                                   | todos                                                                             | sim                     |
-| [hasToken](/pt-BR/reference/functions/regular-functions/string-search-functions#hasToken)                     | sim                                                   | todos (concebido para `splitByNonAlpha`)                                          | sim                     |
-| [hasAnyTokens(col, str)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | sim                                                   | todos                                                                             | sim                     |
-| [hasAllTokens(col, str)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | sim                                                   | todos                                                                             | sim                     |
-| [hasAnyTokens(col, arr)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | não (os elementos do array são tokens tal como estão) | todos                                                                             | sim                     |
-| [hasAllTokens(col, arr)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | não (os elementos do array são tokens tal como estão) | todos                                                                             | sim                     |
-| [hasPhrase](/pt-BR/reference/functions/regular-functions/string-search-functions#hasPhrase)                   | sim                                                   | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | sim³                    |
-| [startsWith](/pt-BR/reference/functions/regular-functions/string-functions#startsWith)                        | sim⁴                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | sim⁴                    |
-| [endsWith](/pt-BR/reference/functions/regular-functions/string-functions#endsWith)                            | sim⁴                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | sim⁴                    |
-| [like](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                             | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
-| [match](/pt-BR/reference/functions/regular-functions/string-search-functions#match)                           | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
-| [ilike](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                            | sim² (`lower`/`upper` apenas)                         | `splitByNonAlpha`, `array`²                                                       | não²                    |
-| [mapContainsKey](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)             | sim                                                   | todos                                                                             | sim                     |
-| [mapContainsValue](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)         | sim                                                   | todos                                                                             | sim                     |
-| [mapContainsKeyLike](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)     | sim                                                   | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | sim                     |
-| [mapContainsValueLike](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike) | sim                                                   | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | sim                     |
-| [has](/pt-BR/reference/functions/regular-functions/array-functions#has)                                       | sim                                                   | `array`                                                                           | sim                     |
-| [hasAny](/pt-BR/reference/functions/regular-functions/array-functions#hasAny)                                 | sim                                                   | `array`                                                                           | sim                     |
-| [hasAll](/pt-BR/reference/functions/regular-functions/array-functions#hasAll)                                 | sim                                                   | `array`                                                                           | sim                     |
+| Função                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Suporta pré-processador                               | Tokenizadores compatíveis⁵                                                        | Suporta pós-processador |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
+| `=`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | sim                                                   | todos                                                                             | sim                     |
+| `IN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | sim                                                   | todos                                                                             | sim                     |
+| [hasToken](/pt-BR/reference/functions/regular-functions/string-search-functions#hasToken)                                                                                                                                                                                                                                                                                                                                                                                                                                            | sim                                                   | todos (concebido para `splitByNonAlpha`)                                          | sim                     |
+| [hasAnyTokens(col, str)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | sim                                                   | todos                                                                             | sim                     |
+| [hasAllTokens(col, str)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | sim                                                   | todos                                                                             | sim                     |
+| [hasAnyTokens(col, arr)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | não (os elementos do array são tokens tal como estão) | todos                                                                             | sim                     |
+| [hasAllTokens(col, arr)](/pt-BR/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | não (os elementos do array são tokens tal como estão) | todos                                                                             | sim                     |
+| [hasPhrase](/pt-BR/reference/functions/regular-functions/string-search-functions#hasPhrase)                                                                                                                                                                                                                                                                                                                                                                                                                                          | sim                                                   | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | sim³                    |
+| [startsWith](/pt-BR/reference/functions/regular-functions/string-functions#startsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                               | sim⁴                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | sim⁴                    |
+| [endsWith](/pt-BR/reference/functions/regular-functions/string-functions#endsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | sim⁴                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | sim⁴                    |
+| [like](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
+| [match](/pt-BR/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
+| [ilike](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | sim² (`lower`/`upper` apenas)                         | `splitByNonAlpha`, `array`²                                                       | não²                    |
+| [position](/pt-BR/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, veja [abaixo](#functions-example-position))                                                                                                                                                                                        | apenas `lower`/`upper`                                | `splitByNonAlpha`, `array`                                                        | sim¹                    |
+| [positionCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | apenas `lower`/`upper`²                               | `splitByNonAlpha`, `array`²                                                       | não²                    |
+| [mapContainsKey](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                    | sim                                                   | todos                                                                             | sim                     |
+| [mapContainsValue](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                | sim                                                   | todos                                                                             | sim                     |
+| [mapContainsKeyLike](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)                                                                                                                                                                                                                                                                                                                                                                                                                            | sim                                                   | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | sim                     |
+| [mapContainsValueLike](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike)                                                                                                                                                                                                                                                                                                                                                                                                                        | sim                                                   | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | sim                     |
+| [has](/pt-BR/reference/functions/regular-functions/array-functions#has)                                                                                                                                                                                                                                                                                                                                                                                                                                                              | sim                                                   | `array`                                                                           | sim                     |
+| [hasAny](/pt-BR/reference/functions/regular-functions/array-functions#hasAny)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | sim                                                   | `array`                                                                           | sim                     |
+| [hasAll](/pt-BR/reference/functions/regular-functions/array-functions#hasAll)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | sim                                                   | `array`                                                                           | sim                     |
 
-¹ `LIKE` e `match` usam leitura direta como dica para os tokenizadores listados; caso contrário, recorrem a uma varredura por força bruta.
-Além disso, `LIKE` oferece suporte à avaliação por varredura de dicionário (habilitada por `use_text_index_like_evaluation_by_dictionary_scan`) para os tokenizadores `splitByNonAlpha` e `array`, sem pré-processador nem pós-processador; consulte a seção [consultas LIKE/ILIKE](#like-ilike-queries-perf) abaixo.
+¹ `LIKE` e `match` usam a leitura direta como indicação para os tokenizadores listados; caso contrário, recorrem a uma varredura por força bruta.
+`LIKE` também oferece suporte à avaliação por uma varredura de dicionário (habilitada via `use_text_index_like_evaluation_by_dictionary_scan`) para os tokenizadores `splitByNonAlpha` e `array` sem pré-processador ou pós-processador; consulte a seção [Consultas LIKE/ILIKE](#like-ilike-queries-perf) abaixo.
+As [comparações com `position`](#functions-example-position) são avaliadas como `LIKE '%needle%'`, portanto essa varredura de dicionário também as atende, inclusive com o tokenizador `array`.
 
-² `ILIKE` é compatível apenas por meio da avaliação por varredura de dicionário (`use_text_index_like_evaluation_by_dictionary_scan = 1`, tokenizador `splitByNonAlpha` ou `array`).
-Não há fallback para usar o índice como dica nos padrões que a varredura de dicionário não suporta: se a configuração estiver desabilitada ou o tokenizador não estiver no conjunto compatível, o índice não será usado para `ILIKE`.
+² `ILIKE` só é compatível por meio da avaliação por uma varredura de dicionário (`use_text_index_like_evaluation_by_dictionary_scan = 1`, tokenizador `splitByNonAlpha` ou `array`).
+Não há alternativa de recorrer ao índice como indicação para padrões que a varredura de dicionário não suporta: se a configuração estiver desabilitada ou o tokenizador não estiver entre os compatíveis, o índice não é usado para `ILIKE`.
 O pré-processador, se presente, deve ser `lower` ou `upper`; pós-processadores não são compatíveis.
-Alguns needles também não são elegíveis; consulte [consultas LIKE/ILIKE](#like-ilike-queries-perf).
+Além disso, algumas needles não são elegíveis; consulte [Consultas LIKE/ILIKE](#like-ilike-queries-perf).
 
 ³ `hasPhrase` em um índice de texto `splitByRegexp` **não** oferece suporte a pós-processador: a combinação é rejeitada com uma exceção, porque a reescrita em nível de linha do pós-processador pressupõe tokens no estilo `splitByNonAlpha`, divididos por espaços em branco. Sem um pós-processador, `splitByRegexp` é totalmente suportado por `hasPhrase`.
 
@@ -621,6 +626,12 @@ Criar um índice com `support_phrase_search = 1` exige, portanto, que a configur
 Defina `support_phrase_search = 0` (o padrão) para manter o armazenamento somente com posting list; os índices de texto criados sem esse argumento continuam sem posições.
 As posições armazenadas podem ser inspecionadas na coluna `positions` da função de tabela [mergeTreeTextIndex](/pt-BR/reference/functions/table-functions/mergeTreeTextIndex).
 
+Em um índice sobre uma coluna `Array`, os tokens de todos os elementos de uma linha compartilham uma única sequência de posições, e o parâmetro experimental `position_increment_gap` (padrão: `63`, entre `1` e `127`) define o número de posições livres entre dois elementos.
+A lacuna mantém uma frase dentro de um único elemento, como [`hasPhrase`](#functions-example-hasphrase) exige, de modo que a função possa ser respondida por leituras diretas do índice.
+Uma lacuna maior aumenta o tamanho dos dados de posição.
+Elementos sem tokens (strings vazias, `NULL`) não adicionam lacuna.
+O parâmetro exige `support_phrase_search = 1`. Uma frase nunca abrange dois elementos, nem mesmo com o tokenizador `array`, em que cada elemento é um único token.
+
 <Warning>
   Esse argumento é experimental e deve ser usado apenas para testes.
   Defina a configuração do MergeTree [`allow_experimental_text_index_phrase_search`](/pt-BR/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) para habilitar o armazenamento de posições.
@@ -632,13 +643,13 @@ As posições armazenadas podem ser inspecionadas na coluna `positions` da funç
   Os valores padrão dos parâmetros avançados a seguir funcionam bem em praticamente todas as situações.
   Não recomendamos alterá-los.
 
-  O parâmetro opcional `dictionary_block_size` (padrão: 512) especifica o tamanho dos blocos do dicionário em linhas.
+  O parâmetro opcional `dictionary_block_size` (padrão: 8192) especifica o tamanho dos blocos do dicionário em linhas.
 
   O parâmetro opcional `dictionary_block_frontcoding_compression` (padrão: 1) especifica se os blocos do dicionário usam front coding como compressão.
 
   O parâmetro opcional `posting_list_block_size` (padrão: 1048576) especifica o tamanho dos blocos da posting list em linhas.
 
-  O parâmetro opcional `posting_list_codec` (padrão: `none`) especifica o codec da posting list:
+  O parâmetro opcional `posting_list_codec` (padrão: `pfor`) especifica o codec da posting list:
 
   * `none` - as posting lists são armazenadas sem compressão adicional.
   * `bitpacking` - aplica [codificação diferencial (delta)](https://en.wikipedia.org/wiki/Delta_encoding), seguida de [bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (cada um em blocos de tamanho fixo). Deixa as consultas SELECT mais lentas e, no momento, não é recomendado.
@@ -838,6 +849,23 @@ Da mesma forma, `endsWith` deve ser usado com um espaço no início:
 SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 ```
 
+#### `position` e `countSubstrings` {#functions-example-position}
+
+`position(col, 'value') > 0` ([position](/pt-BR/reference/functions/regular-functions/string-search-functions#position)) é verdadeiro exatamente quando `col LIKE '%value%'` também é; portanto, com a configuração `use_text_index_for_substring_search`, ele usa o índice de texto da mesma forma que essa consulta `LIKE`. Consulte [consultas LIKE/ILIKE](#like-ilike-queries-perf).
+A configuração vem desabilitada por padrão: quando a maioria das linhas tem um token próprio, como um id único, a varredura do dicionário é mais lenta do que a busca na coluna.
+O mesmo vale para `!= 0`, `>= 1` e para as comparações espelhadas, como `0 < position(col, 'value')`, bem como para [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8) e [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings).
+[positionCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (alias `instr`), [positionCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) e [countSubstringsCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) usam o índice da mesma forma que `col ILIKE '%value%'`.
+`positionCaseInsensitive` e `countSubstringsCaseInsensitive` ignoram a diferença entre maiúsculas e minúsculas apenas em letras ASCII; por isso, ao contrário de `ILIKE`, também usam o índice com o tokenizador `array` para uma needle com caracteres não ASCII.
+
+O índice não é usado na forma com argumento de posição inicial, para uma needle que não seja UTF-8 válido, para uma coluna `Nullable`, se o índice tiver um pré-processador diferente de `lower` ou `upper`, ou se o tokenizador dele não for `splitByNonAlpha` ou `array`.
+Essas funções buscam bytes, enquanto os demais tokenizadores decodificam UTF-8 e poderiam deixar passar uma correspondência em um valor que não seja UTF-8 válido.
+
+Exemplo:
+
+```sql
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
+```
+
 #### `hasToken` {#functions-example-hastoken}
 
 <Note>
@@ -897,12 +925,21 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 
 #### `has` {#functions-example-has}
 
-A função Array [has](/pt-BR/reference/functions/regular-functions/array-functions#has) verifica a correspondência de um único token em um array de strings.
+A função de array [has](/pt-BR/reference/functions/regular-functions/array-functions#has) verifica a correspondência de um único token em um array de strings.
 
 Exemplo:
 
 ```sql
 SELECT count() FROM table WHERE has(array, 'clickhouse');
+```
+
+Com um array constante como primeiro argumento e a coluna indexada como segundo argumento, `has` verifica se o valor da coluna é igual a um dos elementos do array, e o índice é usado da mesma forma que para [`IN`](#functions-example-in).
+O índice não é usado se o array contiver `NULL`.
+
+Exemplo:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
 ```
 
 #### `hasAny` e `hasAll` {#functions-example-hasany-hasall}
@@ -914,6 +951,16 @@ Exemplo:
 ```sql
 SELECT count() FROM table WHERE hasAny(tags, ['clickhouse', 'olap']);
 SELECT count() FROM table WHERE hasAll(tags, ['clickhouse', 'olap']);
+```
+
+#### `arrayJoin` {#functions-example-arrayjoin}
+
+Uma condição sobre um elemento do array indexado usa o índice da mesma forma que `has` e `hasAny`: `arrayJoin(tags) = 'clickhouse'` usa o índice como `has(tags, 'clickhouse')`, e `arrayJoin(tags) IN (set)` o usa como `hasAny(tags, set)`. O mesmo vale para `GLOBAL IN`, para `IN` com `transform_null_in = 1` quando o conjunto não contém `NULL` e para a cláusula `ARRAY JOIN`. O índice serve apenas para ignorar grânulos; o ClickHouse continua verificando a condição em cada elemento. `LEFT ARRAY JOIN` também usa o índice, a menos que a condição aceite o elemento que ele adiciona no caso de um array vazio (uma string vazia).
+
+Exemplo:
+
+```sql
+SELECT arrayJoin(tags) AS tag FROM table WHERE tag IN ('clickhouse', 'olap');
 ```
 
 #### `mapContains` {#functions-example-mapcontains}
@@ -1402,8 +1449,8 @@ A leitura direta é controlada por duas configurações:
 **Funções compatíveis**
 
 A otimização de leitura direta oferece suporte às funções `hasToken`, `hasAllTokens` e `hasAnyTokens`.
-Se o índice de texto for definido com um tokenizer `array`, a leitura direta também terá suporte para as funções `equals`, `has`, `hasAny`, `hasAll`, `mapContainsKey` e `mapContainsValue`.
-Se o índice de texto for definido com um tokenizer `keyValuePairs`, a leitura direta terá suporte para `equals` e `IN` em um elemento de map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) e para `mapContainsKeyValue`; no caso de `IN`, o conjunto deve ser uma lista de valores constantes.
+Se o índice de texto for definido com um tokenizer `array`, a leitura direta também terá suporte para as funções `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` e `mapContainsValue`; no caso de `IN`, o lado esquerdo deve ser a própria coluna indexada (não uma tupla, nem `Nullable`) e o conjunto deve ser uma lista de valores constantes; no caso de `has(['value1', 'value2'], column)`, o segundo argumento deve ser a própria coluna indexada (não `FixedString`).
+Se o índice de texto for definido com um tokenizer `keyValuePairs`, a leitura direta terá suporte para `equals`, `IN` e `has` com um array constante em um elemento de map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`) e para `mapContainsKeyValue`; no caso de `IN`, o conjunto deve ser uma lista de valores constantes.
 Essas funções também podem ser combinadas com os operadores `AND`, `OR` e `NOT`.
 As cláusulas `WHERE` ou `PREWHERE` também podem conter filtros adicionais de funções que não sejam de busca textual (para colunas de texto ou outras colunas) - nesse caso, a otimização de leitura direta ainda será usada, mas será menos eficaz (ela se aplica apenas às funções de busca textual compatíveis).
 
@@ -1458,14 +1505,14 @@ Se essa coluna estiver presente, a leitura direta será usada.
 Se a cláusula de filtro WHERE contiver apenas funções de busca textual, a consulta poderá evitar completamente a leitura dos dados da coluna e obter o maior ganho de desempenho com a leitura direta.
 No entanto, mesmo que a coluna de texto seja acessada em outra parte da consulta, a leitura direta ainda proporcionará melhoria de desempenho.
 
-**Leitura direta como indicação**
+**Leitura direta como dica**
 
-A leitura direta como indicação se baseia nos mesmos princípios da leitura direta normal, mas adiciona um filtro extra construído a partir dos dados do índice de texto, sem remover a coluna de texto subjacente.
+A leitura direta como dica se baseia nos mesmos princípios da leitura direta normal, mas adiciona um filtro extra construído a partir dos dados do índice de texto, sem remover a coluna de texto subjacente.
 Ela é usada para funções em que ler apenas do índice de texto produziria falsos positivos.
 
 As funções compatíveis são: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey` e `mapContainsValue`.
 
-O filtro adicional pode oferecer seletividade extra para restringir ainda mais o conjunto de resultados em combinação com outros filtros, ajudando a reduzir a quantidade de dados lidos de outras colunas.
+O filtro adicional pode oferecer seletividade extra para restringir ainda mais o conjunto de resultados, em combinação com outros filtros, ajudando a reduzir a quantidade de dados lidos de outras colunas.
 
 A leitura direta como dica é controlada pela configuração [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/pt-BR/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (habilitada por padrão).
 
@@ -1513,12 +1560,12 @@ Essa ordenação permite ignorar ainda mais grânulos de dados do que os já ign
 
 ### Consultas LIKE/ILIKE {#like-ilike-queries-perf}
 
-Quando o pattern de uma consulta LIKE/ILIKE é `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` ou `%<alpha-numeric-characters-without-spaces>` e o tokenizer do índice de texto é `splitByNonAlpha` ou `array`, o ClickHouse aproveita o inverted index para acelerar significativamente as consultas LIKE/ILIKE. Para isso, em vez de fazer um full-table scan, o ClickHouse percorre o Dicionário do inverted index para encontrar o pattern correspondente.
+Quando o pattern de uma consulta LIKE/ILIKE é `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` ou `%<alpha-numeric-characters-without-spaces>` e o tokenizer do índice de texto é `splitByNonAlpha` ou `array`, o ClickHouse aproveita o inverted index para acelerar significativamente as consultas LIKE/ILIKE. Para isso, em vez de fazer uma varredura completa da tabela, o ClickHouse percorre o Dicionário do inverted index para encontrar o pattern correspondente.
 
 A forma como o resultado do Dicionário scan é usado depende de onde a needle está ancorada:
 
-* `%value%` corresponde a uma linha se e somente se corresponder a um dos tokens da linha, portanto o índice decide a consulta sozinho: uma [leitura direta (sem hint)](#direct-read) que remove o predicado original.
-* `value%` e `%value` ancoram a needle no valor inteiro, enquanto o Dicionário scan só consegue ancorá-la em um token; assim, o scan retorna um superconjunto das linhas correspondentes e é usado como uma [leitura direta como dica](#direct-read).
+* `%value%` corresponde a uma linha se e somente se corresponder a um dos tokens da linha, portanto o índice decide a consulta sozinho: uma [leitura direta (sem indicação)](#direct-read) que remove o predicado original.
+* `value%` e `%value` ancoram a needle no valor inteiro, enquanto o Dicionário scan só consegue ancorá-la em um token; assim, o scan retorna um superconjunto das linhas correspondentes e é usado como uma [leitura direta como indicação](#direct-read).
 
 O mesmo Dicionário scan atende `startsWith(col, 'value')` e `endsWith(col, 'value')` quando a needle não possui um token completo para pesquisar.
 Esse é o caminho que a maioria dos patterns `value%` e `%value` realmente segue, pois a passagem do analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/pt-BR/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) (habilitada por padrão) reescreve `col LIKE 'value%'` como `startsWith(col, 'value')` e `col LIKE '%value'` como `endsWith(col, 'value')`.
@@ -1526,7 +1573,7 @@ Needles que abrangem vários tokens continuam usando os tokens completos da need
 
 Como caso especial, se o tokenizer do índice for `array`, então *qualquer* pattern se qualifica para a otimização: âncoras, pontuação, wildcards `_`, várias needles separadas por `%` e metacaracteres escapados.
 
-Quando a otimização está habilitada, as consultas LIKE/ILIKE tendem a ser significativamente mais rápidas que um full-table scan. No entanto, quando o pattern corresponde à maioria dos tokens do Dicionário, o desempenho pode ser pior do que o de um full-table scan. Felizmente, existe um mecanismo de fallback para evitar isso.
+Quando a otimização está habilitada, as consultas LIKE/ILIKE tendem a ser significativamente mais rápidas que uma varredura completa da tabela. No entanto, quando o pattern corresponde à maioria dos tokens do Dicionário, o desempenho pode ser pior do que o de uma varredura completa da tabela. Felizmente, existe um mecanismo de fallback para evitar isso.
 
 O ganho de velocidade de um pattern `value%` ou `%value` vem do skipping de grânulos e, portanto, depende de como as linhas correspondentes estão distribuídas. Needles que correspondem a linhas em todos os grânulos não eliminam nada, e a consulta acaba pagando pelo Dicionário scan além do full scan que teria feito de qualquer forma. Desabilite [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/pt-BR/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) para workloads desse tipo.
 
@@ -1539,10 +1586,10 @@ O mecanismo de fallback é controlado por duas configurações:
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/pt-BR/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/pt-BR/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-Essa otimização suporta apenas as funções `like`, `ilike`, `startsWith` e `endsWith`, além das funções `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` e `multiSearchAnyCaseInsensitiveUTF8` com uma única needle.
+Essa otimização suporta apenas as funções `like`, `ilike`, `startsWith`, `endsWith`, as [comparações com `position`](#functions-example-position) avaliadas como `like` ou `ilike`, além das funções `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` e `multiSearchAnyCaseInsensitiveUTF8` com uma única needle.
 De modo geral, ela exige um índice sem pré-processador ou pós-processador (`ilike` também aceita `lower` ou `upper` como função de pré-processador).
 
-Para `ilike`, a busca recorre a um full-table scan em um caso especial, tanto para o tokenizer `splitByNonAlpha` quanto para o `array`:
+Para `ilike`, a busca recorre a uma varredura completa da tabela em um caso especial, tanto para o tokenizer `splitByNonAlpha` quanto para o `array`:
 
 * A expressão do pré-processador do índice contém `lowerUTF8` ou `upperUTF8`. Essas funções reescrevem caracteres não ASCII como letras ASCII (`ß` como `SS`, `ſ` como `S`), o que faria o índice reportar linhas que o `ilike` não corresponde.
 
@@ -1556,12 +1603,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 é respondida pelo índice de texto, sem ler as linhas correspondentes.
-O ClickHouse obtém a contagem a partir das cardinalidades das listas de postings no índice, ignorando a coluna virtual que marca as linhas correspondentes e a agregação sobre ela. Um único token precisa apenas da cardinalidade do dicionário, portanto nenhuma lista de postings é lida; predicados com vários tokens leem os postings apenas para uni-los (`hasAnyTokens`) ou intersectá-los (`hasAllTokens`). Como um índice de texto abrange toda a parte, a contagem é exata e continua rápida mesmo em partes muito grandes.
+O ClickHouse obtém a contagem a partir das cardinalidades das listas de postings no índice, ignorando a coluna virtual que marca as linhas correspondentes e a agregação sobre ela. Um único token precisa apenas da cardinalidade do dicionário, portanto nenhuma lista de postings é lida; predicados com vários tokens leem os postings apenas para uni-los (`hasAnyTokens`) ou intersectá-los (`hasAllTokens`), e uma frase é identificada a partir das posições de seus tokens. Como um índice de texto abrange toda a parte, a contagem é exata e continua rápida mesmo em partes muito grandes.
 
-A otimização se aplica a um `count()` simples filtrado por um único predicado `hasToken`, `hasAnyTokens` ou `hasAllTokens` (ou um equivalente de `Array`/`Map`). Predicados combinados com `AND`/`OR`/`NOT`, um filtro adicional (por exemplo, `... AND id > 10`), um predicado no modo de indicação, como `m['key'] = 'value'`, selecionar qualquer coisa além da contagem ou uma busca por frase, `LIKE` ou padrão fazem com que a consulta leia as linhas. Partes sem um índice materializado ainda são contadas corretamente mediante a leitura de suas linhas.
+A otimização se aplica a um `count()` simples filtrado por um único predicado `hasToken`, `hasAnyTokens`, `hasAllTokens` ou `hasPhrase` (ou um equivalente de `Array`/`Map`). Predicados combinados com `AND`/`OR`/`NOT`, um filtro adicional (por exemplo, `... AND id > 10`), um predicado no modo de indicação, como `m['key'] = 'value'`, selecionar qualquer coisa além da contagem, uma busca por frase em um índice sem `support_phrase_search = 1` ou uma busca por `LIKE` ou padrão fazem com que a consulta leia as linhas. Partes sem um índice materializado ainda são contadas corretamente mediante a leitura de suas linhas.
 
 Para confirmar que a otimização está sendo aplicada, verifique se há `ReadFromTextIndexCount` no plano de consulta:
 
@@ -1630,7 +1678,10 @@ No momento, o índice de texto tem as seguintes limitações:
 A versão do formato em disco dos índices de texto é controlada pela configuração de tabela [`text_index_serialization_version`](/pt-BR/reference/settings/merge-tree-settings/text-index) (padrão: `v2_with_positions`).
 A configuração é uma preferência, não uma restrição rígida: se a versão configurada não puder representar um índice, uma versão mais recente capaz de representá-lo será escolhida automaticamente. Portanto, a gravação de um índice de texto nunca falhará devido a essa configuração.
 Durante uma atualização gradual, fixe o formato com a configuração [`compatibility`](/pt-BR/reference/settings/session-settings/compatibility#compatibility) nos servidores já atualizados: quando definida como uma versão anterior à que introduziu o formato correspondente, `text_index_serialization_version` reverte automaticamente para um valor mais antigo, e os servidores mais recentes continuam gravando em um formato que os servidores mais antigos ainda conseguem ler.
-O codec da lista de postings não é regido por essa versão: uma parte gravada com `posting_list_codec = 'pfor'` (ou com a configuração `text_index_posting_list_codec`) não pode ser lida por servidores anteriores ao codec, e nem `text_index_serialization_version` nem `compatibility` impedem seu uso, porque um codec indicado no índice tem precedência sobre a preferência de versão, da mesma forma que `support_phrase_search`. Não habilite `pfor` até que todos os servidores que possam ler a tabela tenham passado por upgrade.
+
+O codec de lista de ocorrências não é controlado por `text_index_serialization_version`. Partes gravadas com o codec `pfor` não podem ser lidas por servidores anteriores à versão 26.10.
+
+A partir da versão 26.11, `pfor` é o padrão da configuração [`text_index_posting_list_codec`](/pt-BR/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec). Durante uma atualização gradual, defina [`compatibility`](/pt-BR/reference/settings/session-settings/compatibility#compatibility) como uma versão anterior à 26.11 nos servidores já atualizados. Assim, o padrão reverte para `none`, e esses servidores continuam gravando partes que os servidores mais antigos conseguem ler.
 
 ## Índices de texto vs. índices baseados em filtro de Bloom {#text-index-vs-bloom-filter-indexes}
 
@@ -1647,20 +1698,20 @@ Predicados sobre strings podem ser acelerados com índices de texto e índices b
 **Índices de texto**
 
 * Constroem um índice invertido determinístico sobre tokens. O próprio índice não pode gerar falsos positivos.
-* São especificamente otimizados para cargas de trabalho de pesquisa de texto.
+* São especificamente otimizados para cargas de trabalho de busca textual.
 * Armazenam informações no nível da linha, o que permite a busca eficiente de termos.
 * São relativamente grandes (de dezenas a centenas de megabytes por parte).
 
-Os índices baseados em filtro de Bloom oferecem suporte à pesquisa de texto completo apenas como um &quot;efeito colateral&quot;:
+Os índices baseados em filtro de Bloom oferecem suporte à busca textual completa apenas como um &quot;efeito colateral&quot;:
 
 * Eles não oferecem suporte a tokenização e preprocessamento avançados.
 * Eles não oferecem suporte à pesquisa por múltiplos tokens.
 * Eles não fornecem as características de desempenho esperadas de um índice invertido.
 
-Os índices de texto, em contraste, são criados especificamente para pesquisa de texto completo:
+Os índices de texto, em contraste, são criados especificamente para busca textual completa:
 
 * Eles oferecem tokenização e preprocessamento
-* Eles oferecem suporte eficiente a `hasAllTokens`, `LIKE`, `match` e funções semelhantes de pesquisa de texto.
+* Eles oferecem suporte eficiente a `hasAllTokens`, `LIKE`, `match` e funções semelhantes de busca textual.
 * Eles têm escalabilidade significativamente melhor para grandes corpora de texto.
 
 ## Detalhes de implementação {#implementation}
@@ -1677,7 +1728,7 @@ Durante a criação do índice, três arquivos são criados (por parte):
 
 **Arquivo de blocos do dicionário (.dct)**
 
-Os tokens no índice de texto são ordenados e armazenados em blocos de dicionário de 512 tokens cada (o tamanho do bloco é configurável pelo parâmetro `dictionary_block_size`).
+Os tokens no índice de texto são ordenados e armazenados em blocos de dicionário de 8192 tokens cada (o tamanho do bloco é configurável pelo parâmetro `dictionary_block_size`).
 Um arquivo de blocos do dicionário (.dct) consiste em todos os blocos de dicionário de todos os grânulos de índice em uma parte.
 
 **Arquivo de cabeçalho do índice (.idx)**
