@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/Parquet/VariantBinaryDecoder.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -17,6 +18,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <Common/re2.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -31,6 +33,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 
+#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -356,10 +359,18 @@ std::optional<UInt64> tryFindMetadataFieldId(const VariantMetadata & metadata, s
     return static_cast<UInt64>(it - metadata.strings.begin());
 }
 
-void checkUniqueObjectFieldId(UnorderedSetWithMemoryTracking<UInt64> & seen_field_ids, UInt64 field_id)
+/// The field names of an object must be unique: a repeated field id, or two field ids of the same string
+/// of an unsorted dictionary, is a duplicate. Returns the canonical field id to compare with resolved ids.
+UInt64 checkUniqueObjectFieldId(const VariantMetadata & metadata, UnorderedSetWithMemoryTracking<UInt64> & seen_field_ids, UInt64 field_id)
 {
-    if (!seen_field_ids.insert(field_id).second)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: duplicate object field id {}", field_id);
+    const UInt64 canonical_field_id = metadata.canonicalFieldId(field_id);
+    if (!seen_field_ids.insert(canonical_field_id).second)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Malformed `Parquet` `VARIANT`: duplicate object field '{}' (field id {})",
+            metadata.strings[field_id],
+            field_id);
+    return canonical_field_id;
 }
 
 bool hasNestedPathComponent(const ParsedVariantPath & path, size_t step_idx)
@@ -1010,7 +1021,7 @@ DecodedVariantValue decodeValueImpl(const VariantMetadata & metadata, const UInt
                 UInt64 field_id = readVariantLittleEndianVariable(field_ids_ptr, field_ids + field_ids_bytes, field_id_size, "`VARIANT` object field id");
                 if (field_id >= metadata.strings.size())
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid object child metadata");
-                checkUniqueObjectFieldId(seen_field_ids, field_id);
+                checkUniqueObjectFieldId(metadata, seen_field_ids, field_id);
 
                 const auto [child_begin, child_end] = child_ranges.ranges[i];
                 const UInt8 * child_ptr = values + child_begin;
@@ -1018,8 +1029,7 @@ DecodedVariantValue decodeValueImpl(const VariantMetadata & metadata, const UInt
                 if (child_ptr != values + child_end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid object child size");
 
-                String field_name(metadata.strings[field_id]);
-                object[std::move(field_name)] = std::move(child.value);
+                object.emplace(String(metadata.strings[field_id]), std::move(child.value));
             }
 
             ptr = values + child_ranges.total_size;
@@ -1084,14 +1094,10 @@ std::optional<VariantValue> extractSubcolumnValueImpl(const VariantValue & value
     const auto & step = path.steps[step_idx];
     const bool has_nested_path = hasNestedPathComponent(path, step_idx);
 
+    /// Object keys are matched by the unescaped path component: a literal key `a.b` is the path `a%2Eb`,
+    /// while the path `a.b` is the key `b` inside the key `a`.
     auto extract_from_object_like = [&](const auto & fields) -> std::optional<VariantValue>
     {
-        for (const auto & [field_name, child] : fields)
-        {
-            if (field_name == step.remaining_path)
-                return child;
-        }
-
         for (const auto & [field_name, child] : fields)
         {
             if (field_name != step.key)
@@ -1127,72 +1133,6 @@ std::optional<VariantValue> extractSubcolumnValueImpl(const VariantValue & value
     }
 
     return std::nullopt;
-}
-
-bool tryInsertFlatJSONPathImpl(MapWithMemoryTracking<String, VariantValue> & object, std::string_view path, VariantValue value, const FormatSettings & format_settings, size_t depth)
-{
-    checkVariantReadDepth(format_settings, depth);
-
-    auto [head, tail] = Nested::splitName(path);
-    String key = unescapeDotInJSONKey(String(head));
-
-    if (tail.empty())
-    {
-        auto [_, inserted] = object.try_emplace(std::move(key), std::move(value));
-        return inserted;
-    }
-
-    auto [it, inserted] = object.try_emplace(key, makeObjectValue({}));
-    if (!inserted && !it->second.isObject())
-        return false;
-
-    return tryInsertFlatJSONPathImpl(it->second.object_fields, tail, std::move(value), format_settings, depth + 1);
-}
-
-std::optional<VariantValue> tryNestVariantJSONPaths(VariantValue value, const FormatSettings & format_settings, size_t depth)
-{
-    checkVariantReadDepth(format_settings, depth);
-
-    if (value.isObject())
-    {
-        MapWithMemoryTracking<String, VariantValue> nested_object;
-        auto object = std::move(value.object_fields);
-        for (auto & [path, child] : object)
-        {
-            auto nested_child = tryNestVariantJSONPaths(child, format_settings, depth + 1);
-            VariantValue child_value = nested_child.has_value() ? std::move(*nested_child) : std::move(child);
-
-            if (!tryInsertFlatJSONPathImpl(nested_object, path, std::move(child_value), format_settings, depth))
-                return std::nullopt;
-        }
-
-        value.object_fields = std::move(nested_object);
-        return value;
-    }
-
-    if (value.isArray())
-    {
-        for (auto & element : value.array_elements)
-        {
-            auto nested_element = tryNestVariantJSONPaths(element, format_settings, depth + 1);
-            if (nested_element.has_value())
-                element = std::move(*nested_element);
-        }
-        return value;
-    }
-
-    if (value.isTuple())
-    {
-        for (auto & [_, child] : value.tuple_elements)
-        {
-            auto nested_child = tryNestVariantJSONPaths(child, format_settings, depth + 1);
-            if (nested_child.has_value())
-                child = std::move(*nested_child);
-        }
-        return value;
-    }
-
-    return value;
 }
 
 void writeVariantValueAsJSON(const VariantValue & value, WriteBuffer & out, const FormatSettings & format_settings, size_t depth)
@@ -1293,6 +1233,41 @@ MutableColumnPtr materializeSingleExactValueColumn(const VariantValue & value)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot materialize `Parquet` `VARIANT` exact value without payload");
 }
 
+/// The `SKIP` and `SKIP REGEXP` rules of a requested `JSON` type, checked the same way as `JSON` parsing does.
+class JSONPathsToSkip
+{
+public:
+    JSONPathsToSkip(const DataTypeObject & object_type, const FormatSettings & format_settings)
+        : paths_to_skip(object_type.getPathsToSkip())
+        , use_partial_match(format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
+    {
+        for (const auto & regexp : object_type.getPathRegexpsToSkip())
+            path_regexps_to_skip.emplace_back(regexp);
+    }
+
+    [[nodiscard]] bool empty() const { return paths_to_skip.empty() && path_regexps_to_skip.empty(); }
+
+    /// Called for every prefix of a path on the way down, so a skipped prefix skips the nested paths too.
+    [[nodiscard]] bool shouldSkip(const String & path) const
+    {
+        if (paths_to_skip.contains(path))
+            return true;
+
+        for (const auto & regexp : path_regexps_to_skip)
+        {
+            if (use_partial_match ? re2::RE2::PartialMatch(path, regexp) : re2::RE2::FullMatch(path, regexp))
+                return true;
+        }
+
+        return false;
+    }
+
+private:
+    const std::unordered_set<String> & paths_to_skip; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
+    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
+    bool use_partial_match;
+};
+
 bool tryInsertObjectLikeValueIntoTypedColumn(
     IColumn & column,
     const DataTypeObject & object_type,
@@ -1305,6 +1280,8 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
 
     auto & object_column = assert_cast<ColumnObject &>(column);
     const size_t row_start_size = object_column.size();
+    const auto & typed_paths = object_type.getTypedPaths();
+    const JSONPathsToSkip paths_to_skip(object_type, format_settings);
 
     auto append_key = [](std::string_view current_path, std::string_view key, bool is_root)
     {
@@ -1315,64 +1292,71 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
         return path;
     };
 
-    std::function<bool(const VariantValue &, std::string_view, size_t, bool)> append_paths;
-    append_paths = [&](const VariantValue & current_value, std::string_view current_path, size_t current_depth, bool is_root) -> bool
+    /// Paths in shared data must be sorted in each row, but the walk visits keys in the order of the
+    /// object keys, which differs from the order of the flattened escaped paths (`a-` < `a.z`).
+    VectorWithMemoryTracking<std::pair<String, MutableColumnPtr>> shared_data_entries;
+
+    std::function<void(const VariantValue &, const String &, size_t, bool)> append_paths;
+    append_paths = [&](const VariantValue & current_value, const String & current_path, size_t current_depth, bool is_root)
     {
         checkVariantReadDepth(format_settings, current_depth);
+
+        if (!is_root)
+        {
+            if (!paths_to_skip.empty() && paths_to_skip.shouldSkip(current_path))
+                return;
+
+            /// A declared path takes the whole value, even an object, like in `JSON` parsing.
+            if (auto typed_it = typed_paths.find(current_path); typed_it != typed_paths.end())
+            {
+                auto value_column = materializeVariantValueColumnImpl(current_value, typed_it->second, format_settings, current_depth + 1);
+                object_column.getTypedPaths().at(current_path)->insertFrom(*value_column, 0);
+                return;
+            }
+        }
 
         if (current_value.isObject())
         {
             for (const auto & [key, child] : current_value.object_fields)
-            {
-                if (!append_paths(child, append_key(current_path, key, is_root), current_depth + 1, false))
-                    return false;
-            }
-
-            return true;
+                append_paths(child, append_key(current_path, key, is_root), current_depth + 1, false);
+            return;
         }
 
         if (current_value.isTuple())
         {
             for (const auto & [key, child] : current_value.tuple_elements)
-            {
-                if (!append_paths(child, append_key(current_path, key, is_root), current_depth + 1, false))
-                    return false;
-            }
-
-            return true;
-        }
-
-        const String path(current_path);
-        if (auto typed_it = object_type.getTypedPaths().find(path); typed_it != object_type.getTypedPaths().end())
-        {
-            auto value_column = materializeVariantValueColumnImpl(current_value, typed_it->second, format_settings, current_depth + 1);
-            object_column.getTypedPaths().at(path)->insertFrom(*value_column, 0);
-            return true;
+                append_paths(child, append_key(current_path, key, is_root), current_depth + 1, false);
+            return;
         }
 
         auto dynamic_value_column = materializeVariantValueColumnImpl(current_value, object_type.getDynamicType(), format_settings, current_depth + 1);
         const auto & dynamic_value = assert_cast<const ColumnDynamic &>(*dynamic_value_column);
-        if (auto dynamic_it = object_column.getDynamicPathsPtrs().find(path); dynamic_it != object_column.getDynamicPathsPtrs().end())
+        if (auto dynamic_it = object_column.getDynamicPathsPtrs().find(current_path); dynamic_it != object_column.getDynamicPathsPtrs().end())
         {
             dynamic_it->second->insertFrom(dynamic_value, 0);
-            return true;
+            return;
         }
 
-        if (auto * new_dynamic_path = object_column.tryToAddNewDynamicPath(path))
+        if (auto * new_dynamic_path = object_column.tryToAddNewDynamicPath(current_path))
         {
             new_dynamic_path->insertFrom(dynamic_value, 0);
-            return true;
+            return;
         }
 
-        auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
-        ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, dynamic_value, 0);
-        return true;
+        shared_data_entries.emplace_back(current_path, std::move(dynamic_value_column));
     };
 
-    if (!append_paths(value, std::string_view {}, depth, true))
-        return false;
+    append_paths(value, String {}, depth, true);
 
-    auto [shared_data_paths, _] = object_column.getSharedDataPathsAndValues();
+    std::sort(
+        shared_data_entries.begin(),
+        shared_data_entries.end(),
+        [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+
+    auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
+    for (const auto & [path, dynamic_value_column] : shared_data_entries)
+        ColumnObject::serializePathAndValueIntoSharedData(
+            shared_data_paths, shared_data_values, path, assert_cast<const ColumnDynamic &>(*dynamic_value_column), 0);
     object_column.getSharedDataOffsets().push_back(shared_data_paths->size());
 
     for (auto & [_, subcolumn] : object_column.getTypedPaths())
@@ -1390,32 +1374,31 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
     return true;
 }
 
-/// `VARIANT` has no unsigned integer primitives: the writer stores `UInt8`, `UInt16` and `UInt32` as the next
-/// wider signed primitive (`INT16`, `INT32`, `INT64`), and `UInt64` up to the `Int64` range as `INT64`.
-/// When the `Variant` carrier has no arm of the stored signed type, map the value back to the unsigned arm
-/// that the writer narrowed from, if the carrier has it and the value fits.
-std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToUnsignedVariantArm(
+/// `VARIANT` has no unsigned integer primitives, and the integer primitives of all widths are one logical
+/// type: the writer stores `UInt8`, `UInt16` and `UInt32` as the next wider signed primitive (`INT16`,
+/// `INT32`, `INT64`), `UInt64` up to the `Int64` range as `INT64`, and an untyped residual integer may
+/// use the narrowest signed primitive that holds it. When the `Variant` carrier has no arm of the stored
+/// signed type, put the value into an integer arm that holds it: a wider signed arm first, then an
+/// unsigned arm (the one that the writer narrowed from).
+static std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToIntegerVariantArm(
     const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
 {
-    VectorWithMemoryTracking<String> candidates;
-    switch (source_type->getTypeId())
-    {
-        case TypeIndex::Int16:
-            candidates = {"UInt8"};
-            break;
-        case TypeIndex::Int32:
-            candidates = {"UInt16"};
-            break;
-        case TypeIndex::Int64:
-            candidates = {"UInt32", "UInt64"};
-            break;
-        default:
-            return std::nullopt;
-    }
+    const auto source_type_id = source_type->getTypeId();
+    if (source_type_id != TypeIndex::Int8 && source_type_id != TypeIndex::Int16 && source_type_id != TypeIndex::Int32 && source_type_id != TypeIndex::Int64)
+        return std::nullopt;
 
-    for (const auto & candidate : candidates)
+    /// Pairs of an arm type name and its width when it is signed (0 for the unsigned arms).
+    static constexpr std::pair<std::string_view, size_t> candidates[] = {
+        {"Int16", 2}, {"Int32", 4}, {"Int64", 8}, {"UInt8", 0}, {"UInt16", 0}, {"UInt32", 0}, {"UInt64", 0}};
+
+    const size_t source_width = source_type->getSizeOfValueInMemory();
+    for (const auto & [candidate_name, signed_width] : candidates)
     {
-        auto discr = variant_type.tryGetVariantDiscriminator(candidate);
+        /// Only a wider signed arm: an arm of the same signed type is found by name before this.
+        if (signed_width != 0 && signed_width <= source_width)
+            continue;
+
+        auto discr = variant_type.tryGetVariantDiscriminator(String(candidate_name));
         if (!discr)
             continue;
 
@@ -1510,9 +1493,9 @@ void insertVariantValueIntoTypedColumn(
         }
 
         ColumnPtr source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth + 1);
-        if (auto unsigned_arm = tryCastToUnsignedVariantArm(*variant_type, source_type, source_column))
+        if (auto integer_arm = tryCastToIntegerVariantArm(*variant_type, source_type, source_column))
         {
-            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(unsigned_arm->first, *unsigned_arm->second, 0);
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(integer_arm->first, *integer_arm->second, 0);
             return;
         }
 
@@ -1581,8 +1564,9 @@ void insertVariantValueIntoTypedColumn(
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
+        /// Reachable with a declared path of a requested `JSON` type, which takes any value.
         if (!value.isArray())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected `Parquet` `VARIANT` array while materializing exact type {}", type->getName());
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a non-array `Parquet` `VARIANT` value as {}", type->getName());
 
         auto & array_column = assert_cast<ColumnArray &>(column);
         auto & offsets = array_column.getOffsets();
@@ -1598,26 +1582,64 @@ void insertVariantValueIntoTypedColumn(
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
-        if (!value.isTuple())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected `Parquet` `VARIANT` tuple while materializing exact type {}", type->getName());
+        /// An object is read as a `Tuple` with a declared path of a requested `JSON` type.
+        if (!value.isObjectLike())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a non-object `Parquet` `VARIANT` value as {}", type->getName());
 
         auto & tuple_column = assert_cast<ColumnTuple &>(column);
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
         {
             const auto & field_name = tuple_type->getNameByPosition(i + 1);
-            auto it = std::find_if(
-                value.tuple_elements.begin(),
-                value.tuple_elements.end(),
-                [&](const auto & element) { return element.first == field_name; });
+            const VariantValue * field_value = nullptr;
+            if (value.isObject())
+            {
+                if (auto it = value.object_fields.find(field_name); it != value.object_fields.end())
+                    field_value = &it->second;
+            }
+            else
+            {
+                auto it = std::find_if(
+                    value.tuple_elements.begin(),
+                    value.tuple_elements.end(),
+                    [&](const auto & element) { return element.first == field_name; });
+                if (it != value.tuple_elements.end())
+                    field_value = &it->second;
+            }
 
-            if (it == value.tuple_elements.end())
+            if (!field_value)
                 tuple_column.getColumn(i).insertDefault();
             else
-                insertVariantValueIntoTypedColumn(tuple_column.getColumn(i), tuple_type->getElement(i), it->second, format_settings, depth + 1);
+                insertVariantValueIntoTypedColumn(tuple_column.getColumn(i), tuple_type->getElement(i), *field_value, format_settings, depth + 1);
         }
 
         if (tuple_type->getElements().empty())
             tuple_column.addSize(1);
+        return;
+    }
+
+    /// A `Map` only comes from a declared path of a requested `JSON` type: parse the value as `JSON`
+    /// text, the same as `JSON` parsing does for a declared path.
+    if (typeid_cast<const DataTypeMap *>(type.get()) && (value.isObjectLike() || value.isArray()))
+    {
+        String json;
+        {
+            WriteBufferFromString buffer(json);
+            writeVariantValueAsJSON(value, buffer, format_settings, depth + 1);
+            buffer.finalize();
+        }
+        ReadBufferFromString buffer(json);
+        type->getDefaultSerialization()->deserializeTextJSON(column, buffer, format_settings);
+        assertEOF(buffer);
+        return;
+    }
+
+    /// Other types: convert the value of its own type with `CAST`, which throws when there is no conversion.
+    if (value.isObjectLike() || value.isArray())
+    {
+        auto source_type = inferVariantMaterializationType(value, format_settings, depth + 1);
+        auto source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth + 1);
+        auto casted = castColumn({std::move(source_column), source_type, "__parquet_variant_value"}, type);
+        column.insertFrom(*casted->convertToFullColumnIfConst(), 0);
         return;
     }
 
@@ -1682,7 +1704,6 @@ ParsedVariantPath parseVariantPath(std::string_view path)
         auto [head, tail] = Nested::splitName(path);
 
         ParsedVariantPathStep step;
-        step.remaining_path = path;
         step.key = unescapeDotInJSONKey(String(head));
         parsed_path.steps.push_back(std::move(step));
 
@@ -1698,11 +1719,14 @@ ResolvedVariantPath resolveVariantPath(const VariantMetadata & metadata, const P
     resolved_path.parsed_path = path;
     resolved_path.steps.reserve(path.steps.size());
 
-    for (const auto & step : path.steps)
+    for (size_t step_idx = 0; step_idx < path.steps.size(); ++step_idx)
     {
         ResolvedVariantPathStep resolved_step;
-        resolved_step.exact_match_field_id = tryFindMetadataFieldId(metadata, step.remaining_path);
-        resolved_step.nested_key_field_id = tryFindMetadataFieldId(metadata, step.key);
+        auto field_id = tryFindMetadataFieldId(metadata, path.steps[step_idx].key);
+        if (hasNestedPathComponent(path, step_idx))
+            resolved_step.nested_key_field_id = field_id;
+        else
+            resolved_step.exact_match_field_id = field_id;
         resolved_path.steps.push_back(std::move(resolved_step));
     }
 
@@ -1757,16 +1781,38 @@ VariantMetadata decodeMetadata(std::string_view metadata_blob, const FormatSetti
     if (previous_offset != static_cast<UInt64>(end - strings_data))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid `metadata` payload size");
 
-    UnorderedSetWithMemoryTracking<String> unique_strings;
-    unique_strings.reserve(metadata.strings.size());
-    for (const auto & string : metadata.strings)
+    if (metadata.strings_sorted)
     {
-        if (!unique_strings.emplace(string).second)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: duplicate `metadata` dictionary string '{}'", string);
+        /// A sorted dictionary must consist of unique strings in lexicographic order.
+        for (size_t i = 1; i < metadata.strings.size(); ++i)
+        {
+            if (metadata.strings[i - 1] == metadata.strings[i])
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: duplicate `metadata` dictionary string '{}'", metadata.strings[i]);
+            if (metadata.strings[i - 1] > metadata.strings[i])
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: unsorted `metadata` dictionary with sorted flag set");
+        }
     }
+    else
+    {
+        /// An unsorted dictionary may repeat a string; only the field names within an object must be unique.
+        /// Map every field id to the first id of its string, which `tryFindMetadataFieldId` returns.
+        UnorderedMapWithMemoryTracking<std::string_view, UInt64> first_field_ids;
+        first_field_ids.reserve(metadata.strings.size());
+        for (size_t i = 0; i < metadata.strings.size(); ++i)
+        {
+            auto [it, inserted] = first_field_ids.try_emplace(metadata.strings[i], i);
+            if (inserted)
+                continue;
 
-    if (metadata.strings_sorted && !std::is_sorted(metadata.strings.begin(), metadata.strings.end()))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: unsorted `metadata` dictionary with sorted flag set");
+            if (metadata.canonical_field_ids.empty())
+            {
+                metadata.canonical_field_ids.resize(metadata.strings.size());
+                for (size_t j = 0; j < metadata.strings.size(); ++j)
+                    metadata.canonical_field_ids[j] = j;
+            }
+            metadata.canonical_field_ids[i] = it->second;
+        }
+    }
 
     return metadata;
 }
@@ -1792,8 +1838,8 @@ DecodedVariantValue decodeValue(const VariantMetadata & metadata, std::string_vi
 /// reports `Missing`, and at an object/array leaf (or an array encountered while still descending)
 /// it reports `Unsupported` so the caller can fall back to the full tree decode.
 
-/// Matcher for the string-keyed `ParsedVariantPath` walk. Each object node matches a path step by
-/// the parsed key strings (`remaining_path` for the exact match, `key` for the nested descent).
+/// Matcher for the string-keyed `ParsedVariantPath` walk. Each object node matches a path step by its
+/// unescaped `key`: the last step is the result (the exact match), the other steps are descended into.
 struct ParsedVariantPathMatcher
 {
     /// The result is always consumed immediately by the caller (never stored), and `path` is a live
@@ -1803,14 +1849,14 @@ struct ParsedVariantPathMatcher
         return path; /// NOLINT(bugprone-return-const-ref-from-parameter)
     }
 
-    static bool canMatchExact(const ParsedVariantPath &, size_t)
+    static bool canMatchExact(const ParsedVariantPath & path, size_t step_idx)
     {
-        return true;
+        return !hasNestedPathComponent(path, step_idx);
     }
 
     static bool matchesExact(const ParsedVariantPath & path, size_t step_idx, UInt64, std::string_view field_name)
     {
-        return field_name == path.steps[step_idx].remaining_path;
+        return field_name == path.steps[step_idx].key;
     }
 
     static bool canMatchNested(const ParsedVariantPath &, size_t, bool has_nested_path)
@@ -1825,8 +1871,8 @@ struct ParsedVariantPathMatcher
 };
 
 /// Matcher for the field-id-keyed `ResolvedVariantPath` walk. Each object node matches a path step
-/// by the resolved field ids (`exact_match_field_id` for the exact match, `nested_key_field_id` for
-/// the nested descent); a missing resolution disables that match.
+/// by the resolved canonical field ids (`exact_match_field_id` of the last step for the exact match,
+/// `nested_key_field_id` of the other steps for the nested descent); a missing resolution disables that match.
 struct ResolvedVariantPathMatcher
 {
     static const ParsedVariantPath & parsedPathOf(const ResolvedVariantPath & path)
@@ -2015,19 +2061,19 @@ static bool tryDecodeValueByPathGeneric(
         UInt64 field_id = readVariantLittleEndianVariable(field_ids_ptr, field_ids + field_ids_bytes, field_id_size, "`VARIANT` object field id");
         if (field_id >= metadata.strings.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid object child metadata");
-        checkUniqueObjectFieldId(seen_field_ids, field_id);
+        const UInt64 canonical_field_id = checkUniqueObjectFieldId(metadata, seen_field_ids, field_id);
 
         const UInt8 * child_begin = values + child_ranges.ranges[i].first;
         const UInt8 * child_end = values + child_ranges.ranges[i].second;
         std::string_view field_name = metadata.strings[field_id];
 
-        if (!exact_begin && can_match_exact && Matcher::matchesExact(path, step_idx, field_id, field_name))
+        if (!exact_begin && can_match_exact && Matcher::matchesExact(path, step_idx, canonical_field_id, field_name))
         {
             exact_begin = child_begin;
             exact_end = child_end;
         }
 
-        if (!nested_begin && can_match_nested && Matcher::matchesNested(path, step_idx, field_id, field_name))
+        if (!nested_begin && can_match_nested && Matcher::matchesNested(path, step_idx, canonical_field_id, field_name))
         {
             nested_begin = child_begin;
             nested_end = child_end;
@@ -2151,12 +2197,12 @@ void collectObjectFieldSlicesByResolvedIds(
         UInt64 field_id = readVariantLittleEndianVariable(field_ids_ptr, field_ids_data + field_ids_bytes, field_id_size, "`VARIANT` object field id");
         if (field_id >= metadata.strings.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid object child metadata");
-        checkUniqueObjectFieldId(seen_field_ids, field_id);
+        const UInt64 canonical_field_id = checkUniqueObjectFieldId(metadata, seen_field_ids, field_id);
 
         const auto [child_begin, child_end] = child_ranges.ranges[i];
         for (size_t requested_idx = 0; requested_idx < field_ids.size(); ++requested_idx)
         {
-            if (result_slices[requested_idx].has_value() || field_ids[requested_idx] != field_id)
+            if (result_slices[requested_idx].has_value() || field_ids[requested_idx] != canonical_field_id)
                 continue;
 
             result_slices[requested_idx] = std::string_view(
@@ -2177,11 +2223,9 @@ void fillVariantValueJSON(const VariantValue & value, String & out, const Format
 {
     out.clear();
     WriteBufferFromString buffer(out);
-    VariantValue json_value = value;
-    if (auto nested_value = tryNestVariantJSONPaths(std::move(json_value), format_settings, 1))
-        writeVariantValueAsJSON(*nested_value, buffer, format_settings, 1);
-    else
-        writeVariantValueAsJSON(value, buffer, format_settings, 1);
+    /// The keys of decoded objects are literal keys, not `JSON` paths: `{"a.b":1}` stays as is.
+    writeVariantValueAsJSON(value, buffer, format_settings, 1);
+    buffer.finalize();
 }
 
 MutableColumnPtr materializeExactValueColumn(const VariantValue & value, const FormatSettings & format_settings)

@@ -27,7 +27,7 @@ char variantHeader(VariantBasicType basic_type, UInt8 value_header = 0)
 
 VariantMetadata makeMetadata()
 {
-    return VariantMetadata{{std::string_view{"a"}}, true};
+    return VariantMetadata{{std::string_view{"a"}}, true, {}};
 }
 
 String makeMetadataBlob(std::vector<std::string_view> strings, bool strings_sorted)
@@ -119,13 +119,40 @@ TEST(ParquetVariantBinaryDecoder, MetadataRejectsUnsortedDictionaryWithSortedFla
     EXPECT_NO_THROW(decodeMetadata(makeMetadataBlob({"a", "b"}, true), format_settings));
 }
 
-TEST(ParquetVariantBinaryDecoder, MetadataRejectsDuplicateDictionaryStrings)
+TEST(ParquetVariantBinaryDecoder, MetadataDuplicateDictionaryStrings)
 {
     const FormatSettings format_settings;
 
+    /// Repeated strings are allowed only when the sorted flag is unset.
     EXPECT_THROW(decodeMetadata(makeMetadataBlob({"a", "a"}, true), format_settings), DB::Exception);
-    EXPECT_THROW(decodeMetadata(makeMetadataBlob({"a", "b", "a"}, false), format_settings), DB::Exception);
+    EXPECT_NO_THROW(decodeMetadata(makeMetadataBlob({"a", "b", "a"}, false), format_settings));
     EXPECT_NO_THROW(decodeMetadata(makeMetadataBlob({"a", "b"}, true), format_settings));
+}
+
+TEST(ParquetVariantBinaryDecoder, ObjectUsesRepeatedDictionaryString)
+{
+    const FormatSettings format_settings;
+    /// Metadata `["a", "a"]` without the sorted flag, and the object `{"a": 1}` that refers to the field id 1.
+    /// `VariantMetadata` refers to the strings of the blob, so the blob must outlive it.
+    const String metadata_blob = makeMetadataBlob({"a", "a"}, false);
+    const auto metadata = decodeMetadata(metadata_blob, format_settings);
+
+    String value;
+    value.push_back(variantHeader(VariantBasicType::Object));
+    appendVariantLittleEndian(1, 1, value);
+    appendVariantLittleEndian(1, 1, value);
+    appendVariantLittleEndian(0, 1, value);
+    appendVariantLittleEndian(2, 1, value);
+    value.push_back(variantHeader(VariantBasicType::Primitive, static_cast<UInt8>(VariantPrimitiveType::Int8)));
+    value.push_back('\1');
+
+    EXPECT_NO_THROW(decodeValue(metadata, value, format_settings));
+
+    const auto parsed_path = parseVariantPath("a");
+    VariantValue value_result;
+    EXPECT_TRUE(tryDecodeValueByPath(metadata, value, parsed_path, value_result, format_settings));
+    VariantValue resolved_result;
+    EXPECT_TRUE(tryDecodeValueByPath(metadata, value, resolveVariantPath(metadata, parsed_path), resolved_result, format_settings));
 }
 
 TEST(ParquetVariantBinaryDecoder, PathDecodeRejectsTrailingObjectPayload)

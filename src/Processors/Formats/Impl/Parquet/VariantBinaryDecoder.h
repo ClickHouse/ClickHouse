@@ -49,6 +49,14 @@ struct VariantMetadata
 {
     VectorWithMemoryTracking<std::string_view> strings;
     bool strings_sorted = false;
+    /// An unsorted dictionary may repeat a string. Then this maps every field id to the first id of
+    /// the same string, so that field ids are compared by name. Empty when all strings are unique.
+    VectorWithMemoryTracking<UInt64> canonical_field_ids;
+
+    [[nodiscard]] UInt64 canonicalFieldId(UInt64 field_id) const
+    {
+        return canonical_field_ids.empty() ? field_id : canonical_field_ids[field_id];
+    }
 };
 
 VariantMetadata decodeMetadata(std::string_view metadata_blob, const FormatSettings & format_settings);
@@ -62,7 +70,7 @@ struct VariantMetadataCache
 
 struct ParsedVariantPathStep
 {
-    String remaining_path;
+    /// The unescaped object key of this path component.
     String key;
 };
 
@@ -76,6 +84,9 @@ struct ParsedVariantPath
     }
 };
 
+/// Field ids of the unescaped key of one path component, as returned by `tryFindMetadataFieldId`
+/// (the canonical id of the key). `exact_match_field_id` is set for the last component, whose value
+/// is the result; `nested_key_field_id` is set for the other components, which are descended into.
 struct ResolvedVariantPathStep
 {
     std::optional<UInt64> exact_match_field_id;
