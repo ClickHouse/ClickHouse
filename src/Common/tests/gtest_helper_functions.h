@@ -6,7 +6,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
+#include <Common/unsetEnvironmentVariable.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/NodeList.h>

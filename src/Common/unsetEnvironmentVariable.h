@@ -4,8 +4,8 @@
 
 extern char ** environ;
 
-/// Removes a variable from the environment of the test process.
-/// The tests cannot call `unsetenv`: it is trapped by base/harmful, and our libc does not have it.
+/// Removes a variable from the environment of the process.
+/// `unsetenv` cannot be called instead: it is trapped by base/harmful, and our libc does not have it.
 /// Like `unsetenv`, it must not run while another thread reads or changes the environment.
 inline void unsetEnvironmentVariable(const char * name)
 {

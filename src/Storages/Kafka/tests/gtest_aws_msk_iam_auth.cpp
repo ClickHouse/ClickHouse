@@ -7,7 +7,7 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
+#include <Common/unsetEnvironmentVariable.h>
 #include <base/scope_guard.h>
 #include <IO/S3Defines.h>
 #include <Poco/Util/MapConfiguration.h>

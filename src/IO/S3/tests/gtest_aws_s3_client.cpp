@@ -26,7 +26,7 @@
 
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
+#include <Common/unsetEnvironmentVariable.h>
 
 #if USE_SILK
 #include <silk/fibers/future.h>
