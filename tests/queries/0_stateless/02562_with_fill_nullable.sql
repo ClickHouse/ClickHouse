@@ -57,6 +57,17 @@ SELECT '---';
 SELECT * FROM values('x Nullable(Int32)', (0), (NULL), (2), (NULL))
 ORDER BY x WITH FILL TO 5 STALENESS 2;
 SELECT '---';
+SELECT (countIf(explain ILIKE '%DistinctSortedStreamTransform%') > 0)
+   AND (countIf(explain ILIKE '%DistinctTransform%') = 0) FROM
+(
+    EXPLAIN PIPELINE
+    SELECT DISTINCT x FROM
+    (
+        SELECT * FROM values('x Nullable(Int32)', (0), (NULL), (2), (NULL))
+        ORDER BY x WITH FILL TO 5 STALENESS 2
+    )
+)
+SETTINGS optimize_distinct_in_order = 1;
 SELECT DISTINCT x FROM
 (
     SELECT * FROM values('x Nullable(Int32)', (0), (NULL), (2), (NULL))
