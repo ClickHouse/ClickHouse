@@ -261,13 +261,13 @@ struct ReplaceRegexpImpl
 
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
-    /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    /// `capture_starts`/`capture_ends` are scratch arrays of at least `RegexpJITMatcher::num_captures` elements.
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
         ColumnString::Chars & res_data,
         ColumnString::Offset & res_offset,
-        const RegexpJITMatcher & matcher,
+        RegexpJITSearcher & jit_searcher,
         const uint8_t ** capture_starts,
         const uint8_t ** capture_ends,
         const Instructions & instructions,
@@ -283,7 +283,7 @@ struct ReplaceRegexpImpl
         {
             bool can_finish_current_string = false;
 
-            if (callJITFunction(matcher.func, begin, end, begin + match_pos, capture_starts, capture_ends) == 1)
+            if (jit_searcher.search(begin, end, begin + match_pos, capture_starts, capture_ends))
             {
                 const size_t match_start = capture_starts[0] - begin;
                 const size_t match_end = capture_ends[0] - begin;
@@ -418,6 +418,7 @@ struct ReplaceRegexpImpl
         /// Allocated once per call (not per row); reused by `processStringJIT` for every row.
         VectorWithMemoryTracking<const uint8_t *> capture_starts;
         VectorWithMemoryTracking<const uint8_t *> capture_ends;
+        RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
         if (matcher)
         {
             const size_t n = std::max<size_t>(matcher.num_captures, num_captures);
@@ -435,7 +436,7 @@ struct ReplaceRegexpImpl
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
             if (matcher)
-                processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts.data(), capture_ends.data(), instructions, budget);
+                processStringJIT(hs_data, hs_length, res_data, res_offset, jit_searcher, capture_starts.data(), capture_ends.data(), instructions, budget);
             else
                 processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
