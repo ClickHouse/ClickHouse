@@ -279,8 +279,9 @@ UInt64 getMultipartUploadMemoryCeilingForWrittenBytes(const MultipartUploadMemor
 
         /// Every full buffer, including one filled exactly by the last byte, is detached by the final flush,
         /// which then allocates the next buffer.
-        const UInt64 reachable_buffers = bytes_written / settings.strict_size + 1;
-        const UInt64 live_buffers = std::min(memory.max_inflight_parts + 1, reachable_buffers);
+        /// Clamp before adding the buffer being filled, so that a saturated `bytes_written` with a one-byte
+        /// part size does not wrap around to zero buffers.
+        const UInt64 live_buffers = std::min(bytes_written / settings.strict_size, memory.max_inflight_parts) + 1;
         if (__builtin_mul_overflow(live_buffers, settings.strict_size, &largest_reachable_buffer)
             || __builtin_add_overflow(largest_reachable_buffer, first_buffer_excess, &largest_reachable_buffer))
             return MultipartUploadMemory::UNLIMITED;
@@ -322,6 +323,30 @@ UInt64 getMultipartUploadMemoryCeilingForWrittenBytes(const MultipartUploadMemor
         UInt64 written = 0;
         UInt64 buffer_size = first_policy_buffer_size;
         UInt64 buffer_memory = first_policy_buffer_size + first_buffer_excess;
+        UInt64 buffer_number = 1;
+
+        /// Detaches `count` full buffers of `size` bytes each: a buffer takes a free slot among the earlier
+        /// buffers, or replaces the smallest earlier buffer if that one is smaller. The live memory never
+        /// decreases. The work is bounded by the number of slots, not by `count`.
+        auto detach_buffers = [&](UInt64 count, UInt64 size) -> bool
+        {
+            while (count > 0 && largest_earlier_buffers.size() < max_earlier_buffers)
+            {
+                largest_earlier_buffers.push(size);
+                if (__builtin_add_overflow(earlier_memory, size, &earlier_memory))
+                    return false;
+                --count;
+            }
+            while (count > 0 && !largest_earlier_buffers.empty() && largest_earlier_buffers.top() < size)
+            {
+                earlier_memory += size - largest_earlier_buffers.top();
+                largest_earlier_buffers.pop();
+                largest_earlier_buffers.push(size);
+                --count;
+            }
+            return true;
+        };
+
         while (true)
         {
             UInt64 live_memory = 0;
@@ -339,7 +364,7 @@ UInt64 getMultipartUploadMemoryCeilingForWrittenBytes(const MultipartUploadMemor
             /// without replaying every buffer, so that an estimate for a merge writing terabytes through
             /// small upload parts takes as long as one for a small merge (the estimate runs under
             /// `currently_processing_in_background_mutex`).
-            if (isBufferSizeStable(settings, policy->getBufferNumber(), buffer_size))
+            if (isBufferSizeStable(settings, buffer_number, buffer_size))
             {
                 /// The current buffer and every full one after it are detached, except for the last one.
                 UInt64 detached_buffers = (bytes_written - written) / buffer_size;
@@ -362,6 +387,44 @@ UInt64 getMultipartUploadMemoryCeilingForWrittenBytes(const MultipartUploadMemor
                 break;
             }
 
+            if (buffer_number >= 2)
+            {
+                /// From the second buffer on, the policy keeps handing out the same size until the buffer whose
+                /// number minus one is a multiple of `multiply_parts_count_threshold`. Process such a run of
+                /// equal buffers at once: with a large threshold and small parts it can span millions of buffers.
+                const UInt64 threshold = settings.multiply_parts_count_threshold;
+                const UInt64 run_length = threshold - (buffer_number - 1) % threshold;
+                const UInt64 full_buffers = (bytes_written - written) / buffer_size;
+                if (full_buffers < run_length)
+                {
+                    /// The last buffer - partially filled, or allocated by the final flush after an exact fill -
+                    /// is still of the same size.
+                    if (!detach_buffers(full_buffers, buffer_size)
+                        || __builtin_add_overflow(earlier_memory, buffer_size, &live_memory))
+                        return MultipartUploadMemory::UNLIMITED;
+                    peak_live_memory = std::max(peak_live_memory, live_memory);
+                    break;
+                }
+
+                /// The last buffer of the run coexists with the earlier ones before it is detached as well.
+                if (!detach_buffers(run_length - 1, buffer_size)
+                    || __builtin_add_overflow(earlier_memory, buffer_size, &live_memory))
+                    return MultipartUploadMemory::UNLIMITED;
+                peak_live_memory = std::max(peak_live_memory, live_memory);
+                if (!detach_buffers(1, buffer_size))
+                    return MultipartUploadMemory::UNLIMITED;
+
+                /// `full_buffers >= run_length`, so this does not exceed `bytes_written`.
+                written += run_length * buffer_size;
+                buffer_number += run_length;
+                UInt64 next_size = 0;
+                if (__builtin_mul_overflow(buffer_size, static_cast<UInt64>(settings.multiply_factor), &next_size))
+                    next_size = std::numeric_limits<UInt64>::max();
+                buffer_size = std::min<UInt64>(next_size, settings.max_size);
+                buffer_memory = buffer_size;
+                continue;
+            }
+
             const UInt64 written_into_buffer = std::min(buffer_size, bytes_written - written);
             written += written_into_buffer;
             /// A buffer the output does not fill is the last one. One filled exactly by the last byte is still
@@ -379,6 +442,7 @@ UInt64 getMultipartUploadMemoryCeilingForWrittenBytes(const MultipartUploadMemor
             }
 
             policy->nextBuffer();
+            buffer_number = policy->getBufferNumber();
             buffer_size = policy->getBufferSize();
             buffer_memory = buffer_size;
         }

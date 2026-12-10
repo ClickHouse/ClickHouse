@@ -745,3 +745,64 @@ TEST(MultipartUploadMemory, ConvergedExponentialPolicyDoesNotReplayEveryBuffer)
     for (int i = 0; i < 1000; ++i)
         EXPECT_EQ(getMultipartUploadMemoryCeilingForWrittenBytes(growing_memory, 10ULL << 40), 21 * 4 * part_size);
 }
+
+TEST(MultipartUploadMemory, ExponentialPolicyDoesNotReplayEveryBufferOfALongRun)
+{
+    /// The buffer size changes only every `multiply_parts_count_threshold` parts. With a huge threshold the
+    /// policy never reaches its final tier within the estimated output, yet the replay must not walk the
+    /// ~16.8 million parts of a 1-TiB stream through 64-KiB parts one by one.
+    constexpr UInt64 part_size = 64 * 1024;
+
+    BufferAllocationPolicy::Settings settings;
+    settings.max_single_size = part_size;
+    settings.min_size = part_size;
+    settings.max_size = 1024 * part_size;
+    settings.multiply_parts_count_threshold = 1'000'000'000;
+
+    auto memory = getMultipartUploadMemory(settings, 20);
+    memory.initial_buffer_size = part_size;
+    /// The buffer being filled and the 20 detached ones, all at the first tier.
+    for (int i = 0; i < 1000; ++i)
+        EXPECT_EQ(getMultipartUploadMemoryCeilingForWrittenBytes(memory, 1ULL << 40), 21 * part_size);
+}
+
+TEST(MultipartUploadMemory, ExponentialPolicyRunsMatchTheFullReplay)
+{
+    /// Runs of equal buffers below the final tier, processed at once, give the same live memory as a replay of
+    /// every buffer.
+    constexpr UInt64 kib = 1024;
+    for (const UInt64 threshold : {UInt64{1}, UInt64{2}, UInt64{3}, UInt64{7}, UInt64{50}})
+    {
+        BufferAllocationPolicy::Settings settings;
+        settings.max_single_size = 64 * kib;
+        settings.min_size = 16 * kib;
+        settings.max_size = 1ULL << 40;
+        settings.multiply_factor = 2;
+        settings.multiply_parts_count_threshold = threshold;
+
+        for (const UInt64 inflight : {UInt64{1}, UInt64{2}, UInt64{5}, UInt64{20}})
+        {
+            for (const UInt64 initial_buffer_size : {UInt64{1}, 256 * kib})
+            {
+                auto memory = getMultipartUploadMemory(settings, inflight);
+                memory.initial_buffer_size = initial_buffer_size;
+                for (UInt64 bytes_written = 64 * kib; bytes_written < 40 * 1024 * kib; bytes_written += 37 * kib + 1)
+                {
+                    EXPECT_EQ(getMultipartUploadMemoryCeilingForWrittenBytes(memory, bytes_written), replayEveryBuffer(memory, bytes_written))
+                        << "threshold = " << threshold << ", inflight = " << inflight
+                        << ", initial_buffer_size = " << initial_buffer_size << ", bytes_written = " << bytes_written;
+                }
+            }
+        }
+    }
+}
+
+TEST(MultipartUploadMemory, StrictUploadPartSizeDoesNotWrapAroundForSaturatedOutput)
+{
+    /// A saturated byte estimate with a one-byte strict part must not wrap the number of reachable buffers to zero.
+    BufferAllocationPolicy::Settings settings;
+    settings.strict_size = 1;
+    auto memory = getMultipartUploadMemory(settings, 1);
+    memory.initial_buffer_size = 1;
+    EXPECT_EQ(getMultipartUploadMemoryCeilingForWrittenBytes(memory, std::numeric_limits<UInt64>::max()), 2);
+}
