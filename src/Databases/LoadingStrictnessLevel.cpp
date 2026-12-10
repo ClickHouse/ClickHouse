@@ -5,7 +5,7 @@
 namespace DB
 {
 
-LoadingStrictnessLevel getLoadingStrictnessLevel(bool attach, bool force_attach, bool force_restore, bool secondary, bool full_definition, bool restore)
+LoadingStrictnessLevel getLoadingStrictnessLevel(bool attach, bool force_attach, bool force_restore, bool secondary)
 {
     if (force_restore)
     {
@@ -21,14 +21,10 @@ LoadingStrictnessLevel getLoadingStrictnessLevel(bool attach, bool force_attach,
     }
 
     if (attach)
-        return full_definition ? LoadingStrictnessLevel::ATTACH_FULL_DEFINITION : LoadingStrictnessLevel::ATTACH;
+        return LoadingStrictnessLevel::ATTACH;
 
-    /// A secondary replica replaying a restored definition gets it validated by the initiator.
     if (secondary)
         return LoadingStrictnessLevel::SECONDARY_CREATE;
-
-    if (restore)
-        return LoadingStrictnessLevel::RESTORE;
 
     return LoadingStrictnessLevel::CREATE;
 }
