@@ -2668,7 +2668,7 @@ constexpr size_t min_average_key_run_rows = 64;
 /// `ends[i]` ends run `i` of one value.
 struct KeyRuns
 {
-    absl::InlinedVector<size_t, key_runs_before_average_check> ends;
+    absl::InlinedVector<size_t, key_runs_before_average_check, AllocatorWithMemoryTracking<size_t>> ends;
 };
 
 template <typename T>
