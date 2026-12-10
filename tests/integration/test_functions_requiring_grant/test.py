@@ -86,6 +86,21 @@ def test_listed_function_requires_grant():
     )
 
 
+@pytest.mark.parametrize("name", ["rank", "DENSE_RANK"])
+def test_window_function_rejected_in_config(name):
+    config = f"/var/lib/clickhouse/user_files/window_{name}.xml"
+    instance.replace_config(
+        config,
+        "<clickhouse><access_control_improvements><functions_requiring_grant>"
+        f"<function>{name}</function>"
+        "</functions_requiring_grant></access_control_improvements></clickhouse>",
+    )
+    with pytest.raises(Exception, match=f"window function '{name}' cannot be listed"):
+        instance.exec_in_container(
+            ["clickhouse", "local", "--config-file", config, "--query", "SELECT 1"]
+        )
+
+
 def test_grant_function_on_star():
     instance.query("CREATE USER A")
     instance.query("GRANT FUNCTION ON * TO A")

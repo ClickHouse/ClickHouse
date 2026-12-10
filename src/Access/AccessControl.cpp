@@ -30,6 +30,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <IO/Operators.h>
 #include <base/range.h>
 #include <Common/Exception.h>
@@ -1314,14 +1315,11 @@ void AccessControl::setFunctionsRequiringGrant(const Strings & function_names)
             /// the `isASCII` alias and `<function>HEX</function>` covers `hex`.
             names->emplace(std::move(registered_name));
         }
-        else if (aggregate_function_factory.isAggregateFunctionName(name))
+        else if (aggregate_function_factory.isAggregateFunctionName(name) || WindowFunctionFactory::instance().isWindowFunctionName(name))
         {
-            /// Aggregate and window functions are resolved through `AggregateFunctionFactory`, which this
-            /// privilege does not cover. Accepting such a name would silently protect nothing, so reject it
-            /// here instead of leaving the administrator with a false sense of security.
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Aggregate function '{}' cannot be listed in access_control_improvements.functions_requiring_grant: "
+                "Aggregate or window function '{}' cannot be listed in access_control_improvements.functions_requiring_grant: "
                 "only ordinary and user defined functions are supported",
                 name);
         }
