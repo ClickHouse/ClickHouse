@@ -10,6 +10,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/RemoveOrphanFilesExecute.h>
 
 namespace DB::Iceberg
 {
@@ -38,7 +39,8 @@ AddFilesResult addFiles(
     const PersistentTableComponents & persistent_table_components,
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & storage_id);
+    const StorageID & storage_id,
+    const OrphanCleanupLease & cleanup_lease);
 
 Pipe executeAddFiles(
     const ASTPtr & args,

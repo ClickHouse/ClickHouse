@@ -61,6 +61,8 @@ constexpr std::string_view lease_directory = "_orphan_cleanup_leases/";
 constexpr std::string_view add_files_lease_prefix = "add_files.";
 constexpr std::string_view cleanup_lease_prefix = "cleanup.";
 constexpr time_t lease_validity_seconds = 3600;
+/// A command stops using its lease this long before the other kind can ignore it.
+constexpr time_t lease_safety_margin_seconds = 600;
 
 }
 
@@ -85,15 +87,40 @@ OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const S
 
     RelativePathsWithMetadata markers;
     object_storage->listObjects(directory, markers, /* max_keys = */ 0);
-    const time_t now = time(nullptr);
+    auto get_metadata = [&](const RelativePathWithMetadataPtr & marker)
+    {
+        return marker->metadata.has_value() ? marker->metadata
+                                            : object_storage->tryGetObjectMetadata(marker->relative_path, /* with_tags = */ false);
+    };
+
+    /// The time of the storage when the own marker was written: the ages of the other markers are measured by the same clock.
+    /// Matched by the file name, which has a fresh UUID: a storage may list a path in another form than it was written.
+    const String own_name = std::filesystem::path(marker_path).filename().string();
+    std::optional<time_t> now;
+    for (const auto & marker : markers)
+    {
+        if (std::filesystem::path(marker->relative_path).filename().string() != own_name)
+            continue;
+        if (auto metadata = get_metadata(marker))
+            now = static_cast<time_t>(metadata->last_modified.epochTime());
+    }
+    if (!now)
+    {
+        object_storage->removeObjectIfExists(StoredObject(marker_path));
+        throw Exception(ErrorCodes::ABORTED,
+            "Cannot run {} on the Iceberg table at '{}': the storage does not list the marker '{}' right after writing it, "
+            "so the exclusion of `add_files` and `remove_orphan_files` cannot be guaranteed",
+            is_add_files ? "`add_files`" : "`remove_orphan_files`", table_path, marker_path);
+    }
+
     for (const auto & marker : markers)
     {
         const String & path = marker->relative_path;
         if (!std::filesystem::path(path).filename().string().starts_with(other_prefix))
             continue;
 
-        auto metadata = marker->metadata.has_value() ? marker->metadata : object_storage->tryGetObjectMetadata(path, /* with_tags = */ false);
-        if (!metadata.has_value() || now - static_cast<time_t>(metadata->last_modified.epochTime()) >= lease_validity_seconds)
+        auto metadata = get_metadata(marker);
+        if (!metadata.has_value() || *now - static_cast<time_t>(metadata->last_modified.epochTime()) >= lease_validity_seconds)
             continue;
 
         object_storage->removeObjectIfExists(StoredObject(marker_path));
@@ -103,6 +130,15 @@ OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const S
             is_add_files ? "`add_files`" : "`remove_orphan_files`", table_path,
             is_add_files ? "`remove_orphan_files`" : "`add_files`", path, lease_validity_seconds);
     }
+}
+
+void OrphanCleanupLease::checkNotExpired() const
+{
+    if (watch.elapsedSeconds() >= static_cast<double>(lease_validity_seconds - lease_safety_margin_seconds))
+        throw Exception(ErrorCodes::ABORTED,
+            "The marker '{}' that excludes `add_files` and `remove_orphan_files` is about to expire after {} seconds; "
+            "aborting rather than continuing without the exclusion",
+            marker_path, watch.elapsedSeconds());
 }
 
 OrphanCleanupLease::~OrphanCleanupLease()
@@ -306,12 +342,15 @@ struct DeleteOrphanResult
 DeleteOrphanResult deleteOrphanFiles(
     const std::vector<String> & orphan_paths,
     ObjectStoragePtr object_storage,
+    const OrphanCleanupLease & cleanup_lease,
     LoggerPtr log)
 {
     DeleteOrphanResult result;
 
     for (const auto & path : orphan_paths)
     {
+        /// Outside of the `try`: once `add_files` can ignore the lease, it may commit a file of this list.
+        cleanup_lease.checkNotExpired();
         try
         {
             object_storage->removeObjectIfExists(StoredObject(path));
@@ -435,7 +474,8 @@ RemoveOrphanFilesResult removeOrphanFiles(
             "aborting to avoid deleting files referenced by a concurrent commit",
             metadata_path, metadata_version, recheck_path, recheck_version);
 
-    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, log);
+    chassert(cleanup_lease.has_value());
+    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, *cleanup_lease, log);
     LOG_INFO(log, "Deleted {}/{} orphan files ({} failed)",
         delete_result.deleted_paths.size(), scan.orphan_paths.size(), delete_result.failed_count);
 

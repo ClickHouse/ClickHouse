@@ -11,6 +11,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 
 #include <Common/Logger.h>
+#include <Common/Stopwatch.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
 #include <boost/noncopyable.hpp>
@@ -41,8 +42,10 @@ OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclu
 /// A marker object in the table location, which makes `add_files` and `remove_orphan_files` exclude each other across
 /// servers and engines that share the table. The constructor writes its own marker first, and only then looks for the
 /// fresh markers of the other kind: of two concurrent commands, the one that writes second sees the other and fails, so
-/// the two never both proceed. It relies on the storage listing an object right after it is written. A marker older than
-/// an hour, left by a crashed command, is ignored. The marker is removed by the destructor.
+/// the two never both proceed. It relies on the storage listing an object right after it is written, and fails if it does
+/// not list its own marker. A marker older than an hour, left by a crashed command, is ignored; the age is measured by the
+/// clock of the storage, not of the server. A command must call `checkNotExpired` before each step that the lease protects,
+/// so that it stops rather than proceeds once the other kind can ignore its marker. The marker is removed by the destructor.
 class OrphanCleanupLease : private boost::noncopyable
 {
 public:
@@ -56,10 +59,15 @@ public:
     OrphanCleanupLease(ObjectStoragePtr object_storage_, const String & table_path, Kind kind, const ContextPtr & context);
     ~OrphanCleanupLease();
 
+    /// Throws `ABORTED` if the marker may already be ignored by a command of the other kind.
+    void checkNotExpired() const;
+
 private:
     ObjectStoragePtr object_storage;
     String marker_path;
     LoggerPtr log;
+    /// Started before the marker is written, so it never shows less than the age of the marker.
+    Stopwatch watch;
 };
 
 Pipe executeRemoveOrphanFiles(

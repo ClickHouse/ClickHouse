@@ -1636,7 +1636,8 @@ AddFilesResult addFiles(
     const PersistentTableComponents & persistent_components,
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & storage_id)
+    const StorageID & storage_id,
+    const OrphanCleanupLease & cleanup_lease)
 {
     if (Poco::toLower(write_format) != "parquet")
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -2104,6 +2105,8 @@ AddFilesResult addFiles(
 
             updateDefaultNameMapping(metadata, lookupSchema(metadata, original_schema_id));
 
+            /// Once `remove_orphan_files` can ignore the lease, it may delete the registered files after the commit.
+            cleanup_lease.checkNotExpired();
             if (!commitMetadataFile(
                     resolver,
                     metadata_info,
@@ -2185,7 +2188,7 @@ Pipe executeAddFiles(
     auto result = addFiles(
         paths, check_duplicates, allow_missing,
         context, object_storage, data_lake_settings, persistent_components,
-        write_format, catalog, storage_id);
+        write_format, catalog, storage_id, cleanup_lease);
 
     return resultToPipe(result);
 }
