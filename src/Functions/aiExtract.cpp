@@ -25,11 +25,10 @@ class FunctionAiExtract final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiExtract";
 
-    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiExtract) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiExtract);
         return std::make_shared<FunctionAiExtract>(context_);
     }
 

@@ -178,8 +178,8 @@ public:
     /// Remembers that `action_type` is stopped for a table that is not loaded yet, so that loading it takes the lock
     /// (in `ActionLocksManager`) before the background work starts. A database-wide or global `SYSTEM STOP` does not
     /// load every table it stops. `owner` is the key the lock is to be held under in `ActionLocksManager`: the
-    /// materialized view or `Alias` that forwards the lock to this table and was stopped, or nullptr for this table
-    /// itself. Returns false if the table is already loaded: the lock is to be taken from it.
+    /// materialized view that forwards the lock to this table and was stopped, or nullptr for this table itself
+    /// (also when it is stopped through an `Alias`: such a lock is held under the key of the target). Returns false if the table is already loaded: the lock is to be taken from it.
     bool addPendingActionLock(StorageActionBlockType action_type, const StoragePtr & owner)
     {
         std::lock_guard lock{nested_mutex};

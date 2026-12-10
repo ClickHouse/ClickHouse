@@ -43,12 +43,26 @@ namespace
 /// database replaces it with the loaded storage, so `SYSTEM STOP ...` and `SYSTEM START ...` may see
 /// different objects for the same table. Both address the loaded storage. A proxy that has not been
 /// loaded holds no lock here: it keeps the stopped actions itself and takes the locks when it is loaded.
+/// An `Alias` forwards the lock to its target, and the alias object itself may be transient
+/// (an `Overlay` database creates a new `StorageAlias` on every lookup), so the key is the target.
 StoragePtr lockOwner(const StoragePtr & table)
 {
-    if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(table.get()))
-        if (auto loaded = proxy->getLoadedTable())
-            return loaded;
-    return table;
+    StoragePtr storage = table;
+    /// A chain of aliases can be of any length, so only a cycle ends the walk, not a depth bound.
+    UnorderedSetWithMemoryTracking<const IStorage *> visited;
+    while (visited.insert(storage.get()).second)
+    {
+        StoragePtr next;
+        if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(storage.get()))
+            next = proxy->getLoadedTable();
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            next = alias->tryGetTargetTable();
+
+        if (!next)
+            break;
+        storage = std::move(next);
+    }
+    return storage;
 }
 
 const IStorage * lockKey(const StoragePtr & table)
@@ -104,11 +118,13 @@ void ActionLocksManager::add(const StorageID & table_id, StorageActionBlockType 
 void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType action_type)
 {
     /// A table that is not loaded has no lock to give. It takes the lock when it is loaded, before it starts.
-    /// If a materialized view or an `Alias` forwards the lock to such a table, the lock is held under the key
-    /// of the wrapper, so that `SYSTEM START` of the wrapper releases it.
+    /// If a materialized view forwards the lock to such a table, the lock is held under the key of the view,
+    /// so that `SYSTEM START` of the view releases it. The lock is held under the key of the target of an `Alias`.
     if (auto provider = findUnloadedActionLockProvider(table))
     {
-        StoragePtr owner = provider == table ? nullptr : lockOwner(table);
+        StoragePtr owner = lockOwner(table);
+        if (owner == provider)
+            owner = nullptr;
         if (provider->addPendingActionLock(action_type, owner) && !owner)
             return;
     }
@@ -145,7 +161,10 @@ void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType
     /// Before `lockKey`: if the table is loaded concurrently, either the pending lock is dropped here,
     /// or it has been taken on the loaded storage, which `lockKey` returns then.
     if (auto provider = findUnloadedActionLockProvider(table))
-        provider->removePendingActionLock(action_type, provider == table ? nullptr : lockKey(table));
+    {
+        const auto * owner_key = lockKey(table);
+        provider->removePendingActionLock(action_type, owner_key == provider.get() ? nullptr : owner_key);
+    }
 
     const auto * key = lockKey(table);
     std::lock_guard lock(mutex);
@@ -160,7 +179,7 @@ void ActionLocksManager::takeLocksOfLoadedLazyTable(const StoragePtr & table, co
     for (const auto & [key, weak_owner] : pending)
     {
         const auto & [action_type, owner_key] = key;
-        StoragePtr owner = table;
+        StoragePtr owner;
         if (owner_key)
         {
             /// A wrapper that was dropped after `SYSTEM STOP` cannot be named in `SYSTEM START` anymore.
@@ -172,9 +191,57 @@ void ActionLocksManager::takeLocksOfLoadedLazyTable(const StoragePtr & table, co
         ActionLock action_lock = table->getActionLock(action_type);
         if (action_lock.expired())
             continue;
+        /// The loaded table may be an `Alias` itself, then the lock is held under the key of its target.
+        if (!owner)
+            owner = lockOwner(table);
         std::lock_guard lock(manager->mutex);
         manager->addLockUnlocked(owner, action_type, std::move(action_lock));
     }
+}
+
+bool ActionLocksManager::hasAny(const StoragePtr & table) const
+{
+    const auto * key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    auto it = storage_locks.find(key);
+    if (it == storage_locks.end())
+        return false;
+
+    for (const auto & [_, action_lock] : it->second.locks)
+        if (!action_lock.expired())
+            return true;
+
+    return false;
+}
+
+VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
+{
+    VectorWithMemoryTracking<StorageActionBlockType> result;
+    const auto * key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    auto it = storage_locks.find(key);
+    if (it == storage_locks.end())
+        return result;
+
+    for (const auto & [action_type, action_lock] : it->second.locks)
+        if (!action_lock.expired())
+            result.push_back(action_type);
+
+    return result;
+}
+
+bool ActionLocksManager::hasAny() const
+{
+    std::lock_guard lock(mutex);
+
+    for (const auto & [_, owner_locks] : storage_locks)
+        for (const auto & type_and_lock : owner_locks.locks)
+            if (!type_and_lock.second.expired())
+                return true;
+
+    return false;
 }
 
 void ActionLocksManager::cleanExpired()

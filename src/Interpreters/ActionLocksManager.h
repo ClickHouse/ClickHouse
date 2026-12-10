@@ -5,6 +5,7 @@
 #include <Storages/IStorage_fwd.h>
 #include <Common/ActionLock.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <memory>
@@ -31,13 +32,22 @@ public:
     void remove(const StorageID & table_id, StorageActionBlockType action_type);
     void remove(const StoragePtr & table, StorageActionBlockType action_type);
 
+    /// Returns true if there is a non-expired lock of any type for a table
+    bool hasAny(const StoragePtr & table) const;
+
+    /// Returns the types of the non-expired locks for a table
+    VectorWithMemoryTracking<StorageActionBlockType> getActionTypes(const StoragePtr & table) const;
+
+    /// Returns true if there is a non-expired lock of any type for any table
+    bool hasAny() const;
+
     /// Removes the locks of tables that do not exist anymore, and the locks held under the key of a table that
-    /// was dropped or destroyed, e.g. the locks that an `Alias` took on its target. Otherwise nothing could
+    /// was dropped or destroyed, e.g. the locks that a materialized view took on its inner table. Otherwise nothing could
     /// release the latter, because `SYSTEM START` does not find the dropped table.
     void cleanExpired();
 
     /// The actions that a `SYSTEM STOP` stopped before a lazily loaded table was loaded, each with the key to hold its
-    /// lock under: the materialized view or `Alias` that forwards the lock to the table, or nullptr for the table itself.
+    /// lock under: the materialized view that forwards the lock to the table, or nullptr for the table itself.
     /// The value is that wrapper, so that its lock is not taken if it has been dropped in the meantime.
     using PendingActionLocks = MapWithMemoryTracking<std::pair<StorageActionBlockType, const IStorage *>, std::weak_ptr<IStorage>>;
 

@@ -21,11 +21,10 @@ class FunctionAiGenerate final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiGenerate";
 
-    explicit FunctionAiGenerate(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiGenerate(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiGenerate) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiGenerate);
         return std::make_shared<FunctionAiGenerate>(context_);
     }
 

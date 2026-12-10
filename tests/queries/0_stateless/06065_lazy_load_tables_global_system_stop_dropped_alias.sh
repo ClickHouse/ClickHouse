@@ -3,7 +3,7 @@
 # no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 # no-shared-merge-tree: the table engine is replaced.
 
-# A global `SYSTEM STOP MERGES` takes a lock on the target of an `Alias` under the key of the alias as well.
+# A global `SYSTEM STOP MERGES` takes a lock on the target of an `Alias` through the alias as well.
 # If the alias is dropped before `SYSTEM START MERGES`, that lock must be released too, whether the target
 # was loaded at the time of `SYSTEM STOP` or not. The commands are run by a user who has the right only on
 # the tables of this test, so that they do not affect other tests.
