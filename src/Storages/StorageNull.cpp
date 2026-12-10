@@ -37,6 +37,7 @@ void registerStorageNull(StorageFactory & factory)
         .supports_parallel_insert = true,
         .stores_no_table_data = true,
         .supports_temporary = true,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
