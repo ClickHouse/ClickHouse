@@ -1,5 +1,7 @@
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
 
+#include "config.h"
+
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -54,6 +56,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace FailPoints
@@ -193,6 +196,7 @@ void appendRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes
 /// counts its serialized values, not the memory of the column
 void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes, const Block & block)
 {
+#if USE_PARQUET
     const size_t rows = block.rows();
     const size_t offset = row_bytes.size();
     row_bytes.resize_fill(offset + rows, 0);
@@ -240,6 +244,10 @@ void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & ro
     }
     for (size_t i = 0; i < rows; ++i)
         row_bytes[offset + i] += fixed;
+#else
+    UNUSED(out, row_bytes, block);
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Data parts in Parquet format are not supported: ClickHouse was built without Parquet");
+#endif
 }
 
 /// the bytes that a part stores for a column
@@ -501,9 +509,11 @@ String buildProjectionPart(
         /// the writer chooses the part format before the key expression and sizes the granules after it
         target.format_bytes += projected.bytes();
         /// a parquet part sizes its row groups by the stored columns only, see `MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups`
+#if USE_PARQUET
         for (const auto & elem : projected)
             if (elem.column)
                 target.stored_bytes += MergeTreeDataPartWriterParquet::getColumnSizeForRowGroups(elem.column, elem.type);
+#endif
         if (need_stored_row_bytes)
             appendParquetRowSizes(target, target.stored_row_bytes, projected);
         /// `required_columns` can skip a subcolumn the key needs, add it back like the writer does
