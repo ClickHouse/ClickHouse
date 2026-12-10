@@ -60,3 +60,22 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count() > 0
     FROM system.query_log
     WHERE event_date >= yesterday() AND initial_query_id = '${plan_read_query_id}' AND NOT is_initial_query"
+
+# Parallel replicas with a custom key send the text of the query even with a plan, so the internal query is not
+# distributed this way either: the read succeeds locally and no replica receives a query.
+ckey_read_query_id="06069_ckey_read_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --user "${user}" --query_id "${ckey_read_query_id}" --query "
+    SELECT count()
+    FROM system.user_query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'
+    SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+        cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+        parallel_replicas_plan_based = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'cityHash64(query_id)',
+        automatic_parallel_replicas_mode = 0"
+
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+
+${CLICKHOUSE_CLIENT} --query "
+    SELECT count()
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND initial_query_id = '${ckey_read_query_id}' AND NOT is_initial_query"
