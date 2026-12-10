@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/TypeTree.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -176,10 +177,16 @@ public:
         auto * first_const_node = if_arguments_nodes[1]->as<ConstantNode>();
         auto * second_const_node = if_arguments_nodes[2]->as<ConstantNode>();
         const auto & lifted_branch = second_const_node ? if_arguments_nodes[1] : if_arguments_nodes[2];
+        const auto lifted_type = removeLowCardinalityAndNullable(lifted_branch->getResultType());
+        const auto if_result_nested_type = removeLowCardinalityAndNullable(if_result_type);
 
         /// `if` keeps the trailing zero bytes of a `FixedString` branch it returns as `String`, but `_CAST` trims them.
-        if (isFixedString(removeLowCardinalityAndNullable(lifted_branch->getResultType()))
-            && isString(removeLowCardinalityAndNullable(if_result_type)))
+        if (isFixedString(lifted_type) && isString(if_result_nested_type))
+            return;
+
+        /// `if` saturates a date or time outside the range of its result type, but `_CAST` follows `date_time_overflow_behavior`.
+        if (!lifted_type->equals(*if_result_nested_type)
+            && anyInTypeTree(*if_result_type, [](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type); }))
             return;
 
         const auto short_circuit = getSettings()[Setting::short_circuit_function_evaluation];
