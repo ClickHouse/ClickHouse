@@ -152,7 +152,7 @@ protected:
     static thread_local ThreadFramePointers thread_frame_pointers;
     static const ThreadFramePointersBase dummy_frame_pointers;
 
-    // used to remove the sensitive information from exceptions if query_masking_rules is configured
+    // Used to remove the sensitive information from exceptions: `query_masking_rules` first, then `maskSecretsInText`.
     struct MessageMasked
     {
         std::string msg;

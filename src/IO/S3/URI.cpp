@@ -53,18 +53,18 @@ String maskedURIString(const Poco::URI & uri)
     String result = uri.toString();
     maskURIUserinfo(result);
     /// With `compatibility_s3_presigned_url_query_in_path` the constructor folds the query of a presigned URL
-    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskPresignedURLParameters`
+    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskURICredentials`
     /// would not see the parameters. Put the '?' back: `toString` encodes '%' itself as `%25`, so a `%3F` can only
     /// come from a '?'.
     boost::replace_all(result, "%3F", "?");
-    maskPresignedURLParameters(result);
+    maskURICredentials(result);
     return result;
 }
 
 /// With `compatibility_s3_presigned_url_query_in_path` the query of a presigned URL ends up in the bucket or the key.
 String maskedQuotedString(String value)
 {
-    maskPresignedURLParameters(value);
+    maskURICredentials(value);
     return quoteString(value);
 }
 
