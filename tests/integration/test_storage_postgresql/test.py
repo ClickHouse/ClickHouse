@@ -793,14 +793,14 @@ def test_not_equals_nan_not_pushed_down(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("drop table if exists select_nan")
     cursor.execute(
-        "create table select_nan (f double precision not null, i integer not null)"
+        "create table select_nan (f double precision not null, i integer not null, n double precision)"
     )
-    cursor.execute("insert into select_nan values ('NaN', 1), (1, 1)")
+    cursor.execute("insert into select_nan values ('NaN', 1, NULL), (1, 1, 1)")
 
     node1.query("drop table if exists pg_nan")
     node1.query(
         """
-        CREATE TABLE pg_nan (f Float64, i Int32)
+        CREATE TABLE pg_nan (f Float64, i Int32, n Nullable(Float64))
         ENGINE = PostgreSQL(postgres1, table='select_nan')
         """
     )
@@ -817,6 +817,8 @@ def test_not_equals_nan_not_pushed_down(started_cluster):
     assert select("(f = f) = (i = 9)") == "nan"
     # The same inside a tuple operand.
     assert select("((f = f), i) < ((i = 9), 2)") == "nan"
+    # `NULL AND true` is `NULL` in PostgreSQL, and `NULL AND false` is `false` in ClickHouse.
+    assert select("isNotNull(n = 1 AND f = f)") == "1\nnan"
     assert select("f != 'nan'") == "1\nnan"
     # A floating-point column compared with a plain number is still safe to push down.
     assert select("f != 5") == "1\nnan"

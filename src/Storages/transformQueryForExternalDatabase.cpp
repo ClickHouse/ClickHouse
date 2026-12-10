@@ -976,11 +976,14 @@ bool isCompatible(
         /// `!=` arrives as `NOT (a = c AND b = d)`. A floating-point column compared with a number is safe and
         /// stays pushed down, and so is the opposite pair, `=` and `NOT (... != ...)`: PostgreSQL returns more rows
         /// there, and ClickHouse removes them. A comparison of two conditions, `(f = g) = (id = 9)`, is not a
-        /// comparison of values and is kept local too. See https://github.com/ClickHouse/ClickHouse/issues/137012.
+        /// comparison of values and is kept local too, and so is `IS NULL` over such a condition, e.g.
+        /// `isNotNull(n = 1 AND f = f)`: `NULL AND true` is `NULL` in PostgreSQL and `false` in ClickHouse. See
+        /// https://github.com/ClickHouse/ClickHouse/issues/137012.
         if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL
             && ((name == (negated ? "equals" : "notEquals") && containsFloatColumn(node, available_columns)
                  && mayCompareTwoNaNs(*function, available_columns))
-                || (isComparisonName(name) && hasConditionOperandOverFloatColumn(*function, available_columns))))
+                || ((isComparisonName(name) || name == "isNull" || name == "isNotNull")
+                    && hasConditionOperandOverFloatColumn(*function, available_columns))))
             return false;
 
         /// A tuple with zero or one elements is represented by a function tuple(x) and is not compatible,

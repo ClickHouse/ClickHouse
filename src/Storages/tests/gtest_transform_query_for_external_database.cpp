@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -100,6 +101,7 @@ private:
                 {"lc_uuid_col", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUUID>())},
                 {"arr", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())},
                 {"float_col", std::make_shared<DataTypeFloat64>()},
+                {"nullable_float_col", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>())},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
@@ -673,7 +675,7 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
-        "SELECT * EXCEPT (is_value, float_col) FROM table WHERE (column) IN (1)",
+        "SELECT * EXCEPT (is_value, float_col, nullable_float_col) FROM table WHERE (column) IN (1)",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
@@ -1020,6 +1022,13 @@ TEST(TransformQueryForExternalDatabase, NaNComparisonsInPostgreSQL)
     check_postgresql({"column", "float_col"},
         "SELECT float_col FROM table WHERE (float_col = float_col AND column = 1) = (column = 9)",
         R"(SELECT "column", "float_col" FROM "test"."table")");
+    /// `IS NULL` over a condition: `NULL AND true` is `NULL` in PostgreSQL, and `NULL AND false` is `false` in ClickHouse.
+    check_postgresql({"float_col", "nullable_float_col"},
+        "SELECT float_col FROM table WHERE isNotNull(nullable_float_col = 1 AND float_col = float_col)",
+        R"(SELECT "float_col", "nullable_float_col" FROM "test"."table")");
+    check_postgresql({"nullable_float_col"},
+        "SELECT nullable_float_col FROM table WHERE isNotNull(nullable_float_col)",
+        R"(SELECT "nullable_float_col" FROM "test"."table" WHERE "nullable_float_col" IS NOT NULL)");
     /// Without a floating-point column nothing changes.
     check_postgresql({"column"},
         "SELECT column FROM table WHERE (column = 1) != (column = 2)",
