@@ -184,9 +184,7 @@ std::shared_ptr<const ActionsDAG> makeManifestFilterDag(const ActionsDAG * filte
 
 }
 
-/// The data files of the one data manifest of the read, taken before the first one is handed out, then handed out in
-/// the order of their bound of the sort column that comes first in the TopN order: the lower bound for ascending
-/// order, the upper bound for descending. A file whose bound is beyond the threshold at its turn is skipped.
+/// The data files of the single data manifest of the read, all taken first, then handed out by their bound of the first sort column.
 struct IcebergIterator::TopKFileOrder
 {
     struct File
@@ -634,7 +632,6 @@ void IcebergIterator::setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> 
         || !local_context->getSettingsRef()[Setting::use_iceberg_top_k_file_pruning])
         return;
 
-    /// The files of one data manifest are held until it is read to its end anyway, and master waits for its download.
     if (data_manifests_count != 1 || single_data_manifest_files < 2 || single_data_manifest_entries < 0
         || single_data_manifest_entries > static_cast<Int64>(ObjectIteratorListingAllForTopKQueryConditionCache::MAX_OBJECTS))
         return;
