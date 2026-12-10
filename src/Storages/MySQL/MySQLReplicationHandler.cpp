@@ -368,6 +368,13 @@ void MySQLReplicationHandler::runAttempt()
     if (has_state)
         updateInfo();
 
+    if (has_state && state.mysql_database != connection_parameters.database)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The saved state of the replication is of the MySQL database {}, but the database {} is replicated from the MySQL database {} now "
+            "(e.g. the named collection is changed). The position and the tables of one database are not valid for another one. "
+            "The database has to be created again",
+            backQuoteIfNeed(state.mysql_database), backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(connection_parameters.database));
+
     {
         Connection connection(connection_parameters);
         server_info = connection.getServerInfo();
@@ -496,6 +503,7 @@ void MySQLReplicationHandler::initializeState(Connection & connection)
     state = ReplicationState();
     state.use_gtid = server_info.gtid_mode;
     state.server_identity = server_info.identity;
+    state.mysql_database = connection_parameters.database;
     state.database_charset = connection.getDatabaseCharset();
 
     /// The binary log is read from the position which is taken before the tables are read. The tables are read later,

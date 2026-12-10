@@ -26,6 +26,7 @@
 #include <Storages/MySQL/StorageMaterializedMySQL.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageMySQL.h>
+#include <Storages/checkAndGetLiteralArgument.h>
 
 #include <Poco/String.h>
 
@@ -525,6 +526,22 @@ void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
             configuration = StorageMySQL::processNamedCollectionResult(
                 *named_collection, unused_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table_or_query=*/ false);
+
+            /// The evaluated overrides are stored in the `CREATE DATABASE` query, as the positional arguments below, so that
+            /// e.g. `database = currentDatabase()` is not evaluated again in another session when the database is attached.
+            for (size_t i = 1; i < arguments.size(); ++i)
+            {
+                auto * function = arguments[i]->as<ASTFunction>();
+                if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
+                    continue;
+                auto & function_arguments = function->arguments->children;
+                const String key = checkAndGetLiteralArgument<String>(
+                    evaluateConstantExpressionOrIdentifierAsLiteral(function_arguments[0], args.context), "key");
+                if (key == "database" || key == "db")
+                    function_arguments[1] = evaluateConstantExpressionForDatabaseName(function_arguments[1], args.context);
+                else
+                    function_arguments[1] = evaluateConstantExpressionOrIdentifierAsLiteral(function_arguments[1], args.context);
+            }
         }
         else
         {

@@ -121,6 +121,7 @@ String ReplicationState::toJSON() const
     object.set("format_version", format_version);
     object.set("use_gtid", use_gtid);
     object.set("server_identity", server_identity);
+    object.set("mysql_database", mysql_database);
     object.set("position", positionToJSON(position, use_gtid));
     object.set("next_version", next_version);
     object.set("database_charset", database_charset);
@@ -185,6 +186,7 @@ ReplicationState ReplicationState::fromJSON(const String & json)
 
         res.use_gtid = object->getValue<bool>("use_gtid");
         res.server_identity = object->optValue<String>("server_identity", "");
+        res.mysql_database = object->getValue<String>("mysql_database");
         res.position = positionFromJSON(object->getObject("position"));
         res.next_version = object->getValue<UInt64>("next_version");
         res.database_charset = object->optValue<String>("database_charset", "");

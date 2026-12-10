@@ -79,6 +79,9 @@ struct ReplicationState
     bool use_gtid = false;
     /// What identifies the server whose binary log files the position refers to. Not used with GTIDs.
     String server_identity;
+    /// The database in MySQL which is replicated. The position and the tables are of this database: if the definition of the
+    /// database in ClickHouse names another one (e.g. a named collection is changed), the saved state is not valid for it.
+    String mysql_database;
 
     Position position;
 
