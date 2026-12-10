@@ -188,7 +188,7 @@ REGISTER_FUNCTION(SeriesOutliersDetectTukey)
     FunctionDocumentation::Description description = R"(
 Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
-`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. If fewer than four values are not `NaN`, every score is `NaN`.
+`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. The series needs at least four elements. If it has fewer than four non-`NaN` values, every score is `NaN`.
     )";
     FunctionDocumentation::Syntax syntax = "seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])";
     FunctionDocumentation::Arguments arguments = {

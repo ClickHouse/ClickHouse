@@ -49,3 +49,4 @@ SELECT arrayReverse(seriesOutliersDetectTukey(arrayReverse([1., 2., 3., nan, 4.,
 SELECT seriesOutliersDetectTukey(arrayReverse([1., 2., 3., nan, 4., 5., 100., 6., 7., 8.]::Array(Float32)));
 SELECT seriesOutliersDetectTukey([1., nan, 2., nan, 3.]);
 SELECT seriesOutliersDetectTukey([nan, nan, nan, nan]);
+SELECT seriesOutliersDetectTukey([nan, 1., 2.]); -- { serverError BAD_ARGUMENTS }

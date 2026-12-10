@@ -8,3 +8,7 @@ SELECT intervalLengthSum(a, b) FROM values('a Nullable(Float64), b Nullable(Floa
 SELECT intervalLengthSumMerge(s) FROM (SELECT intervalLengthSumState(a, b) AS s FROM values('a Float64, b Float64', (1, 3), (2, 5)) UNION ALL SELECT intervalLengthSumState(a, b) FROM values('a Float64, b Float64', (4, nan)));
 SELECT intervalLengthSumMerge(s) FROM (SELECT arrayJoin([intervalLengthSumState(a, b), intervalLengthSumState(a + 10, b + 10)]) AS s FROM values('a Float64, b Float64', (1, 3), (2, 5), (4, nan)));
 SELECT intervalLengthSum(a, b) FROM (SELECT arrayJoin([(1., 3.), (2., 5.), (-inf, 0.), (7., inf)]) AS t, t.1 AS a, t.2 AS b);
+
+-- A merged state that holds a NaN segment stays unsorted: the first byte of the state is its sorted flag (00 vs 01 without NaN).
+SELECT substring(hex(intervalLengthSumMergeState(s)), 1, 2) FROM (SELECT arrayJoin([intervalLengthSumState(a, b), intervalLengthSumState(a + 10, b + 10)]) AS s FROM values('a Float64, b Float64', (1, 3), (2, 5), (4, nan)));
+SELECT substring(hex(intervalLengthSumMergeState(s)), 1, 2) FROM (SELECT arrayJoin([intervalLengthSumState(a, b), intervalLengthSumState(a + 10, b + 10)]) AS s FROM values('a Float64, b Float64', (1, 3), (2, 5), (4, 6)));
