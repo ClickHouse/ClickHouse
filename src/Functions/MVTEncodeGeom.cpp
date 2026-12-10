@@ -457,7 +457,7 @@ public:
             Geo::Vector<Geo::Ring> rings;
             auto add_clipped = [&](const Geo::Ring & ring)
             {
-                cancellation.chargeUnits(ring.size());
+                cancellation.chargeUnits(ring.size() + 1);
                 /// The clip would remove the ring: most rings of a large polygon are far from a tile.
                 if (projection.projectsOutside(ring, window))
                     return;
