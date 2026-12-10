@@ -86,12 +86,17 @@ public:
     /// reuses the connections without a new resolution.
     static void check(std::string_view host, UInt16 port);
 
-    /// Exempts the name resolutions made by the current thread while the scope exists.
+    /// Exempts the name resolutions made by the current thread or fiber while the scope exists.
     class InternalScope : private boost::noncopyable
     {
     public:
         InternalScope();
         ~InternalScope();
+
+    private:
+        /// The id of the fiber that holds the scope, if it is a fiber whose `FiberLocal` is not swapped
+        /// (see `Silk::getCurrentForeignFiberId`); zero otherwise.
+        UInt64 foreign_fiber_id = 0;
     };
 };
 

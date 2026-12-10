@@ -1,5 +1,7 @@
 #include <Common/NameResolutionFilter.h>
 
+#include "config.h"
+
 #include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/FiberLocal.h>
@@ -14,6 +16,10 @@
 #include <base/getFQDNOrHostName.h>
 #include <base/scope_guard.h>
 
+#if USE_SILK
+#    include <Common/Silk/FiberScheduler.h>
+#endif
+
 #include <Poco/Net/DNS.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -21,6 +27,7 @@
 #include <optional>
 #include <charconv>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #if defined(OS_LINUX)
@@ -59,6 +66,12 @@ struct State
     /// Exempt everywhere, as `host:port`.
     std::unordered_set<std::string> internal_endpoints TSA_GUARDED_BY(internal_hosts_mutex);
 
+    /// The depths of `InternalScope`s held by fibers whose `FiberLocal` is not swapped, by fiber id.
+    std::mutex foreign_fiber_scopes_mutex;
+    std::unordered_map<UInt64, size_t> foreign_fiber_scope_depths TSA_GUARDED_BY(foreign_fiber_scopes_mutex);
+    /// The number of such scopes, to skip the lookup when there are none.
+    std::atomic<size_t> foreign_fiber_scope_count = 0;
+
     std::mutex config_mutex;
     /// `remote_url_allow_hosts` as of the last `setValuesFromConfig` that enabled the filter, empty otherwise.
     std::string applied_rules TSA_GUARDED_BY(config_mutex);
@@ -73,7 +86,8 @@ State & state()
 
 /// The depth of `InternalScope`s of the current thread or fiber. It is not a plain `thread_local`: a scope may
 /// be held across a suspension of a fiber (credential providers refresh inside fibers), and the fiber may resume
-/// on another thread, which would leave the first thread exempted forever.
+/// on another thread, which would leave the first thread exempted forever. `FiberLocal` is swapped only for the
+/// fibers of `Silk::spawn`; the scopes of other fibers are kept in `State::foreign_fiber_scope_depths`.
 constinit FiberLocal<size_t, FiberLocalSlot::NAME_RESOLUTION_INTERNAL_SCOPE_DEPTH> internal_scope_depth;
 
 /// Set while the filter itself runs: logging a rejection must not recurse into the filter if a log channel
@@ -139,10 +153,28 @@ enum class Caller : uint8_t
 };
 
 /// With `port`, a connection to `host` on that port is checked, see `RemoteHostFilter::checkHostAndPortOrBucketEndpoint`.
+bool isInsideInternalScope()
+{
+    if (internal_scope_depth)
+        return true;
+#if USE_SILK
+    auto & s = state();
+    if (s.foreign_fiber_scope_count.load(std::memory_order_relaxed) == 0)
+        return false;
+    const auto fiber_id = Silk::getCurrentForeignFiberId();
+    if (!fiber_id)
+        return false;
+    std::lock_guard lock(s.foreign_fiber_scopes_mutex);
+    return s.foreign_fiber_scope_depths.contains(*fiber_id);
+#else
+    return false;
+#endif
+}
+
 bool isAllowedImpl(std::string_view host, std::string_view service, Caller caller, std::optional<UInt16> port = {})
 {
     auto & s = state();
-    if (!s.enabled.load(std::memory_order_relaxed) || internal_scope_depth || inside_filter)
+    if (!s.enabled.load(std::memory_order_relaxed) || inside_filter || isInsideInternalScope())
         return true;
 
     inside_filter = true;
@@ -319,11 +351,36 @@ void NameResolutionFilter::check(std::string_view host, UInt16 port)
 
 NameResolutionFilter::InternalScope::InternalScope()
 {
+#if USE_SILK
+    /// A fiber that `FiberLocal` does not follow may resume on another thread, and the destructor would then
+    /// change the depth of that thread: keep its scopes by the id of the fiber.
+    if (const auto fiber_id = Silk::getCurrentForeignFiberId())
+    {
+        auto & s = state();
+        std::lock_guard lock(s.foreign_fiber_scopes_mutex);
+        ++s.foreign_fiber_scope_depths[*fiber_id];
+        s.foreign_fiber_scope_count.fetch_add(1, std::memory_order_relaxed);
+        foreign_fiber_id = *fiber_id;
+        return;
+    }
+#endif
     internal_scope_depth = internal_scope_depth + 1;
 }
 
 NameResolutionFilter::InternalScope::~InternalScope()
 {
+    if (foreign_fiber_id)
+    {
+        auto & s = state();
+        std::lock_guard lock(s.foreign_fiber_scopes_mutex);
+        auto it = s.foreign_fiber_scope_depths.find(foreign_fiber_id);
+        chassert(it != s.foreign_fiber_scope_depths.end() && it->second > 0);
+        if (it != s.foreign_fiber_scope_depths.end() && --it->second == 0)
+            s.foreign_fiber_scope_depths.erase(it);
+        s.foreign_fiber_scope_count.fetch_sub(1, std::memory_order_relaxed);
+        return;
+    }
+    chassert(internal_scope_depth > 0);
     internal_scope_depth = internal_scope_depth - 1;
 }
 
