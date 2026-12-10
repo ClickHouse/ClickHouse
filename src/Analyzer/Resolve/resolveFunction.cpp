@@ -21,12 +21,14 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/SetUtils.h>
+#include <Analyzer/StreamColumnsUtils.h>
 
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <Common/checkStackSize.h>
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -52,6 +54,7 @@
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
@@ -73,6 +76,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INVALID_IDENTIFIER;
     extern const int SYNTAX_ERROR;
+    extern const int ILLEGAL_STREAM;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
@@ -512,6 +516,8 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
 
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
+    checkStackSize();
+
     if (isEarlyShortCircuitScalarPlaceholder(node))
         return !placeholder_is_allowed;
 
@@ -529,6 +535,8 @@ bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool p
 
 bool hasFunctionNotSuitableForEarlyShortCircuit(const QueryTreeNodePtr & node, bool is_root = true)
 {
+    checkStackSize();
+
     if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
         return hasFunctionNotSuitableForEarlyShortCircuit(constant->getSourceExpression(), is_root);
 
@@ -765,6 +773,8 @@ bool isSafeCountScalarSubqueryForEarlyShortCircuit(
 
 bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     const auto type = node->getNodeType();
     if (type == QueryTreeNodeType::QUERY || type == QueryTreeNodeType::UNION)
         return true;
@@ -778,6 +788,8 @@ bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 
 bool containsCountFunction(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "count")
         return true;
 
@@ -861,6 +873,8 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
     const IdentifierResolveScope & scope)
 {
+    checkStackSize();
+
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY)
         return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope);
@@ -881,6 +895,27 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
             return true;
 
     return false;
+}
+
+FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResolverPtr & function, const IdentifierResolveScope & scope)
+{
+    const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(function.get());
+    const auto * accessor = resolver_adaptor ? typeid_cast<const FunctionStreamColumnAccessor *>(resolver_adaptor->getFunction()) : nullptr;
+    if (!accessor)
+        return function;
+
+    const auto stream_column = accessor->getStreamColumn();
+    const auto * query_scope = scope.getNearestQueryScope();
+    const auto source = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), stream_column) : std::nullopt;
+
+    if (!source)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} can be used only in a query that reads a table as a stream with WATERMARK: only such rows have the column {}. In scope {}",
+            getStreamColumnAccessorName(stream_column),
+            getStreamColumnName(stream_column),
+            scope.scope_node->formatASTForErrorMessage());
+
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->type));
 }
 }
 
@@ -2497,9 +2532,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
     }
 
-    /** Bind an unqualified dictionary name to the current database.
+    /** Bind an unqualified dictionary or `Join` table name to the current database.
       *
-      * The dictionary name of `dictGet` and its variations, and of `assignCentroid`, is resolved against
+      * The dictionary name of `dictGet` and its variations and of `assignCentroid`, and the table name of `joinGet`, is resolved against
       * the current database of the server that evaluates the function. A shard of a `Distributed` table evaluates it in a session
       * whose current database comes from the cluster configuration - `default` unless `<default_database>`
       * is set - and not from the initiator, so an unqualified name shipped to a shard either fails to
@@ -2510,29 +2545,34 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * `arguments_projection_names` is already calculated at this point, so the column name of the
       * expression stays exactly as it was written by the user.
       *
-      * `qualifyDictionaryNameWithDatabase` leaves the name alone when it is already qualified, when it
-      * belongs to an XML dictionary, and when no such dictionary exists in the current database - in the
-      * last case the name may still be meant for a dictionary that only exists on the shards.
+      * `qualifyDictionaryNameWithDatabase` and `StorageJoin::qualifyTableNameWithDatabase` leave the name alone when it
+      * is already qualified, when it belongs to an XML dictionary or a temporary table, and when no such dictionary or
+      * table exists in the current database - in the last case the name may still be meant for one that only exists
+      * on the shards.
       */
-    if (is_special_function_dict_get || is_special_function_assign_centroid)
+    /// Not on a secondary query for `joinGet`: its column and set names must match the sender's, which can be an older server.
+    const bool bind_join_get_name = is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
+        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (is_special_function_dict_get || is_special_function_assign_centroid || bind_join_get_name)
     {
-        const size_t dictionary_name_position = is_special_function_dict_get ? 0 : 1;
+        const size_t name_position = is_special_function_assign_centroid ? 1 : 0;
         auto & arguments = function_node_ptr->getArguments().getNodes();
-        if (dictionary_name_position < arguments.size())
+        if (name_position < arguments.size())
         {
-            auto & dictionary_name_argument = arguments[dictionary_name_position];
-            const auto * dictionary_name_node = dictionary_name_argument->as<ConstantNode>();
-            if (dictionary_name_node && dictionary_name_node->getValue().getType() == Field::Types::String)
+            auto & name_argument = arguments[name_position];
+            const auto * name_node = name_argument->as<ConstantNode>();
+            if (name_node && name_node->getValue().getType() == Field::Types::String)
             {
-                const auto & dictionary_name = dictionary_name_node->getValue().safeGet<String>();
-                auto qualified_dictionary_name = scope.context->getExternalDictionariesLoader()
-                    .qualifyDictionaryNameWithDatabase(dictionary_name, scope.context).getFullName();
+                const auto & name = name_node->getValue().safeGet<String>();
+                const auto qualified_name = bind_join_get_name
+                    ? StorageJoin::qualifyTableNameWithDatabase(name, scope.context).getFullName()
+                    : scope.context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(name, scope.context).getFullName();
 
                 /// `assignCentroid` also takes a Nullable or LowCardinality name and its result type follows it.
-                if (qualified_dictionary_name != dictionary_name)
-                    dictionary_name_argument = is_special_function_dict_get
-                        ? std::make_shared<ConstantNode>(qualified_dictionary_name)
-                        : std::make_shared<ConstantNode>(qualified_dictionary_name, dictionary_name_node->getResultType());
+                if (qualified_name != name)
+                    name_argument = is_special_function_dict_get
+                        ? std::make_shared<ConstantNode>(qualified_name)
+                        : std::make_shared<ConstantNode>(qualified_name, name_node->getResultType());
             }
         }
     }
@@ -3304,6 +3344,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (function)
     {
         checkFunctionNodeHasEmptyNullsAction(function_node);
+        function = bindStreamColumnAccessor(function, scope);
     }
     else
     {
@@ -3592,6 +3633,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// of the scope (for example, `allow_introspection_functions` in the `SETTINGS` of a subquery).
                 /// `build` checks them, so check them also when the cached function is reused.
                 function->checkAccessOnBuild();
+                function->checkArgumentsAccessOnBuild(argument_columns);
             }
 
             function_base = cached_function;
