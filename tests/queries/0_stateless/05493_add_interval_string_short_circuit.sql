@@ -56,6 +56,8 @@ SELECT count() FROM t_add_interval_mt PREWHERE ds != 'x' AND ds + INTERVAL 1 DAY
 SETTINGS enable_multiple_prewhere_read_steps = 0;
 SELECT count() FROM t_add_interval_mt WHERE ds != 'x' AND dateAdd(DAY, 1, ds) > toDateTime('2000-01-01')
 SETTINGS query_plan_merge_filters = 0;
+-- multiIf with two conditions: one condition is rewritten to if.
+SELECT sum(multiIf(ds = 'x', 0, k % 2 = 0, ds + INTERVAL 1 DAY > toDateTime('2000-01-01'), addDate(ds, INTERVAL 1 DAY) > toDateTime('2000-01-01'))) FROM t_add_interval_log;
 
 -- An input that cannot throw stays eager, so the aggregate over `if` is still rewritten to `sumIf`.
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, materialize(toDate('2020-01-01')) + 1 > toDate('2000-01-01'))) FROM numbers(5))
