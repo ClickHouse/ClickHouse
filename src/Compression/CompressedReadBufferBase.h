@@ -82,8 +82,8 @@ public:
         std::string_view data;
         size_t decompressed_bytes = 0;
 
-        UInt8 method() const { return static_cast<UInt8>(data.front()); }
-        std::string_view payload() const { return data.substr(ICompressionCodec::getHeaderSize()); }
+        [[nodiscard]] UInt8 method() const { return static_cast<UInt8>(data.front()); }
+        [[nodiscard]] std::string_view payload() const { return data.substr(ICompressionCodec::getHeaderSize()); }
     };
 
     /// The next block of `compressed_in`, its checksum checked unless checksums are disabled, without decompressing it,
