@@ -84,8 +84,10 @@ read -r PORT < "$FIFO"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_unique_key 1 --use_native_gcs 1 --enable_filesystem_cache 0"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_blob_storage_log 1 --enable_blob_storage_log_for_read_operations 1"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --use_page_cache_for_object_storage 0 --remote_filesystem_read_method read --max_remote_read_network_bandwidth 1000000000"
-# The tables are temporary, so the whole test is one client session. A temporary table is never written to
-# metadata: one that outlives the test on the dead fake GCS cannot keep the server from starting again.
+# The tables are temporary, so the whole test is one client session, and every INSERT is an INSERT SELECT: the
+# client reconnects, to a session without them, after a failed INSERT whose data it sends itself (VALUES with
+# async_insert = 0). A temporary table is never written to metadata: one that outlives the test on the dead fake GCS
+# cannot keep the server from starting again.
 SQL=""
 for BUCKET in ok unavailable; do
     SQL="$SQL
@@ -99,9 +101,9 @@ for BUCKET in ok unavailable; do
 done
 $CLICKHOUSE_CLIENT --query "$SQL
     SELECT '--- the INSERT that probes the SST of the first part ---';
-    INSERT INTO uk_ok VALUES (1, 'w');
+    INSERT INTO uk_ok SELECT 1, 'w';
     SELECT 'ok published';
-    INSERT INTO uk_unavailable VALUES (1, 'w'); -- { serverError CANNOT_OPEN_FILE }
+    INSERT INTO uk_unavailable SELECT 1, 'w'; -- { serverError CANNOT_OPEN_FILE }
     SELECT 'unavailable CANNOT_OPEN_FILE';
     SELECT '--- the value of the probed key, and the active parts per table ---';
     SELECT 'ok', v FROM uk_ok WHERE id = 1;
