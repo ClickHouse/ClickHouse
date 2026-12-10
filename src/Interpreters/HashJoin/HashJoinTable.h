@@ -299,7 +299,7 @@ public:
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
-    /// The size of the key type of the maps. The key of a `key_string` or `key_fixed_string` map is a `std::string_view` of its bytes.
+    /// Size in bytes of the stored key type. Maps that store a `std::string_view` report the size of the view.
     size_t mapKeySize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
@@ -338,8 +338,9 @@ public:
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// Splits the concatenated bucket tables into ranges of about `keys_per_range` keys, assuming uniform occupancy within each bucket.
-    /// The first offset in each bucket belongs to its zero key.
+    /// Call after the last insert and keep the table unchanged while walking the ranges.
+    /// Splits concatenated buckets into ranges of about `keys_per_range` keys, assuming even occupancy within each bucket.
+    /// Each bucket reserves its first offset for the zero-key cell, even when the key is absent.
     VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
 
     struct KeyHashesWritten
@@ -349,7 +350,8 @@ public:
         size_t resume_offset;
     };
 
-    /// Writes hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// The range uses the bucket offsets defined by `getCellRanges`.
     /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because they do not store the original keys.
     KeyHashesWritten writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
@@ -485,7 +487,8 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    KeyHashesWritten writeKeyHashesTyped(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
+    KeyHashesWritten writeKeyHashesTyped(
+        const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const

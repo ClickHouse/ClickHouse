@@ -75,7 +75,7 @@ enum class RuntimeFilterDisabledReason : UInt8
     ExactSetOverflow,
     BloomFilterPredictedSaturated,
     BloomFilterSaturated,
-    /// The stream dropped its exact set and the join has yet to publish a replacement.
+    /// The exact set overflowed and the build streams left Bloom filter construction to the join.
     DeferredToJoin,
 };
 
@@ -472,7 +472,7 @@ public:
     };
 
     HashTableBloomFilter(
-        const DataTypePtr & filter_column_target_type_,
+        DataTypePtr filter_column_target_type_,
         KeyHashing key_hashing_,
         std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
         size_t keys_,
@@ -484,7 +484,7 @@ public:
     [[nodiscard]] ColumnPtr getRecordedKeyValues() const { return nullptr; }
     [[nodiscard]] DataTypePtr getTargetType() const { return filter_column_target_type; }
 
-    /// Appends the hash that `find` gives each value of `keys` with `KeyHashing::Bytes`.
+    /// Appends hashes using the same byte representation as `KeyHashing::Bytes`.
     static void appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes);
     [[nodiscard]] const std::optional<Range> & getInitialKeyRange() const { return key_range; }
     [[nodiscard]] RuntimeFilterDescription describe() const;
@@ -568,9 +568,9 @@ public:
     /// The source must be a distinct filter. Both filters are locked in stable address order.
     void merge(const RuntimeFilter & source);
 
-    /// Call before the first insert.
+    /// Requires an adaptive filter. Call before the first insert.
     void deferBloomFilterToJoin();
-    /// True after all streams have merged and their exact set was dropped for deferred construction.
+    /// True when the merged filter has deferred Bloom filter construction to the join.
     bool isDeferredToJoin() const;
     /// Requires a deferred adaptive filter.
     Float64 maxRatioOfSetBitsInBloomFilter() const;
@@ -613,10 +613,7 @@ struct IRuntimeFilterLookup : boost::noncopyable
     /// id kept only for logging; the lookup is keyed by `key`.
     virtual void add(const String & key, const String & display_name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
-    /// Replace the runtime filter with the specified name (if it exists, it is overwritten).
-    /// Used by `HashJoin` to install a runtime filter backed by
-    /// `SharedFixedHashTableRuntimeFilter` that supersedes the `Set`/`BloomFilter`
-    /// built by `BuildRuntimeFilterStep`, see `RuntimeFilter::supersede`.
+    /// Publish a prebuilt filter and preserve statistics from the previous filter under the same key.
     virtual void replace(const String & name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
     /// Return a registered filter, which may still be building. Check `isReady` before probing.

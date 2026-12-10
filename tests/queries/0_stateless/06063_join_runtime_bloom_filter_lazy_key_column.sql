@@ -28,11 +28,10 @@ INSERT INTO lazy_key_probe SELECT m % 20000, m, (m % 20000) * 3, m % 10 FROM (SE
 CREATE TABLE lazy_key_build (a UInt64, b UInt64, c UInt64, d UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_key_build SELECT m % 20000, m, (m % 20000) * 3, m % 10 FROM (SELECT 1980000 + number AS m FROM numbers(20000));
 
-SELECT 'no distinct counts', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.a = b.a AND p.b = b.b SETTINGS log_comment = 'lazy_key_no_counts';
 SELECT 'first key keeps its exact set', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.d = b.d AND p.b = b.b SETTINGS log_comment = 'lazy_key_exact_first';
 
 SET param__internal_join_table_stat_hints = '{"lazy_key_probe": {"cardinality": 2000000, "distinct_keys": {"a": 20000, "b": 2000000, "c": 20000}}, "lazy_key_build": {"cardinality": 20000, "distinct_keys": {"a": 20000, "b": 20000, "c": 20000}}}';
-SELECT 'four keys, first keeps its exact set', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.d = b.d AND p.a = b.a AND p.b = b.b AND p.c = b.c SETTINGS log_comment = 'lazy_key_four_keys';
+SELECT 'complete distinct counts choose the most selective key', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.d = b.d AND p.a = b.a AND p.b = b.b AND p.c = b.c SETTINGS log_comment = 'lazy_key_four_keys';
 
 -- Without a count for `a`, the join takes `a`, although the counts of `b` alone point to `b`.
 SET param__internal_join_table_stat_hints = '{"lazy_key_probe": {"cardinality": 2000000, "distinct_keys": {"b": 2000000}}, "lazy_key_build": {"cardinality": 20000, "distinct_keys": {"a": 20000, "b": 20000}}}';

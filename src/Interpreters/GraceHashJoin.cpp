@@ -1343,17 +1343,17 @@ void GraceHashJoin::onBuildPhaseFinish()
 
 void GraceHashJoin::deferRuntimeBloomFiltersToJoin()
 {
-    buildDeferredRuntimeBloomFilters(deferRuntimeBloomFilters(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
+    prepareDeferredRuntimeBloomFilter(deferRuntimeBloomFilters(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
 }
 
-void GraceHashJoin::buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)
+void GraceHashJoin::prepareDeferredRuntimeBloomFilter(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)
 {
     if (deferred.empty())
         return;
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
         return;
-    /// Use the spill trigger from `hasMemoryOverflow` to budget the estimated filter bytes.
+    /// A standalone `grace_hash` join in legacy mode budgets from `max_bytes_in_join`.
     const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
     runtime_bloom_filter
         = std::make_unique<GraceRuntimeBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(deferred), max_filter_bytes);

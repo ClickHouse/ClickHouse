@@ -5,7 +5,7 @@ SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
--- Keep the joins in the written order and without row estimates. An estimate of the 20,000 build rows would keep the filter in the build streams.
+-- Omit row estimates so each probe plan reaches the deferral decision.
 SET query_plan_optimize_join_order_limit = 0, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 0;
 SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_parallel_replicas = 0;
@@ -24,7 +24,7 @@ INSERT INTO lazy_pushed_build SELECT (1998000 + number) * 1013 FROM numbers(2000
 
 -- The ids of the matching probe rows: every row that reaches the second join matches.
 CREATE TABLE lazy_pushed_ids (id UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO lazy_pushed_ids SELECT number FROM numbers(2000000) WHERE (number * 7919) % 2000000 >= 1998000;
+INSERT INTO lazy_pushed_ids SELECT id FROM lazy_pushed_probe WHERE k IN (SELECT k FROM lazy_pushed_build);
 
 SELECT 'at the join input', count()
 FROM lazy_pushed_probe AS p INNER JOIN lazy_pushed_build AS b ON p.k = b.k

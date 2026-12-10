@@ -3,7 +3,7 @@ EXPLAIN PIPELINE	1	1
 INNER k	0	20	958938955133282045
 INNER k	1	20	958938955133282045
 -- profile events of the joins: queries, deferred, built, not built
-lazy_grace_mem_join_1	1	1	1	0
+06062_join_1	1	1	1	0
 -- the filters add less than 16 MiB of peak memory
 explain	1
 join	1

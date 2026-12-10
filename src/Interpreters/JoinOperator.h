@@ -25,9 +25,9 @@ struct SharedRuntimeFilterDescriptor
     UInt64 stream_bloom_filter_bytes_if_deferred = 0;
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
-    /// The share of probe rows whose value of this key column is on the build side.
+    /// Estimated share of probe rows whose key value occurs on the build side.
     std::optional<Float64> estimated_pass_ratio;
-    /// The filter checks the rows that the join probes, so the match rate that the join measures is the filter's.
+    /// The filter checks the join's probe input, so the join can use its probe counts to decide whether to build it.
     bool checks_probed_rows = false;
 };
 

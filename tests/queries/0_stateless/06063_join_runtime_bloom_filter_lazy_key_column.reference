@@ -1,9 +1,7 @@
-no distinct counts	20000
 first key keeps its exact set	20000
-four keys, first keeps its exact set	20000
+complete distinct counts choose the most selective key	20000
 no distinct count for a	20000
 -- profile events: queries, built, the filter drops most probe rows
 lazy_key_exact_first	1	1	1
 lazy_key_four_keys	1	1	1
-lazy_key_no_counts	1	1	0
 lazy_key_partial_counts	1	1	0

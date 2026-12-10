@@ -423,7 +423,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             max_bytes_before_external_join,
             getMaxBuildThreads());
         grace_join->initialize(*left_sample_block);
-        grace_join->buildDeferredRuntimeBloomFilters(hash_join->takeDeferredRuntimeBloomFilters());
+        grace_join->prepareDeferredRuntimeBloomFilter(hash_join->takeDeferredRuntimeBloomFilters());
         return grace_join;
     };
 

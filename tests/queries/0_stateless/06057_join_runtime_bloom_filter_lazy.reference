@@ -4,7 +4,7 @@ INNER ANY k	2001	9481447120175828064
 RIGHT ANTI k	18000	17010584012084474710
 -- key types
 INNER k32	2001	9481447120175828064
-INNER f	2001	9481447120175828064
+INNER f	2198	11345131936742080850
 INNER fs	2000	16128444389862288873
 INNER fs3	2001	9481447120175828064
 INNER fs40	2000	16128444389862288873
@@ -22,7 +22,7 @@ dense m fixed 1	2000	16128444389862288873
 stats fit	2001	9481447120175828064
 -- a build side whose rows fit the filter of the build streams keeps that filter
 rows fit	2001	9481447120175828064
--- a fill limit that needs more than 16 bits per key keeps the filter of the build streams
+-- leave construction to the build streams when the fill limit needs more than 16 bits per key
 max ratio	2001	9481447120175828064
 -- the filter in EXPLAIN ANALYZE
 1

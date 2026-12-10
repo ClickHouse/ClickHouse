@@ -28,7 +28,7 @@ UInt64 growRuntimeBloomFilterBytesFromStats(
     UInt64 distinct_keys, UInt64 bits_set_per_key, UInt64 default_bloom_filter_bytes, Float64 max_ratio_of_set_bits);
 
 /// Uncapped bytes for a join's split-block filter at half fill or `max_ratio_of_set_bits`, whichever is lower.
-/// Returns zero for an empty build, an unusable fill limit or a size above 16 bits per key.
+/// Returns zero for an empty build, an unusable fill limit, a size above 16 bits per key or one that does not fit in `UInt64`.
 UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits);
 
 }

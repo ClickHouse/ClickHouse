@@ -1,8 +1,6 @@
 <test>
-    <!-- A repeated run. The statistics of the earlier runs size the runtime Bloom filter of the build streams at its 4 MiB limit,
-         and the 10M to 16M build keys still overfill it, so a join that builds that filter drops it unused.
-         99% of the probe rows match, so a filter would drop few rows anyway.
-         All runs of a query use the same server, so every run after the first one sees the statistics (`collect_hash_table_stats_during_joins`). -->
+    <!-- Prewarming populates the hash-table statistics. These build sizes overfill the 4 MiB stream filter.
+         Of the probe rows, 99% match, so a larger filter has little to drop. -->
     <settings>
         <join_algorithm>parallel_hash</join_algorithm>
         <query_plan_join_swap_table>0</query_plan_join_swap_table>

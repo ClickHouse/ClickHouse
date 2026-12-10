@@ -133,7 +133,7 @@ public:
 
     void deferRuntimeBloomFiltersToJoin() override;
     /// Call before the first right block, including blocks replayed during a spill.
-    void buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred);
+    void prepareDeferredRuntimeBloomFilter(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred);
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 

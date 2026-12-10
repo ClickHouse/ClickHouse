@@ -319,7 +319,6 @@ public:
     void runPostBuildPhase() override;
 
     void deferRuntimeBloomFiltersToJoin() override;
-    /// Transfer these filters to `GraceHashJoin` if the in-memory join spills.
     VectorWithMemoryTracking<DeferredRuntimeBloomFilter> takeDeferredRuntimeBloomFilters();
 
     /// Number of unique keys in all built JOIN maps.
@@ -946,10 +945,6 @@ private:
     void tryConvertToFixedHashMap();
 
     void createLazyRuntimeBloomFilter();
-    /// Keep `LazyRuntimeBloomFilter.h` out of the probe templates.
-    [[nodiscard]] bool countsFoundKeys() const;
-    void reportProbedRows(size_t rows, size_t found_keys) const;
-    void helpBuildRuntimeBloomFilter() const;
 
     void freezeMapsForProbing();
 

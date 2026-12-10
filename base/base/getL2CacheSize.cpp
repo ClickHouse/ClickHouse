@@ -15,8 +15,7 @@ namespace
     constexpr size_t default_l2_size = 256 * 1024;
 
 #if defined(__x86_64__)
-    /// Read the data/unified cache size of `wanted_level` via CPUID deterministic cache parameters
-    /// (Intel leaf 4, AMD leaf 0x8000001D; identical sub-leaf format).
+    /// Both deterministic cache leaves use the same subleaf format.
     size_t readCacheSize(unsigned wanted_level)
     {
         const unsigned leaves[] = {0x4u, 0x8000001Du};
@@ -71,9 +70,6 @@ namespace
         return 0;
     }
 #elif defined(OS_LINUX)
-    /// Non-x86 Linux (e.g. aarch64): read the cache geometry the kernel exposes
-    /// under sysfs. Iterate the per-CPU cache descriptors and pick the data/unified
-    /// one of `wanted_level`, mirroring the level/type filtering done for CPUID.
     size_t readCacheSize(unsigned wanted_level)
     {
         namespace fs = std::filesystem;

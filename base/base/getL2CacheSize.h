@@ -8,6 +8,6 @@
 /// Computed once and cached.
 size_t getL2CacheSize();
 
-/// Size in bytes of the L3 data or unified cache visible to one core.
-/// Returns zero if the CPU has no L3 cache or probing fails.
+/// Reported L3 data or unified cache size in bytes.
+/// The result is cached and is zero when unavailable.
 size_t getL3CacheSize();

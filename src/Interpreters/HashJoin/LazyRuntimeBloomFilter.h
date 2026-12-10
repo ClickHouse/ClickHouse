@@ -23,7 +23,7 @@ class Block;
 class HashJoinTable;
 class TableJoin;
 
-/// `key_position` is the column's position in the `ON` clause.
+/// `key_position` indexes the build-side keys of the `ON` clause.
 struct DeferredRuntimeBloomFilter
 {
     SharedRuntimeFilterDescriptor descriptor;
@@ -35,7 +35,7 @@ struct DeferredRuntimeBloomFilter
 VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
 deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
 
-/// The Bloom filter of one key column, which all its targets share until publication.
+/// The Bloom filter of one key column, shared by all its targets.
 class RuntimeBloomFilterOfKeyColumn
 {
 public:
@@ -51,20 +51,16 @@ public:
 
     explicit RuntimeBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }
 
-    /// Call after `allocate`.
+    /// Call after allocation and before `publish`.
     SplitBlockBloomFilter & getFilter() { return *filter; }
 
-    /// Allocate `bytes`, a multiple of `PARTITIONS` blocks.
+    /// `bytes` must be a multiple of the size of `PARTITIONS` blocks.
     void allocate(size_t bytes) { filter.emplace(bytes); }
-    /// Like `allocate`, but the caller must clear every block before publication.
-    void allocateUnset(size_t bytes)
+    void allocateUninitialized(size_t bytes)
     {
-        filter.emplace(bytes, SplitBlockBloomFilter::Unset{});
-        chassert(filter->getBlocks().size() % PARTITIONS == 0);
+        filter.emplace(bytes, SplitBlockBloomFilter::Uninitialized{});
+        chassert(filter->getBlockCount() % PARTITIONS == 0);
     }
-
-    /// Each caller supplies its own `sorted` scratch space and can start at a different partition to reduce lock contention.
-    void insert(const PaddedPODArray<UInt64> & hashes, PaddedPODArray<UInt64> & sorted, size_t first_partition);
 
     /// Replace the registered targets and release the build filter. `keys` is the reported key count.
     void publish(std::span<const Target> targets, size_t keys, HashTableBloomFilter::KeyHashing key_hashing);
@@ -72,7 +68,6 @@ public:
 private:
     const RuntimeFilterLookupPtr lookup;
     std::optional<SplitBlockBloomFilter> filter;
-    std::array<std::mutex, PARTITIONS> partition_mutexes;
 };
 
 /// Call after the build to find the filters that the streams still leave to the join. Returns those of the one key column
@@ -117,10 +112,9 @@ private:
         size_t end;
         UInt64 * hashes;
         size_t * partition_starts;
-        size_t num_hashes = 0;
         size_t resume_offset = 0;
-        /// The task hashes its range here, then copies the hashes grouped by partition into `hashes`, its slot. The round buffers
-        /// hold only grouped hashes, so they fit more keys per round.
+        /// The task hashes its range here and copies the hashes, grouped by partition, into its slot.
+        /// So the round slots hold only grouped hashes and fit more chunks.
         PODArray<UInt64> scratch;
     };
 
@@ -132,7 +126,6 @@ private:
         const UInt64 * hashes;
         const size_t * partition_starts;
         size_t chunks;
-        /// The first insert round clears the blocks of its partitions.
         bool clear_blocks;
     };
 
@@ -140,11 +133,9 @@ private:
 
     struct Build;
     static constexpr size_t PARTITIONS = RuntimeBloomFilterOfKeyColumn::PARTITIONS;
-    /// Each partition run of a chunk averages at least 16 hashes, so the fixed cost of inserting a run stays small next to its
-    /// hashes.
+    /// Target enough hashes per partition to amortize each insert call.
     static constexpr size_t MIN_CHUNK_HASHES = 16 * PARTITIONS;
-    /// A chunk larger than `MIN_CHUNK_HASHES` is small enough that each round buffer holds this many slots per thread, so that
-    /// every thread finds a slot to fill while the other buffer is inserted.
+    /// Budget several slots per probe thread so hashing can overlap insertion.
     static constexpr size_t SLOTS_PER_THREAD = 4;
 
     void decide();
@@ -165,15 +156,13 @@ private:
     const double check_cost;
     const double unmatched_probe_cost;
 
-    /// A chunk task hashes at most this many keys into its scratch, and a slot of a round buffer holds as many. For a large table
-    /// that is a quarter of L2, so the scratch and the slot stay in cache together while the task copies one into the other.
-    /// Otherwise the share of a thread in the round budget, two hashes per key for 1/256 of the keys, splits into one scratch
-    /// chunk and `SLOTS_PER_THREAD` slots in each of the two round buffers. A chunk holds at least `MIN_CHUNK_HASHES`, and a
-    /// tiny table is one chunk.
+    /// Cap the scratch and its destination slot at a quarter of L2 each so both fit during partitioning.
+    /// For a smaller table, a thread's `2 * keys / PARTITIONS` hashes split into its scratch and `SLOTS_PER_THREAD` slots in each
+    /// of the two round buffers.
     const size_t chunk_hashes;
-    /// Each round gets this many hashes, rounded down to whole slots with a one-slot minimum.
+    const size_t max_chunk_tasks;
     const size_t round_hash_budget;
-    /// The fewest groups per round that keep each group's part of the filter within half of L2.
+    /// Target half of L2 per insert group, with at most one group per partition.
     const size_t min_groups_per_round;
 
     std::atomic<State> state = State::Deciding;
@@ -181,7 +170,7 @@ private:
     std::mutex counters_mutex;
     size_t probed_rows TSA_GUARDED_BY(counters_mutex) = 0;
     size_t probed_found_keys TSA_GUARDED_BY(counters_mutex) = 0;
-    /// The first batch with rows decides.
+    /// The first nonempty batch makes a decision eligible.
     std::atomic<size_t> next_decision_rows = 1;
 
     std::mutex decision_mutex;
@@ -194,15 +183,15 @@ private:
     std::shared_ptr<Build> build_state TSA_GUARDED_BY(schedule_mutex);
 };
 
-/// Collect keys before `GraceHashJoin` splits each right block into buckets. The first block allocates the filter.
-/// After the build, fold the filter to a size chosen from its observed occupancy.
+/// Collect build keys before `GraceHashJoin` partitions the rows. The first `insert` allocates the filter, so building the
+/// pipeline allocates none.
 class GraceRuntimeBloomFilter
 {
 public:
     GraceRuntimeBloomFilter(
         RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes);
 
-    /// Thread-safe.
+    /// Build threads may call `insert` concurrently.
     void insert(const Block & block);
 
     /// Call once, after the last `insert`.
@@ -214,6 +203,7 @@ private:
     RuntimeBloomFilterOfKeyColumn key_column_filter;
     size_t filter_bytes = 0;
     std::once_flag allocated;
+    std::array<std::mutex, RuntimeBloomFilterOfKeyColumn::PARTITIONS> partition_mutexes;
     std::atomic<size_t> next_first_partition = 0;
 };
 

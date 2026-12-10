@@ -29,10 +29,11 @@ constexpr UInt32x8 SALTS = {0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 
 
 constexpr size_t PREFETCH_DISTANCE = 32;
 
-/// The high half of the hash scaled to the block count, without a division.
+/// The hash scaled to the block count, without a division: the high half of the 128-bit product. It does not wrap for
+/// any block count.
 ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 {
-    return static_cast<size_t>((static_cast<UInt64>(static_cast<UInt32>(hash >> 32)) * num_blocks) >> 32);
+    return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_blocks) >> 64);
 }
 
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void insertIntoBlock(Block & block, UInt64 hash)
@@ -61,12 +62,12 @@ size_t SplitBlockBloomFilter::blocksForBytes(size_t bytes)
 }
 
 SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes)
-    : blocks(blocksForBytes(bytes), Block{})
+    : blocks(blocksForBytes(bytes))
 {
 }
 
-SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes, Unset)
-    : blocks(blocksForBytes(bytes))
+SplitBlockBloomFilter::SplitBlockBloomFilter(size_t bytes, Uninitialized)
+    : blocks(blocksForBytes(bytes), boost::container::default_init)
 {
 }
 

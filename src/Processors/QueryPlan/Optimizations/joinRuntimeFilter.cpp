@@ -33,6 +33,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -159,9 +160,9 @@ static UInt64 streamBloomFilterBytesIfDeferred(
     const UInt64 bytes = distinct_keys_hint
         ? growRuntimeBloomFilterBytesFromStats(*distinct_keys_hint, bits_set_per_key, geometry.bloom_filter_bytes, max_ratio_of_set_bits)
         : geometry.bloom_filter_bytes;
-    /// A distinct tuple count bounds the number of distinct values in each key column.
+    /// Use the estimated distinct tuple count as an upper estimate for each key column.
     const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
-    /// A stream filter that fits is ready for the first probe block.
+    /// Keep the stream filter when the estimated keys fit, so it can filter the first probe block.
     if (expected_keys
         && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits)
         return 0;
@@ -180,7 +181,7 @@ static VectorWithMemoryTracking<std::optional<Float64>> estimatePassRatios(
     const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read};
     const auto probe_stats = estimateReadRowsCount(probe_node, options).column_stats;
     const auto build_stats = estimateReadRowsCount(build_node, options).column_stats;
-    /// As an estimate, the ratio may use a distinct count lowered to the estimated rows of a filtered side, but not a guessed count.
+    /// Use measured or explicitly supplied distinct counts, including counts clamped to estimated rows.
     auto distinct_values = [](const auto & stats, const String & name) -> std::optional<UInt64>
     {
         const auto it = stats.find(name);
@@ -249,14 +250,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     new_build_filter_node->children = {build_filter_node};
     build_filter_node = new_build_filter_node;
 
-    /// Record a descriptor so `HashJoin` can replace the `Set`/`BloomFilter` above with a
-    /// `SharedFixedHashTableRuntimeFilter` when its build side ends up as a `FixedHashMap`;
-    /// otherwise the `Set`/`BloomFilter` stays active. Carry the rendezvous key (`id.key`),
-    /// NOT the stable display name: the filter is registered in the lookup under that key, so
-    /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
-    /// carry `common_type`, because it is the type used both by the probe-side cast before
-    /// `__applyFilter` and by `BuildRuntimeFilterStep`.
-    /// A deferred filter passes probe rows until the join replaces it under the same lookup key.
+    /// Use the stream filter's lookup key so the join can replace it.
     const auto & join_settings = join_step.getJoinSettings();
     if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.defer_runtime_bloom_filters_to_join)
         && !check_left_does_not_contain)
@@ -714,7 +708,6 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
-        /// A join on several keys uses the ratios to choose the key column of its Bloom filter.
         const auto pass_ratios = join_settings.defer_runtime_bloom_filters_to_join && join_keys_build_side.size() > 1
             ? estimatePassRatios(*apply_filter_node, *build_filter_node, join_keys_probe_side, join_keys_build_side, optimization_settings)
             : VectorWithMemoryTracking<std::optional<Float64>>(join_keys_build_side.size());
@@ -864,12 +857,16 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
 {
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
-    if (!join_step || join_step->getJoinOperator().shared_runtime_filter_descriptors.empty())
+    if (!join_step)
         return;
 
-    /// A filter checks the probed rows when only expression, filter and union steps lie between it and the join.
-    NameSet keys_at_join_input;
-    NameSet keys_below;
+    auto & descriptors = join_step->getJoinOperator().shared_runtime_filter_descriptors;
+    if (std::ranges::none_of(descriptors, [](const auto & descriptor) { return descriptor.stream_bloom_filter_bytes_if_deferred != 0; }))
+        return;
+
+    /// A copy pushed below a join or aggregation can check rows that never reach the probe.
+    UnorderedSetWithMemoryTracking<String> keys_at_join_input;
+    UnorderedSetWithMemoryTracking<String> keys_below;
     VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, bool>> pending{{node.children.front(), true}};
     while (!pending.empty())
     {
@@ -897,7 +894,7 @@ void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
             pending.emplace_back(child, at_join_input && passes_rows_on);
     }
 
-    for (auto & descriptor : join_step->getJoinOperator().shared_runtime_filter_descriptors)
+    for (auto & descriptor : descriptors)
         descriptor.checks_probed_rows = keys_at_join_input.contains(descriptor.filter_key) && !keys_below.contains(descriptor.filter_key);
 }
 

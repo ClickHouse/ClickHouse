@@ -9,7 +9,6 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/TableJoin.h>
 
-#include <functional>
 #include <span>
 
 namespace DB
@@ -283,10 +282,6 @@ public:
     MatchedRowsStats * match_stats = nullptr;
 
     size_t matched_left_rows = 0;
-
-    /// Set while the lazy Bloom filter is deciding. `found_keys` includes rows whose key is in the table even if the join treats
-    /// them as misses.
-    std::function<void(size_t rows, size_t found_keys)> report_probed_rows;
 
 private:
 

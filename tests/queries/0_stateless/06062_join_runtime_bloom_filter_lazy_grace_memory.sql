@@ -25,12 +25,12 @@ CREATE TABLE lazy_grace_mem_build (k UInt64, v UInt64) ENGINE = MergeTree ORDER 
 INSERT INTO lazy_grace_mem_build SELECT number * 800, number FROM numbers(20000);
 
 -- Allocating the 32 MiB filter during `EXPLAIN PIPELINE` would exceed the 16 MiB allowance.
-SELECT 'EXPLAIN PIPELINE', 0, count() > 0 FROM (EXPLAIN PIPELINE SELECT count() FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k) SETTINGS enable_join_runtime_filters = 0, max_bytes_before_external_join = '64Mi', log_comment = 'lazy_grace_mem_explain_0';
-SELECT 'EXPLAIN PIPELINE', 1, count() > 0 FROM (EXPLAIN PIPELINE SELECT count() FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k) SETTINGS max_bytes_before_external_join = '64Mi', log_comment = 'lazy_grace_mem_explain_1';
+SELECT 'EXPLAIN PIPELINE', 0, count() > 0 FROM (EXPLAIN PIPELINE SELECT count() FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k) SETTINGS enable_join_runtime_filters = 0, max_bytes_before_external_join = '64Mi', log_comment = '06062_explain_0';
+SELECT 'EXPLAIN PIPELINE', 1, count() > 0 FROM (EXPLAIN PIPELINE SELECT count() FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k) SETTINGS max_bytes_before_external_join = '64Mi', log_comment = '06062_explain_1';
 
 -- A 1 MiB filter still holds the 20,000 keys.
-SELECT 'INNER k', 0, count(), sum(cityHash64(p.k, b.v)) FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k SETTINGS enable_join_runtime_filters = 0, max_bytes_before_external_join = '2Mi', log_comment = 'lazy_grace_mem_join_0';
-SELECT 'INNER k', 1, count(), sum(cityHash64(p.k, b.v)) FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = '2Mi', log_comment = 'lazy_grace_mem_join_1';
+SELECT 'INNER k', 0, count(), sum(cityHash64(p.k, b.v)) FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k SETTINGS enable_join_runtime_filters = 0, max_bytes_before_external_join = '2Mi', log_comment = '06062_join_0';
+SELECT 'INNER k', 1, count(), sum(cityHash64(p.k, b.v)) FROM lazy_grace_mem_probe AS p INNER JOIN lazy_grace_mem_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = '2Mi', log_comment = '06062_join_1';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -39,14 +39,18 @@ SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDef
     sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
     sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'])
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = 'lazy_grace_mem_join_1'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = '06062_join_1'
 GROUP BY log_comment;
 
 SELECT '-- the filters add less than 16 MiB of peak memory';
-SELECT extract(log_comment, '^lazy_grace_mem_([a-z]+)_') AS kind,
-    maxIf(toInt64(memory_usage), log_comment LIKE '%_1') - maxIf(toInt64(memory_usage), log_comment LIKE '%_0') < 16 * 1024 * 1024
+SELECT extract(log_comment, '^06062_([a-z]+)_') AS kind,
+    countIf(endsWith(log_comment, '_0')) = 1
+        AND countIf(endsWith(log_comment, '_1')) = 1
+        AND maxIf(toInt64(memory_usage), endsWith(log_comment, '_1'))
+            - maxIf(toInt64(memory_usage), endsWith(log_comment, '_0')) < 16 * 1024 * 1024
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace_mem%'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+    AND log_comment IN ('06062_explain_0', '06062_explain_1', '06062_join_0', '06062_join_1')
 GROUP BY kind
 ORDER BY kind;
 

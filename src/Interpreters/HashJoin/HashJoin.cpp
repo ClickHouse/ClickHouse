@@ -146,7 +146,6 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
     return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
 }
 
-/// A table with a cell for each key value of a range, which finds a key at its offset in the cells without hashing it.
 bool isDirectAddressed(HashJoin::Type type)
 {
     using enum HashJoin::Type;
@@ -1551,6 +1550,9 @@ public:
 private:
     JoinResultPtr probe(ScatteredBlock block)
     {
+        auto * filter = join.lazy_runtime_bloom_filter.get();
+        left_block_state.bloom_filter_to_sample = filter && filter->isDeciding() ? filter : nullptr;
+
         JoinResultPtr res;
         const bool joined = dispatchJoinShape(
             join.kind,
@@ -1565,6 +1567,8 @@ private:
         if (!joined)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", join.strictness, join.kind);
 
+        if (filter)
+            filter->onProbedBlock();
         return res;
     }
 
@@ -2554,8 +2558,7 @@ void HashJoin::createLazyRuntimeBloomFilter()
     if (targets.empty())
         return;
 
-    /// The probe rejects an absent key of such a table by its range or by the one cell at its offset. The filter check hashes
-    /// the key and reads a block, so it costs no less.
+    /// A direct-addressed lookup checks the key range and at most one cell without hashing the key.
     if (isDirectAddressed(keyType()))
     {
         ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersNotBuilt, targets.size());
@@ -2570,18 +2573,11 @@ void HashJoin::createLazyRuntimeBloomFilter()
         query_context->getSettingsRef()[Setting::max_threads]);
 }
 
-bool HashJoin::countsFoundKeys() const
+namespace JoinProbe
 {
-    return lazy_runtime_bloom_filter && lazy_runtime_bloom_filter->isDeciding();
+void reportRuntimeBloomFilterProbe(LazyRuntimeBloomFilter & filter, size_t rows, size_t found_keys)
+{
+    filter.onProbedRows(rows, found_keys);
 }
-
-void HashJoin::reportProbedRows(size_t rows, size_t found_keys) const
-{
-    lazy_runtime_bloom_filter->onProbedRows(rows, found_keys);
-}
-
-void HashJoin::helpBuildRuntimeBloomFilter() const
-{
-    lazy_runtime_bloom_filter->onProbedBlock();
 }
 }

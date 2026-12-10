@@ -21,7 +21,7 @@ DROP TABLE IF EXISTS lazy_bloom_dense;
 
 -- 1% of the 200,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With far fewer probe rows,
 -- the filter would not pay for its build.
--- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
+-- Disable automatic probe statistics because these queries do not use them.
 CREATE TABLE lazy_bloom_probe
 (
     m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
@@ -30,7 +30,7 @@ CREATE TABLE lazy_bloom_probe
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, auto_statistics_types = '';
 
 INSERT INTO lazy_bloom_probe
-SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
+SELECT m, k, toUInt32(k), if(m % 1000 = 0, 0., toFloat64(k)), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k)
 FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
@@ -48,10 +48,10 @@ SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     if(m % 10 = 0, NULL, k), number
 FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
--- The build key `-0.` must match the probe key `0.`. The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
+-- Spread the `0.` probe keys across blocks so some reach the filter built from `-0.`.
+-- The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
 INSERT INTO lazy_bloom_build (m, f, v) VALUES (3000000, -0., 20000);
 
--- The row count of a table lets the join build one hash table, which it converts to a direct-addressed one.
 CREATE TABLE lazy_bloom_dense (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_bloom_dense SELECT 198000 + number, number FROM numbers(20000);
 
@@ -67,7 +67,7 @@ SELECT 'INNER fs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p
 SELECT 'INNER fs3', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.fs3 = b.fs3 SETTINGS log_comment = 'lazy_bloom';
 SELECT 'INNER fs40', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.fs40 = b.fs40 SETTINGS log_comment = 'lazy_bloom';
 SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_bloom';
--- The build streams keep the filter of a `Nullable` key.
+-- A nullable key cannot use a Bloom filter.
 SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_bloom_nullable';
 
 SELECT '-- a hash table split into parts';
@@ -91,13 +91,13 @@ SET join_runtime_filter_size_from_hash_table_stats = 0;
 SELECT '-- a build side whose rows fit the filter of the build streams keeps that filter';
 SELECT 'rows fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_bytes = 524288, log_comment = 'lazy_bloom_rows_fit';
 
-SELECT '-- a fill limit that needs more than 16 bits per key keeps the filter of the build streams';
+SELECT '-- leave construction to the build streams when the fill limit needs more than 16 bits per key';
 SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.05, log_comment = 'lazy_bloom_max_ratio';
 
 SELECT '-- the filter in EXPLAIN ANALYZE';
 SELECT count() > 0 FROM (
     EXPLAIN ANALYZE SELECT count() FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k)
-WHERE explain LIKE '%bloom filter from hash table%';
+WHERE explain LIKE '%bloom filter built by join%';
 
 -- A join can build a filter after declining it. The last column counts joins that never built one.
 SELECT '-- profile events: queries, deferred, built, never built';

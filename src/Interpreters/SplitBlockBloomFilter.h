@@ -3,8 +3,7 @@
 #include <base/types.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 
-#include <span>
-#include <vector>
+#include <boost/container/vector.hpp>
 
 namespace DB
 {
@@ -26,11 +25,11 @@ public:
 
     explicit SplitBlockBloomFilter(size_t bytes);
 
-    struct Unset
+    struct Uninitialized
     {
     };
-    /// Leaves the blocks unset, so that the threads that fill the filter can zero their own ranges with `clearBlocks`.
-    SplitBlockBloomFilter(size_t bytes, Unset);
+    /// Allocates uninitialized blocks. Call `clearBlocks` on each range before inserting into or reading it.
+    SplitBlockBloomFilter(size_t bytes, Uninitialized);
 
     void clearBlocks(size_t begin, size_t end);
 
@@ -46,33 +45,10 @@ public:
     [[nodiscard]] size_t countSetBits() const;
 
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
-    [[nodiscard]] std::span<const Block> getBlocks() const { return blocks; }
+    [[nodiscard]] size_t getBlockCount() const { return blocks.size(); }
 
 private:
-    /// Default-initializes new elements, so `blocks(n)` leaves the blocks unset.
-    template <typename T>
-    struct DefaultInitAllocator : AllocatorWithMemoryTracking<T>
-    {
-        template <typename U>
-        struct rebind
-        {
-            using other = DefaultInitAllocator<U>;
-        };
-
-        DefaultInitAllocator() = default;
-        template <typename U>
-        explicit DefaultInitAllocator(const DefaultInitAllocator<U> &) noexcept
-        {
-        }
-
-        template <typename U>
-        void construct(U * p)
-        {
-            ::new (static_cast<void *>(p)) U;
-        }
-    };
-
-    std::vector<Block, DefaultInitAllocator<Block>> blocks;
+    boost::container::vector<Block, AllocatorWithMemoryTracking<Block>> blocks;
 };
 
 }

@@ -89,7 +89,8 @@ UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, UInt64 bits_set_per_key
     if (!(max_ratio_of_set_bits > 0))
         return 0;
     const double bytes = idealBloomFilterBytes(distinct_keys, bits_set_per_key, max_ratio_of_set_bits);
-    if (bytes * 8 > static_cast<double>(MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER * distinct_keys))
+    const double max_bits = static_cast<double>(MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER) * static_cast<double>(distinct_keys);
+    if (bytes * 8 > max_bits || bytes >= 0x1p64)
         return 0;
     return static_cast<UInt64>(bytes);
 }

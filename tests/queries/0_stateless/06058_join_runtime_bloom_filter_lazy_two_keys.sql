@@ -20,7 +20,7 @@ DROP TABLE IF EXISTS lazy_bloom2_probe;
 DROP TABLE IF EXISTS lazy_bloom2_build;
 
 -- 1% of the 200,000 probe keys match. With far fewer probe rows, the filter would not pay for its build.
--- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
+-- Disable automatic probe statistics because these queries do not use them.
 CREATE TABLE lazy_bloom2_probe
 (
     m UInt64, k UInt64, k2 UInt64, k32 UInt32, fs3 FixedString(3), fs16 FixedString(16), s String,
@@ -54,21 +54,19 @@ SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe A
 SELECT 'INNER ANY k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
 SELECT 'LEFT SEMI k k2', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
 SELECT 'RIGHT ANTI k k2', count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
--- The build streams keep the tuple filter for `LEFT ANTI`.
+-- A `LEFT ANTI` join uses an exact tuple filter and never defers it.
 SELECT 'LEFT ANTI k k2', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_anti';
 -- An `ASOF` join leaves the filter of its equality key with the build streams.
 SELECT 'ASOF k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p ASOF JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 >= b.k2 SETTINGS log_comment = 'lazy_bloom2_asof';
 
 SELECT '-- key types and their places in the packed key';
 SELECT 'INNER k32 k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k32 = b.k32 AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2';
-SELECT 'INNER k k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2';
 SELECT 'INNER fs3 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs3 = b.fs3 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2';
 SELECT 'INNER fs16 k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs16 = b.fs16 AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2';
 -- The join builds a filter only for the non-nullable key.
 SELECT 'INNER nk k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.nk = b.nk AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_nullable';
 -- The table stores only hashes for this pair, so the streams keep their filters.
 SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
-SELECT 'INNER lcs k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2_three_keys';
 
 SELECT '-- a hash table split into parts';
@@ -87,6 +85,61 @@ SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDef
     countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_bloom2%'
+GROUP BY log_comment
+ORDER BY log_comment;
+
+-- The Bloom filter of a `grace_hash` join must include keys from every build bucket.
+SET join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 2;
+SET join_runtime_filter_size_from_hash_table_stats = 0;
+
+SELECT '-- grace hash join kinds, UInt64 key';
+SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_k';
+SELECT 'INNER ANY k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_any_k';
+SELECT 'RIGHT k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_k';
+SELECT 'LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_left_semi_k';
+SELECT 'RIGHT SEMI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_semi_k';
+SELECT 'RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_anti_k';
+-- The build streams keep the inverted filter for `LEFT ANTI`.
+SELECT 'LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_anti';
+
+SELECT '-- key types';
+SELECT 'INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_k32';
+SELECT 'INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs16 = b.fs16 SETTINGS log_comment = 'lazy_grace_inner_fs16';
+SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_grace_inner_lcs';
+-- A nullable join key uses an exact runtime filter.
+SELECT 'INNER k nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.nk SETTINGS log_comment = 'lazy_grace_inner_k_nk';
+SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_grace_nullable';
+
+SELECT '-- several keys';
+SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_grace_inner_k_k2';
+SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_s_k';
+SELECT 'LEFT SEMI lcs k32', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_left_semi_lcs_k32';
+SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_three_keys';
+
+SELECT '-- grace hash repartitions during the build';
+SELECT 'INNER k, rehash', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_rehash';
+
+SELECT '-- a hash join that spills hands its filters to the grace hash join';
+SELECT 'spill INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k';
+SELECT 'spill INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_k2';
+
+SELECT '-- a fill limit that the filter exceeds before any halving: no filter';
+SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.1, log_comment = 'lazy_grace_max_ratio';
+
+SELECT '-- profile events: queries, deferred, built, not built';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
+    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
+    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'])
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace%'
+GROUP BY log_comment
+ORDER BY log_comment;
+
+SELECT '-- the spilling joins switched to the grace hash join';
+SELECT log_comment, countIf(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0)
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace_spill%'
 GROUP BY log_comment
 ORDER BY log_comment;
 
