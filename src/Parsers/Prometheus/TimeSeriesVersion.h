@@ -48,7 +48,14 @@ namespace DB
 ///       `recent_samples_index_granularity_bytes` were introduced, and the defaults of `samples_index_granularity` and
 ///       `recent_samples_index_granularity` changed. Tables of earlier versions stored one sample per row in the columns
 ///       `timestamp` and `value`.
-///  12 - The `prometheus_remote_write_dynamic_routing_enabled` setting was introduced. Tables of earlier versions can't be
+///  12 - The "samples" and "recent samples" target tables store native histogram samples in the column `histograms` of the same
+///       rows as the float samples: an array of tuples `(timestamp, is_float, counter_reset_hint, schema, zero_threshold, sum,
+///       count_int, zero_count_int, count_float, zero_count_float, positive_int, negative_int, positive_float, negative_float,
+///       custom_values)` sorted by timestamp and merged by `timeSeriesGroupArray`. A histogram is stored as it was sent:
+///       integer and float histograms keep their own count types, the buckets are pairs of the bucket index and the count.
+///       The outer column `histograms` and the setting `native_histogram_bucket_limit` were introduced. Tables of earlier
+///       versions store no histograms.
+///  13 - The `prometheus_remote_write_dynamic_routing_enabled` setting was introduced. Tables of earlier versions can't be
 ///       targets of the Prometheus remote-write dynamic URL routing.
 namespace TimeSeriesVersion
 {
@@ -109,15 +116,20 @@ namespace TimeSeriesVersion
     /// The earlier versions stored one sample per row.
     constexpr UInt64 MIN_WITH_BUCKETED_SAMPLES = 11;
 
+    /// The first version storing native histogram samples in the rows of the "samples" and "recent samples" target tables
+    /// (see the version history above). The earlier versions store no histograms, and a table of an earlier version must not have
+    /// the settings of the histograms: an older server wouldn't understand them.
+    constexpr UInt64 MIN_WITH_NATIVE_HISTOGRAMS = 12;
+
     /// The first version with the `prometheus_remote_write_dynamic_routing_enabled` setting (see the version history above).
     /// A table of an earlier version must not have the setting: an older server wouldn't understand it.
-    constexpr UInt64 MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING = 12;
+    constexpr UInt64 MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING = 13;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 12;
+    constexpr UInt64 LATEST = 13;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -127,10 +139,11 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_DEDUPLICATION_CACHES <= LATEST);
     static_assert(MIN_WITH_TIME_RANGES_TARGET <= LATEST);
     static_assert(MIN_WITH_UTC_PARTITION_KEY <= LATEST);
+    static_assert(MIN_WITH_NATIVE_HISTOGRAMS <= LATEST);
+    static_assert(MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING <= LATEST);
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
-    static_assert(MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING <= LATEST);
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

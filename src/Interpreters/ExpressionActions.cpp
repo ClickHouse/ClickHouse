@@ -1,7 +1,9 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
@@ -20,6 +22,7 @@
 #include <Columns/ColumnConst.h>
 #include <queue>
 #include <stack>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -115,6 +118,7 @@ ExpressionActionsPtr ExpressionActions::clone() const
 
     copy->required_columns = required_columns;
     copy->result_positions = result_positions;
+    copy->result_position_is_last_use = result_position_is_last_use;
     copy->sample_block = sample_block;
 
     copy->project_inputs = project_inputs;
@@ -646,14 +650,18 @@ void ExpressionActions::linearizeActions(
             arguments.emplace_back(argument);
         }
 
+        UnorderedMapWithMemoryTracking<size_t, size_t> arguments_per_position;
+        for (const auto & argument : arguments)
+            ++arguments_per_position[argument.pos];
+        for (auto & argument : arguments)
+            argument.unique_in_action = arguments_per_position[argument.pos] == 1;
+
         if (node->type == ActionsDAG::ActionType::INPUT)
         {
             /// Argument for input is special. It contains the position from required columns.
             ExpressionActions::Argument argument;
             argument.needed_later = !cur_info.parents.empty();
             arguments.emplace_back(argument);
-
-            //required_columns.push_back({node->result_name, node->result_type});
         }
 
         auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node)});
@@ -693,6 +701,11 @@ void ExpressionActions::linearizeActions(
         ColumnWithTypeAndName col{node->column, node->result_type, node->result_name};
         sample_block.insert(std::move(col));
     }
+
+    result_position_is_last_use.resize(result_positions.size());
+    UnorderedSetWithMemoryTracking<size_t> used_later;
+    for (size_t i = result_positions.size(); i > 0; --i)
+        result_position_is_last_use[i - 1] = used_later.insert(result_positions[i - 1]).second;
 
     for (const auto * input : inputs)
     {
@@ -849,14 +862,14 @@ namespace
     };
 }
 
-static void replicateColumns(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets)
+static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
 {
     for (auto & column : columns)
         if (column.column)
             column.column = column.column->replicate(offsets);
 }
 
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets, const ColumnPtr & indexes)
+static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
 {
     for (auto & column : columns)
     {
@@ -901,10 +914,17 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                 break;
             }
 
+            /// A column that is needed later is moved to the arguments and back after the function is executed, unless
+            /// the arguments are kept by a lazy `ColumnFunction` or the column is passed to the function more than once.
+            auto is_borrowed = [&](const ExpressionActions::Argument & argument)
+            {
+                return argument.needed_later && argument.unique_in_action && !action.is_lazy_executed;
+            };
+
             ColumnsWithTypeAndName arguments(action.arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (!action.arguments[i].needed_later)
+                if (!action.arguments[i].needed_later || is_borrowed(action.arguments[i]))
                     arguments[i] = std::move(columns[action.arguments[i].pos]);
                 else
                     arguments[i] = columns[action.arguments[i].pos];
@@ -939,6 +959,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                         res_column.column->getName(),
                         action.toString(),
                         Block(arguments).dumpStructure());
+                }
+
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    if (is_borrowed(action.arguments[i]))
+                        columns[action.arguments[i].pos] = std::move(arguments[i]);
                 }
             }
             break;
@@ -1037,9 +1063,28 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
     }
 }
 
-void ExpressionActions::execute(
-    Block & block, size_t & num_rows, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+static thread_local bool query_cancellation_check_enabled = false;
+
+void ExpressionActions::checkQueryCancellationIfRequested()
 {
+    if (query_cancellation_check_enabled)
+        CurrentThread::checkIfNotCancelled();
+}
+
+void ExpressionActions::execute(
+    Block & block,
+    size_t & num_rows,
+    bool dry_run,
+    bool allow_duplicates_in_input,
+    const std::atomic<bool> * is_cancelled,
+    bool check_query_cancellation) const
+{
+    /// Lambda bodies are executed by nested `execute` calls, so the check has to reach them too.
+    const bool reset_query_cancellation_check = check_query_cancellation && !query_cancellation_check_enabled;
+    if (reset_query_cancellation_check)
+        query_cancellation_check_enabled = true;
+    SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
+
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1081,6 +1126,8 @@ void ExpressionActions::execute(
             throw;
         }
 
+        checkQueryCancellationIfRequested();
+
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
             /// Return an empty block with the names and types of result columns
@@ -1093,11 +1140,18 @@ void ExpressionActions::execute(
     Block res;
     res.reserve(result_positions.size() + block.columns());
 
-    /// Note: `result_positions` may reference the same column position more than once
-    /// (e.g. when an output node is requested twice), so keep copying here rather than moving.
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.insert(execution_context.columns[pos]);
+    /// `result_positions` may reference the same column position more than once (e.g. when an output node is
+    /// requested twice), so the column is moved only at its last use.
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]];
+        if (!column.column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.insert(std::move(column));
+        else
+            res.insert(column);
+    }
 
     /// Carry through the input columns that were not consumed as action inputs.
     /// `project_inputs`/`allow_duplicates_in_input` drop all inputs; otherwise keep the ones whose
@@ -1212,10 +1266,18 @@ Columns ExpressionActions::executeOnColumns(
     Columns res;
     res.reserve(result_positions.size() + inputs.size());
 
-    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat).
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.push_back(execution_context.columns[pos].column);
+    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat, so the column is
+    /// moved only at its last use).
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]].column;
+        if (!column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.push_back(std::move(column));
+        else
+            res.push_back(column);
+    }
 
     /// Then the input columns that were not consumed as action inputs (unless the inputs are projected away).
     if (!project_inputs)
@@ -1234,11 +1296,12 @@ Columns ExpressionActions::executeOnColumns(
     return res;
 }
 
-void ExpressionActions::execute(Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+void ExpressionActions::execute(
+    Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled, bool check_query_cancellation) const
 {
     size_t num_rows = block.rows();
 
-    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled);
+    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
         block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});

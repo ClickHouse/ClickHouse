@@ -50,6 +50,14 @@ Number of threads in the Aggregator thread pool running a task.
 
 Number of queued or active jobs in the Aggregator thread pool.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Total size of the AI call result cache in bytes
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Total number of entries in the AI call result cache
+
 ### AIRequestThreads {#airequestthreads}
 
 Number of threads in the AI request thread pool.
@@ -1130,10 +1138,6 @@ Number of consumers which are currently used by direct or background reads
 
 Number of active Kafka consumers which have some partitions assigned.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Number of active librdkafka threads
-
 ### KafkaProducers {#kafkaproducers}
 
 Number of active Kafka producer created
@@ -1473,6 +1477,18 @@ Number of queued or active jobs in the AzureObjectStorage thread pool.
 ### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
 
 Number of exclusive leases, such as the compaction of an Iceberg table, currently held in object storage by this server.
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+Number of threads in the GCSObjectStorage thread pool.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+Number of threads in the GCSObjectStorage thread pool running a task.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+Number of queued or active jobs in the GCSObjectStorage thread pool.
 
 ### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
 
@@ -1966,6 +1982,18 @@ Number of blob reference-count nodes (one per data blob shared by 2+ blob-list p
 
 How many broken condemned part records stored in keeper
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 How many condemned part records stored in keeper
@@ -2058,6 +2086,18 @@ Number of threads in the StartupSystemTables thread pool running a task.
 
 Number of queued or active jobs in the StartupSystemTables thread pool.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service, running a request.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Number of queued or running lease requests to the stateless worker discovery service.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Number of stateless workers that have been evicted and are awaiting removal, as tracked by the stateless worker discovery service.
@@ -2081,6 +2121,18 @@ Number of stateless workers currently held by the server but not used by any run
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 Number of stateless workers currently in use by running queries.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable, running a check.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Number of queued or running reachability checks of newly leased stateless workers.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2254,9 +2306,25 @@ Number of queued or active jobs in the distributed query remote task tracker thr
 
 Number of connections to TCP server (clients with native interface), also included server-server distributed query connections
 
+### TCPServerThreads {#tcpserverthreads}
+
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Number of threads in the thread pool of the TCP-based listeners serving a connection.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Number of temporary files created for external aggregation
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Number of temporary files with the pack objects of a packed backup downloaded by RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2265,6 +2333,10 @@ Number of temporary files created for external DISTINCT
 ### TemporaryFilesForJoin {#temporaryfilesforjoin}
 
 Number of temporary files created for JOIN
+
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Number of temporary files created for external LIMIT BY
 
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
@@ -2397,6 +2469,14 @@ Total size of UNIQUE KEY index cache in bytes
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 Total number of UNIQUE KEY index blocks cached
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Total size of the UNIQUE KEY SST reader cache in bytes
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Total number of UNIQUE KEY SST readers cached
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 
