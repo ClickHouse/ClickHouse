@@ -3,7 +3,7 @@ status: applicable
 empirical_status: unsupported
 empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
 status: applicable
-reason: 0 marks would be read instead of 10 from the base table
+reason: the same 0 marks would be read, and the projection order serves no ORDER BY
 empirical_status: ok
 --- a part with every row deleted next to a live part ---
 marks: 20
