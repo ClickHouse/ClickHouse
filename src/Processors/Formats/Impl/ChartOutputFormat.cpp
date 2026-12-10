@@ -262,6 +262,7 @@ The type is set by `chart_type`. With the default value `auto`, it is chosen by 
 - `line` connects the points of every series in the order of X.
 - `bar` draws a bar from zero to every value. If X is a category, the bars are horizontal, with the names
   of the categories at the left and the values at the ends of the bars. Otherwise the bars are vertical.
+  The rows of a series with the same X are one bar: of the sum of their values.
 - `scatter` draws a point for every row.
 - `heatmap` divides the plot into tiles and shows with the color of every tile how many rows are in it,
   or what the sum of their values is. It is never chosen by `auto`.

@@ -261,6 +261,12 @@ ChartLinearScale chooseLinearScale(Float64 min, Float64 max, size_t max_ticks)
     if (!(max > min))
         max = min + 1;
 
+    /// The ticks are multiples of the step, so a scale that has values of both signs has a tick at zero
+    /// between its ends: it cannot have fewer than three ticks. With two, no step would fit,
+    /// until the step is so large that the smaller end of the range is lost in the precision.
+    if (min < 0 && max > 0)
+        max_ticks = std::max<size_t>(max_ticks, 3);
+
     ChartLinearScale res;
     /// Divide before subtracting: the difference of two finite numbers can be infinite.
     Float64 divisor = static_cast<Float64>(max_ticks - 1);

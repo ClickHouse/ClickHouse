@@ -158,11 +158,13 @@ struct TextColumn
     {
     }
 
+    /// The text of the value as it is. It tells the values apart, so it is the key of a category or of a series.
+    /// What is shown is `sanitizeChartText` of it: two different values can be shown as the same text.
     [[nodiscard]] String get(size_t row, const FormatSettings & settings) const
     {
         WriteBufferFromOwnString buf;
         serialization->serializeText(*holder, row, buf, settings);
-        return sanitizeChartText(buf.str());
+        return std::move(buf.str());
     }
 };
 
@@ -399,7 +401,7 @@ void fillHeatmapData(
                             "The column `{}` has more than {} distinct values, and each of them is a row of the heatmap. "
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(columns.y.front()).name, MAX_HEATMAP_ROWS);
-                    data.y_categories.push_back(it->first);
+                    data.y_categories.push_back(sanitizeChartText(it->first));
                 }
                 y = static_cast<Float64>(it->second);
             }
@@ -415,7 +417,7 @@ void fillHeatmapData(
                             "The column `{}` splits the chart into more than {} series. "
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(*columns.series).name, MAX_SERIES);
-                    data.series.emplace_back().name = it->first;
+                    data.series.emplace_back().name = sanitizeChartText(it->first);
                 }
                 first_series = it->second;
             }
@@ -463,6 +465,30 @@ void sortByX(ChartSeries & series)
     series.y = std::move(y);
 }
 
+/// Leaves one point for every value of X, with the sum of the values of its points, at the place of the first of them.
+void addUpPointsOfSameX(ChartSeries & series)
+{
+    UnorderedMapWithMemoryTracking<Float64, size_t> positions;
+    size_t size = 0;
+    for (size_t i = 0; i < series.x.size(); ++i)
+    {
+        auto [it, inserted] = positions.try_emplace(series.x[i], size);
+        if (inserted)
+        {
+            series.x[size] = series.x[i];
+            series.y[size] = series.y[i];
+            ++size;
+        }
+        else
+        {
+            /// A sum of finite numbers can be infinite, and a value of a point cannot.
+            series.y[it->second] = std::clamp(series.y[it->second] + series.y[i], -MAX_MAGNITUDE, MAX_MAGNITUDE);
+        }
+    }
+    series.x.resize(size);
+    series.y.resize(size);
+}
+
 }
 
 
@@ -492,6 +518,17 @@ String sanitizeChartText(std::string_view text)
         }
 
         UInt32 c = *code_point;
+
+        /// Noncharacters (U+FDD0..U+FDEF and the last two code points of every plane) and surrogates
+        /// are valid as bytes of UTF-8, but they are not text: XML does not allow U+FFFE and U+FFFF at all.
+        bool is_not_text = (c & 0xFFFE) == 0xFFFE || (c >= 0xFDD0 && c <= 0xFDEF) || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF;
+        if (is_not_text)
+        {
+            res += "\xEF\xBF\xBD";
+            pos += length;
+            continue;
+        }
+
         bool is_control = c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029;
         bool is_invisible = (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF;
 
@@ -703,7 +740,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             {
                 auto [it, inserted] = category_indices.try_emplace(x_texts->get(row, settings), data.categories.size());
                 if (inserted)
-                    data.categories.push_back(it->first);
+                    data.categories.push_back(sanitizeChartText(it->first));
                 x = static_cast<Float64>(it->second);
             }
             else if (x_values)
@@ -730,8 +767,9 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(*columns.series).name, MAX_SERIES);
 
+                    String name = sanitizeChartText(key);
                     for (const auto & y_name : y_names)
-                        data.series.emplace_back().name = y_names.size() == 1 ? key : fmt::format("{}, {}", key, y_name);
+                        data.series.emplace_back().name = y_names.size() == 1 ? name : fmt::format("{}, {}", name, y_name);
                 }
                 first_series = it->second;
             }
@@ -769,6 +807,11 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
     }
     else if (data.type == FormatSettings::ChartType::Bar)
     {
+        /// A bar shows an amount, so the rows of a series with the same X are one bar of their sum,
+        /// as if their bars stood on each other. Otherwise the bars would be drawn over each other.
+        for (auto & series : data.series)
+            addUpPointsOfSameX(series);
+
         size_t num_bars = 0;
         for (const auto & series : data.series)
             num_bars += series.x.size();

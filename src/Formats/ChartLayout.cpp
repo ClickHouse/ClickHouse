@@ -587,7 +587,8 @@ private:
             .vertical = false, .position = plot_bottom, .begin = plot_left, .end = plot_right, .ticks = {}, .grid = true};
         Float64 labels_top = plot_bottom + m.axis_thickness + m.tick_length + m.axis_label_gap;
         Float64 leftmost = m.padding;
-        Float64 rightmost = std::max(m.width, plot_right) - m.padding;
+        /// A plot that is wider than what was requested makes the chart wider: see where the width of the scene is set.
+        Float64 rightmost = std::max(m.width - m.padding, plot_right);
         Float64 previous_right = -std::numeric_limits<Float64>::infinity();
         for (size_t i = 0; i < ticks.size(); ++i)
         {
@@ -1222,7 +1223,8 @@ private:
 
             Float64 below = m.axis_thickness + m.tick_length + m.axis_label_gap
                 + m.line_height * static_cast<Float64>(x_label_lines + has_x_title) + m.padding;
-            /// At least two ticks with their labels. If the requested height is not enough for that, the chart gets higher.
+            /// At least two ticks with their labels, and three if the values are of both signs: see `chooseLinearScale`.
+            /// If the requested height is not enough for that, the chart gets higher.
             Float64 usable = std::max(m.height - top - below, 2 * m.line_height) - (centered ? 1 : 0);
 
             y_scale = chooseLinearScale(y_min, y_max, static_cast<size_t>(usable / m.min_tick_spacing) + 1);
