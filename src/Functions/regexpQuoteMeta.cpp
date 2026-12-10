@@ -67,7 +67,7 @@ public:
 
         dst_offsets.resize(input_rows_count);
 
-        const ColumnString::Offsets & src_offsets = input->getOffsets();
+        ColumnString::OffsetsView src_offsets = input->getOffsets();
 
         const auto * src_begin = reinterpret_cast<const char *>(input->getChars().data());
         const auto * src_pos = src_begin;

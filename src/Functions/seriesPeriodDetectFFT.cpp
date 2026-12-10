@@ -68,7 +68,7 @@ public:
         const ColumnArray & array = checkAndGetColumn<ColumnArray>(*array_ptr);
 
         const IColumn & src_data = array.getData();
-        const ColumnArray::Offsets & offsets = array.getOffsets();
+        ColumnArray::OffsetsView offsets = array.getOffsets();
 
         auto res = ColumnFloat64::create(input_rows_count);
         auto & res_data = res->getData();
@@ -110,7 +110,7 @@ public:
         if (!src_data_concrete)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
+        PaddedSpan<const T> src_vec = src_data_concrete->getData();
 
         chassert(start <= end);
         size_t len = end - start;

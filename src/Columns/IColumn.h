@@ -792,10 +792,12 @@ public:
 
     struct Patch
     {
-        struct Source
+        /// It is an aggregate with a reference and a span, so it cannot be created without its members,
+        /// while the check proposes to initialize the span with `{}`.
+        struct Source /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         {
             const IColumn & column;
-            const Versions & versions;
+            PaddedSpan<const Version> versions;
         };
 
         VectorWithMemoryTracking<Source> sources;

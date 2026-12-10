@@ -15,6 +15,8 @@
 
 #include <vortex_ffi.h>
 
+#include <optional>
+
 namespace DB::ErrorCodes
 {
     extern const int INCORRECT_DATA;
@@ -50,13 +52,13 @@ struct ColumnExporter
     const FormatSettings & settings;
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types;
 
-    ColumnPtr read(
+    [[nodiscard]] ColumnPtr read(
         const FFI_VortexColumnView & view,
         const ArrowField & field,
         const DataTypePtr & parent_hint,
         const String & path,
         size_t list_depth,
-        const NullMap * parent_nulls) const
+        std::optional<NullMapView> parent_nulls) const
     {
         /// A full column rather than a constant, as the parent columns and `buildChunk` need.
         if (field.type.kind == TypeKind::Null)
@@ -74,7 +76,7 @@ struct ColumnExporter
             = field.type.kind == TypeKind::List || field.type.kind == TypeKind::FixedSizeList || field.type.kind == TypeKind::Map;
         auto null_map = field.nullable && !is_array ? ColumnUInt8::create(view.rows) : nullptr;
         NullMap combined;
-        auto invisibleRows = [&]() -> const NullMap *
+        auto invisibleRows = [&]() -> std::optional<NullMapView>
         {
             return null_map ? unionNullMaps(null_map->getData(), parent_nulls, combined) : parent_nulls;
         };
@@ -92,7 +94,7 @@ struct ColumnExporter
                     &error))
                 throwVortexError(error, {});
         };
-        auto readChild = [&](size_t i, const DataTypePtr & child_hint, const String & child_path, size_t depth, const NullMap * nulls)
+        auto readChild = [&](size_t i, const DataTypePtr & child_hint, const String & child_path, size_t depth, std::optional<NullMapView> nulls)
         {
             return read(vortex_ffi_column_child(view, i), field.type.children[i], child_hint, child_path, depth, nulls);
         };
@@ -108,7 +110,7 @@ struct ColumnExporter
                 write({}, ends->getData());
                 /// The exporter already removed the element ranges of null lists and null parents.
                 const bool is_map = field.type.kind == TypeKind::Map;
-                auto child = readChild(0, is_map ? mapEntriesHint(hint) : arrayElementHint(hint), path, list_depth + 1, nullptr);
+                auto child = readChild(0, is_map ? mapEntriesHint(hint) : arrayElementHint(hint), path, list_depth + 1, std::nullopt);
                 column = ColumnArray::create(child, std::move(ends));
                 if (is_map)
                     column = ColumnMap::create(std::move(column));
@@ -117,7 +119,7 @@ struct ColumnExporter
             case TypeKind::Struct:
             {
                 write({}, {});
-                const auto * invisible = invisibleRows();
+                const auto invisible = invisibleRows();
                 const auto hints = structFieldHints(hint, field.type, settings.arrow.case_insensitive_column_matching);
                 Columns children;
                 children.reserve(view.num_children);
@@ -191,7 +193,7 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
         const auto & field = schema.fields[i];
         if (child.rows != root.rows)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Vortex column '{}' has {} rows, expected {}", field.name, child.rows, root.rows);
-        auto column = exporter.read(child, field, nullptr, field.name, 0, nullptr);
+        auto column = exporter.read(child, field, nullptr, field.name, 0, std::nullopt);
         auto type = ArrowIPC::matchColumnNullability(
             ArrowIPC::fieldToCHType(field, settings, ArrowIPC::isNullableField(field), true), column);
         columns.emplace_back(field.name, std::move(type), std::move(column), &field);
