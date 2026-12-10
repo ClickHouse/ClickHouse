@@ -30,6 +30,12 @@ void ASTRefreshStrategy::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     hash_state.update(dependencies != nullptr);
 }
 
+void ASTRefreshStrategy::updateHashOfRowAffectingPart(SipHash & hash_state) const
+{
+    hash_state.update(static_cast<UInt8>(mode));
+    hash_state.update(if_changed);
+}
+
 ASTPtr ASTRefreshStrategy::clone() const
 {
     auto res = make_intrusive<ASTRefreshStrategy>(*this);

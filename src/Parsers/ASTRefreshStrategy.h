@@ -51,6 +51,13 @@ public:
     /// differing only in the schedule kind, the mode, `IF CHANGED` or the intervals hash differently.
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
+    /// Hashes only the part of the strategy that decides what a refresh reads and produces: the mode
+    /// and `IF CHANGED`. The schedule, the randomization, the dependencies and the refresh settings
+    /// (retries, backoff, coordination) only decide when and how a refresh runs, so a change of them
+    /// must not invalidate the `REFRESH ... IF CHANGED` watermark. Neither is the spelling: e.g.
+    /// `REFRESH DEPENDS ON src` and `REFRESH AFTER 0 SECOND DEPENDS ON src` are the same schedule.
+    void updateHashOfRowAffectingPart(SipHash & hash_state) const;
+
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
 };

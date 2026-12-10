@@ -201,8 +201,9 @@ std::vector<StorageID> parseRefreshDependencies(const ASTRefreshStrategy & strat
 }
 
 /// Hash of the parts of the view definition that decide what a refresh reads and produces: the
-/// `SELECT` query, the refresh strategy (which carries `IF CHANGED`, the schedule and the
-/// dependencies), the effective SQL security, and the settings of the refresh context that can
+/// `SELECT` query, the mode and `IF CHANGED` of the refresh strategy (not its schedule, dependencies
+/// or refresh settings, see `ASTRefreshStrategy::updateHashOfRowAffectingPart`), the effective SQL
+/// security, and the settings of the refresh context that can
 /// affect the rows the refresh `SELECT` produces. Used to tell whether a persisted
 /// `REFRESH ... IF CHANGED` source hash was produced by the definition and settings the view has
 /// now, or by an older one that an `ALTER` or a settings-profile update has since replaced.
@@ -235,7 +236,7 @@ UInt128 computeViewDefinitionHash(const StorageInMemoryMetadata & metadata, cons
             *metadata.select.select_query,
             additional_table_filters_matchable_names ? &*additional_table_filters_matchable_names : nullptr);
     if (metadata.refresh)
-        metadata.refresh->updateTreeHash(hash, /*ignore_aliases=*/ false);
+        metadata.refresh->as<const ASTRefreshStrategy &>().updateHashOfRowAffectingPart(hash);
     /// Canonicalized, so that a security change the refresh never acts on - spelling out the
     /// default `INVOKER`, or a `MODIFY DEFINER` under `INVOKER` / `NONE`, which
     /// `getSQLSecurityOverriddenContext` does not read - does not invalidate the watermark and make
@@ -680,7 +681,7 @@ void RefreshTask::checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strate
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Changing APPEND or INCREMENTAL is not supported.");
 }
 
-void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy)
+void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy, bool invalidate_watermark)
 {
     StorageID view_storage_id = StorageID::createEmpty();
 
@@ -692,8 +693,14 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
         /// The remembered source hash refers to the previous refresh's query. After changing the refresh
         /// params (including toggling IF CHANGED, or changing the query via separate ALTER) it may no longer
         /// correspond to the target's current contents, so forget it and let the next refresh recompute.
-        last_refresh_source_hash.reset();
-        ++refresh_params_version;
+        /// An `ALTER` that changes only when and how refreshes run (the schedule, the dependencies, the
+        /// refresh settings) keeps it: it is still correct, and in `APPEND` mode a refresh that is not
+        /// skipped appends a duplicate copy of unchanged rows.
+        if (invalidate_watermark)
+        {
+            last_refresh_source_hash.reset();
+            ++refresh_params_version;
+        }
         std::vector<StorageID> deps = parseRefreshDependencies(
             new_strategy, view ? view->getStorageID().database_name : String{});
 

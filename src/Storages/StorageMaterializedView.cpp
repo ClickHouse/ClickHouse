@@ -1133,14 +1133,15 @@ void StorageMaterializedView::alter(
 
     setInMemoryMetadata(new_metadata);
 
-    /// `alterRefreshParams` makes a refresh that races with this `ALTER` discard its watermark and run
-    /// again under the new definition, which in `APPEND` mode appends the same rows twice. So skip it for
-    /// an `ALTER` that does not change what a refresh reads and produces, e.g. a `MODIFY COMMENT`.
+    /// `alterRefreshParams` with `invalidate_watermark` makes a refresh that races with this `ALTER` discard
+    /// its watermark and run again under the new definition, which in `APPEND` mode appends the same rows
+    /// twice. So do not invalidate it for an `ALTER` that does not change what a refresh reads and produces,
+    /// e.g. a `MODIFY COMMENT`, or a `MODIFY REFRESH` that changes only the schedule or the refresh settings.
     auto refresh_definition_hash = [&](const StorageInMemoryMetadata & metadata)
     {
         SipHash hash;
         if (metadata.refresh)
-            metadata.refresh->updateTreeHash(hash, /*ignore_aliases=*/ false);
+            metadata.refresh->as<const ASTRefreshStrategy &>().updateHashOfRowAffectingPart(hash);
         /// The operational entries of the query's own `SETTINGS` are left out, the same as in the persisted
         /// definition hash (`computeViewDefinitionHash`): a `MODIFY QUERY` that changes only `log_comment`
         /// reads and produces the same rows. So are its `additional_table_filters` entries keyed by a table
@@ -1161,8 +1162,10 @@ void StorageMaterializedView::alter(
         hash.update(metadata.getColumns().toString(/*include_comments=*/ false));
         return hash.get128();
     };
-    if (refresher && refresh_definition_hash(new_metadata) != refresh_definition_hash(*view_metadata))
-        refresher->alterRefreshParams(new_metadata.refresh->as<const ASTRefreshStrategy &>());
+    if (refresher)
+        refresher->alterRefreshParams(
+            new_metadata.refresh->as<const ASTRefreshStrategy &>(),
+            /*invalidate_watermark=*/ refresh_definition_hash(new_metadata) != refresh_definition_hash(*view_metadata));
 }
 
 

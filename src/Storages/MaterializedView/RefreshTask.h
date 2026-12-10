@@ -208,7 +208,8 @@ public:
     void rename(StorageID new_id, StorageID new_inner_table_id);
     /// Call when changing refresh params (ALTER MODIFY REFRESH).
     void checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strategy);
-    void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy);
+    /// `invalidate_watermark` is false if the `ALTER` does not change what a refresh reads and produces.
+    void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy, bool invalidate_watermark);
     /// Replaces the runtime-only overrides of the refresh settings. With `apply = false` only stores them,
     /// so that the next `alterRefreshParams` applies them.
     void setSettingsOverrides(SettingsChanges overrides, bool apply);
