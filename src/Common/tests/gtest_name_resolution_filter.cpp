@@ -13,6 +13,21 @@
 #include <netdb.h>
 #include <sys/socket.h>
 
+#include "config.h"
+
+#if USE_SILK
+#    include <Common/Silk/FiberScheduler.h>
+#    include <Common/Silk/tests/gtest_fiber_barrier.h>
+#    include <Common/Silk/tests/gtest_silk_scheduler.h>
+
+#    include <silk/fibers/event.h>
+#    include <silk/fibers/future.h>
+
+#    include <functional>
+#    include <thread>
+#    include <vector>
+#endif
+
 namespace DB::ErrorCodes
 {
 extern const int UNACCEPTABLE_URL;
@@ -249,3 +264,115 @@ TEST_F(NameResolutionFilterTest, InternalEndpointWithoutHost)
     EXPECT_THROW(DB::DNSResolver::instance().resolveAddressList("127.0.0.8", 50010), DB::Exception);
     EXPECT_THROW(DB::DNSResolver::instance().resolveHost("127.0.0.8"), DB::Exception);
 }
+
+#if USE_SILK
+namespace
+{
+
+/// A Silk fiber that is not started by `Silk::spawn`, as a library that uses Silk directly starts it:
+/// `FiberLocal` is not swapped for it, so `InternalScope` keeps its depth by the id of the fiber.
+struct ForeignFiber
+{
+    std::function<void()> task;
+
+    static int main(ForeignFiber * fiber) noexcept
+    {
+        fiber->task();
+        return 0;
+    }
+};
+
+int runForeignFiber(std::function<void()> task, silk::FiberFuture & future)
+{
+    return silk::FiberScheduler::run(&ForeignFiber::main, ForeignFiber{.task = std::move(task)}, /* category = */ 0, &future);
+}
+
+}
+
+/// The scope of a foreign fiber exempts that fiber only, across its suspension and wherever it resumes, and the
+/// exemption ends with the scope. The other fibers outnumber the threads, so some of them run on the thread
+/// where the owner entered the scope (and where it may resume), and they must not be exempted by it.
+TEST_F(NameResolutionFilterTest, InternalScopeOfForeignFiber)
+{
+    initializeFiberSchedulerForTests();
+    configure(true);
+
+    const size_t other_count = 4 * std::max(1U, std::thread::hardware_concurrency()) + 1;
+
+    silk::FiberEvent scope_entered;
+    /// The owner and the other fibers: the owner resumes after all other fibers have checked the host.
+    SilkTests::FiberBarrier others_checked(other_count + 1);
+
+    bool owner_is_foreign = false;
+    bool owner_allowed_before_suspension = false;
+    bool owner_allowed_after_resumption = false;
+    bool owner_has_same_id_after_resumption = false;
+    bool owner_allowed_after_scope = true;
+    std::vector<char> other_allowed(other_count, 1);
+    std::vector<char> other_is_foreign(other_count, 0);
+
+    std::vector<silk::FiberFuture> futures(other_count + 1);
+
+    /// The started fibers use the locals above, so they finish before the test returns, also when a start fails.
+    size_t started = 0;
+    if (runForeignFiber([&]
+        {
+            const auto id = Silk::getCurrentForeignFiberId();
+            owner_is_foreign = id.has_value();
+            {
+                DB::NameResolutionFilter::InternalScope internal_scope;
+                owner_allowed_before_suspension = DB::NameResolutionFilter::isAllowed("127.0.0.2");
+                scope_entered.set();
+                others_checked.arriveAndWait();
+                owner_has_same_id_after_resumption = Silk::getCurrentForeignFiberId() == id;
+                owner_allowed_after_resumption = DB::NameResolutionFilter::isAllowed("127.0.0.2");
+            }
+            owner_allowed_after_scope = DB::NameResolutionFilter::isAllowed("127.0.0.2");
+        }, futures[0]) == 0)
+    {
+        ++started;
+        while (started < other_count + 1 && runForeignFiber([&, i = started - 1]
+            {
+                scope_entered.wait();
+                other_is_foreign[i] = Silk::getCurrentForeignFiberId().has_value();
+                other_allowed[i] = DB::NameResolutionFilter::isAllowed("127.0.0.2");
+                others_checked.arriveAndWait();
+            }, futures[started]) == 0)
+            ++started;
+    }
+
+    /// The participants that did not start must not leave the started ones waiting.
+    others_checked.dropParticipants(other_count + 1 - started);
+
+    for (size_t i = 0; i < started; ++i)
+        futures[i].wait();
+    ASSERT_EQ(started, other_count + 1);
+
+    EXPECT_TRUE(owner_is_foreign);
+    EXPECT_TRUE(owner_allowed_before_suspension);
+    EXPECT_TRUE(owner_has_same_id_after_resumption);
+    EXPECT_TRUE(owner_allowed_after_resumption);
+    EXPECT_FALSE(owner_allowed_after_scope);
+    for (size_t i = 0; i < other_count; ++i)
+    {
+        EXPECT_TRUE(other_is_foreign[i]) << "fiber " << i;
+        EXPECT_FALSE(other_allowed[i]) << "fiber " << i;
+    }
+
+    /// Nothing is left exempted on any thread: neither on this one nor on the threads that ran the fibers.
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.2"));
+    std::vector<silk::FiberFuture> checks(other_count);
+    std::vector<char> allowed_after(other_count, 1);
+    size_t checks_started = 0;
+    while (checks_started < other_count && runForeignFiber([&, i = checks_started]
+        {
+            allowed_after[i] = DB::NameResolutionFilter::isAllowed("127.0.0.2");
+        }, checks[checks_started]) == 0)
+        ++checks_started;
+    for (size_t i = 0; i < checks_started; ++i)
+        checks[i].wait();
+    ASSERT_EQ(checks_started, other_count);
+    for (size_t i = 0; i < other_count; ++i)
+        EXPECT_FALSE(allowed_after[i]) << "fiber " << i;
+}
+#endif
