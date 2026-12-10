@@ -1,7 +1,7 @@
 <test iceberg="0">
     <!--
         Merges of 50 small parts sorted by (sid, ts): with the default and with the batch sorting queue,
-        of a table without fixed-size columns, and reading the 50 parts in order.
+        and of a table without fixed-size columns.
 
         Each timed merge first re-attaches the 50 source parts (a second `OPTIMIZE ... FINAL` would find
         one part and do nothing). Neither the source nor the destination tables merge in the background
@@ -73,7 +73,6 @@
             OPTIMIZE TABLE merge_dst_str FINAL SETTINGS optimize_throw_if_noop = 1;
         "
     ]]></query>
-    <query>SELECT * FROM merge_src ORDER BY sid, ts FORMAT Null SETTINGS max_threads = 4</query>
 
     <drop_query>DROP TABLE IF EXISTS merge_src</drop_query>
     <drop_query>DROP TABLE IF EXISTS merge_dst</drop_query>

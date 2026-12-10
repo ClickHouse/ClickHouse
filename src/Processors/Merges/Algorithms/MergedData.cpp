@@ -278,6 +278,20 @@ Chunk MergedData::pull()
     return chunk;
 }
 
+NO_INLINE bool MergedData::hasEnoughFixedSizeBytes() const
+{
+    size_t merged_bytes = fixed_size_base_bytes + merged_rows * fixed_size_bytes_per_row;
+    if (merged_bytes >= max_block_size_bytes)
+        return true;
+    for (size_t i : other_columns)
+    {
+        merged_bytes += columns[i]->byteSize();
+        if (merged_bytes >= max_block_size_bytes)
+            return true;
+    }
+    return false;
+}
+
 bool MergedData::hasEnoughRows() const
 {
     /// If full chunk was or is going to be inserted, then we must pull it.
@@ -294,15 +308,8 @@ bool MergedData::hasEnoughRows() const
     {
         if (count_fixed_size_bytes && !may_have_replicated_columns)
         {
-            size_t merged_bytes = fixed_size_base_bytes + merged_rows * fixed_size_bytes_per_row;
-            if (merged_bytes >= max_block_size_bytes)
+            if (hasEnoughFixedSizeBytes())
                 return true;
-            for (size_t i : other_columns)
-            {
-                merged_bytes += columns[i]->byteSize();
-                if (merged_bytes >= max_block_size_bytes)
-                    return true;
-            }
         }
         else
         {

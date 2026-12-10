@@ -92,6 +92,8 @@ protected:
     VectorWithMemoryTracking<size_t> other_columns;
 
     void classifyFixedSizeColumns();
+    /// Out of line, so that `hasEnoughRows` stays small enough to be inlined into the merge loops.
+    bool hasEnoughFixedSizeBytes() const;
 };
 
 }
