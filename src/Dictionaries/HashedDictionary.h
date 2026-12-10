@@ -309,6 +309,20 @@ private:
         }
     };
 
+    /// How many keys ahead the load prefetches the cells of a hash table: the same as the lookups, and only when
+    /// the hash table does not fit in the CPU cache. The hash table grows during the load, so it is asked per block.
+    template <typename Container>
+    static size_t insertPrefetchDistance(const Container & container)
+    {
+        return getBufferSizeInBytes(container) >= getL2CacheSize() / 2 ? large_hash_tables_prefetch_distance : 0;
+    }
+
+    /// Whether the load prefetches two cache lines per key, as the lookups in a hash table that is that full do.
+    bool insertPrefetchesTwoCacheLines() const
+    {
+        return sparse && static_cast<double>(configuration.max_load_factor) >= two_cache_lines_prefetch_min_load_factor;
+    }
+
     /// Inserts the rows of a block whose keys are not in the dictionary yet into the hash map of the shard.
     /// Returns the number of the inserted rows.
     template <typename Container, typename Source>
@@ -1164,7 +1178,6 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
         key_columns.emplace_back(block.safeGetByPosition(i).column);
 
     DictionaryKeysExtractor<dictionary_key_type> keys_extractor(key_columns, arena_holder.getComplexKeyArena());
-    const size_t keys_size = keys_extractor.getKeysSize();
 
     Field column_value_to_insert;
 
@@ -1173,24 +1186,25 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
     if (unlikely(attributes_size == 0))
     {
         auto & container = no_attributes_containers[shard];
+        const bool prefetch_two_cache_lines = insertPrefetchesTwoCacheLines();
 
-        for (size_t key_index = 0; key_index < keys_size; ++key_index)
-        {
-            auto key = keys_extractor.extractCurrentKey();
+        keys_extractor.forEachKeyWithPrefetch(
+            insertPrefetchDistance(container),
+            [&](size_t, auto key) ALWAYS_INLINE
+            {
+                /// A key that the source returns more than once is one element, as in a dictionary with attributes,
+                /// and it is copied to the arena only when it is inserted.
+                typename std::remove_reference_t<decltype(container)>::LookupResult it;
+                bool inserted = false;
 
-            /// A key that the source returns more than once is one element, as in a dictionary with attributes,
-            /// and it is copied to the arena only when it is inserted.
-            typename std::remove_reference_t<decltype(container)>::LookupResult it;
-            bool inserted = false;
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
+                    container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted);
+                else
+                    container.emplace(key, it, inserted);
 
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted);
-            else
-                container.emplace(key, it, inserted);
-
-            new_element_count += inserted;
-            keys_extractor.rollbackCurrentKey();
-        }
+                new_element_count += inserted;
+            },
+            [&](auto key) ALWAYS_INLINE { prefetchCells(container, key, prefetch_two_cache_lines); });
 
         element_count += new_element_count;
         return;
@@ -1295,48 +1309,63 @@ size_t HashedDictionary<dictionary_key_type, sparse>::insertRows(
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     Source source)
 {
-    const size_t keys_size = keys_extractor.getKeysSize();
     NullableSet * nullable_set = attribute.is_nullable_sets.has_value() ? &(*attribute.is_nullable_sets)[shard] : nullptr;
+    const bool prefetch_two_cache_lines = insertPrefetchesTwoCacheLines();
     size_t new_element_count = 0;
 
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        auto key = keys_extractor.extractCurrentKey();
-
-        /// The hash map and the set of the keys with NULL values have the same hash function,
-        /// so the hash of the key is calculated once, and not for every lookup and insertion.
-        /// The loop is memory-bound, and the fewer instructions it has per row, the more rows the CPU has in flight.
-        const size_t hash = container.hash(key);
-
-        if (container.find(key, hash) != nullptr || (nullable_set && nullable_set->find(key, hash) != nullptr))
+    /// The loop is bound by the memory: the hash table of a large dictionary is not in the CPU cache, and every key is
+    /// in another place of it. So the cells of the keys ahead are prefetched, and the hash table is probed once per key:
+    /// the insertion itself finds out whether the key is already there. A lookup followed by an insertion walks the same
+    /// collision resolution chain twice, and in a hash table that is 90% full the chains are long.
+    keys_extractor.forEachKeyWithPrefetch(
+        insertPrefetchDistance(container),
+        [&](size_t key_index, auto key) ALWAYS_INLINE
         {
-            keys_extractor.rollbackCurrentKey();
-            continue;
-        }
+            /// The hash map and the set of the keys with NULL values have the same hash function,
+            /// so the hash of the key is calculated once.
+            const size_t hash = container.hash(key);
 
-        if constexpr (std::is_same_v<KeyType, std::string_view>)
-            key = copyStringInArena(*string_arenas[shard], key);
+            if (nullable_set)
+            {
+                if (source.isNull(key_index))
+                {
+                    if (container.find(key, hash) != nullptr)
+                        return;
 
-        if (nullable_set && source.isNull(key_index))
-        {
-            typename NullableSet::LookupResult it;
-            bool inserted = false;
-            nullable_set->emplace(key, it, inserted, hash);
-        }
-        else
-        {
-            /// In the Robin Hood mode the next insert may move the cell, so the value is set at once.
-            typename Container::value_type value{key, source.get(key_index)};
+                    typename NullableSet::LookupResult it;
+                    bool inserted = false;
+
+                    if constexpr (std::is_same_v<KeyType, std::string_view>)
+                        nullable_set->emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted, hash);
+                    else
+                        nullable_set->emplace(key, it, inserted, hash);
+
+                    new_element_count += inserted;
+                    return;
+                }
+
+                if (!nullable_set->empty() && nullable_set->find(key, hash) != nullptr)
+                    return;
+            }
+
+            /// A key is copied to the arena only when it is inserted.
             typename Container::LookupResult it;
             bool inserted = false;
-            container.emplace(key, it, inserted, hash);
-            if (inserted)
-                it->setMapped(value);
-        }
 
-        ++new_element_count;
-        keys_extractor.rollbackCurrentKey();
-    }
+            if constexpr (std::is_same_v<KeyType, std::string_view>)
+                container.emplace(ArenaKeyHolder{key, *string_arenas[shard]}, it, inserted, hash);
+            else
+                container.emplace(key, it, inserted, hash);
+
+            if (inserted)
+            {
+                /// In the Robin Hood mode the next insert may move the cell, so the value is set at once.
+                /// If reading the value throws, the load fails as a whole, and nothing reads the cell without a value.
+                it->setMapped(typename Container::value_type{it->getKey(), source.get(key_index)});
+                ++new_element_count;
+            }
+        },
+        [&](auto key) ALWAYS_INLINE { prefetchCells(container, key, prefetch_two_cache_lines); });
 
     return new_element_count;
 }
