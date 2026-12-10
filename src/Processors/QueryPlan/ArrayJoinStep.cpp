@@ -405,6 +405,10 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     if (has_only_sizes_columns && ctx.step_version < 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "ArrayJoinStep: sizes-only columns are not expected in ArrayJoin step version {}", ctx.step_version);
 
+    /// the filter would read the elements of a sizes-only array
+    if (has_only_sizes_columns && has_element_filter)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "ArrayJoinStep: an element filter cannot be combined with sizes-only columns");
+
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
 
