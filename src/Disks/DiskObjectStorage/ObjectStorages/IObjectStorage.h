@@ -202,10 +202,10 @@ struct RelativePathWithMetadata
     /// decoded from the object, such as the columns cache and the Vortex metadata cache, are not
     /// used for an object without it.
     std::optional<String> path_for_content_cache;
-    /// The identity of the credentials of the read, or an empty string if a request with them has authorized the read
-    /// or if the server reads the object with its own permissions. A reader can be allowed to list the objects but not
-    /// to read them, so the Vortex metadata cache, which answers without a request, is not used for an object without
-    /// it.
+    /// The identity of the credentials of the read. An empty string if the server reads the object with its own
+    /// permissions, or if the identity is not known but a request with the credentials has authorized the read. A
+    /// reader can be allowed to list the objects but not to read them, so the Vortex metadata cache, which answers
+    /// without a request, is not used for an object without it.
     std::optional<String> credentials_identity_for_content_cache;
     /// The type of the storage, which decides the source grant required to see the entries of the
     /// columns cache. It stays `None` for an object that the columns cache does not take, see

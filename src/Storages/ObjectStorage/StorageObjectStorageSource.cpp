@@ -2619,10 +2619,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 || !webObjectHasSeveralURLs(*object_with_metadata, assert_cast<const WebObjectStorage &>(*object_storage)))
                 object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
             /// The metadata from a listing proves only the permission to list the objects, not to read them.
-            if (object_read_authorized)
-                object_with_metadata->credentials_identity_for_content_cache = String{};
-            else
-                object_with_metadata->credentials_identity_for_content_cache = getCredentialsIdentity(*object_storage);
+            auto credentials_identity = getCredentialsIdentity(*object_storage);
+            if (!credentials_identity && object_read_authorized)
+                credentials_identity = String{};
+            object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
