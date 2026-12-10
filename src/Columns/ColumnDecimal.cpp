@@ -18,6 +18,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/ColumnMemoryHolder.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
 #include <Columns/MaskOperations.h>
@@ -465,6 +466,20 @@ void ColumnDecimal<T>::doInsertRangeFrom(const IColumn & src, size_t start, size
 }
 
 template <is_decimal T>
+ColumnPtr ColumnDecimal<T>::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    if (start > data.size() || length > data.size() - start)
+        throwSliceOutOfBound("ColumnDecimal<T>", start, length, data.size());
+
+    if (start == 0 && length == data.size() && &owner == this)
+        return this->getPtr();
+
+    auto res = this->create(0, scale);
+    borrowRangeOfColumnArray(res->data, data, start, length, owner);
+    return res;
+}
+
+template <is_decimal T>
 void ColumnDecimal<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
@@ -544,6 +559,15 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     if (size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
 
+    if (data.isBorrowed())
+    {
+        /// The values cannot be moved within the memory of another column (see `slice`): the ones that pass
+        /// the filter go to memory of this column's own, and the others are not copied at all.
+        auto filtered = static_cast<const Self &>(*this).filter(filt, countBytesInFilter(filt));
+        data.swap(assert_cast<Self &>(filtered->assumeMutableRef()).data);
+        return;
+    }
+
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + size;
     const T * data_pos = data.data();
@@ -596,6 +620,8 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
 template <is_decimal T>
 void ColumnDecimal<T>::expand(IColumn::FilterView mask, bool inverted)
 {
+    /// The values are moved in place.
+    data.makeOwned();
     expandDataByMask<T>(data, mask, inverted);
 }
 
@@ -689,6 +715,8 @@ void ColumnDecimal<T>::getExtremes(Field & min, Field & max, size_t start, size_
 template <is_decimal T>
 void ColumnDecimal<T>::updateAt(const IColumn & src, size_t dst_pos, size_t src_pos)
 {
+    /// Before the view of the source is taken: the source can be this column.
+    data.makeOwned();
     const auto & src_data = assert_cast<const Self &>(src).getData();
     data[dst_pos] = src_data[src_pos];
 }

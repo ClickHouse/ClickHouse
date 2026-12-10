@@ -53,6 +53,9 @@ public:
 
     MutableColumnPtr cloneResized(size_t size) const override;
 
+    /// The result refers to the bytes of this column instead of copying them.
+    [[nodiscard]] ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
+
     size_t size() const override
     {
         return chars.size() / n;
@@ -218,6 +221,12 @@ public:
         chars.shrink_to_fit();
     }
 
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void ensureOwnership() override
+    {
+        chars.makeOwned();
+    }
+
     void resize(size_t size)
     {
         chars.resize(n * size);
@@ -246,7 +255,15 @@ public:
 
     /// Specialized part of interface, not from IColumn.
     void insertString(const String & string) { insertData(string.c_str(), string.size()); }
-    Chars & getChars() { return chars; }
+
+    /// If the column refers to the memory of another column (see `slice`), the non-constant method copies it first,
+    /// so what it returns can be modified.
+    Chars & getChars()
+    {
+        chars.makeOwned();
+        return chars;
+    }
+
     CharsView getChars() const { return chars; }
 
     size_t getN() const { return n; }

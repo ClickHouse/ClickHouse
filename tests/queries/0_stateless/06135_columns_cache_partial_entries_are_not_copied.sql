@@ -1,0 +1,135 @@
+-- Tags: no-parallel
+-- no-parallel: the reads below must be served from the columns cache, which is server-wide: `SYSTEM DROP COLUMNS CACHE`
+-- drops the entries of every test, and the tests that fill the cache at the same time lower its admission probability,
+-- so that the first read may write nothing to it.
+
+-- A read that needs a part of an entry of the columns cache gets columns that refer to the memory of the cached columns
+-- instead of copies of the rows. Whatever the query does with such columns - filters them in place, appends to them,
+-- sorts them, aggregates them - the results are the same as without the cache, and the cached columns stay intact
+-- for the next read.
+
+DROP TABLE IF EXISTS t_cc_slices_wide;
+DROP TABLE IF EXISTS t_cc_slices_compact;
+DROP TABLE IF EXISTS t_cc_slices_copy;
+
+CREATE TABLE t_cc_slices_wide
+(
+    k UInt64,
+    n UInt32,
+    d Decimal(18, 3),
+    f FixedString(5),
+    s String,
+    ns Nullable(String),
+    nn Nullable(Int64),
+    a Array(UInt16),
+    ans Array(Nullable(String)),
+    t Tuple(x UInt64, y String),
+    m Map(String, UInt64),
+    lc LowCardinality(String),
+    lcn LowCardinality(Nullable(String)),
+    v Variant(String, UInt64),
+    sp UInt64
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    ratio_of_defaults_for_sparse_serialization = 0.9;
+
+CREATE TABLE t_cc_slices_compact AS t_cc_slices_wide
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
+    ratio_of_defaults_for_sparse_serialization = 0.9;
+
+CREATE TABLE t_cc_slices_copy AS t_cc_slices_wide ENGINE = MergeTree ORDER BY k;
+
+-- 625 granules of 128 rows: a stripe of the columns cache is 256 granules, so there are two whole stripes and a part of one.
+INSERT INTO t_cc_slices_wide SELECT
+    number,
+    number % 1000,
+    toDecimal64(number, 3) / 7,
+    toFixedString(toString(number % 100000), 5),
+    repeat(toString(number % 97), number % 5),
+    if(number % 3 = 0, NULL, toString(number)),
+    if(number % 5 = 0, NULL, toInt64(number) - 40000),
+    arrayMap(x -> toUInt16(x + number % 10), range(number % 4)),
+    arrayMap(x -> if(x % 2 = 0, NULL, toString(x + number)), range(number % 3)),
+    (number * 3, toString(number % 13)),
+    mapFromArrays(arrayMap(x -> toString(x), range(number % 3)), arrayMap(x -> x + number, range(number % 3))),
+    toString(number % 50),
+    if(number % 7 = 0, NULL, toString(number % 20)),
+    multiIf(number % 3 = 0, NULL::Variant(String, UInt64), number % 3 = 1, toString(number)::Variant(String, UInt64), number::Variant(String, UInt64)),
+    if(number % 100 = 0, number, 0)
+FROM numbers(80000);
+
+INSERT INTO t_cc_slices_compact SELECT * FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
+
+SELECT table, groupUniqArray(part_type), sum(rows) FROM system.parts
+WHERE database = currentDatabase() AND table IN ('t_cc_slices_wide', 't_cc_slices_compact') AND active GROUP BY table ORDER BY table;
+
+-- `clickhouse-test` randomizes the reads from and writes to the columns cache: a read is served from it only with both.
+SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
+-- With parallel replicas another replica may do the reads, and their `ProfileEvents` never reach the `query_log` rows checked below.
+SET enable_parallel_replicas = 0;
+
+-- The tests that ran before may have lowered the admission probability of the cache; dropping the cache resets it.
+SYSTEM DROP COLUMNS CACHE;
+
+-- Every query below runs with the cache and without it.
+
+SELECT 'full scan';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS use_columns_cache = 0;
+
+SELECT 'blocks smaller than a stripe';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 4096, log_comment = 'cc_slices_wide_blocks';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 4096, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_block_size = 4096, log_comment = 'cc_slices_compact_blocks';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_block_size = 4096, use_columns_cache = 0;
+
+SELECT 'a range inside a stripe';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 40000 AND 50000 SETTINGS log_comment = 'cc_slices_wide_range';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 40000 AND 50000 SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 40000 AND 50000 SETTINGS log_comment = 'cc_slices_compact_range';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 40000 AND 50000 SETTINGS use_columns_cache = 0;
+
+SELECT 'rows filtered in place';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, log_comment = 'cc_slices_wide_prewhere';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, log_comment = 'cc_slices_compact_prewhere';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, use_columns_cache = 0;
+
+SELECT 'rows filtered into new columns';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 8192, optimize_move_to_prewhere = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 8192, optimize_move_to_prewhere = 0, use_columns_cache = 0;
+
+SELECT 'sorting';
+SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 4096;
+SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 4096, use_columns_cache = 0;
+
+SELECT 'aggregation';
+SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_compact GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 4096;
+SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_compact GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 4096, use_columns_cache = 0;
+
+-- The blocks of the read are squashed for the insertion: the rows of the next blocks are appended to the columns of the first one.
+SELECT 'appending to the columns of a block';
+INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_wide SETTINGS max_block_size = 4096, log_comment = 'cc_slices_wide_insert';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_copy SETTINGS use_columns_cache = 0;
+TRUNCATE TABLE t_cc_slices_copy;
+INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS max_block_size = 4096;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_copy SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS use_columns_cache = 0;
+
+SELECT 'the cached columns are intact';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS log_comment = 'cc_slices_wide_again';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS log_comment = 'cc_slices_compact_again';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['ColumnsCacheHits'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'cc\_slices\_%'
+ORDER BY log_comment;
+
+DROP TABLE t_cc_slices_wide;
+DROP TABLE t_cc_slices_compact;
+DROP TABLE t_cc_slices_copy;

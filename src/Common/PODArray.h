@@ -2,6 +2,8 @@
 
 #include <base/getPageSize.h>
 #include <boost/noncopyable.hpp>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
+#include <boost/smart_ptr/intrusive_ref_counter.hpp>
 #include <Common/Allocator.h>
 #include <Common/BitHelpers.h>
 #include <Common/PODArray_fwd.h>
@@ -12,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <numeric>
+#include <type_traits>
 
 #ifndef NDEBUG
 #include <sys/mman.h>
@@ -60,11 +63,27 @@ namespace DB
   *  and we must avoid larger object size due to storing the same parameters in each object.
   * This is required for states of aggregate functions.
   *
+  * An array that has both paddings and uses the default allocator (`PaddedPODArray`, the array of columns)
+  *  can also refer to memory that it does not own, see `borrow`.
+  *
   * TODO Pass alignment to Allocator.
   * TODO Allow greater alignment than alignof(T). Example: array of char aligned to page size.
   */
 static constexpr size_t empty_pod_array_size = 1024;
 alignas(std::max_align_t) extern const char empty_pod_array[empty_pod_array_size];
+
+/** Keeps alive the memory that an array refers to without owning it, see `PODArray::borrow`.
+  * The owner of the memory is behind this interface: another column, an entry of a cache,
+  *  a buffer of another library. The array only holds a reference, and the memory must stay valid
+  *  and unchanged until the last reference is gone.
+  */
+class IBorrowedMemoryHolder : public boost::intrusive_ref_counter<IBorrowedMemoryHolder>
+{
+public:
+    virtual ~IBorrowedMemoryHolder() = default;
+};
+
+using BorrowedMemoryHolderPtr = boost::intrusive_ptr<const IBorrowedMemoryHolder>;
 
 namespace PODArrayDetails
 {
@@ -90,6 +109,11 @@ inline size_t minimum_memory_for_elements(size_t num_elements, size_t element_si
         throw_alloc_error();
     return amount;
 }
+
+/// What an array that cannot borrow memory has in place of the holder of the borrowed memory: nothing.
+struct NoBorrowedMemoryHolder
+{
+};
 
 }
 
@@ -120,6 +144,17 @@ protected:
     char * c_end            = null;
     char * c_end_of_storage = null;    /// Does not include pad_right.
 
+    /// Whether the array can refer to memory that it does not own, see `PODArray::borrow`:
+    /// the arrays of columns, which have both paddings and use the default allocator.
+    /// The other arrays (in the states of aggregate functions, in hash tables, with memory on the stack or in an arena)
+    /// have nothing in place of the holder and no code for it.
+    static constexpr bool can_borrow = pad_left_ != 0 && pad_right_ != 0 && std::is_same_v<TAllocator, Allocator<false>>;
+
+    /// Not empty if the array refers to memory that it does not own. Then the memory is [c_start, c_end),
+    /// and c_end_of_storage is equal to c_start: the array has no capacity, so every method that appends
+    /// or reserves goes to `realloc`, which copies the elements to memory of the array's own.
+    [[no_unique_address]] std::conditional_t<can_borrow, BorrowedMemoryHolderPtr, PODArrayDetails::NoBorrowedMemoryHolder> borrowed_memory_holder;
+
     void alloc_for_num_elements(size_t num_elements) /// NOLINT
     {
         alloc(PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, pad_right));
@@ -145,7 +180,36 @@ protected:
 
         unprotect();
 
+        /// Borrowed memory is released by its holder.
+        if (isBorrowed())
+            return;
+
         TAllocator::free(c_start - pad_left, allocated_bytes());
+    }
+
+    /// Copies the elements from the borrowed memory to newly allocated memory of at least `bytes` bytes
+    /// (and enough for the elements), and releases the borrowed memory.
+    template <typename ... TAllocatorParams>
+    NO_INLINE void reallocBorrowed(size_t bytes, TAllocatorParams &&... allocator_params)
+    {
+        const char * borrowed_start = c_start;
+        size_t size_in_bytes = c_end - c_start;
+
+        bytes = std::max(bytes, PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right));
+
+        /// If the allocation throws, the array still refers to the borrowed memory.
+        char * allocated = reinterpret_cast<char *>(TAllocator::alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...));
+
+        c_start = allocated + pad_left;
+        c_end = c_start + size_in_bytes;
+        c_end_of_storage = allocated + bytes - pad_right;
+
+        /// The element before the borrowed memory is whatever precedes it in the memory of its owner.
+        memset(c_start - ELEMENT_SIZE, 0, ELEMENT_SIZE);
+        memcpy(c_start, borrowed_start, size_in_bytes);
+
+        /// After the copy: this may free the borrowed memory.
+        borrowed_memory_holder.reset();
     }
 
     template <typename ... TAllocatorParams>
@@ -155,6 +219,15 @@ protected:
         {
             alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...);
             return;
+        }
+
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder)
+            {
+                reallocBorrowed(bytes, std::forward<TAllocatorParams>(allocator_params)...);
+                return;
+            }
         }
 
         unprotect();
@@ -180,6 +253,13 @@ protected:
         return (stack_threshold > 0) && (allocated_bytes() <= stack_threshold);
     }
 
+    /// For `swap`: the arrays exchange what keeps their borrowed memory alive together with the pointers.
+    void swapBorrowedMemoryHolder(PODArrayBase & rhs)
+    {
+        if constexpr (can_borrow)
+            borrowed_memory_holder.swap(rhs.borrowed_memory_holder);
+    }
+
     /// NO_INLINE functions for slow paths of otherwise fast small inlinable functions.
 
     template <typename ... TAllocatorParams>
@@ -191,6 +271,12 @@ protected:
             // memory issue such as corruption could appear in edge case.
             realloc(std::max(integerRoundUp(initial_bytes, ELEMENT_SIZE),
                              PODArrayDetails::minimum_memory_for_elements(1, ELEMENT_SIZE, pad_left, pad_right)),
+                    std::forward<TAllocatorParams>(allocator_params)...);
+        }
+        else if (isBorrowed())
+        {
+            /// Borrowed memory has no capacity: twice the memory of the elements, as if the array was full.
+            realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right) * 2,
                     std::forward<TAllocatorParams>(allocator_params)...);
         }
         else
@@ -265,6 +351,10 @@ public:
     template <typename ... TAllocatorParams>
     void shrink_to_fit(TAllocatorParams &&... allocator_params)
     {
+        /// An array that refers to borrowed memory has no memory of its own to give back.
+        if (isBorrowed())
+            return;
+
         realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
@@ -289,9 +379,33 @@ public:
         c_end += ELEMENT_SIZE;
     }
 
+    /// Whether the array refers to memory that it does not own, see `PODArray::borrow`.
+    [[nodiscard]] bool isBorrowed() const
+    {
+        if constexpr (can_borrow)
+            return static_cast<bool>(borrowed_memory_holder);
+        else
+            return false;
+    }
+
+    /// If the array refers to borrowed memory, copies the elements to memory of the array's own.
+    /// Must be called before the elements are modified in place.
+    ALWAYS_INLINE void makeOwned()
+    {
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder) [[unlikely]]
+                reallocBorrowed(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right)));
+        }
+    }
+
     void protect()
     {
 #ifndef NDEBUG
+        /// Borrowed memory belongs to another object, and the pages around it are not the array's to protect.
+        if (isBorrowed())
+            return;
+
         protectImpl(PROT_READ);
         mprotected = true;
 #endif
@@ -385,6 +499,50 @@ public:
     {
         this->swap(other);
         return *this;
+    }
+
+    /** Makes the array refer to `borrowed_size` elements at `borrowed_begin` without copying them, instead of memory of its own.
+      * `holder` keeps that memory alive. What the array had before is released.
+      *
+      * The memory must look like the memory of an array to its readers: `pad_left` bytes before the elements
+      *  and `pad_right` bytes after them are readable (a range of elements of another array always is),
+      *  and nobody changes the elements while something refers to them.
+      *
+      * The array does not write to borrowed memory by itself. It has no capacity, so every method that appends
+      *  or reserves first copies the elements to memory of the array's own, and after that the array is an ordinary one.
+      * But the methods that give out non-constant references, pointers and iterators (`operator[]`, `data`, `begin`
+      *  and so on) check nothing: call `makeOwned` before the elements are modified in place.
+      */
+    void borrow(const T * borrowed_begin, size_t borrowed_size, BorrowedMemoryHolderPtr holder)
+        requires Base::can_borrow
+    {
+        chassert(holder);
+
+        size_t borrowed_bytes = PODArrayDetails::byte_size(borrowed_size, sizeof(T));
+
+        this->dealloc();
+        this->borrowed_memory_holder.reset();
+        this->c_start = Base::null;
+        this->c_end = Base::null;
+        this->c_end_of_storage = Base::null;
+
+        if (!borrowed_bytes)
+            return;
+
+        this->c_start = const_cast<char *>(reinterpret_cast<const char *>(borrowed_begin));
+        this->c_end = this->c_start + borrowed_bytes;
+        this->c_end_of_storage = this->c_start;
+        this->borrowed_memory_holder = std::move(holder);
+    }
+
+    /// What keeps the borrowed memory alive, or nullptr if the array owns its memory.
+    /// Another array can refer to a part of the same memory with it.
+    [[nodiscard]] BorrowedMemoryHolderPtr getBorrowedMemoryHolder() const
+    {
+        if constexpr (Base::can_borrow)
+            return this->borrowed_memory_holder;
+        else
+            return nullptr;
     }
 
     T * data() { return t_start(); }
@@ -631,6 +789,7 @@ public:
                 std::swap(dest.c_start, src.c_start);
                 std::swap(dest.c_end, src.c_end);
                 std::swap(dest.c_end_of_storage, src.c_end_of_storage);
+                dest.swapBorrowedMemoryHolder(src);
             }
         };
 
@@ -693,6 +852,7 @@ public:
             std::swap(this->c_start, rhs.c_start);
             std::swap(this->c_end, rhs.c_end);
             std::swap(this->c_end_of_storage, rhs.c_end_of_storage);
+            this->swapBorrowedMemoryHolder(rhs);
         }
     }
 
@@ -728,6 +888,16 @@ public:
 
     void erase(const_iterator first, const_iterator last)
     {
+        if (this->isBorrowed())
+        {
+            /// The elements after the range are moved in place.
+            size_t first_index = first - begin();
+            size_t last_index = last - begin();
+            this->makeOwned();
+            first = begin() + first_index;
+            last = begin() + last_index;
+        }
+
         iterator first_no_const = const_cast<iterator>(first);
         iterator last_no_const = const_cast<iterator>(last);
 

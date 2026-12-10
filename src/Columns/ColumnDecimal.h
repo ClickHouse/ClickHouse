@@ -53,6 +53,8 @@ public:
     void reserve(size_t n) final { data.reserve_exact(n); }
     [[nodiscard]] size_t capacity() const final { return data.capacity(); }
     void shrinkToFit() final { data.shrink_to_fit(); }
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void ensureOwnership() final { data.makeOwned(); }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertFrom(const IColumn & src, size_t n) final
@@ -140,6 +142,9 @@ public:
 
     [[nodiscard]] MutableColumnPtr cloneResized(size_t size) const final;
 
+    /// The result refers to the values of this column instead of copying them.
+    [[nodiscard]] ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const final;
+
     Field operator[](size_t n) const final { return DecimalField<ValueType>(data[n], scale); }
     void get(size_t n, Field & res) const final { res = (*this)[n]; }
     void getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const IColumn::Options &options) const final;
@@ -176,10 +181,23 @@ public:
     [[nodiscard]] ColumnPtr compress(bool force_compression) const final;
 
     void insertValue(const T value) { data.push_back(value); }
-    Container & getData() { return data; }
+
+    /// If the column refers to the memory of another column (see `slice`), the non-constant methods copy it first,
+    /// so what they return can be modified.
+    Container & getData()
+    {
+        data.makeOwned();
+        return data;
+    }
+
     ContainerView getData() const { return data; }
     const T & getElement(size_t n) const { return data[n]; }
-    T & getElement(size_t n) { return data[n]; }
+
+    T & getElement(size_t n)
+    {
+        data.makeOwned();
+        return data[n];
+    }
 
     [[nodiscard]] UInt32 getScale() const { return scale; }
 

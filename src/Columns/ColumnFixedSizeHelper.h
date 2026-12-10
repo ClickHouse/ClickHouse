@@ -48,6 +48,9 @@ public:
         auto * array = reinterpret_cast<PODArrayBase<ELEMENT_SIZE, 4096, Allocator<false>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD> *>(
             reinterpret_cast<char *>(this) + sizeof(*this));
         array->resize(size);
+        /// The caller writes to the array, so it must not refer to memory that it does not own
+        /// (`resize` leaves it as it is if the new size needs no capacity).
+        array->makeOwned();
         return const_cast<char *>(array->raw_data());
     }
 };

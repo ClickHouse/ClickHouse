@@ -169,6 +169,13 @@ NO_INLINE void throwInsertRangeFromOutOfBound(std::string_view column_name, size
         start, length, column_name, size);
 }
 
+NO_INLINE void throwSliceOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size)
+{
+    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+        "Parameters start = {}, length = {} are out of bound in {}::slice method (size = {})",
+        start, length, column_name, size);
+}
+
 
 namespace
 {

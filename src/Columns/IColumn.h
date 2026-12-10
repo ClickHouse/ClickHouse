@@ -287,6 +287,35 @@ public:
         return res;
     }
 
+    /// Same as `cut`, but the result may refer to the memory of this column instead of copying the range.
+    /// Then the result keeps this column alive, with all of its memory, however small the range is,
+    /// and this column must not be modified in place (through `assumeMutable`) while the result exists.
+    /// So it is for a range that does not outlive the column by much, or that is a large part of it:
+    /// a block served from a cache entry, a piece of a block that is passed on in pieces.
+    /// As with `cut`, use `IColumn::mutate` before modifying the result: a column that refers to the memory
+    /// of another one copies it before it changes anything, so the other column is never affected.
+    /// `ensureOwnership` makes the result independent of this column.
+    /// Columns that cannot share their memory copy the range, as `cut` does.
+    [[nodiscard]] Ptr slice(size_t start, size_t length) const
+    {
+        return sliceImpl(start, length, *this);
+    }
+
+    /// What `slice` does for this column. `owner` is the column that `slice` was called for: this column,
+    /// or the one that this column is a part of, whose `sliceImpl` calls this method for its parts.
+    /// For the memory of `owner` and of its parts that the result refers to, it keeps `owner` alive, not the parts
+    /// (and if that memory is not their own, the column that it belongs to), so the reference count of a column
+    /// tells whether its memory is still in use. The result is this column itself only for the whole range of `owner`.
+    [[nodiscard]] virtual Ptr sliceImpl(size_t start, size_t length, const IColumn & owner) const
+    {
+        if (&owner == this)
+            return cut(start, length);
+
+        MutablePtr res = cloneEmpty();
+        res->insertRangeFrom(*this, start, length);
+        return res;
+    }
+
     /// Appends new value at the end of column (column's size is increased by 1).
     /// Is used to transform raw strings to Blocks (for example, inside input format parsers)
     virtual void insert(const Field & x) = 0;

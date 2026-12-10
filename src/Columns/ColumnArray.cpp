@@ -369,6 +369,44 @@ MutableColumnPtr ColumnArray::cloneResized(size_t to_size) const
 }
 
 
+ColumnPtr ColumnArray::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    OffsetsView src_offsets = getOffsets();
+    size_t rows = src_offsets.size();
+
+    if (start > rows || length > rows - start)
+        throwSliceOutOfBound("ColumnArray", start, length, rows);
+
+    if (start == 0 && length == rows && &owner == this)
+        return getPtr();
+
+    size_t nested_offset = offsetAt(start);
+    size_t nested_end = offsetAt(start + length);
+    if (nested_end < nested_offset)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Offsets of ColumnArray are not monotonic: {} at row {}, {} at row {}", nested_offset, start, nested_end, start + length);
+
+    ColumnPtr res_data = data->sliceImpl(nested_offset, nested_end - nested_offset, owner);
+
+    /// The offsets are counted from the start of the nested column, so only a range from the first row can share them.
+    ColumnPtr res_offsets;
+    if (start == 0)
+    {
+        res_offsets = offsets->sliceImpl(0, length, owner);
+    }
+    else
+    {
+        auto rebased_offsets = ColumnOffsets::create(length);
+        Offsets & res_offsets_data = rebased_offsets->getData();
+        for (size_t i = 0; i < length; ++i)
+            res_offsets_data[i] = src_offsets[start + i] - nested_offset;
+        res_offsets = std::move(rebased_offsets);
+    }
+
+    return ColumnArray::create(res_data, res_offsets);
+}
+
+
 size_t ColumnArray::size() const
 {
     return getOffsets().size();
@@ -895,6 +933,7 @@ void ColumnArray::shrinkToFit()
 void ColumnArray::ensureOwnership()
 {
     getData().ensureOwnership();
+    getOffsetsColumn().ensureOwnership();
 }
 
 size_t ColumnArray::byteSize() const

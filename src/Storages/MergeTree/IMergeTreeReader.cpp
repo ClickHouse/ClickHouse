@@ -838,12 +838,12 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
         /// `groupConcat`) have a sparse fast path that processes non-defaults first and all
         /// defaults at the end, while the full path preserves the natural row order.
         ///
-        /// Rows that are the whole entry are the cached column itself, shared with the cache;
-        /// other rows are a copy, which the read may go on to modify.
-        if (offset == 0 && rows == cached_column.size())
-            shared_columns[pos] = entry.column;
-        else
-            res_columns[pos] = IColumn::mutate(cached_column.cut(offset, rows));
+        /// The rows are not copied. Rows that are the whole entry are the cached column itself, shared with
+        /// the cache. Other rows are a column that refers to the memory of the cached one, see `IColumn::slice`
+        /// (the types of columns that cannot do that copy the rows). Either way the result keeps the cached column
+        /// alive and never changes it: if the read goes on to append to the result, see `takeColumnForAppending`,
+        /// the rows are copied at that point.
+        shared_columns[pos] = cached_column.slice(offset, rows);
         return;
     }
 

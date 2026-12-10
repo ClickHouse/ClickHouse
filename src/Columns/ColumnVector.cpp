@@ -8,6 +8,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMemoryHolder.h>
 #include <Columns/CompressTable.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
@@ -1006,6 +1007,20 @@ void ColumnVector<T>::insertFromEither(
 }
 
 template <typename T>
+ColumnPtr ColumnVector<T>::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    if (start > data.size() || length > data.size() - start)
+        throwSliceOutOfBound("ColumnVector<T>", start, length, data.size());
+
+    if (start == 0 && length == data.size() && &owner == this)
+        return this->getPtr();
+
+    auto res = this->create();
+    borrowRangeOfColumnArray(res->data, data, start, length, owner);
+    return res;
+}
+
+template <typename T>
 ColumnPtr ColumnVector<T>::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = data.size();
@@ -1061,6 +1076,15 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     if (size != filter_size)
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filter_size, size);
 
+    if (data.isBorrowed())
+    {
+        /// The values cannot be moved within the memory of another column (see `slice`): the ones that pass
+        /// the filter go to memory of this column's own, and the others are not copied at all.
+        auto filtered = static_cast<const Self &>(*this).filter(filt, countBytesInFilter(filt));
+        data.swap(assert_cast<Self &>(filtered->assumeMutableRef()).data);
+        return;
+    }
+
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + size;
     const T * data_pos = data.data();
@@ -1103,6 +1127,8 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
 template <typename T>
 void ColumnVector<T>::expand(IColumn::FilterView mask, bool inverted)
 {
+    /// The values are moved in place.
+    data.makeOwned();
     expandDataByMask<T>(data, mask, inverted);
 }
 
@@ -1112,6 +1138,9 @@ void ColumnVector<T>::applyZeroMap(IColumn::FilterView filt, bool inverted)
     size_t size = data.size();
     if (size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
+
+    /// The values are modified in place.
+    data.makeOwned();
 
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + size;
@@ -1343,6 +1372,8 @@ ColumnPtr ColumnVector<T>::createWithOffsets(IColumn::OffsetsView offsets, const
 template <typename T>
 void ColumnVector<T>::updateAt(const IColumn & src, size_t dst_pos, size_t src_pos)
 {
+    /// Before the view of the source is taken: the source can be this column.
+    data.makeOwned();
     const auto & src_data = assert_cast<const Self &>(src).getData();
     data[dst_pos] = src_data[src_pos];
 }

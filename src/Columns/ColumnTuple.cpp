@@ -118,6 +118,20 @@ MutableColumnPtr ColumnTuple::cloneResized(size_t new_size) const
     return ColumnTuple::create(std::move(new_columns));
 }
 
+ColumnPtr ColumnTuple::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    /// A tuple without elements has only a length: nothing to share.
+    if (columns.empty() || (start == 0 && length == column_length && &owner == this))
+        return cut(start, length);
+
+    const size_t tuple_size = columns.size();
+    Columns new_columns(tuple_size);
+    for (size_t i = 0; i < tuple_size; ++i)
+        new_columns[i] = columns[i]->sliceImpl(start, length, owner);
+
+    return ColumnTuple::create(new_columns);
+}
+
 size_t ColumnTuple::size() const
 {
     if (columns.empty())

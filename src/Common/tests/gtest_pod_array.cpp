@@ -734,3 +734,289 @@ TEST(Common, PaddedSpan)
         EXPECT_EQ(sumOfSizes(arr), 3);
     }
 }
+
+namespace
+{
+
+/// Owns the memory that the arrays of the test borrow, and tells when it is released.
+struct TestMemoryHolder final : public IBorrowedMemoryHolder
+{
+    TestMemoryHolder(PaddedPODArray<UInt64> && array_, bool & released_) : array(std::move(array_)), released(released_) {}
+    ~TestMemoryHolder() override { released = true; }
+
+    PaddedPODArray<UInt64> array;
+    bool & released;
+};
+
+/// The holder of borrowed memory is the only thing that an array that can borrow has more than another one.
+static_assert(sizeof(PaddedPODArray<UInt64>) == sizeof(PODArray<UInt64>) + sizeof(void *));
+static_assert(sizeof(PaddedPODArray<UInt64, 4096, Allocator<true>>) == sizeof(PODArray<UInt64>));
+
+}
+
+TEST(Common, PODArrayBorrow)
+{
+    static constexpr size_t source_size = 1000;
+    static constexpr size_t start = 100;
+    static constexpr size_t length = 200;
+
+    bool released = false;
+    const UInt64 * source_data = nullptr;
+    BorrowedMemoryHolderPtr holder;
+    {
+        PaddedPODArray<UInt64> source;
+        for (size_t i = 0; i < source_size; ++i)
+            source.push_back(i);
+        source_data = source.data();
+        holder = new TestMemoryHolder(std::move(source), released);
+    }
+
+    auto borrow = [&]
+    {
+        PaddedPODArray<UInt64> arr{1, 2, 3};
+        arr.borrow(source_data + start, length, holder);
+        return arr;
+    };
+
+    /// The elements [0, `size`) of the array are the borrowed ones, and whatever the test did to the array, the source is intact.
+    auto check = [&](const PaddedPODArray<UInt64> & arr, size_t size)
+    {
+        ASSERT_GE(arr.size(), size);
+        for (size_t i = 0; i < size; ++i)
+            ASSERT_EQ(arr[i], start + i);
+        for (size_t i = 0; i < source_size; ++i)
+            ASSERT_EQ(source_data[i], i);
+    };
+
+    {
+        /// The array refers to the memory instead of copying it, and it has no capacity.
+        auto arr = borrow();
+        EXPECT_TRUE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length);
+        EXPECT_EQ(arr.capacity(), 0);
+        EXPECT_EQ(arr.data(), source_data + start);
+        EXPECT_EQ(arr.getBorrowedMemoryHolder(), holder);
+        check(arr, length);
+
+        /// A span of it is like a span of any other array.
+        PaddedSpan<const UInt64> span = arr;
+        EXPECT_EQ(span.data(), source_data + start);
+        EXPECT_EQ(span.size(), length);
+
+        /// Nothing to give back.
+        arr.shrink_to_fit();
+        EXPECT_TRUE(arr.isBorrowed());
+        EXPECT_EQ(arr.data(), source_data + start);
+    }
+
+    {
+        /// Appending copies the elements to memory of the array's own.
+        auto arr = borrow();
+        arr.push_back(7);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.getBorrowedMemoryHolder(), nullptr);
+        EXPECT_NE(arr.data(), source_data + start);
+        EXPECT_EQ(arr.size(), length + 1);
+        EXPECT_EQ(arr[length], 7);
+        /// The element before the first one is zero, as in any array, not what precedes the borrowed memory.
+        EXPECT_EQ(arr[-1], 0);
+        check(arr, length);
+
+        /// And then it is an ordinary array.
+        for (size_t i = 0; i < 10000; ++i)
+            arr.push_back(i);
+        arr[0] = 1;
+        EXPECT_EQ(arr.size(), length + 10001);
+        check(arr, 0);
+    }
+
+    {
+        /// An array that has shrunk still refers to the memory, and has no capacity for what it has lost.
+        auto arr = borrow();
+        arr.pop_back();
+        EXPECT_TRUE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length - 1);
+        arr.resize_assume_reserved(10);
+        EXPECT_TRUE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), 10);
+        EXPECT_EQ(arr.capacity(), 0);
+        EXPECT_EQ(arr.data(), source_data + start);
+
+        arr.push_back(7);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), 11);
+        EXPECT_EQ(arr[10], 7);
+        check(arr, 10);
+    }
+
+    {
+        /// `resize` reserves, so it copies the elements even if the array shrinks.
+        auto arr = borrow();
+        arr.resize(10);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), 10);
+        check(arr, 10);
+    }
+
+    {
+        auto arr = borrow();
+        arr.clear();
+        EXPECT_TRUE(arr.empty());
+        arr.push_back(7);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr, (PaddedPODArray<UInt64>{7}));
+        check(arr, 0);
+    }
+
+    {
+        auto arr = borrow();
+        arr.reserve(1);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length);
+        EXPECT_GE(arr.capacity(), length);
+        check(arr, length);
+    }
+
+    {
+        auto arr = borrow();
+        arr.resize(length + 100);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length + 100);
+        check(arr, length);
+    }
+
+    {
+        auto arr = borrow();
+        arr.resize_fill(length + 100, 7);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr[length], 7);
+        EXPECT_EQ(arr.back(), 7);
+        check(arr, length);
+    }
+
+    {
+        /// What has to be called before the elements are modified in place.
+        auto arr = borrow();
+        arr.makeOwned();
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length);
+        check(arr, length);
+        for (auto & x : arr)
+            x = 0;
+        check(arr, 0);
+
+        /// Nothing to do for an array that owns its memory.
+        const UInt64 * data = arr.data();
+        arr.makeOwned();
+        EXPECT_EQ(arr.data(), data);
+    }
+
+    {
+        /// `erase` moves the elements, so it copies them first.
+        auto arr = borrow();
+        arr.erase(arr.begin() + 1, arr.begin() + 3);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length - 2);
+        EXPECT_EQ(arr[0], start);
+        EXPECT_EQ(arr[1], start + 3);
+        EXPECT_EQ(arr.back(), start + length - 1);
+        check(arr, 1);
+    }
+
+    {
+        const UInt64 values[] = {1, 2, 3};
+
+        auto arr = borrow();
+        arr.insert(std::begin(values), std::end(values));
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length + 3);
+        EXPECT_EQ(arr.back(), 3);
+        check(arr, length);
+
+        arr = borrow();
+        arr.insert(arr.begin() + 1, std::begin(values), std::end(values));
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length + 3);
+        EXPECT_EQ(arr[1], 1);
+        EXPECT_EQ(arr[4], start + 1);
+        EXPECT_EQ(arr.back(), start + length - 1);
+        check(arr, 1);
+
+        arr = borrow();
+        arr.insertFromItself(arr.begin() + 1, arr.begin() + 3);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr.size(), length + 2);
+        EXPECT_EQ(arr[length], start + 1);
+        EXPECT_EQ(arr[length + 1], start + 2);
+        check(arr, length);
+
+        arr = borrow();
+        arr.assign(std::begin(values), std::end(values));
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr, (PaddedPODArray<UInt64>{1, 2, 3}));
+        check(arr, 0);
+
+        arr = borrow();
+        arr.assign(static_cast<size_t>(5), static_cast<UInt64>(7));
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr, (PaddedPODArray<UInt64>{7, 7, 7, 7, 7}));
+        check(arr, 0);
+    }
+
+    {
+        /// `swap` and the move exchange what keeps the memory alive together with the memory.
+        auto arr = borrow();
+        PaddedPODArray<UInt64> other{1, 2, 3};
+        arr.swap(other);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_EQ(arr, (PaddedPODArray<UInt64>{1, 2, 3}));
+        EXPECT_TRUE(other.isBorrowed());
+        check(other, length);
+
+        PaddedPODArray<UInt64> moved(std::move(other));
+        EXPECT_TRUE(moved.isBorrowed());
+        check(moved, length);
+
+        PaddedPODArray<UInt64> empty;
+        moved.swap(empty);
+        EXPECT_TRUE(moved.empty());
+        EXPECT_FALSE(moved.isBorrowed());
+        EXPECT_TRUE(empty.isBorrowed());
+        check(empty, length);
+    }
+
+    {
+        /// An array can refer to a part of what another array refers to, with the same holder.
+        auto arr = borrow();
+        PaddedPODArray<UInt64> part;
+        part.borrow(arr.data() + 10, 20, arr.getBorrowedMemoryHolder());
+        arr.push_back(7);
+        EXPECT_TRUE(part.isBorrowed());
+        EXPECT_EQ(part.size(), 20);
+        EXPECT_EQ(part.data(), source_data + start + 10);
+        EXPECT_EQ(part[0], start + 10);
+
+        /// An empty range is not borrowed: the array is an ordinary empty one.
+        part.borrow(arr.data(), 0, holder);
+        EXPECT_FALSE(part.isBorrowed());
+        EXPECT_TRUE(part.empty());
+        part.push_back(7);
+        EXPECT_EQ(part, (PaddedPODArray<UInt64>{7}));
+        check(arr, length);
+    }
+
+    {
+        /// The memory is released when the last array is done with it: destroyed, or has a copy of its own.
+        auto first = borrow();
+        auto second = borrow();
+        holder.reset();
+        EXPECT_FALSE(released);
+        first.push_back(7);
+        EXPECT_FALSE(released);
+        EXPECT_EQ(second[0], start);
+        second = PaddedPODArray<UInt64>();
+        EXPECT_TRUE(released);
+        EXPECT_EQ(first[0], start);
+        EXPECT_EQ(first[length], 7);
+    }
+}

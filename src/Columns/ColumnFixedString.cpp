@@ -2,6 +2,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMemoryHolder.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 
 #include <IO/WriteHelpers.h>
@@ -426,6 +427,15 @@ void ColumnFixedString::filter(IColumn::FilterView filt)
     if (col_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), col_size);
 
+    if (chars.isBorrowed())
+    {
+        /// The bytes cannot be moved within the memory of another column (see `slice`): the values that pass
+        /// the filter go to memory of this column's own, and the others are not copied at all.
+        auto filtered = static_cast<const ColumnFixedString &>(*this).filter(filt, countBytesInFilter(filt));
+        chars.swap(assert_cast<ColumnFixedString &>(filtered->assumeMutableRef()).chars);
+        return;
+    }
+
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + col_size;
     const auto * data_pos = chars.data();
@@ -486,6 +496,8 @@ void ColumnFixedString::expand(IColumn::FilterView mask, bool inverted)
 
     ssize_t index = static_cast<ssize_t>(mask.size()) - 1;
     ssize_t from = static_cast<ssize_t>(size()) - 1;
+    /// The bytes are moved in place.
+    chars.makeOwned();
     chars.resize_fill(mask.size() * n);
     while (index >= 0)
     {
@@ -618,7 +630,23 @@ void ColumnFixedString::updateAt(const IColumn & src, size_t dst_pos, size_t src
     if (n != src_fixed.getN())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of FixedString doesn't match");
 
+    /// Before the bytes of the source are located: the source can be this column.
+    chars.makeOwned();
     memcpy(chars.data() + dst_pos * n, src_fixed.chars.data() + src_pos * n, n);
+}
+
+ColumnPtr ColumnFixedString::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    size_t rows = size();
+    if (start > rows || length > rows - start)
+        throwSliceOutOfBound("ColumnFixedString", start, length, rows);
+
+    if (start == 0 && length == rows && &owner == this)
+        return getPtr();
+
+    auto res = ColumnFixedString::create(n);
+    borrowRangeOfColumnArray(res->chars, chars, start * n, length * n, owner);
+    return res;
 }
 
 std::span<char> ColumnFixedString::insertRawUninitialized(size_t count)

@@ -306,12 +306,24 @@ public:
 
     ColumnPtr replicate(OffsetsView replicate_offsets) const override;
 
+    /// The result refers to the bytes of the strings of this column instead of copying them,
+    /// and to the offsets as well if the range starts at the first row. The offsets of another range
+    /// start from another byte, so they are copied.
+    ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
+
     ColumnPtr compress(bool force_compression) const override;
 
     void reserve(size_t n) override;
     size_t capacity() const override;
     void prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor) override;
     void shrinkToFit() override;
+
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void ensureOwnership() override
+    {
+        chars.makeOwned();
+        offsets.makeOwned();
+    }
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
@@ -322,10 +334,22 @@ public:
         return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
-    Chars & getChars() { return chars; }
+    /// If the column refers to the memory of another column (see `slice`), the non-constant methods copy it first,
+    /// so what they return can be modified.
+    Chars & getChars()
+    {
+        chars.makeOwned();
+        return chars;
+    }
+
     CharsView getChars() const { return chars; }
 
-    Offsets & getOffsets() { return offsets; }
+    Offsets & getOffsets()
+    {
+        offsets.makeOwned();
+        return offsets;
+    }
+
     OffsetsView getOffsets() const { return offsets; }
 
     // Throws an exception if offsets/chars are messed up

@@ -110,6 +110,16 @@ void ColumnNullable::updateHashFast(SipHash & hash) const
     nested_column->updateHashFast(hash);
 }
 
+ColumnPtr ColumnNullable::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    if (start == 0 && length == size() && &owner == this)
+        return getPtr();
+
+    /// The null map goes first: it is a plain array of numbers, so it checks the range.
+    ColumnPtr res_null_map = null_map->sliceImpl(start, length, owner);
+    return ColumnNullable::create(nested_column->sliceImpl(start, length, owner), res_null_map);
+}
+
 MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = getNestedColumn().cloneResized(new_size);
@@ -932,6 +942,7 @@ void ColumnNullable::shrinkToFit()
 void ColumnNullable::ensureOwnership()
 {
     getNestedColumn().ensureOwnership();
+    getNullMapColumn().ensureOwnership();
 }
 
 size_t ColumnNullable::byteSize() const

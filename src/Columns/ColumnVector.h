@@ -197,6 +197,12 @@ public:
         data.shrink_to_fit();
     }
 
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void ensureOwnership() override
+    {
+        data.makeOwned();
+    }
+
     [[nodiscard]] const char * getFamilyName() const override { return TypeName<T>.data(); }
     [[nodiscard]] TypeIndex getDataType() const override { return TypeToTypeIndex<T>; }
 
@@ -266,6 +272,11 @@ public:
         const IColumn & src_false,
         bool src_false_is_const,
         IColumn::FilterView condition) override;
+
+    /// The result refers to the values of this column instead of copying them.
+    /// What precedes its first value in memory is what precedes the range in this column, not the zero of an array
+    /// of its own: a column of offsets (see `ColumnArray`) is sliced from its first row only.
+    [[nodiscard]] ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
 
     [[nodiscard]] ColumnPtr filter(IColumn::FilterView filt, ssize_t result_size_hint) const override;
 
@@ -342,9 +353,13 @@ public:
     void serializeAsComparable(size_t n, String & out) const override;
     void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
 
-    /** More efficient methods of manipulation - to manipulate with data directly. */
+    /** More efficient methods of manipulation - to manipulate with data directly.
+      * If the column refers to the memory of another column (see `slice`), the non-constant methods copy it first,
+      * so what they return can be modified.
+      */
     Container & getData()
     {
+        data.makeOwned();
         return data;
     }
 
@@ -360,6 +375,7 @@ public:
 
     T & getElement(size_t n)
     {
+        data.makeOwned();
         return data[n];
     }
 
