@@ -14,6 +14,8 @@
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -89,41 +91,59 @@ private:
 
 }
 
-GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_)
-    : ITransformingStep(input_header_, input_header_, gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/false))
-    , filter(std::move(filter_))
+GPUFilter::GPUFilter(GPU::CompiledGPUExpression predicate_, String description_)
+    : predicate(std::move(predicate_))
     , description(std::move(description_))
 {
-    if (filter.expression.result != GPU::GPUExpressionResult::Bitmask)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter on the GPU by an expression that is not a predicate: {}", description);
-    for (const auto & column : filter.columns)
-    {
-        const auto * input = input_header_->findByName(column.name);
-        if (!input || !input->type->equals(*column.type))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter on the GPU over column {}, which its input has not of type {}", column.name, column.type->getName());
-    }
+}
+
+std::optional<GPUFilter> GPUFilter::compile(const ActionsDAG & dag, const String & filter_column_name, String & refusal)
+{
+    auto compiled = GPU::compileGPUFilter(dag, filter_column_name, refusal);
+    if (!compiled)
+        return {};
+    return GPUFilter(std::move(*compiled), filter_column_name);
+}
+
+bool GPUFilter::isOver(const Block & input) const
+{
+    return std::ranges::all_of(
+        predicate.columns,
+        [&](const NameAndTypePair & column)
+        {
+            const auto * input_column = input.findByName(column.name);
+            return input_column && input_column->type->equals(*column.type);
+        });
+}
+
+GPUFilterStep::GPUFilterStep(SharedHeader input_header_, GPUFilter filter_)
+    : ITransformingStep(input_header_, input_header_, gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/false))
+    , filter(std::move(filter_))
+{
+    if (!filter.isOver(*input_header_))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter on the GPU over columns its input has not: {}", filter.description);
 }
 
 void GPUFilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    const std::vector<size_t> positions = positionsIn(*input_headers.front(), namesOf(filter.columns), getName());
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUFilterTransform>(filter, positions); });
+    const std::vector<size_t> positions = positionsIn(*input_headers.front(), namesOf(filter.columns()), getName());
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUFilterTransform>(filter.predicate, positions); });
 }
 
 void GPUFilterStep::describeActions(FormatSettings & format_settings) const
 {
-    format_settings.out << format_settings.detail_prefix << "Filter on the device: " << description << "\n";
+    format_settings.out << format_settings.detail_prefix << "Filter on the device: " << filter.description << "\n";
     format_settings.out << format_settings.detail_prefix << "Filter columns: ";
-    for (size_t i = 0; i < filter.columns.size(); ++i)
-        format_settings.out << (i == 0 ? "" : ", ") << filter.columns[i].name;
+    for (size_t i = 0; i < filter.columns().size(); ++i)
+        format_settings.out << (i == 0 ? "" : ", ") << filter.columns()[i].name;
     format_settings.out << "\n";
 }
 
 void GPUFilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    map.add("Filter on the device", description);
+    map.add("Filter on the device", filter.description);
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : filter.columns)
+    for (const auto & column : filter.columns())
         columns_array->add(column.name);
     map.add("Filter columns", std::move(columns_array));
 }

@@ -562,16 +562,9 @@ std::optional<ReadColumns> matchReducedColumns(
 /// device can evaluate it. The read's header is without the predicate's column, so the columns the
 /// predicate reads come along as a group of their own; `readIsOfWholeParts` still holds, since a
 /// `PREWHERE` filters rows, not parts.
-struct DeviceFilter
-{
-    GPU::CompiledGPUExpression compiled;
-    /// The predicate as the plan names it.
-    String description;
-};
-
 struct MatchedFilter
 {
-    std::optional<DeviceFilter> filter;
+    std::optional<GPUFilter> filter;
 };
 
 std::optional<MatchedFilter> matchPrewhere(const ReadFromMergeTree & reading)
@@ -597,14 +590,14 @@ std::optional<MatchedFilter> matchPrewhere(const ReadFromMergeTree & reading)
     }
 
     String refusal;
-    auto compiled = GPU::compileGPUFilter(prewhere->prewhere_actions, prewhere->prewhere_column_name, refusal);
+    auto compiled = GPUFilter::compile(prewhere->prewhere_actions, prewhere->prewhere_column_name, refusal);
     if (!compiled)
         GPU_COMPRESSED_REFUSE("a PREWHERE the device does not evaluate: " + refusal);
 
     const StorageMetadataPtr metadata = reading.getStorageMetadata();
     const ColumnsDescription & table_columns = metadata->getColumns();
 
-    for (const auto & column : compiled->columns)
+    for (const auto & column : compiled->columns())
     {
         if (metadata->virtuals.has(column.name))
             GPU_COMPRESSED_REFUSE("a PREWHERE over a virtual column");
@@ -619,10 +612,7 @@ std::optional<MatchedFilter> matchPrewhere(const ReadFromMergeTree & reading)
             GPU_COMPRESSED_REFUSE("a PREWHERE over a column with a CODEC of its own the device does not expand");
     }
 
-    return MatchedFilter{DeviceFilter{
-        .compiled = std::move(*compiled),
-        .description = prewhere->prewhere_column_name,
-    }};
+    return MatchedFilter{std::move(compiled)};
 }
 
 bool readIsOfWholeParts(const ReadFromMergeTree & reading)
@@ -917,7 +907,7 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
 void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_host, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
 {
     String refusal;
-    auto compiled = GPU::compileGPUFilter(filter.getExpression(), filter.getFilterColumnName(), refusal);
+    auto compiled = GPUFilter::compile(filter.getExpression(), filter.getFilterColumnName(), refusal);
     if (!compiled)
     {
         LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: {}", refusal);
@@ -925,24 +915,14 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
     }
 
     QueryPlan::Node & groups = *to_host.children.front();
-    const Block & header = *groups.step->getOutputHeader();
-    for (const auto & column : compiled->columns)
+    if (!compiled->isOver(*groups.step->getOutputHeader()))
     {
-        const auto * group_column = header.findByName(column.name);
-        if (!group_column)
-        {
-            LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: a column the groups do not have");
-            return;
-        }
-        if (!group_column->type->equals(*column.type) || GPU::isStringKey(*group_column->type) || !GPU::filterElementTypeOf(*group_column->type))
-        {
-            LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: a column of a type the device does not compare");
-            return;
-        }
+        LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: a column it reads is not one of the groups");
+        return;
     }
 
     auto & having = nodes.emplace_back();
-    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName());
+    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled));
     having.step->setStepDescription("HAVING on the device", settings.max_step_description_length);
     having.children = {&groups};
     to_host.children = {&having};
@@ -1072,7 +1052,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
     read_columns.insert(read_columns.end(), columns->values.begin(), columns->values.end());
     if (filter->filter)
     {
-        for (const auto & column : filter->filter->compiled.columns)
+        for (const auto & column : filter->filter->columns())
         {
             if (std::ranges::none_of(read_columns, [&](const auto & read) { return read.name == column.name; }))
                 read_columns.push_back(column);
@@ -1091,7 +1071,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
             *parts, [](const RangesInDataPart & part) { return part.getRowsCount() != part.data_part->rows_count; }),
         columns->keys.size(),
         columns->values.size(),
-        filter->filter ? ", a PREWHERE over " + std::to_string(filter->filter->compiled.columns.size()) + " columns" : "");
+        filter->filter ? ", a PREWHERE over " + std::to_string(filter->filter->columns().size()) + " columns" : "");
 
     const Aggregator::Params & params = aggregating->getParams();
     std::optional<Columns> result_over_no_rows;
@@ -1124,8 +1104,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
 
     if (filter->filter)
         top = add_node(
-            std::make_unique<GPUFilterStep>(
-                top->step->getOutputHeader(), std::move(filter->filter->compiled), filter->filter->description),
+            std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(*filter->filter)),
             top,
             "PREWHERE on the device");
 
@@ -1231,7 +1210,7 @@ void collectConjuncts(const ActionsDAG::Node * node, ActionsDAG::NodeRawConstPtr
 /// A `PREWHERE` split into what the device evaluates and what the CPU does over the rows the device keeps.
 struct SplitPrewhere
 {
-    DeviceFilter device;
+    std::optional<GPUFilter> device;
     /// The conjuncts the device evaluates: for the rows it sends back, each is true.
     std::unordered_set<const ActionsDAG::Node *> on_device;
     ActionsDAG::NodeRawConstPtrs on_host;
@@ -1259,9 +1238,9 @@ std::optional<SplitPrewhere> splitPrewhere(const ReadFromMergeTree & reading)
     {
         auto alone = ActionsDAG::buildFilterActionsDAG({conjunct});
         String refusal;
-        auto compiled = alone ? GPU::compileGPUFilter(*alone, alone->getOutputs().front()->result_name, refusal) : std::nullopt;
+        auto compiled = alone ? GPUFilter::compile(*alone, alone->getOutputs().front()->result_name, refusal) : std::nullopt;
         const bool readable = compiled
-            && std::ranges::all_of(compiled->columns, [&](const NameAndTypePair & column) { return isDeviceReadableColumn(reading, column); });
+            && std::ranges::all_of(compiled->columns(), [&](const NameAndTypePair & column) { return isDeviceReadableColumn(reading, column); });
         if (readable)
             on_device.push_back(conjunct);
         else
@@ -1273,14 +1252,11 @@ std::optional<SplitPrewhere> splitPrewhere(const ReadFromMergeTree & reading)
 
     auto device_dag = ActionsDAG::buildFilterActionsDAG(on_device);
     String refusal;
-    auto compiled = device_dag ? GPU::compileGPUFilter(*device_dag, device_dag->getOutputs().front()->result_name, refusal) : std::nullopt;
+    auto compiled = device_dag ? GPUFilter::compile(*device_dag, device_dag->getOutputs().front()->result_name, refusal) : std::nullopt;
     if (!compiled)
         GPU_FILTERED_READ_REFUSE("the conjuncts of a PREWHERE the device evaluates one at a time, but not together: " + refusal);
 
-    split.device = {
-        .compiled = std::move(*compiled),
-        .description = device_dag->getOutputs().front()->result_name,
-    };
+    split.device = std::move(compiled);
     split.on_device.insert(on_device.begin(), on_device.end());
     return split;
 }
@@ -1419,7 +1395,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
             GPU_FILTERED_READ_REFUSE("a column of a type the device has no element type for: " + column.name);
         read_columns.push_back(name_and_type);
     }
-    for (const auto & column : split->device.compiled.columns)
+    for (const auto & column : split->device->columns())
     {
         if (!collected_names.contains(column.name))
             read_columns.push_back(column);
@@ -1447,7 +1423,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
         "Filtering the read on the device: {} parts, {} columns sent back, a PREWHERE over {} columns, {} conjuncts of it on the CPU",
         parts->size(),
         collected.size(),
-        split->device.compiled.columns.size(),
+        split->device->columns().size(),
         split->on_host.size());
 
     auto & read_node = nodes.emplace_back();
@@ -1462,8 +1438,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
     read_node.step->setStepDescription("Compressed columns decompressed on the device", settings.max_step_description_length);
 
     auto & filter_node = nodes.emplace_back();
-    filter_node.step = std::make_unique<GPUFilterStep>(
-        read_node.step->getOutputHeader(), std::move(split->device.compiled), split->device.description);
+    filter_node.step = std::make_unique<GPUFilterStep>(read_node.step->getOutputHeader(), std::move(*split->device));
     filter_node.step->setStepDescription("PREWHERE on the device", settings.max_step_description_length);
     filter_node.children = {&read_node};
 
