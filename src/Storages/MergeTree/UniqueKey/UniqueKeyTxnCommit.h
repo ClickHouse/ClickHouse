@@ -70,6 +70,8 @@ public:
         MergeTreeTransactionHolder & transaction;
         String partition_id;
         const DeleteRowsByPart & rows_by_part;
+        /// Out: on a kill conflict, the csn the retry's snapshot must include.
+        CSN * out_conflict_csn = nullptr;
     };
 
     /// DELETE: Stages a 0-row marker part to carry the commit's csn, and installs one delta
