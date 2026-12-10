@@ -58,7 +58,6 @@ namespace Setting
     extern const SettingsUInt64 ai_function_retry_initial_delay_ms;
     extern const SettingsBool ai_function_throw_on_error;
     extern const SettingsString ai_function_text_default_credentials;
-    extern const SettingsBool ai_function_allow_insecure_endpoint;
     extern const SettingsBool use_ai_call_result_cache;
 }
 
@@ -328,14 +327,14 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     context->getRemoteHostFilter().checkURL(endpoint_uri);
 
     /// Refuse to send prompts and API keys over an unencrypted connection to a remote host.
-    /// Local hosts are exempt, the `ai_function_allow_insecure_endpoint` setting overrides the check.
+    /// Local hosts are exempt, the `allow_insecure_endpoint` key of the collection overrides the check.
     if (endpoint_uri.getScheme() != "https"
         && !isLoopbackHost(endpoint_uri.getHost())
-        && !context->getSettingsRef()[Setting::ai_function_allow_insecure_endpoint])
+        && !collection->getOrDefault<bool>("allow_insecure_endpoint", false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "AI named collection '{}' uses an insecure endpoint: prompts and the API key would be sent to a "
             "remote host over an unencrypted connection. Use an 'https://' endpoint, or set "
-            "'ai_function_allow_insecure_endpoint' to allow plaintext requests to remote hosts.",
+            "'allow_insecure_endpoint = 1' in the named collection to allow plaintext requests to remote hosts.",
             credentials);
 
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must
