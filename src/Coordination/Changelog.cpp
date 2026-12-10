@@ -355,6 +355,11 @@ public:
                     ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
+
+            /// A file that is opened for rewrite is empty now. The description can be an old one that `rotate` found for the
+            /// same start index, and that was `broken_at_end`: its garbage is gone.
+            if (mode == WriteMode::Rewrite)
+                file_description->broken_at_end = false;
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
@@ -1010,6 +1015,16 @@ ChangelogFileStartupReadResult readChangelogFile(
     return result;
 }
 
+/// A file whose read stopped at an error has garbage after its last valid record. It must not be appended to, whether
+/// or not it is the last file: on a later start it is not the last file any more, and a `Changelog::writeAt` into it
+/// would put the rewritten records after the garbage, where the next start does not read them.
+/// Both startup readers call this for every file they read.
+void markBrokenIfReadFailed(ChangelogFileDescription & file_description, const ChangelogReadResult & read_result)
+{
+    if (read_result.error)
+        file_description.broken_at_end = true;
+}
+
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
 /// changelog file against `start_to_read_from`/`last_commited_log_index`. Throws CORRUPTED_DATA if
 /// this file starts more than one index past what should already be committed (data loss); warns
@@ -1064,6 +1079,10 @@ struct StitchState
     uint64_t last_read_index = 0; /// doubles as the new max_log_id
     uint64_t remove_logs_before_index = 0;
     bool last_log_is_not_complete = false;
+
+    /// Indices into `results` of the files that the serial loop would have read, in order. The parallel driver
+    /// applies the per-file effects of a read (which `replayStartupMetadata` must not do) to exactly these files.
+    std::vector<size_t> read_result_indices;
 };
 
 /// Replays the serial control flow over metadata only -- decisions, no LogEntryStorage mutation.
@@ -1155,6 +1174,8 @@ StitchState replayStartupMetadata(
         /// Point where serial would have opened this file -- surface a captured fatal here.
         if (result.fatal_exception)
             std::rethrow_exception(result.fatal_exception);
+
+        stitch_state.read_result_indices.push_back(i);
 
         for (size_t offset = 0; offset < result.entries.size(); ++offset)
         {
@@ -3882,6 +3903,8 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
             ChangelogReader reader(changelog_description_ptr);
             auto log_read_result = reader.readChangelog(entry_storage, start_to_read_from, log);
 
+            markBrokenIfReadFailed(*changelog_description_ptr, log_read_result);
+
             /// We didn't find the first required log in this changelog so we move to the next changelog
             /// This can happen in case we failed to rename changelog to a name with correct first and last log index
             if (log_read_result.first_read_index == 0)
@@ -4073,6 +4096,8 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
     StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, last_commited_log_index, log);
+    for (const size_t i : stitch_state.read_result_indices)
+        markBrokenIfReadFailed(*results[i].file_description, results[i].read_result);
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
