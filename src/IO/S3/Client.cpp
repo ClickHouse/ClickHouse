@@ -784,8 +784,7 @@ Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
-    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too. Without an
-    /// id, a PUT that sets nothing on the object but its bytes is proven by them.
+    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too.
     if (!outcome.IsSuccess() && outcome.GetError().GetExceptionName() == "PreconditionFailed")
     {
         const auto & key = request.GetKey();
