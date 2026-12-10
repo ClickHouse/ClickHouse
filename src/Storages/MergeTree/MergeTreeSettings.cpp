@@ -994,10 +994,11 @@ Can be overridden by explicit `posting_list_codec` index argument.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
-    DECLARE(Bool, allow_experimental_text_index_phrase_search, false, R"(
-Allow creating text indexes with the experimental `support_phrase_search` argument
+    DECLARE_WITH_ALIAS(Bool, enable_text_index_phrase_search, true, R"(
+Allow creating text indexes with the `support_phrase_search` argument,
 which stores token positions to support exact phrase matching.
-)", EXPERIMENTAL, \
+)", BETA, allow_experimental_text_index_phrase_search, \
+        {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
@@ -3812,7 +3813,7 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         res_columns[col++]->insert(setting.getDescription());
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 
