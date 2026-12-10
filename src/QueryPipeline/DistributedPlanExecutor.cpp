@@ -25,6 +25,7 @@
 #include <QueryPipeline/printPipeline.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/TemporaryFiles.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
@@ -55,6 +56,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
@@ -100,6 +102,7 @@ namespace Setting
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
+    extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
@@ -785,7 +788,8 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()));
+        streamingExchangeCompressionCodec(context->getSettingsRef()),
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
     UNUSED(exchange_stream_sources, context, cancellation);
@@ -833,9 +837,8 @@ public:
         try
         {
             branch->thread = ThreadFromGlobalPool(
-                [branch, filter_name, thread_group = CurrentThread::getGroup(), log = logger]
+                attachedJob(ThreadName::DISTRIBUTED_QUERY_TASK, [branch, filter_name, log = logger]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
                     try
                     {
                         fiu_do_on(FailPoints::distributed_plan_runtime_filter_receive_branch_fails_before_connect,
@@ -855,7 +858,7 @@ public:
                                 "Receive branch for runtime filter '{}' failed; the filter is skipped and rows pass unfiltered",
                                 filter_name));
                     }
-                });
+                }));
         }
         catch (...)
         {
@@ -999,6 +1002,14 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 
     {
         QueryPlan query_plan = deserializeQueryPlan(task_description.serialized_query_plan, context);
+
+        if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis] && !task.runtime_filter_descriptors.empty())
+        {
+            NameSet delivered_filter_ids;
+            for (const auto & descriptor : task.runtime_filter_descriptors)
+                delivered_filter_ids.insert(descriptor.filter_key);
+            QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), delivered_filter_ids);
+        }
 
         /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,
         /// so both come from the query's settings.
@@ -1158,15 +1169,23 @@ static String logicalQueryId(const ClientInfo & client_info)
     return client_info.initial_query_id.empty() ? client_info.current_query_id : client_info.initial_query_id;
 }
 
-static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
 {
-    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
-
     /// Run each task as an independent query fragment with its own query context and thread group,
     /// matching the worker path. Attaching the task context to this thread (instead of sharing the
     /// initiator's) gives the task its own per-query state, such as the runtime filter lookup.
     auto task_context = Context::createCopy(context);
     task_context->makeQueryContext();
+    /// The task is a part of the initiator's query, so it is scheduled together with it.
+    task_context->setParentSchedulingGroup(context->getSchedulingGroup());
+    return task_context;
+}
+
+static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+{
+    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
+
+    auto task_context = makeLocalTaskContext(context);
 
     {
         ClientInfo client_info = task_context->getClientInfo();

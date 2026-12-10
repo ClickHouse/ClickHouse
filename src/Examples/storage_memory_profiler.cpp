@@ -35,6 +35,7 @@
 #include <Access/AccessControl.h>
 #include <Access/MemoryAccessStorage.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <Core/ServerSettings.h>
 #include <Databases/DatabaseMemory.h>
 #include <Databases/registerDatabases.h>
@@ -376,6 +377,7 @@ void StorageMemoryProfiler::registerComponents()
     registerInterpreters();
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
     registerTableFunctions();
     registerDatabases();
     registerStorages();
@@ -399,6 +401,8 @@ void StorageMemoryProfiler::setupDatabase()
     session_context = Context::createCopy(global_context);
     session_context->makeSessionContext();
     session_context->setClientInterface(ClientInfo::Interface::LOCAL);
+    /// The queries are the operator's own, from the SQL files given to the tool.
+    session_context->allowExpressionsInInputData();
 
     /// Attach system tables if needed
     if (!no_system_tables)
