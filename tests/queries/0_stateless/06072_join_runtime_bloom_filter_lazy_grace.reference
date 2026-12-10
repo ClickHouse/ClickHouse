@@ -1,0 +1,50 @@
+-- join kinds, UInt64 key
+INNER k	2100	15551110854603767891
+INNER ANY k	2100	15551110854603767891
+RIGHT k	20100	5725912732231167668
+LEFT SEMI k	2100	18049168760035299198
+RIGHT SEMI k	2100	14498289657170744968
+RIGHT ANTI k	18000	9674367148769974316
+LEFT ANTI k	197900	17768975655002336768
+-- key types
+INNER k32	2100	11084009618555597146
+INNER fs16	2000	16128444389862288873
+INNER lcs	2000	16128444389862288873
+INNER k nk	1800	1085363032767967755
+INNER nk	1800	1085363032767967755
+-- several keys
+INNER k k2	2000	16128444389862288873
+INNER s k	2000	16128444389862288873
+LEFT SEMI lcs k32	2000	15588767924352775697
+INNER k k2 k32	2000	16128444389862288873
+-- grace hash repartitions during the build
+INNER k, rehash	2100	15551110854603767891
+-- a hash join that spills hands its filters to the grace hash join
+spill INNER k	2100	15551110854603767891
+spill INNER k k2	2000	16128444389862288873
+-- a fill limit that the filter exceeds before any halving: no filter
+max ratio	2100	15551110854603767891
+-- profile events: queries, deferred, built, not built
+lazy_grace_anti	1	0	0	0
+lazy_grace_inner_any_k	1	1	1	0
+lazy_grace_inner_fs16	1	1	1	0
+lazy_grace_inner_k	1	1	1	0
+lazy_grace_inner_k32	1	1	1	0
+lazy_grace_inner_k_k2	1	1	1	0
+lazy_grace_inner_k_nk	1	0	0	0
+lazy_grace_inner_lcs	1	1	1	0
+lazy_grace_inner_s_k	1	1	1	0
+lazy_grace_inner_three_keys	1	1	1	0
+lazy_grace_left_semi_k	1	1	1	0
+lazy_grace_left_semi_lcs_k32	1	1	1	0
+lazy_grace_max_ratio	1	1	0	1
+lazy_grace_nullable	1	0	0	0
+lazy_grace_rehash	1	1	1	0
+lazy_grace_right_anti_k	1	1	1	0
+lazy_grace_right_k	1	1	1	0
+lazy_grace_right_semi_k	1	1	1	0
+lazy_grace_spill_k	1	1	1	0
+lazy_grace_spill_k_k2	1	1	1	0
+-- the spilling joins switched to the grace hash join
+lazy_grace_spill_k	1
+lazy_grace_spill_k_k2	1
