@@ -20,37 +20,35 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace
 {
-class ExecutableFunctionToTimeZone final : public IExecutableFunction
+class ExecutableFunctionToTimeZone : public IExecutableFunction
 {
 public:
     explicit ExecutableFunctionToTimeZone() = default;
 
-    [[nodiscard]] String getName() const override { return "toTimezone"; }
+    String getName() const override { return "toTimezone"; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
     {
         return arguments[0].column;
     }
 };
 
-class FunctionBaseToTimeZone final : public IFunctionBase
+class FunctionBaseToTimeZone : public IFunctionBase
 {
 public:
     FunctionBaseToTimeZone(
         bool is_constant_timezone_,
         DataTypes argument_types_,
-        DataTypePtr return_type_,
-        bool allow_nonconst_timezone_arguments_)
+        DataTypePtr return_type_)
         : is_constant_timezone(is_constant_timezone_)
         , argument_types(std::move(argument_types_))
-        , return_type(std::move(return_type_))
-        , allow_nonconst_timezone_arguments(allow_nonconst_timezone_arguments_) {}
+        , return_type(std::move(return_type_)) {}
 
     String getName() const override { return "toTimezone"; }
 
@@ -79,17 +77,14 @@ public:
         return { .is_monotonic = b, .is_positive = b, .is_always_monotonic = b, .is_strict = b };
     }
 
-    FunctionOverloadResolverPtr recreateOverloadResolver() const override;
-
 private:
     bool is_constant_timezone;
     DataTypes argument_types;
     DataTypePtr return_type;
-    bool allow_nonconst_timezone_arguments;
 };
 
 /// Just changes time zone information for data type. The calculation is free.
-class ToTimeZoneOverloadResolver final : public IFunctionOverloadResolver
+class ToTimeZoneOverloadResolver : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "toTimezone";
@@ -99,16 +94,9 @@ public:
     size_t getNumberOfArguments() const override { return 2; }
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<ToTimeZoneOverloadResolver>(context); }
     explicit ToTimeZoneOverloadResolver(ContextPtr context)
-        : ToTimeZoneOverloadResolver(context->getSettingsRef()[Setting::allow_nonconst_timezone_arguments])
-    {}
-    explicit ToTimeZoneOverloadResolver(bool allow_nonconst_timezone_arguments_)
-        : allow_nonconst_timezone_arguments(allow_nonconst_timezone_arguments_)
+        : allow_nonconst_timezone_arguments(context->getSettingsRef()[Setting::allow_nonconst_timezone_arguments])
     {}
 
-    /// Not declarative: the timezone argument's constness requirement is
-    /// gated by the `allow_nonconst_timezone_arguments` setting, which the DSL
-    /// cannot express. With the setting enabled, a non-constant timezone is
-    /// accepted and the result becomes tz-less `DateTime`/`DateTime64`.
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() != 2)
@@ -140,16 +128,11 @@ public:
         for (size_t i = 0; i < arguments.size(); ++i)
             data_types[i] = arguments[i].type;
 
-        return std::make_unique<FunctionBaseToTimeZone>(is_constant_timezone, data_types, result_type, allow_nonconst_timezone_arguments);
+        return std::make_unique<FunctionBaseToTimeZone>(is_constant_timezone, data_types, result_type);
     }
 private:
     const bool allow_nonconst_timezone_arguments;
 };
-
-FunctionOverloadResolverPtr FunctionBaseToTimeZone::recreateOverloadResolver() const
-{
-    return std::make_shared<ToTimeZoneOverloadResolver>(allow_nonconst_timezone_arguments);
-}
 
 }
 
