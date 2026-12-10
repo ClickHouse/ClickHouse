@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: the RapidJSON parser is not built in the Fast test
 
 # As 06134_json_functions_json_type_document, on values in the shared data and the shared variant, and on a value and a
 # sub-object at the same path, also with `json_type_escape_dots_in_keys = 1`, where a key with a dot is one key.

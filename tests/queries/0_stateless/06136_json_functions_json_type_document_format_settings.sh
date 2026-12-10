@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: the RapidJSON parser is not built in the Fast test
 
 # As 06134_json_functions_json_type_document, with the settings that change the document: skipped `NULL` typed paths and
 # the format settings of the spelling of scalars, each on the whole document and on the paths of the values it changes.

@@ -65,7 +65,8 @@ The results differ from `String` input in a few cases:
   - an integral `Float64` of 2^53 and more keeps all its digits, such as `9223372036854775808`;
   - so does an integral `Float32` of 2^24 and more, such as `1099511627776`;
   - an integral `Float64` above the 64-bit integer range is a `Double`, not a string of digits;
-  - a 128-bit or 256-bit integer above the 64-bit range is the string of its digits, also with `allow_simdjson = 0`;
+  - an integer above the 64-bit range is the string of its digits, also with `allow_simdjson = 0`:
+    a 128-bit, 256-bit or 512-bit integer, or a `Decimal` written without a fractional part;
   - a `Float64` is not rounded by `allow_simdjson = 0`;
   - a `Float64` or a `Float32` is not rounded by `output_format_float_precision`.
 

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: the RapidJSON parser is not built in the Fast test
 
 # Every function of the `JSONExtract*` family on a `JSON` value `j` gives the result it gives on its document `j::String`,
 # with the keys of the path split at dots on the `String` side (`json_type_escape_dots_in_keys = 0`).

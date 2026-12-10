@@ -36,13 +36,21 @@ SELECT JSONType(j, 'f'), JSONType(j::String, 'f'), JSONExtractRaw(j, 'f'), JSONE
 FROM (SELECT '{"f":1e20}'::JSON(f Float64) AS j);
 
 DROP TABLE IF EXISTS t_06135_numbers;
-CREATE TABLE t_06135_numbers (j JSON(i Int128, f Float64)) ENGINE = Memory;
-INSERT INTO t_06135_numbers VALUES ('{"i":170141183460469231731687303715884105727,"f":123456789.12345679}');
+CREATE TABLE t_06135_numbers (j JSON(i Int128, f Float64, w Int512, d Decimal(38, 0), e Decimal(38, 2))) ENGINE = Memory;
+INSERT INTO t_06135_numbers VALUES ('{"i":170141183460469231731687303715884105727,"f":123456789.12345679,
+    "w":-170141183460469231731687303715884105728000,"d":123456789012345678901234567890,"e":1000000000000000000000000000}');
 
-SELECT '-- 6.3 128-bit integers above the 64-bit range with RapidJSON: the digits';
+SELECT '-- 6.3 Integers above the 64-bit range with RapidJSON: the digits';
 SELECT JSONExtract(j, 'i', 'Int128'), JSONExtract(j::String, 'i', 'Int128'), JSONType(j, 'i'), JSONType(j::String, 'i')
 FROM t_06135_numbers
 SETTINGS allow_simdjson = 0;
+SELECT JSONType(j, 'w'), JSONType(j::String, 'w'), JSONType(j, 'd'), JSONType(j::String, 'd'), JSONType(j, 'e'), JSONType(j::String, 'e'),
+    JSONExtractRaw(j, 'd'), JSONExtractRaw(j::String, 'd')
+FROM t_06135_numbers
+SETTINGS allow_simdjson = 0;
+SELECT JSONType(j, 'w'), JSONType(j::String, 'w'), JSONType(j, 'd'), JSONType(j::String, 'd'), JSONExtractRaw(j, 'd'), JSONExtractRaw(j::String, 'd')
+FROM t_06135_numbers
+SETTINGS allow_simdjson = 1;
 
 SELECT '-- 6.4 Doubles with RapidJSON: the stored value';
 SELECT JSONExtractFloat(j, 'f'), JSONExtractFloat(j::String, 'f')

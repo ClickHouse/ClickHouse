@@ -11,8 +11,10 @@
 1099511627776	1099511600000
 -- 6.2 Integral Float64 above the 64-bit range, below 1e21: a Double
 Double	String	100000000000000000000	"100000000000000000000"
--- 6.3 128-bit integers above the 64-bit range with RapidJSON: the digits
+-- 6.3 Integers above the 64-bit range with RapidJSON: the digits
 170141183460469231731687303715884105727	0	String	Double
+String	Double	String	Double	String	Double	"123456789012345678901234567890"	1.2345678901234566e29
+String	String	String	String	"123456789012345678901234567890"	"123456789012345678901234567890"
 -- 6.4 Doubles with RapidJSON: the stored value
 123456789.12345679	123456789.1234568
 -- output_format_float_precision: the stored value
