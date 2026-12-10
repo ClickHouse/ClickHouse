@@ -55,6 +55,7 @@ private:
     IProcessor::UpdatedOutputPorts hint_outputs;
     IProcessor::UpdatedInputPorts changed_inputs;
     IProcessor::UpdatedOutputPorts changed_outputs;
+    IProcessor::PipelineUpdate update;
 };
 
 }

@@ -82,7 +82,6 @@ void ProcessorRunner::runAsyncReady(ExecutingProcessor & picked)
 void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
 {
     IProcessor & processor = *picked.processor;
-    IProcessor::PipelineUpdate update;
     processor.updatePipeline(update);
 
     /// TODO: move to callers (do that in processor implementations).
@@ -96,6 +95,8 @@ void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
 
     for (auto * added_processor : added_processors)
         notifyOwner(*added_processor);
+
+    update = {};
 }
 
 template <class PortT>
