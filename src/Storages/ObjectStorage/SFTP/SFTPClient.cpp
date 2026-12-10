@@ -211,7 +211,9 @@ public:
         return true;
     }
 
-    void disconnect(bool graceful) noexcept
+    /// Returns false if the server has not answered the close of a handle: then it is not worth waiting for it on the
+    /// other connections either.
+    bool disconnect(bool graceful) noexcept
     {
         connected = false;
         {
@@ -220,8 +222,9 @@ public:
         }
 
         if (!session)
-            return;
+            return true;
 
+        bool server_has_answered = true;
         if (sftp)
         {
             setTimeout(graceful && !broken ? std::min(getRequestTimeout(), GRACEFUL_CLOSE_TIMEOUT_MS) : BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
@@ -232,7 +235,10 @@ public:
                 beginRequest();
                 /// If the server does not answer, the rest of the handles are only freed, without waiting for it.
                 if (sftp_close(file) != SSH_NO_ERROR && !hasServerStatus())
+                {
                     setTimeout(BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
+                    server_has_answered = false;
+                }
             }
             open_files.clear();
 
@@ -246,6 +252,7 @@ public:
         ssh_free(session);
         session = nullptr;
         broken = false;
+        return server_has_answered;
     }
 
     SFTPFileAttributes stat(const String & path)
@@ -270,7 +277,7 @@ public:
         return convertAttributes(*attributes, sftp->version);
     }
 
-    SFTPDirectoryEntries listDirectory(const String & path)
+    SFTPDirectoryEntries listDirectory(const String & path, const std::function<void()> & check_cancelled)
     {
         beginRequest();
         sftp_dir directory = sftp_opendir(sftp, path.c_str());
@@ -281,6 +288,10 @@ public:
         SFTPDirectoryEntries entries;
         while (true)
         {
+            /// A large directory takes many requests, and the server answers each of them in time.
+            if (check_cancelled)
+                check_cancelled();
+
             beginRequest();
             sftp_attributes attributes = sftp_readdir(sftp, directory);
             if (!attributes)
@@ -1082,6 +1093,16 @@ SFTPClient::SFTPClient(SFTPConnectionParameters parameters_, const SFTPClientSet
 SFTPClient::~SFTPClient()
 {
     idle_connections_task->deactivate();
+
+    /// The handles that are still open are closed with a request to the server. If it does not answer, it will not answer
+    /// on the other connections either, and the client may be destroyed in a query thread, so the wait is bounded by
+    /// the wait for one answer, not for one answer on each connection.
+    bool graceful = true;
+    for (const auto & connection : connections)
+    {
+        if (!connection->disconnect(graceful))
+            graceful = false;
+    }
 }
 
 void SFTPClient::applySettings(const SFTPClientSettings & settings)
@@ -1229,9 +1250,9 @@ std::optional<SFTPFileAttributes> SFTPClient::tryStat(const String & path)
     return execute(0, [&](Connection & connection) { return connection.tryStat(path); });
 }
 
-SFTPDirectoryEntries SFTPClient::listDirectory(const String & path)
+SFTPDirectoryEntries SFTPClient::listDirectory(const String & path, const std::function<void()> & check_cancelled)
 {
-    return execute(0, [&](Connection & connection) { return connection.listDirectory(path); });
+    return execute(0, [&](Connection & connection) { return connection.listDirectory(path, check_cancelled); });
 }
 
 std::unique_ptr<SFTPFile> SFTPClient::openFile(const String & path, std::optional<UInt64> size)

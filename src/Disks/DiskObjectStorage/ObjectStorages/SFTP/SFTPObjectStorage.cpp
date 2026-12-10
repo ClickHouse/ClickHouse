@@ -9,7 +9,9 @@
 #include <Core/Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <IO/WriteBufferFromFileBase.h>
+#include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Storages/ObjectStorage/SFTP/ReadBufferFromSFTP.h>
 
 #include <mutex>
@@ -47,6 +49,10 @@ public:
         : client(std::move(client_))
         , should_descend(std::move(should_descend_))
     {
+        /// The files are listed for the query that makes the iterator, and it may be cancelled while they are listed.
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            query_status = query_context->getProcessListElementSafe();
+
         String directory = path_prefix;
         if (!directory.ends_with('/'))
             directory += '/';
@@ -128,6 +134,8 @@ private:
             if (directories.empty())
                 return false;
 
+            checkCancelled();
+
             /// The directory is taken off the list only when it is listed or when it does not exist: if the listing
             /// fails for another reason, the iterator is left as it was, and it does not continue as if the directory
             /// were empty.
@@ -137,7 +145,7 @@ private:
             SFTPDirectoryEntries entries;
             try
             {
-                entries = client->listDirectory(SFTPObjectStorage::getServerPath(directory));
+                entries = client->listDirectory(SFTPObjectStorage::getServerPath(directory), [this] { checkCancelled(); });
             }
             catch (const Exception & e)
             {
@@ -203,8 +211,16 @@ private:
         return true;
     }
 
+    void checkCancelled() const
+    {
+        if (auto status = query_status.lock())
+            status->throwIfKilled();
+    }
+
     const SFTPClientPtr client;
     const std::function<bool(const std::string &)> should_descend;
+    /// Not an owning pointer: the iterator must not keep the query in the process list.
+    std::weak_ptr<QueryStatus> query_status;
 
     mutable std::mutex mutex;
     /// The directories that are not listed yet.

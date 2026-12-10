@@ -11,6 +11,7 @@
 #include <base/types.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -134,7 +135,9 @@ public:
     /// of the whole tree must not go through it, or it would loop, or leave the tree it was asked for.
     /// A symbolic link whose target cannot be found or accessed is returned as a file with unknown size,
     /// so that reading it fails the same way as reading it by its full path does.
-    SFTPDirectoryEntries listDirectory(const String & path);
+    /// A directory is listed with many requests. `check_cancelled` is called before each of them, and the listing stops
+    /// with the exception that it throws: the query that waits for the listing may have been cancelled.
+    SFTPDirectoryEntries listDirectory(const String & path, const std::function<void()> & check_cancelled = {});
 
     /// The file is opened on the first read. If `size` is not known, it is requested from the server.
     std::unique_ptr<SFTPFile> openFile(const String & path, std::optional<UInt64> size);
