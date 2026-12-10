@@ -148,9 +148,6 @@ void collectCallableAliasCandidates(
 /// function lookup skips them (see `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`).
 void collectLambdaBodyLambdaAliases(const ASTPtr & body, NameSet & aliases, const NameSet & outer_callable_names = {})
 {
-    NameSet body_aliases;
-    collectLambdaBodyAliases(body, body_aliases);
-
     std::vector<std::pair<String, String>> identifier_aliases;
     collectCallableAliasCandidates(body, aliases, identifier_aliases);
 
@@ -163,11 +160,9 @@ void collectLambdaBodyLambdaAliases(const ASTPtr & body, NameSet & aliases, cons
             if (aliases.contains(alias))
                 continue;
 
-            /// A function call is not resolved to a parameter (it is a value), so the alias of a parameter `f`
-            /// as a function refers to a callable name `f` around the lambda.
-            bool is_callable = body_aliases.contains(identifier_name)
-                ? aliases.contains(identifier_name)
-                : outer_callable_names.contains(identifier_name);
+            /// A function call is not resolved to a parameter or to an alias of a value (`0 AS f`), so the alias of
+            /// such a name `f` as a function refers to a callable name `f` around the lambda.
+            bool is_callable = aliases.contains(identifier_name) || outer_callable_names.contains(identifier_name);
 
             if (is_callable)
             {
