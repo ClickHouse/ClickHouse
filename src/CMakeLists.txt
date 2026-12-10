@@ -462,6 +462,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -1078,6 +1079,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE

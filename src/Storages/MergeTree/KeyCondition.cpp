@@ -1609,11 +1609,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                if (it != inverse_relations.end()
+                /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
+                if (need_inversion
+                    && it != inverse_relations.end()
                     && canFoldToInverseRelation(name, children)
-                    && !(need_inversion && isFloatComparison(name, children)))
+                    && !isFloatComparison(name, children))
                 {
-                    const auto & func_name = need_inversion ? it->second : it->first;
+                    const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
@@ -6522,10 +6524,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
             if (float_literal_was_rewritten
                 && (float_rewrite_element.function == RPNElement::ALWAYS_TRUE || float_rewrite_element.function == RPNElement::ALWAYS_FALSE))
             {
-                /// A transformed constant already has the type of its key column, so only an untransformed
-                /// constant, which describes the predicate exactly, can fold here. A relaxed fold to
-                /// `ALWAYS_TRUE` would claim that every row matches.
-                chassert(!is_relaxed);
+                /// Only a constant that describes the predicate exactly can fold here. A transformed constant
+                /// usually has the type of its key column, but not always: with the key
+                /// `if(isNotNull(1), b, toStringCutToZero(1))` for `b UInt64`, the analyzer folds the key to `b`,
+                /// while the same expression applied to `b = 1e20` gives a `Float64`. A relaxed candidate
+                /// only implies the predicate, so a fold of it to a constant is not sound: decline it.
+                if (is_relaxed)
+                    return std::nullopt;
 
                 /// The comparison folded to a constant. Return it directly so `atom_map` does not
                 /// overwrite its `ALWAYS_TRUE` or `ALWAYS_FALSE` function.
