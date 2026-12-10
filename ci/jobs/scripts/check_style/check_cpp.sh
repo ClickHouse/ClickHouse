@@ -298,6 +298,7 @@ directories_to_lint_std_containers_usages=(
     src/Functions
     src/IO
     src/Loggers
+    src/Parsers
     src/Processors
     src/QueryPipeline
     src/TableFunctions
