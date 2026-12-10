@@ -11065,7 +11065,7 @@ When a column of a table under a `Merge` table converts to the type the `Merge` 
 
 Filters, sorting and aggregation then run where the data is, which matters for underlying `Distributed` tables: their shards use their primary key and skip indexes, and send only the result to the initiator. A filter on a cast column can still use the primary key when the cast is monotonic, but may not be able to use a skip index on that column.
 
-Applies to queries analyzed by the analyzer, and to columns that are physical both in the underlying table and in the `Merge` table.
+Applies to queries analyzed by the analyzer. A `Merge` table is still read at `FetchColumns` when an order-breaking column is not physical in both the underlying table and the `Merge` table, or when an unnamed tuple in a column changes its number of elements, which such a read pads or truncates by position.
 )", 0, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, validate_enum_literals_in_operators, false, R"(
