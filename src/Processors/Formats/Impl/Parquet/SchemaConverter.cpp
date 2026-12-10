@@ -1411,6 +1411,19 @@ bool SchemaConverter::processSubtreeVariant(TraversalNode & node, size_t depth)
     if (!node.element->logicalType.__isset.VARIANT)
         return false;
 
+    /// A requested `Tuple` of the children of the group reads the group as is, e.g.
+    /// `Tuple(metadata String, value String)` for the encoded `metadata` and `value` blobs.
+    if (node.type_hint)
+    {
+        if (const auto * tuple_hint = typeid_cast<const DataTypeTuple *>(removeNullable(node.type_hint).get());
+            tuple_hint && tuple_hint->hasExplicitNames()
+            && std::ranges::all_of(tuple_hint->getElementNames(), [](const String & element_name)
+                { return element_name == "metadata" || element_name == "value" || element_name == "typed_value"; }))
+        {
+            return false;
+        }
+    }
+
     /// Descendant requests remain valid below repeated `VARIANT` nodes. `processSubtree` has
     /// already normalized `node.name` to the element path while unwrapping the array type hint.
     const VectorWithMemoryTracking<std::pair<size_t, String>> requested_variant_subcolumns = collectRequestedSubcolumns(node.name);
@@ -1449,6 +1462,45 @@ bool SchemaConverter::processSubtreeVariant(TraversalNode & node, size_t depth)
     size_t primitive_start = primitive_columns.size();
     size_t output_start = output_columns.size();
 
+    /// The shredding spec requires the children to be accessed by name, so `typed_value` may precede
+    /// `metadata`. Nested wrappers inside `typed_value` need the location of `metadata` to merge their
+    /// residual `value`, so locate it before descending into any child.
+    {
+        size_t child_schema_idx = schema_idx;
+        size_t child_column_idx = primitive_column_idx;
+        for (Int32 i = 0; i < node.element->num_children; ++i)
+        {
+            if (child_schema_idx >= file_metadata.schema.size())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid parquet schema tree");
+
+            const auto & child = file_metadata.schema.at(child_schema_idx);
+            const size_t next_child_schema_idx = schemaIdxAfterSubtree(child_schema_idx, depth + 1);
+
+            if (child.name == "metadata")
+            {
+                if (has_metadata)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT` column {}: duplicate `metadata` child", node.getNameForLogging());
+                if (!isPrimitiveNode(child) || !child.__isset.type || child.type != parq::Type::BYTE_ARRAY
+                    || child.repetition_type == parq::FieldRepetitionType::REPEATED || child.__isset.logicalType || child.__isset.converted_type)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT` column {}: `metadata` must be an unannotated `BYTE_ARRAY` leaf", node.getNameForLogging());
+
+                if (!node.variant)
+                    node.variant.emplace();
+                /// This `VARIANT` has its own dictionary: do not share the primitive slot of an enclosing one.
+                node.variant->shared_metadata_primitive = std::make_shared<std::optional<size_t>>();
+                node.variant->metadata_column_idx = child_column_idx;
+                node.variant->metadata_schema_idx = child_schema_idx;
+                node.variant->metadata_levels = levels;
+                has_metadata = true;
+            }
+
+            for (size_t idx = child_schema_idx; idx < next_child_schema_idx; ++idx)
+                if (isPrimitiveNode(file_metadata.schema.at(idx)))
+                    ++child_column_idx;
+            child_schema_idx = next_child_schema_idx;
+        }
+    }
+
     for (Int32 i = 0; i < node.element->num_children; ++i)
     {
         if (schema_idx >= file_metadata.schema.size())
@@ -1458,27 +1510,21 @@ bool SchemaConverter::processSubtreeVariant(TraversalNode & node, size_t depth)
 
         if (child.name == "metadata")
         {
-            if (has_metadata)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT` column {}: duplicate `metadata` child", node.getNameForLogging());
-            if (!isPrimitiveNode(child) || !child.__isset.type || child.type != parq::Type::BYTE_ARRAY
-                || child.repetition_type == parq::FieldRepetitionType::REPEATED || child.__isset.logicalType || child.__isset.converted_type)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT` column {}: `metadata` must be an unannotated `BYTE_ARRAY` leaf", node.getNameForLogging());
-
-            if (!node.variant)
-                node.variant.emplace();
-            if (!node.variant->shared_metadata_primitive)
-                node.variant->shared_metadata_primitive = std::make_shared<std::optional<size_t>>();
-            node.variant->metadata_column_idx = primitive_column_idx;
-            node.variant->metadata_schema_idx = schema_idx;
-            node.variant->metadata_levels = levels;
-            if (node.requested)
+            /// Already validated and located above.
+            chassert(node.variant && node.variant->metadata_schema_idx == schema_idx);
+            if (node.requested && node.variant->shared_metadata_primitive->has_value())
+            {
+                /// A nested wrapper inside a preceding `typed_value` has already added the primitive.
+                metadata_primitive_idx = node.variant->shared_metadata_primitive->value();
+                skipSchemaSubtree(depth + 1);
+            }
+            else if (node.requested)
             {
                 metadata_primitive_idx = addVariantPrimitiveColumn(child, node.name + ".metadata", /*output_nullable=*/ false);
                 *node.variant->shared_metadata_primitive = metadata_primitive_idx;
             }
             else
                 skipSchemaSubtree(depth + 1);
-            has_metadata = true;
         }
         else if (child.name == "value")
         {
@@ -1683,8 +1729,23 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         child_idx = schemaIdxAfterSubtree(child_idx, depth + 1);
     }
 
+    const bool metadata_is_known
+        = (node.variant->shared_metadata_primitive && node.variant->shared_metadata_primitive->has_value())
+        || node.variant->metadata_schema_idx != UINT64_MAX;
+
     if (!has_typed_value_child)
-        return false;
+    {
+        /// The object shredding rules permit omitting the `typed_value` of a field: such a residual-only
+        /// wrapper is decoded with the dictionary of the enclosing `VARIANT`, when it is requested itself.
+        /// A group inside `typed_value` whose only child is a `BYTE_ARRAY` leaf named `value` cannot be a
+        /// shredded object, because the fields of a shredded object are groups.
+        if (!node.requested || !metadata_is_known
+            || !value_child || !isPrimitiveNode(*value_child) || !value_child->__isset.type || value_child->type != parq::Type::BYTE_ARRAY
+            || value_child->repetition_type == parq::FieldRepetitionType::REPEATED)
+        {
+            return false;
+        }
+    }
 
     /// Wrapper-shaped `typed_value` groups are part of the standard shredded
     /// `VARIANT` encoding, so files written by other implementations may not
@@ -1731,12 +1792,12 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         = direct_exact_request
         && node.type_hint
         && !isComplexVariantExactOutputType(node.type_hint);
+    /// A scalar type hint does not imply that every row is stored in `typed_value`: rows of other types
+    /// stay in the residual `value`, so both children are merged before the conversion to the requested type.
     const bool need_wrapper_variant_merge
         = (direct_exact_request || dynamic_or_json_request || implicit_dynamic_request)
-        && !can_use_exact_typed_value_output
         && !can_read_wrapper_directly
-        && ((node.variant->shared_metadata_primitive && node.variant->shared_metadata_primitive->has_value())
-            || node.variant->metadata_schema_idx != UINT64_MAX);
+        && metadata_is_known;
 
     if (!has_requested_descendants && !direct_exact_request && !dynamic_or_json_request && !implicit_dynamic_request && !can_read_wrapper_directly)
         return false;
@@ -1753,7 +1814,13 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         const auto & child = file_metadata.schema.at(schema_idx);
         if (child.name == "typed_value")
         {
-            auto typed_node = node.prepareToRecurse(SchemaContext::None, node.type_hint);
+            /// A merge with the residual `value` needs to see which rows have no `typed_value`, but a
+            /// non-`Nullable` scalar type hint would turn them into the default of the type. Read
+            /// `typed_value` in its own type then: the merged value is converted to the requested type.
+            DataTypePtr typed_value_type_hint = node.type_hint;
+            if (need_wrapper_variant_merge && can_use_exact_typed_value_output)
+                typed_value_type_hint = nullptr;
+            auto typed_node = node.prepareToRecurse(SchemaContext::None, typed_value_type_hint);
             if (!typed_node.variant)
                 typed_node.variant.emplace();
             typed_node.variant->suppress_name_component = true;

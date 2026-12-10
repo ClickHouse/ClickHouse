@@ -16,6 +16,8 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Interpreters/castColumn.h>
 #include <IO/ReadBufferFromString.h>
@@ -393,10 +395,11 @@ bool allRowsHaveMetadata(const SourceState & state, size_t num_rows)
 
 /// True when the output should be produced as a per-row JSON string (the only output that needs the
 /// `VariantValue` tree). Everything else (`Dynamic`, exact `Nullable`/scalar, etc.) is columnar.
+/// A `String` read of a whole `VARIANT` column is its JSON text. A `String` read of a field (a subcolumn or
+/// a shredded field wrapper) keeps a string value as is, like a `String` typed path of `JSON` does.
 bool useJSONStringOutput(const Reader::OutputColumnInfo & output_info, const Reader::VariantSourceInfo & source_info)
 {
-    return isNullableStringType(output_info.output_type.get())
-        && (source_info.string_output_uses_json || output_info.source_subcolumn_name.empty());
+    return isNullableStringType(output_info.output_type.get()) && source_info.string_output_uses_json;
 }
 
 struct PreparedRowValue
@@ -527,6 +530,29 @@ VectorWithMemoryTracking<ConvertedTypedValue> & getOrPrepareTypedValueRows(
     return typed_value_rows;
 }
 
+/// Casts `column` to `to_type` like `castColumn`, but converts only the rows that are not `NULL`. A `CAST` to
+/// `Nullable` turns a value that does not convert (e.g. the string `abc` to `Int64`) into `NULL`, which would
+/// hide the error, and the default nested value of a `NULL` row may not convert either.
+static ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & from_type, const DataTypePtr & to_type, const String & name)
+{
+    const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
+    const auto * nullable_from_type = typeid_cast<const DataTypeNullable *>(from_type.get());
+    const auto * nullable_to_type = typeid_cast<const DataTypeNullable *>(to_type.get());
+    if (!nullable_column || !nullable_from_type || !nullable_to_type)
+        return castColumn({column, from_type, name}, to_type);
+
+    const auto & null_map = nullable_column->getNullMapData();
+    IColumn::Filter present_rows(null_map.size());
+    for (size_t row = 0; row < null_map.size(); ++row)
+        present_rows[row] = !null_map[row];
+
+    auto present_values = nullable_column->getNestedColumn().filter(present_rows, -1);
+    auto casted = IColumn::mutate(castColumn(
+        {std::move(present_values), nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())->convertToFullColumnIfConst());
+    casted->expand(null_map, /* inverted = */ true);
+    return ColumnNullable::create(std::move(casted), nullable_column->getNullMapColumnPtr());
+}
+
 MutableColumnPtr tryFormTypedValueFastPath(
     SourceState & state,
     Reader & reader,
@@ -575,9 +601,8 @@ MutableColumnPtr tryFormTypedValueFastPath(
 
         if (!typed_value_input_type->equals(*exact_typed_value_type))
         {
-            auto casted_typed_value_column = castColumn(
-                {typed_value_column, typed_value_input_type, output_info.name + ".__typed_value"},
-                exact_typed_value_type);
+            auto casted_typed_value_column = castColumnOfPresentRows(
+                typed_value_column, typed_value_input_type, exact_typed_value_type, output_info.name + ".__typed_value");
             typed_value_column = std::move(casted_typed_value_column);
             typed_value_output_type = exact_typed_value_type;
         }
@@ -797,11 +822,18 @@ static MutableColumnPtr materializeDynamicExactColumn(
     variant_columns[variant_discr] = std::move(materialized_column);
 
     auto variant_column = ColumnVariant::create(std::move(discriminators), variant_columns);
-    return ColumnDynamic::create(
-        IColumn::mutate(std::move(variant_column)),
-        variant_type,
-        dynamic_type.getMaxDynamicTypes(),
-        dynamic_type.getMaxDynamicTypes());
+
+    const size_t max_dynamic_types = dynamic_type.getMaxDynamicTypes();
+    if (max_dynamic_types != 0)
+        return ColumnDynamic::create(IColumn::mutate(std::move(variant_column)), variant_type, max_dynamic_types, max_dynamic_types);
+
+    /// `Dynamic(max_types=0)` has no room for a regular variant and keeps every value in its shared
+    /// variant. Build the helper with room for the exact type, then insert it into a column of the
+    /// requested type, which moves the values into the shared variant, like the per-row insertion does.
+    auto helper_column = ColumnDynamic::create(IColumn::mutate(std::move(variant_column)), variant_type, 1, 1);
+    auto result = dynamic_type.createColumn();
+    result->insertRangeFrom(*helper_column, 0, num_rows);
+    return result;
 }
 
 static MutableColumnPtr materializeNullableExactColumn(
@@ -815,12 +847,65 @@ static MutableColumnPtr materializeNullableExactColumn(
     return ColumnNullable::create(std::move(materialized_column), std::move(null_map));
 }
 
+/// A `Variant` destination gets what the per-row insertion (`insertValueIntoOutput`) produces: `NULL`
+/// for an absent row and, for a present one, the arm of the exact type or, when the carrier has no such
+/// arm, a wider signed or an unsigned integer arm that holds the value (see `tryCastToIntegerVariantArm`).
+/// A whole-column `CAST` requires an arm of the exact type and turns absent rows into the default of that arm.
+static MutableColumnPtr materializeVariantExactColumn(
+    MutableColumnPtr materialized_column,
+    const DataTypePtr & common_exact_type,
+    const PaddedPODArray<UInt8> & null_rows,
+    size_t num_rows,
+    const DataTypePtr & output_type,
+    const FormatSettings & format_settings)
+{
+    const auto & variant_type = assert_cast<const DataTypeVariant &>(*output_type);
+    if (auto variant_discr = variant_type.tryGetVariantDiscriminator(common_exact_type->getName()))
+    {
+        auto discriminators = ColumnVariant::ColumnDiscriminators::create();
+        auto & discriminators_data = discriminators->getData();
+        discriminators_data.resize(num_rows);
+        for (size_t row = 0; row < num_rows; ++row)
+            discriminators_data[row] = null_rows[row] ? ColumnVariant::NULL_DISCRIMINATOR : *variant_discr;
+
+        MutableColumns variant_columns;
+        variant_columns.reserve(variant_type.getVariants().size());
+        for (const auto & type : variant_type.getVariants())
+            variant_columns.emplace_back(type->createColumn());
+
+        variant_columns[*variant_discr] = std::move(materialized_column);
+        return ColumnVariant::create(std::move(discriminators), std::move(variant_columns));
+    }
+
+    ColumnPtr exact_column = std::move(materialized_column);
+    auto result = output_type->createColumn();
+    result->reserve(num_rows);
+    VariantValue value;
+    size_t exact_row = 0;
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        value.clear();
+        if (!null_rows[row])
+        {
+            value.kind = VariantValue::Kind::ExactValue;
+            value.exact_type = common_exact_type;
+            value.exact_column = exact_column;
+            value.exact_row_num = exact_row++;
+        }
+
+        insertValueIntoOutput(*result, output_type, value, format_settings);
+    }
+
+    return result;
+}
+
 static MutableColumnPtr finalizeExactOutputColumn(
     MutableColumnPtr materialized_column,
     const DataTypePtr & common_exact_type,
     const PaddedPODArray<UInt8> & null_rows,
     size_t num_rows,
-    const Reader::OutputColumnInfo & output_info)
+    const Reader::OutputColumnInfo & output_info,
+    const FormatSettings & format_settings)
 {
     if (!common_exact_type)
     {
@@ -833,7 +918,20 @@ static MutableColumnPtr finalizeExactOutputColumn(
     if (dynamic_type)
         return materializeDynamicExactColumn(std::move(materialized_column), common_exact_type, null_rows, num_rows, *dynamic_type);
 
+    if (typeid_cast<const DataTypeVariant *>(output_info.output_type.get()))
+        return materializeVariantExactColumn(std::move(materialized_column), common_exact_type, null_rows, num_rows, output_info.output_type, format_settings);
+
     const bool has_null_rows = !memoryIsZero(null_rows.data(), 0, null_rows.size());
+    if (has_null_rows && output_info.output_type->isNullable())
+    {
+        /// Convert the present values before adding the `NULL` rows, see `castColumnOfPresentRows`.
+        const auto & nested_output_type = assert_cast<const DataTypeNullable &>(*output_info.output_type).getNestedType();
+        if (!common_exact_type->equals(*nested_output_type))
+            materialized_column = IColumn::mutate(castColumn(
+                {std::move(materialized_column), common_exact_type, output_info.name}, nested_output_type)->convertToFullColumnIfConst());
+        return materializeNullableExactColumn(std::move(materialized_column), null_rows);
+    }
+
     if (has_null_rows && isNullableOrLowCardinalityNullable(output_info.output_type))
     {
         auto nullable_column = materializeNullableExactColumn(std::move(materialized_column), null_rows);
@@ -958,7 +1056,8 @@ static MutableColumnPtr tryFormAllNullResidualScalarTypedValue(
         scalar_exact_type,
         null_rows,
         num_rows,
-        output_info);
+        output_info,
+        reader.options.format);
 }
 
 struct DirectExactOutputCandidate
@@ -1021,6 +1120,22 @@ static VectorWithMemoryTracking<DirectExactOutputCandidate> collectDirectExactOu
     }
 
     return candidates;
+}
+
+/// Whether the whole-column conversion of `finalizeExactOutputColumn` can turn a column of `exact_type`
+/// into `output_type`. `CAST` from `JSON` exists only to `JSON`, `Dynamic`, `String` and `Variant` (the
+/// latter is converted per row when it has no `JSON` arm), so an object (possibly inside an array) for
+/// e.g. a declared `Tuple` or `Map` path of a requested `JSON` type is left to the per-row insertion.
+static bool canFinalizeExactOutputColumn(const DataTypePtr & exact_type, const DataTypePtr & output_type)
+{
+    if (!exact_type->hasDynamicSubcolumns() || exact_type->equals(*output_type))
+        return true;
+
+    const DataTypePtr normalized = removeNullable(removeLowCardinality(output_type));
+    return typeid_cast<const DataTypeObject *>(normalized.get())
+        || typeid_cast<const DataTypeDynamic *>(normalized.get())
+        || typeid_cast<const DataTypeString *>(normalized.get())
+        || typeid_cast<const DataTypeVariant *>(normalized.get());
 }
 
 static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
@@ -1294,7 +1409,7 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
                 continue;
             }
 
-            if (!value.exact_type)
+            if (!value.exact_type || !canFinalizeExactOutputColumn(value.exact_type, candidate.output_info->output_type))
                 return {};
 
             if (!candidate.common_exact_type)
@@ -1321,7 +1436,8 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
             candidate.common_exact_type,
             candidate.null_rows,
             num_rows,
-            *candidate.output_info);
+            *candidate.output_info,
+            format_settings);
 
         ColumnPtr finalized_column_ptr = finalized_column->getPtr();
         reader.cacheOutputColumn(row_subgroup, candidate.output_idx, finalized_column_ptr);

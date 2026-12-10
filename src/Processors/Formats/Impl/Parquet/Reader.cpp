@@ -2530,11 +2530,21 @@ void Reader::preparePrewhere()
                             columns_written_to_cache[idx] = true;
             }
 
-            for (auto & pc : primitive_columns)
+            for (size_t primitive_idx = 0; primitive_idx < primitive_columns.size(); ++primitive_idx)
             {
+                auto & pc = primitive_columns[primitive_idx];
                 if (pc.first_step_to_calculate == 0 || pc.first_step_to_calculate == SIZE_MAX)
                     continue;
                 if (pc.idx_in_output_block >= extended_sample_block.columns())
+                    continue;
+                /// Only the leaf that holds the values of the filtered column itself. The leaves that an
+                /// output column is assembled from (e.g. the `metadata`, `value` and `typed_value` of a
+                /// shredded `VARIANT` field) hold other data, which the filter must not replace.
+                const auto & output_idx = sample_block_to_output_columns_idx.at(pc.idx_in_output_block);
+                if (!output_idx.has_value())
+                    continue;
+                const OutputColumnInfo & output_info = output_columns.at(*output_idx);
+                if (!output_info.is_primitive || output_info.primitive_start != primitive_idx || output_info.primitive_end != primitive_idx + 1)
                     continue;
                 /// Only plain String leaves, not inside arrays, decoded without conversion.
                 if (pc.max_array_def != 0 || !pc.decoder.string_converter || !pc.decoder.string_converter->isTrivial())
