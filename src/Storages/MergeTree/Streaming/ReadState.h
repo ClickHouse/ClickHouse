@@ -32,7 +32,9 @@ public:
     void markSourceIdle();
 
     /// Keep the positions in the partitions that are absent from the table instead of retiring them (see `updatePartitionSet`).
-    void keepCursorsOfAbsentPartitions() { keep_cursors_of_absent_partitions = true; }
+    /// Only the partitions read by this stream (`subscription_index` out of `subscriptions_count` parallel streams) are kept:
+    /// the positions in the partitions of other streams are reported by those streams.
+    void keepCursorsOfAbsentPartitions(size_t subscriptions_count, size_t subscription_index);
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
     [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
@@ -50,6 +52,7 @@ private:
     /// The read reports a cursor that must be valid for every replica of the table, and a partition absent from this
     /// replica may only be not fetched yet. Its position is kept: forgetting it would make the next read from another
     /// replica read the partition from the beginning again.
+    /// Only the positions in the partitions of this stream are kept, see `keepCursorsOfAbsentPartitions`.
     bool keep_cursors_of_absent_partitions = false;
 
     /// Watermarks

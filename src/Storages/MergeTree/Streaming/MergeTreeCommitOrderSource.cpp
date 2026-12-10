@@ -123,7 +123,7 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
             /// A partition that this replica has not fetched yet cannot be told apart from a dropped one, so its position
             /// in the cursor is kept. This is safe for a replicated table: the block numbers of a partition are allocated
             /// in the shared metadata and keep increasing even if the partition is dropped and created again.
-            read_state.keepCursorsOfAbsentPartitions();
+            read_state.keepCursorsOfAbsentPartitions(subscription->query_subscriptions_count, subscription->current_subscription_index);
         }
     }
 

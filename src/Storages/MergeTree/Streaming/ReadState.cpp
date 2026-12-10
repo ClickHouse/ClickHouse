@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/Streaming/ReadState.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
+#include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 
 #include <Interpreters/Streaming/Utils.h>
 
@@ -13,6 +14,19 @@ namespace DB
 ReadState::ReadState(const StreamSettings & stream_settings)
     : partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
 {
+}
+
+void ReadState::keepCursorsOfAbsentPartitions(size_t subscriptions_count, size_t subscription_index)
+{
+    keep_cursors_of_absent_partitions = true;
+
+    /// The saved cursor has the positions in all partitions of the table, but this stream reads (and reports) only its own
+    /// share of them. A position in a partition of another stream would be stale here: reported after the other stream has
+    /// advanced it, it would roll the merged cursor back, and the next read would read the same rows again.
+    std::erase_if(partition_cursors, [&](const auto & entry)
+    {
+        return !partitionBelongsToSubscription(entry.first, subscriptions_count, subscription_index);
+    });
 }
 
 void ReadState::startReadRound(const ClassifiedPartitions & partitions)
