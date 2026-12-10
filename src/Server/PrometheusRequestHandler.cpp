@@ -47,7 +47,8 @@
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
-#include <google/protobuf/arena.h>
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
 #endif
 
 
@@ -94,6 +95,55 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
+
+#if USE_PROMETHEUS_PROTOBUFS
+/// Parses an element of a repeated message field into `message`, as the generated parser does.
+bool parseElement(google::protobuf::io::CodedInputStream & input, google::protobuf::MessageLite & message)
+{
+    int length = 0;
+    if (!input.ReadVarintSizeAsInt(&length))
+        return false;
+    message.Clear();
+    const auto [limit, recursion_budget] = input.IncrementRecursionDepthAndPushLimit(length);
+    /// The end of the body stops `MergePartialFromCodedStream` at a field boundary too, so the bytes left are checked.
+    if (recursion_budget < 0 || !message.MergePartialFromCodedStream(&input) || input.BytesUntilLimit() != 0)
+        return false;
+    /// False if the element ended on a zero or an end-group tag.
+    return input.DecrementRecursionDepthAndPopLimit(limit);
+}
+
+/// Parses a `WriteRequest` one element of its fields `timeseries` and `metadata` at a time and passes each one to `protocol`,
+/// so that the whole request never exists as protobuf messages. Fails where `ParsePartialFromZeroCopyStream` would.
+bool parseWriteRequest(google::protobuf::io::ZeroCopyInputStream & body, PrometheusRemoteWriteProtocol & protocol)
+{
+    using google::protobuf::internal::WireFormatLite;
+    google::protobuf::io::CodedInputStream input{&body};
+    prometheus::TimeSeries time_series;
+    prometheus::MetricMetadata metric_metadata;
+    while (const UInt32 tag = input.ReadTag())
+    {
+        const int field_number = WireFormatLite::GetTagFieldNumber(tag);
+        const bool is_message = WireFormatLite::GetTagWireType(tag) == WireFormatLite::WIRETYPE_LENGTH_DELIMITED;
+        if (is_message && field_number == prometheus::WriteRequest::kTimeseriesFieldNumber)
+        {
+            if (!parseElement(input, time_series))
+                return false;
+            protocol.addTimeSeries(time_series);
+        }
+        else if (is_message && field_number == prometheus::WriteRequest::kMetadataFieldNumber)
+        {
+            if (!parseElement(input, metric_metadata))
+                return false;
+            protocol.addMetricMetadata(metric_metadata);
+        }
+        /// Other fields are skipped as unknown ones, field number 0 and an end-group tag are errors.
+        else if (!field_number || !WireFormatLite::SkipField(&input, tag))
+            return false;
+    }
+    /// `ReadTag` also returns 0 on a zero tag and a malformed one, which aren't the end of the body.
+    return input.ConsumedEntireMessage();
+}
+#endif
 
 }
 
@@ -390,15 +440,12 @@ public:
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
-        google::protobuf::Arena arena;
-        prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-
         {
             ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
 
             try
             {
-                if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
+                if (!parseWriteRequest(zero_copy_input_stream, protocol))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
             }
             catch (const Exception & e)
@@ -413,7 +460,7 @@ public:
 
         try
         {
-            protocol.write(write_request.timeseries(), write_request.metadata());
+            protocol.write();
         }
         catch (const Exception & e)
         {
