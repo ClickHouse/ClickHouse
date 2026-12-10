@@ -20,7 +20,7 @@ from ci.jobs.scripts.coverage_selection import (
     rank_candidates,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
 from ci.jobs.scripts.test_selection_manifest import selection_manifest
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
@@ -36,6 +36,13 @@ FIXTURE_DIFF = """--- a/src/Interpreters/Fixture.cpp
  context
  context
 """
+
+FIXTURE_CHANGE_DIFF = {
+    "head_sha": "head",
+    "base_sha": "base",
+    "merge_base_sha": "merge-base",
+    "diff": FIXTURE_DIFF,
+}
 
 
 def fixture_snapshots():
@@ -108,49 +115,46 @@ class SelectionSmoke(unittest.TestCase):
             {"src/old.cpp": [(10, 10)], "src/deleted.cpp": [(20, 20)]},
         )
 
-    def test_ci_diff_is_pinned_to_manifest_sha(self):
+    def test_ci_diff_is_the_stored_change_diff(self):
+        # The merge queue reads it too: there the Config Workflow stores the diff of
+        # the linked PR, because the merge group commit is not the PR head.
+        for event in (
+            {"pr_number": 1, "is_merge_queue_event": False, "sha": "head"},
+            {
+                "pr_number": 0,
+                "linked_pr_number": 1,
+                "is_merge_queue_event": True,
+                "sha": "merge-group",
+            },
+        ):
+            with self.subTest(event=event):
+                target = Targeting(
+                    SimpleNamespace(
+                        job_name="Stateless tests",
+                        is_local_run=False,
+                        get_change_diff=lambda: FIXTURE_CHANGE_DIFF,
+                        **event,
+                    )
+                )
+                self.assertEqual(target.pr_number, 1)
+                with patch("requests.get") as get:
+                    self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
+                get.assert_not_called()
+                self.assertEqual(target.selection_diagnostics["diff_base_sha"], "base")
+
+    def test_missing_change_diff_is_github_unavailable(self):
         target = Targeting(
             SimpleNamespace(
                 job_name="Stateless tests",
                 pr_number=1,
-                repo_name="ClickHouse/ClickHouse",
                 is_local_run=False,
                 is_merge_queue_event=False,
                 sha="head",
+                get_change_diff=lambda: None,
             )
         )
-        metadata = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"head": {"sha": "head"}, "base": {"sha": "base"}},
-        )
-        diff = SimpleNamespace(raise_for_status=lambda: None, text=FIXTURE_DIFF)
-        with patch("requests.get", side_effect=[metadata, diff]) as get:
-            self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
-        self.assertTrue(get.call_args.args[0].endswith("/compare/base...head"))
-
-    def test_merge_queue_diff_is_the_linked_pr_diff(self):
-        # The merge group commit is not the PR head: select by the PR's own diff.
-        target = Targeting(
-            SimpleNamespace(
-                job_name="Stateless tests",
-                pr_number=0,
-                linked_pr_number=1,
-                repo_name="ClickHouse/ClickHouse",
-                is_local_run=False,
-                is_merge_queue_event=True,
-                sha="merge-group",
-            )
-        )
-        self.assertEqual(target.pr_number, 1)
-        metadata = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"head": {"sha": "head"}, "base": {"sha": "base"}},
-        )
-        diff = SimpleNamespace(raise_for_status=lambda: None, text=FIXTURE_DIFF)
-        with patch("requests.get", side_effect=[metadata, diff]) as get:
-            self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
-        self.assertTrue(get.call_args_list[0].args[0].endswith("/pulls/1"))
-        self.assertTrue(get.call_args.args[0].endswith("/compare/base...head"))
+        with self.assertRaises(GitHubUnavailableError):
+            target.get_diff_text()
 
     def test_cutoff_is_pinned_per_attempt(self):
         def target(**kwargs):
@@ -204,20 +208,13 @@ class SelectionSmoke(unittest.TestCase):
             run_id=7,
             workflow_start_time=1788566400.0,
             sha="merge-group",
+            get_change_diff=lambda: {
+                **FIXTURE_CHANGE_DIFF,
+                "diff": "--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
+            },
         )
         target = Targeting(info)
-        metadata = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"head": {"sha": "head"}, "base": {"sha": "base"}},
-        )
-        diff = SimpleNamespace(
-            raise_for_status=lambda: None,
-            text="--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
-        )
-        with patch("requests.get", side_effect=[metadata, diff]):
-            tests, _ = target.get_all_relevant_tests_with_info(
-                include_changed_tests=False
-            )
+        tests, _ = target.get_all_relevant_tests_with_info(include_changed_tests=False)
         self.assertEqual(tests, [])
         manifest = selection_manifest(target.selection_diagnostics, info)
         self.assertEqual(manifest["cutoff"], "2026-09-05 00:00:00")
