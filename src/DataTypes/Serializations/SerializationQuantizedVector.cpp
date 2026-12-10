@@ -12,7 +12,6 @@
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
-#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
@@ -445,18 +444,12 @@ ColumnPtr SerializationQuantizedVector::encodeCodes(const IColumn & column, size
     return result;
 }
 
-void checkNoQuantizedCodec(const NamesAndTypesList & columns, const String & engine_name)
+bool hasQuantizedCodec(const IDataType & type)
 {
-    for (const auto & column : columns)
+    return anyInTypeTree(type, [](const IDataType & nested_type)
     {
-        const bool has_quantized_codec = anyInTypeTree(*column.type, [](const IDataType & type)
-        {
-            return typeid_cast<const SerializationQuantizedVector *>(type.getCustomSerialization()) != nullptr;
-        });
-        if (has_quantized_codec)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
-                engine_name, backQuote(column.name));
-    }
+        return typeid_cast<const SerializationQuantizedVector *>(nested_type.getCustomSerialization()) != nullptr;
+    });
 }
 
 }
