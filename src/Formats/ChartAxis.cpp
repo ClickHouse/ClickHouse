@@ -263,9 +263,131 @@ VectorWithMemoryTracking<ChartTick> makeSubsecondTicks(Float64 min, Float64 max,
                 time_zone.toHour(time), time_zone.toMinute(time), time_zone.toSecond(time), fraction, digits),
             .sublabel = {}});
     }
-
-    addDatesUnderTimes(ticks, time_zone);
     return ticks;
+}
+
+/// The ticks of a step: at the round times of the calendar and of the clock of the time zone that are inside the range.
+/// There can be none.
+VectorWithMemoryTracking<ChartTick> makeTicksOfTimeStep(const TimeStep & step, Float64 min, Float64 max, const DateLUTImpl & time_zone)
+{
+    VectorWithMemoryTracking<ChartTick> ticks;
+    auto add = [&](DateLUTImpl::Time time, String label)
+    {
+        auto value = static_cast<Float64>(time);
+        if (value < min || value > max || (!ticks.empty() && value <= ticks.back().value))
+            return;
+        ticks.push_back({.value = value, .label = std::move(label), .sublabel = {}});
+    };
+
+    auto min_time = toTime(min);
+    auto max_time = toTime(max);
+
+    switch (step.unit)
+    {
+        case TimeUnit::Year:
+        {
+            for (Int64 year = floorToMultiple(time_zone.toYear(min_time), step.count); year <= MAX_YEAR; year += step.count)
+            {
+                if (year < MIN_YEAR)
+                    continue;
+                auto time = time_zone.makeDateTime(static_cast<Int16>(year), 1, 1, 0, 0, 0);
+                if (time > max_time)
+                    break;
+                add(time, fmt::format("{:04}", year));
+            }
+            break;
+        }
+        case TimeUnit::Month:
+        {
+            Int64 year = time_zone.toYear(min_time);
+            Int64 month = floorToMultiple(time_zone.toMonth(min_time) - 1, step.count) + 1;
+            while (year <= MAX_YEAR)
+            {
+                auto time = time_zone.makeDateTime(static_cast<Int16>(year), static_cast<UInt8>(month), 1, 0, 0, 0);
+                if (time > max_time)
+                    break;
+                add(time, fmt::format("{:04}-{:02}", year, month));
+
+                month += step.count;
+                if (month > 12)
+                {
+                    month -= 12;
+                    ++year;
+                }
+            }
+            break;
+        }
+        case TimeUnit::Day:
+        {
+            Int64 day = time_zone.toDayNum(min_time).toUnderType();
+            if (step.count == 7)
+                day -= time_zone.toDayOfWeek(ExtendedDayNum(static_cast<Int32>(day))) - 1; /// Weeks start on Monday.
+            else
+                day = floorToMultiple(day, step.count);
+
+            Int64 last_day = time_zone.toDayNum(max_time).toUnderType();
+            for (; day <= last_day; day += step.count)
+            {
+                auto time = time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day)));
+                add(time, formatDate(time_zone, time));
+            }
+            break;
+        }
+        case TimeUnit::Second:
+        case TimeUnit::Minute:
+        case TimeUnit::Hour:
+        {
+            /// The ticks are at the times when the clock of the time zone shows a round time of day, in the order
+            /// of the time itself. So they stay round after the time zone changes its offset, the hour that is repeated
+            /// when the clocks are set back has its ticks twice, and the hour that is skipped has none.
+            /// Every step is a divisor of a day, so the time of day is round when the local time is.
+            auto step_seconds = static_cast<Int64>(step.seconds);
+            DateLUTImpl::Time time = min_time;
+            while (time <= max_time)
+            {
+                auto offset = time_zone.timezoneOffset(time);
+                Int64 local = time + offset;
+                Int64 remainder = local - floorToMultiple(local, step_seconds);
+
+                DateLUTImpl::Time next = time + step_seconds - remainder;
+                if (remainder == 0)
+                {
+                    Int64 second_of_day = local - floorToMultiple(local, SECONDS_PER_DAY);
+                    Int64 hour = second_of_day / 3600;
+                    Int64 minute = second_of_day / 60 % 60;
+                    Int64 second = second_of_day % 60;
+
+                    add(time, step.unit == TimeUnit::Second
+                        ? fmt::format("{:02}:{:02}:{:02}", hour, minute, second)
+                        : fmt::format("{:02}:{:02}", hour, minute));
+                }
+
+                /// If the offset changes on the way, continue from the time of the change:
+                /// the clock can show a round time right after it.
+                if (time_zone.timezoneOffset(next) != offset)
+                    next = firstTimeWithAnotherOffset(time_zone, time, next);
+                time = next;
+            }
+            break;
+        }
+    }
+
+    return ticks;
+}
+
+/// The label of a tick at an end of the range, which is not a round time.
+String formatEndOfTimeRange(Float64 seconds, const DateLUTImpl & time_zone, bool has_time_of_day)
+{
+    Float64 whole = std::floor(seconds);
+    auto time = toTime(whole);
+    if (!has_time_of_day)
+        return formatDate(time_zone, time);
+
+    String res = fmt::format("{:02}:{:02}:{:02}", time_zone.toHour(time), time_zone.toMinute(time), time_zone.toSecond(time));
+    auto microseconds = static_cast<UInt64>(std::clamp(std::floor((seconds - whole) * 1e6 + 0.5), 0.0, 999999.0));
+    if (microseconds)
+        res += trimTrailingZeros(fmt::format(".{:06}", microseconds));
+    return res;
 }
 
 }
@@ -347,126 +469,65 @@ VectorWithMemoryTracking<ChartTick> makeTimeTicks(Float64 min, Float64 max, size
     min = std::clamp(min, MIN_TIME, MAX_TIME);
     max = std::clamp(max, MIN_TIME, MAX_TIME);
 
-    /// Less than two whole seconds: the ticks are at the fractions of a second.
-    if (has_time_of_day && max - min < 2)
-        return makeSubsecondTicks(min, max, max_ticks, time_zone);
-
-    const TimeStep * step = &TIME_STEPS[std::size(TIME_STEPS) - 1];
-    for (const auto & candidate : TIME_STEPS)
-    {
-        if (!has_time_of_day && candidate.unit < TimeUnit::Day)
-            continue;
-        if (std::floor((max - min) / candidate.seconds) + 1 <= static_cast<Float64>(max_ticks))
-        {
-            step = &candidate;
-            break;
-        }
-    }
-
     VectorWithMemoryTracking<ChartTick> ticks;
-    auto add = [&](DateLUTImpl::Time time, String label)
+    bool with_time_of_day = has_time_of_day;
+
+    if (has_time_of_day && max - min < 2)
     {
-        auto value = static_cast<Float64>(time);
-        if (value < min || value > max || (!ticks.empty() && value <= ticks.back().value))
-            return;
-        ticks.push_back({.value = value, .label = std::move(label), .sublabel = {}});
-    };
-
-    auto min_time = toTime(min);
-    auto max_time = toTime(max);
-
-    switch (step->unit)
+        /// Less than two whole seconds: the ticks are at the fractions of a second.
+        ticks = makeSubsecondTicks(min, max, max_ticks, time_zone);
+    }
+    else
     {
-        case TimeUnit::Year:
+        /// The shortest step with no more ticks than there is a place for, by its approximate length.
+        size_t first_index = 0;
+        while (!has_time_of_day && TIME_STEPS[first_index].unit < TimeUnit::Day)
+            ++first_index;
+
+        size_t index = std::size(TIME_STEPS) - 1;
+        for (size_t i = first_index; i < std::size(TIME_STEPS); ++i)
         {
-            for (Int64 year = floorToMultiple(time_zone.toYear(min_time), step->count); year <= MAX_YEAR; year += step->count)
+            if (std::floor((max - min) / TIME_STEPS[i].seconds) + 1 <= static_cast<Float64>(max_ticks))
             {
-                if (year < MIN_YEAR)
-                    continue;
-                auto time = time_zone.makeDateTime(static_cast<Int16>(year), 1, 1, 0, 0, 0);
-                if (time > max_time)
-                    break;
-                add(time, fmt::format("{:04}", year));
+                index = i;
+                break;
             }
-            break;
         }
-        case TimeUnit::Month:
-        {
-            Int64 year = time_zone.toYear(min_time);
-            Int64 month = floorToMultiple(time_zone.toMonth(min_time) - 1, step->count) + 1;
-            while (year <= MAX_YEAR)
-            {
-                auto time = time_zone.makeDateTime(static_cast<Int16>(year), static_cast<UInt8>(month), 1, 0, 0, 0);
-                if (time > max_time)
-                    break;
-                add(time, fmt::format("{:04}-{:02}", year, month));
 
-                month += step->count;
-                if (month > 12)
-                {
-                    month -= 12;
-                    ++year;
-                }
-            }
-            break;
+        /// The ticks are at the round times, and a range can have none of them inside: there is no start of a quarter
+        /// between January 2 and March 31. Then the ticks are of the next shorter step that has them.
+        /// There are few of them: the range is shorter than the step that has none.
+        while (true)
+        {
+            ticks = makeTicksOfTimeStep(TIME_STEPS[index], min, max, time_zone);
+            if (!ticks.empty() || index == first_index)
+                break;
+            --index;
         }
-        case TimeUnit::Day:
+        with_time_of_day = TIME_STEPS[index].unit < TimeUnit::Day;
+
+        /// A shorter step can have more ticks than there is a place for: every second or every third of them is left.
+        if (ticks.size() > max_ticks)
         {
-            Int64 day = time_zone.toDayNum(min_time).toUnderType();
-            if (step->count == 7)
-                day -= time_zone.toDayOfWeek(ExtendedDayNum(static_cast<Int32>(day))) - 1; /// Weeks start on Monday.
-            else
-                day = floorToMultiple(day, step->count);
-
-            Int64 last_day = time_zone.toDayNum(max_time).toUnderType();
-            for (; day <= last_day; day += step->count)
-            {
-                auto time = time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day)));
-                add(time, formatDate(time_zone, time));
-            }
-            break;
-        }
-        case TimeUnit::Second:
-        case TimeUnit::Minute:
-        case TimeUnit::Hour:
-        {
-            /// The ticks are at the times when the clock of the time zone shows a round time of day, in the order
-            /// of the time itself. So they stay round after the time zone changes its offset, the hour that is repeated
-            /// when the clocks are set back has its ticks twice, and the hour that is skipped has none.
-            /// Every step is a divisor of a day, so the time of day is round when the local time is.
-            auto step_seconds = static_cast<Int64>(step->seconds);
-            DateLUTImpl::Time time = min_time;
-            while (time <= max_time)
-            {
-                auto offset = time_zone.timezoneOffset(time);
-                Int64 local = time + offset;
-                Int64 remainder = local - floorToMultiple(local, step_seconds);
-
-                DateLUTImpl::Time next = time + step_seconds - remainder;
-                if (remainder == 0)
-                {
-                    Int64 second_of_day = local - floorToMultiple(local, SECONDS_PER_DAY);
-                    Int64 hour = second_of_day / 3600;
-                    Int64 minute = second_of_day / 60 % 60;
-                    Int64 second = second_of_day % 60;
-
-                    add(time, step->unit == TimeUnit::Second
-                        ? fmt::format("{:02}:{:02}:{:02}", hour, minute, second)
-                        : fmt::format("{:02}:{:02}", hour, minute));
-                }
-
-                /// If the offset changes on the way, continue from the time of the change:
-                /// the clock can show a round time right after it.
-                if (time_zone.timezoneOffset(next) != offset)
-                    next = firstTimeWithAnotherOffset(time_zone, time, next);
-                time = next;
-            }
-
-            addDatesUnderTimes(ticks, time_zone);
-            break;
+            size_t period = (ticks.size() + max_ticks - 1) / max_ticks;
+            VectorWithMemoryTracking<ChartTick> thinned;
+            thinned.reserve(max_ticks);
+            for (size_t i = 0; i < ticks.size(); i += period)
+                thinned.push_back(std::move(ticks[i]));
+            ticks = std::move(thinned);
         }
     }
 
+    /// No round time inside the range at all: the ticks are at its ends, as on an axis of numbers.
+    if (ticks.empty())
+    {
+        ticks.push_back({.value = min, .label = formatEndOfTimeRange(min, time_zone, has_time_of_day), .sublabel = {}});
+        if (max > min)
+            ticks.push_back({.value = max, .label = formatEndOfTimeRange(max, time_zone, has_time_of_day), .sublabel = {}});
+    }
+
+    if (with_time_of_day)
+        addDatesUnderTimes(ticks, time_zone);
     return ticks;
 }
 

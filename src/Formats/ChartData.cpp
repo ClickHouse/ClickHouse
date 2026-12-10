@@ -1,6 +1,7 @@
 #include <Formats/ChartData.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/Defines.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -172,14 +173,17 @@ struct TextColumn
     /// The place where a key is written before it is copied.
     Arena arena;
 
+    /// A negative zero is replaced with zero at any depth of the column, the same as the keys of `GROUP BY` are prepared:
+    /// the two are equal, but their bytes are not.
     TextColumn(const ColumnPtr & column, const DataTypePtr & type)
-        : holder(column->convertToFullIfWrapped())
+        : holder(replaceNegativeZeros(column->convertToFullIfWrapped()))
         , serialization(type->getDefaultSerialization())
     {
     }
 
     /// What tells the values apart: the key of a category or of a series. It is the value itself, in the form
-    /// that `GROUP BY` has for its keys, so the values that are one group there are one category here.
+    /// that `GROUP BY` has for its keys (see also the constructor), so the values that are one group there
+    /// are one category here.
     /// It is not the text of the value: two different values can have the same text, such as the two times of the hour
     /// that is repeated when the clocks are set back, or two strings that differ in a control character.
     /// And it is not the binary format of the value: for the same `JSON` object, it depends on how the column keeps its paths.

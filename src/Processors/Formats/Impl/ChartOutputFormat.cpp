@@ -349,7 +349,8 @@ By default, the text takes the width of the terminal, and the image is 800 by 40
 In the text, the distance between the ticks of an axis is a whole number of characters or lines, so the ticks are at equal distances
 from each other. For that, the chart can take a few characters and lines less than requested.
 A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap with a row for every category.
-A chart is also larger than requested if something has no place in it: the bars of many series of one value of X
+A chart is also larger than requested if something has no place in it: the plot (it is at least eight characters wide
+and has a place for two labels of the vertical axis), the bars of many series of one value of X
 (a bar is not thinner than half a pixel of an image or one character of a text), or the key of the colors of a heatmap
 with the largest value after it.
 
