@@ -207,23 +207,23 @@ ClickHouse는 쿼리를 실행하고 부가 작업을 수행할 때, 스레드�
 * 주기적 작업을 위한 백그라운드 풀.
 * 여러 단계로 나눌 수 있는 선점 가능 작업을 위한 풀.
 
-서버 풀은 `Server::main()` 메서드에 정의된 `Poco::ThreadPool` 클래스 인스턴스입니다. 이 풀은 최대 `max_connection`개의 스레드를 가질 수 있습니다. 각 스레드는 하나의 활성 connection에 전담됩니다.
+서버 풀은 `Server::main()`에서 생성되는 `TCPServerThreadPool`로, Global Thread 풀에서 가져오지 않고 자체 스레드를 사용하는 `ThreadPool`입니다. 이 풀은 최대 `max_connections`개의 스레드를 가질 수 있습니다. 각 스레드는 하나의 활성 연결에 전담됩니다.
 
-Global Thread 풀은 `GlobalThreadPool` singleton 클래스입니다. 여기서 스레드를 할당할 때는 `ThreadFromGlobalPool`을 사용합니다. 이것은 `std::thread`와 유사한 interface를 제공하지만, 글로벌 풀에서 스레드를 가져오고 필요한 모든 초기화를 수행합니다. 다음 설정으로 구성됩니다.
+Global Thread 풀은 `GlobalThreadPool` singleton 클래스입니다. 여기서 스레드를 할당할 때는 `ThreadFromGlobalPool`을 사용합니다. 이것은 `std::thread`와 유사한 인터페이스를 제공하지만, 글로벌 풀에서 스레드를 가져오고 필요한 모든 초기화를 수행합니다. 다음 설정으로 구성됩니다.
 
 * `max_thread_pool_size` - 풀의 스레드 수 제한.
-* `max_thread_pool_free_size` - 새 작업을 기다리는 idle 스레드 수 제한.
-* `thread_pool_queue_size` - 예약된 작업 수 제한.
+* `max_thread_pool_free_size` - 새 Job을 기다리는 idle 스레드 수 제한.
+* `thread_pool_queue_size` - 예약된 Job 수 제한.
 
-글로벌 풀은 범용 풀이며, 아래에 설명하는 모든 풀은 이를 기반으로 구현됩니다. 이를 풀의 계층 구조로 볼 수 있습니다. 모든 특수 풀은 `ThreadPool` 클래스를 사용해 글로벌 풀에서 스레드를 가져옵니다. 따라서 특수 풀의 주된 목적은 동시에 실행되는 작업 수를 제한하고 작업 스케줄링을 수행하는 것입니다. 풀의 스레드 수보다 더 많은 작업이 예약되면 `ThreadPool`은 우선순위가 있는 큐에 작업을 쌓아 둡니다. 각 작업에는 정수 우선순위가 있습니다. 기본 우선순위는 0입니다. 우선순위 값이 더 높은 작업은 우선순위 값이 더 낮은 작업보다 먼저 시작됩니다. 하지만 이미 실행 중인 작업들 사이에는 차이가 없으므로, 우선순위는 풀이 과부하된 경우에만 의미가 있습니다.
+글로벌 풀은 범용 풀이며, 아래에 설명하는 모든 풀은 이를 기반으로 구현됩니다. 이를 풀의 계층 구조로 볼 수 있습니다. 모든 특수 풀은 `ThreadPool` 클래스를 사용해 글로벌 풀에서 스레드를 가져옵니다. 따라서 특수 풀의 주된 목적은 동시에 실행되는 Job 수를 제한하고 Job 스케줄링을 수행하는 것입니다. 풀의 스레드 수보다 더 많은 Job이 예약되면 `ThreadPool`은 우선순위가 있는 큐에 Job을 쌓아 둡니다. 각 Job에는 정수 우선순위가 있습니다. 기본 우선순위는 0입니다. 우선순위 값이 더 높은 Job은 우선순위 값이 더 낮은 Job보다 먼저 시작됩니다. 하지만 이미 실행 중인 Job들 사이에는 차이가 없으므로, 우선순위는 풀이 과부하된 경우에만 의미가 있습니다.
 
-IO 스레드 풀은 `IOThreadPool::get()` 메서드로 접근할 수 있는 일반 `ThreadPool`로 구현됩니다. 이 풀은 `max_io_thread_pool_size`, `max_io_thread_pool_free_size`, `io_thread_pool_queue_size` 설정을 사용해 글로벌 풀과 같은 방식으로 구성됩니다. IO 스레드 풀의 주된 목적은 IO 작업 때문에 글로벌 풀이 고갈되는 것을 방지하는 것입니다. 그렇지 않으면 쿼리가 CPU를 충분히 활용하지 못할 수 있습니다. S3로 Backup하는 작업은 상당한 양의 IO 작업을 수행하므로, 대화형 쿼리에 미치는 영향을 피하기 위해 `max_backups_io_thread_pool_size`, `max_backups_io_thread_pool_free_size`, `backups_io_thread_pool_queue_size` 설정으로 구성되는 별도의 `BackupsIOThreadPool`이 있습니다.
+IO 스레드 풀은 `IOThreadPool::get()` 메서드로 접근할 수 있는 일반 `ThreadPool`로 구현됩니다. 이 풀은 `max_io_thread_pool_size`, `max_io_thread_pool_free_size`, `io_thread_pool_queue_size` 설정을 사용해 글로벌 풀과 같은 방식으로 구성됩니다. IO 스레드 풀의 주된 목적은 IO Job 때문에 글로벌 풀이 고갈되는 것을 방지하는 것입니다. 그렇지 않으면 쿼리가 CPU를 충분히 활용하지 못할 수 있습니다. S3로 Backup하는 작업은 상당한 양의 IO 작업을 수행하므로, 대화형 쿼리에 미치는 영향을 피하기 위해 `max_backups_io_thread_pool_size`, `max_backups_io_thread_pool_free_size`, `backups_io_thread_pool_queue_size` 설정으로 구성되는 별도의 `BackupsIOThreadPool`이 있습니다.
 
-주기적 작업 실행을 위해 `BackgroundSchedulePool` 클래스가 있습니다. `BackgroundSchedulePool::TaskHolder` 객체를 사용해 작업을 등록할 수 있으며, 이 풀은 어떤 작업도 동시에 두 개의 job을 실행하지 않도록 보장합니다. 또한 작업 실행을 미래의 특정 시점으로 미루거나 작업을 일시적으로 비활성화할 수도 있습니다. 글로벌 `Context`는 서로 다른 목적을 위해 이 클래스의 몇 가지 인스턴스를 제공합니다. 범용 작업에는 `Context::getSchedulePool()`이 사용됩니다.
+주기적 작업 실행을 위해 `BackgroundSchedulePool` 클래스가 있습니다. `BackgroundSchedulePool::TaskHolder` 객체를 사용해 작업을 등록할 수 있으며, 이 풀은 어떤 작업도 동시에 두 개의 Job을 실행하지 않도록 보장합니다. 또한 작업 실행을 미래의 특정 시점으로 미루거나 작업을 일시적으로 비활성화할 수도 있습니다. 글로벌 `Context`는 서로 다른 목적을 위해 이 클래스의 몇 가지 인스턴스를 제공합니다. 범용 작업에는 `Context::getSchedulePool()`이 사용됩니다.
 
-선점 가능 작업을 위한 특수 스레드 풀도 있습니다. 이러한 `IExecutableTask` 작업은 steps라고 하는 순서 있는 job 시퀀스로 나눌 수 있습니다. 짧은 작업이 긴 작업보다 우선되도록 이러한 작업을 스케줄링하기 위해 `MergeTreeBackgroundExecutor`가 사용됩니다. 이름에서 알 수 있듯이, 이는 머지, 뮤테이션, fetches, 이동 작업과 같은 MergeTree 관련 백그라운드 작업에 사용됩니다. 풀 인스턴스는 `Context::getCommonExecutor()` 및 이와 유사한 다른 메서드로 사용할 수 있습니다.
+선점 가능 작업을 위한 특수 스레드 풀도 있습니다. 이러한 `IExecutableTask` 작업은 steps라고 하는 순서 있는 Job 시퀀스로 나눌 수 있습니다. 짧은 작업이 긴 작업보다 우선되도록 이러한 작업을 스케줄링하기 위해 `MergeTreeBackgroundExecutor`가 사용됩니다. 이름에서 알 수 있듯이, 이는 머지, 뮤테이션, fetches, 이동 작업과 같은 MergeTree 관련 백그라운드 작업에 사용됩니다. 풀 인스턴스는 `Context::getCommonExecutor()` 및 이와 유사한 다른 메서드로 사용할 수 있습니다.
 
-작업에 어떤 풀이 사용되든, 시작 시 이 작업을 위한 `ThreadStatus` 인스턴스가 생성됩니다. 여기에는 스레드 id, 쿼리 id, 성능 카운터, 리소스 활용량 등 스레드별 모든 정보와 기타 유용한 데이터가 캡슐화됩니다. 작업은 `CurrentThread::get()` 호출로 thread local 포인터를 통해 이에 접근할 수 있으므로, 이를 모든 함수에 전달할 필요가 없습니다.
+Job에 어떤 풀이 사용되든, 시작 시 이 Job을 위한 `ThreadStatus` 인스턴스가 생성됩니다. 여기에는 스레드 id, 쿼리 id, 성능 카운터, 리소스 활용량 등 스레드별 모든 정보와 기타 유용한 데이터가 캡슐화됩니다. Job은 `CurrentThread::get()` 호출로 thread local 포인터를 통해 이에 접근할 수 있으므로, 이를 모든 함수에 전달할 필요가 없습니다.
 
 스레드가 쿼리 실행과 관련되어 있다면, `ThreadStatus`에 연결되는 가장 중요한 것은 쿼리 Context인 `ContextPtr`입니다. 모든 쿼리는 서버 풀에 master 스레드를 가집니다. master 스레드는 `ThreadStatus::QueryScope query_scope(query_context)` 객체를 유지함으로써 이를 연결합니다. master 스레드는 또한 `ThreadGroupStatus` 객체로 표현되는 스레드 그룹을 생성합니다. 이 쿼리 실행 중에 할당되는 모든 추가 스레드는 `CurrentThread::attachTo(thread_group)` 호출로 해당 스레드 그룹에 연결됩니다. 스레드 그룹은 단일 작업에 전담된 모든 스레드의 프로파일 이벤트 카운터를 집계하고 메모리 사용량을 추적하는 데 사용됩니다(자세한 내용은 `MemoryTracker` 및 `ProfileEvents::Counters` 클래스를 참조하십시오).
 

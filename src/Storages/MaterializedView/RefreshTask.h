@@ -5,6 +5,7 @@
 #include <Storages/MaterializedView/RefreshSettings.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Common/ZooKeeper/IKeeper.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StopToken.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/UUID.h>
@@ -28,6 +29,9 @@ class QueryStatus;
 class StorageMaterializedView;
 struct OwnedRefreshTask;
 
+class IDisk;
+using DiskPtr = std::shared_ptr<IDisk>;
+
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
 
@@ -40,6 +44,7 @@ enum class RefreshState
     MissingDependencies,
     Running,
     RunningOnAnotherReplica,
+    RefreshNotAllowed,
 };
 
 class RefreshTask : public std::enable_shared_from_this<RefreshTask>
@@ -143,21 +148,24 @@ public:
     };
 
     /// Never call it manually, public for shared_ptr construction only
-    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
+    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
 
     /// If !attach, creates coordination znodes if needed.
     static OwnedRefreshTask create(
         StorageMaterializedView * view,
         ContextMutablePtr context,
         const DB::ASTRefreshStrategy & strategy,
+        SettingsChanges settings_overrides,
         bool attach,
         bool coordinated,
         bool empty,
         bool start_paused,
         bool is_restore_from_backup);
 
-    /// Called at most once.
-    void startup();
+    /// Called at most once. A target that keeps its data only in memory is empty after a restart,
+    /// so the schedule that filled it is not persisted either. `nullopt` if it is not known yet, see
+    /// `StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory`: refreshes then wait until it is.
+    void startup(std::optional<bool> target_keeps_data_only_in_memory);
     void finalizeRestoreFromBackup();
     /// Permanently disable task scheduling and remove this table from RefreshSet.
     /// Ok to call multiple times, including in parallel.
@@ -170,9 +178,14 @@ public:
     /// Call when changing refresh params (ALTER MODIFY REFRESH).
     void checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strategy);
     void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy);
+    /// Replaces the runtime-only overrides of the refresh settings. With `apply = false` only stores them,
+    /// so that the next `alterRefreshParams` applies them.
+    void setSettingsOverrides(SettingsChanges overrides, bool apply);
 
     Info getInfo() const;
     String getCoordinationPath() const { return coordination.path; }
+    bool isCoordinated() const { return coordination.coordinated; }
+    bool isAppend() const { return refresh_mode != RefreshMode::Replace; }
 
     bool canCreateOrDropOtherTables() const;
     /// Whether the refresh in progress has created its temporary table, which it drops itself, also when interrupted.
@@ -343,6 +356,11 @@ private:
         bool stop_requested = false;
         /// Refreshes are stopped because we got an unexpected error. Can be resumed with SYSTEM START VIEW.
         std::optional<String> unexpected_error;
+        /// The schedule state reached only memory. No refresh until doScheduling saves it.
+        bool local_state_save_pending = false;
+        /// Whether to persist the schedule state is not decided yet, so the persisted state is not
+        /// loaded yet either. No refresh until doScheduling decides it.
+        bool target_durability_pending = false;
 
         /// This replica's RANDOMIZE FOR offset, and what it was drawn for.
         /// Redrawn when last_completed_timeslot changes.
@@ -367,6 +385,21 @@ private:
         std::atomic<Int64> fake_clock {INT64_MIN};
     };
 
+    struct LoadedLocalState
+    {
+        std::optional<CoordinationZnode> znode;
+        /// Unreadable, as opposed to absent: a schedule existed and was lost.
+        bool unusable = false;
+    };
+
+    /// File in which an uncoordinated view persists `coordination.root_znode`; an empty path
+    /// disables persistence. Named after the view UUID, which a rename can grant or change.
+    struct LocalStateLocation
+    {
+        DiskPtr disk;
+        String path;
+    };
+
     std::mutex logger_mutex;
     LoggerPtr current_logger = nullptr;
 
@@ -378,10 +411,12 @@ private:
     mutable std::mutex mutex;
 
     RefreshSchedule refresh_schedule;
+    /// The settings of the refresh strategy, then the runtime-only overrides on top of them.
     RefreshSettings refresh_settings;
+    SettingsChanges definition_settings;
+    SettingsChanges settings_overrides;
     std::vector<StorageID> initial_dependencies;
     const RefreshMode refresh_mode;
-    bool isAppend() const { return refresh_mode != RefreshMode::Replace; }
     bool isIncremental() const { return refresh_mode == RefreshMode::AppendIncremental; }
     /// Start with refreshing paused. Used for the temporary view of CREATE OR REPLACE, which is
     /// resumed after the rename so it cannot refresh the target before the replacement is committed.
@@ -399,6 +434,8 @@ private:
     CoordinationState coordination;
     ExecutionState execution;
     SchedulingState scheduling;
+    LocalStateLocation local_state;
+    bool persist_local_state = false;
 
     RefreshState state = RefreshState::Scheduling;
     /// Notified when wait() needs to wake up: when `state` or `root_znode` changes, and on shutdown.
@@ -463,12 +500,19 @@ private:
     bool retriesExhausted(const CoordinationZnode & znode) const;
 
     void readZnodesIfNeeded(std::shared_ptr<zkutil::ZooKeeper> zookeeper, std::unique_lock<std::mutex> & lock);
+    LocalStateLocation resolveLocalStateLocation(const StorageID & id, const ContextPtr & context) const;
+    /// Callers must not hold `mutex`. Neither throws.
+    LoadedLocalState loadLocalCoordinationState(const LocalStateLocation & location);
+    /// Starts from what was read from `local_state`: the persisted schedule, or a stopped view if it is unreadable.
+    void applyLoadedLocalState(LoadedLocalState loaded, const std::unique_lock<std::mutex> & lock);
+    bool saveLocalCoordinationState(const ContextPtr & context, const LocalStateLocation & location, const String & data);
+    void retryLocalStateSave(const ContextPtr & context, std::unique_lock<std::mutex> & lock);
     /// Update the root znode and create/remove-if-exists the 'running' znode,
     /// atomically, conditionally on the root znode version number.
     /// If `only_running_znode`, the root znode is not updated, but its version is still checked.
     /// If version number doesn't match, schedules a doScheduling() call
     /// with should_reread_znodes = true, and returns false.
-    /// If coordination is disabled, just update in-memory struct without writing to zookeeper.
+    /// If coordination is disabled, a non-running transition goes to the view's state file if it has one; a failed write returns false.
     /// If `request_znode` is given, that "requested-*" znode is removed in the same multi: the started refresh consumes it.
     bool updateCoordinationState(CoordinationZnode root, bool running, std::shared_ptr<zkutil::ZooKeeper> zookeeper, std::unique_lock<std::mutex> & lock, bool only_running_znode = false, const String & request_znode = {});
 

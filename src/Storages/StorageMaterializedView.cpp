@@ -35,8 +35,13 @@
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageBuffer.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageSet.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -56,6 +61,11 @@
 #include <Core/UUID.h>
 
 #include <Backups/BackupEntriesCollector.h>
+
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 
 namespace DB
 {
@@ -281,7 +291,14 @@ StorageMaterializedView::StorageMaterializedView(
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "SQL SECURITY INVOKER can't be specified for MATERIALIZED VIEW");
 
     if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+    {
+        if (!storage_metadata.definer)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                getName(), table_id_.getNameForLogs());
         DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+    }
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -307,7 +324,7 @@ StorageMaterializedView::StorageMaterializedView(
     mv_db_context->setCurrentDatabase(table_id_.database_name);
 
     auto select = SelectQueryDescription::getSelectQueryFromASTForMatView(query.select->clone(), query.refresh_strategy != nullptr, mv_db_context);
-    if (mode == LoadingStrictnessLevel::CREATE && !query.refresh_strategy && selectReadsView(table_id_, select.select_query, mv_db_context))
+    if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsView(table_id_, select.select_query, mv_db_context))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id_.getFullTableName());
     if (select.select_table_id)
     {
@@ -319,8 +336,7 @@ StorageMaterializedView::StorageMaterializedView(
                             "Too many materialized views, maximum: {}", max_materialized_views_count_for_table.value);
     }
 
-    const bool is_fresh_definition = mode == LoadingStrictnessLevel::CREATE
-        || (mode == LoadingStrictnessLevel::ATTACH && !query.attach_short_syntax);
+    const bool is_fresh_definition = isFreshDefinition(mode);
     if (query.refresh_strategy && query.refresh_strategy->isIncremental() && is_fresh_definition)
     {
         /// A replacement builds a fresh cursor, so the next refresh would replay the source and duplicate rows.
@@ -375,7 +391,7 @@ StorageMaterializedView::StorageMaterializedView(
             }
         }
 
-        if (mode < LoadingStrictnessLevel::SECONDARY_CREATE && !fixed_uuid)
+        if (is_fresh_definition && !fixed_uuid)
         {
             /// Sanity-check the table engine.
             String inner_engine;
@@ -417,22 +433,30 @@ StorageMaterializedView::StorageMaterializedView(
             /// To fix this, we don't check the permissions for the target table for the first time.
             /// If the table is created later when adding a new replica to Replicated database,
             /// we may also not have the definer, so don't check the permissions to avoid the database becoming stuck.
-            if (!is_restore_from_backup && mode <= LoadingStrictnessLevel::CREATE)
+            if (!is_restore_from_backup)
             {
                 auto refresh_context = storage_metadata.getSQLSecurityOverriddenContext(getContext());
                 refresh_context->checkAccess(AccessType::DROP_TABLE | AccessType::CREATE_TABLE | AccessType::SELECT | AccessType::INSERT, inner_db_name);
             }
         }
 
-        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, mode >= LoadingStrictnessLevel::ATTACH, refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
+        SettingsChanges refresh_settings_overrides;
+#if CLICKHOUSE_CLOUD
+        /// The overrides of this replica's group, which the Shared Catalog passes for the tables it builds.
+        if (const auto & intentions = local_context->getIntentionsSharedCatalog())
+            if (const auto * overrides = intentions->getReplicaGroupSettings(table_id_.uuid))
+                refresh_settings_overrides = *overrides;
+#endif
+
+        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode), refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
     }
 
     if (!fixed_uuid)
     {
-        if (mode >= LoadingStrictnessLevel::ATTACH)
+        if (expectsExistingState(mode) && !isFreshDefinition(mode))
         {
             /// Old versions of ClickHouse (when refreshable MV was experimental) could add useless
-            /// UUIDs to attach queries.
+            /// UUIDs to attach queries. A definition written now is checked as for `CREATE`.
             to_table_id.uuid = UUIDHelpers::Nil;
             to_inner_uuid = UUIDHelpers::Nil;
         }
@@ -449,7 +473,7 @@ StorageMaterializedView::StorageMaterializedView(
     {
         target_table_id = to_table_id;
     }
-    else if (mode >= LoadingStrictnessLevel::ATTACH)
+    else if (expectsExistingState(mode))
     {
         /// If there is an ATTACH request, then the internal table must already be created.
         target_table_id = StorageID(getStorageID().database_name, generateInnerTableName(getStorageID()), to_inner_uuid);
@@ -873,8 +897,6 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
-        /// A transactional target commits the whole round in one snapshot with the cursor, so it must be a single writer.
-        refresh_context->setSetting("max_insert_threads", Field(UInt64{1}));
     }
 
     if (!append)
@@ -887,6 +909,15 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
 
         /// Pre-check the permissions. Would be awkward if we create a temporary table and can't drop it.
         refresh_context->checkAccess(AccessType::DROP_TABLE | AccessType::CREATE_TABLE | AccessType::SELECT | AccessType::INSERT, db_name);
+
+#if CLICKHOUSE_CLOUD
+        /// The `ON LOCAL GROUP` overrides of the target are not in its create query. Taken before it, so that the
+        /// definition is not older than them: every definition change is checked against the overrides.
+        std::unordered_map<String, String> target_group_settings;
+        if (db->getEngineName() == "Shared")
+            target_group_settings = SharedDatabaseCatalog::instance().getReplicaGroupSettingsForAllGroups(
+                DatabaseCatalog::instance().getTable(inner_table_id, refresh_context)->getStorageID().uuid);
+#endif
 
         auto create_query
             = boost::dynamic_pointer_cast<ASTCreateQuery>(db->getCreateTableQuery(inner_table_id.table_name, getContext())->clone());
@@ -919,6 +950,13 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;
+
+#if CLICKHOUSE_CLOUD
+        /// Before the data is written, so that it is written with the overrides.
+        if (!target_group_settings.empty())
+            SharedDatabaseCatalog::instance().setReplicaGroupSettingsForAllGroups(
+                DatabaseCatalog::instance().getTable(target_table, refresh_context), target_group_settings, refresh_context);
+#endif
     }
 
     // Create a thread group for the query.
@@ -1094,6 +1132,51 @@ void StorageMaterializedView::alter(
 }
 
 
+bool StorageMaterializedView::supportsLocalGroupSettings() const
+{
+#if CLICKHOUSE_CLOUD
+    return static_cast<bool>(refresher);
+#else
+    return false;
+#endif
+}
+
+SettingsChanges StorageMaterializedView::prepareLocalGroupSettings(
+    const SettingsChanges & current, const AlterCommands & commands, ContextPtr local_context) const
+{
+    /// The refresh settings are otherwise changed only by `MODIFY REFRESH`.
+    local_context->checkAccess(AccessType::ALTER_VIEW_MODIFY_REFRESH, getStorageID());
+
+    SettingsChanges overrides = current;
+    commands.applySettingsCommands(overrides);
+
+    const RefreshSettings refresh_settings;
+    for (const auto & command : commands)
+    {
+        for (const auto & reset_setting : command.settings_resets)
+        {
+            if (!refresh_settings.has(reset_setting))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot reset setting '{}' because it is not a refresh setting", reset_setting);
+        }
+    }
+
+    for (const auto & change : overrides)
+    {
+        /// Whether the replicas coordinate the refreshes is decided when the view is created.
+        if (change.name == "all_replicas")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' cannot be set `ON LOCAL GROUP`", change.name);
+    }
+
+    /// Throws for an unknown setting or a value of a wrong type.
+    RefreshSettings{}.applyChanges(overrides);
+    return overrides;
+}
+
+void StorageMaterializedView::setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & /*alter_lock_holder*/, bool apply)
+{
+    refresher->setSettingsOverrides(std::move(overrides), apply);
+}
+
 void StorageMaterializedView::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     for (const auto & command : commands)
@@ -1188,18 +1271,102 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
         refresher->rename(new_table_id, getTargetTableId());
 }
 
+using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+
+/// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
+static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+{
+    bool unknown = false;
+    /// `Alias` and a materialized view keep their rows in the table they point to.
+    for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
+    {
+        /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
+        if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
+            return true;
+        /// A `TimeSeries` table writes into target tables that need not be loaded yet when this view starts up.
+        if (castStorage<StorageTimeSeries>(table, DeferredTable::Load))
+            return true;
+        /// An insert also writes its rows to the targets of the materialized views over the table.
+        if (follow_dependent_views && visited.insert(table->getStorageID()).second)
+        {
+            for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table->getStorageID()))
+            {
+                auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
+                if (!view)
+                    continue;
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                if (!res)
+                    unknown = true;
+                else if (*res)
+                    return true;
+            }
+        }
+        /// For `Set` and `Join` this is `persistent = 0`.
+        if (auto set_or_join = castStorage<StorageSetOrJoinBase>(table, DeferredTable::Load))
+        {
+            if (!set_or_join->hasUnreplicatedTableDataOnDisk())
+                return true;
+            break;
+        }
+        /// A `Distributed` table inserts into a local shard's table directly and resolves that table only then.
+        if (auto distributed = castStorage<StorageDistributed>(table, DeferredTable::Load))
+        {
+            /// A cluster from cluster discovery is not known until discovery starts, which is after
+            /// the tables are loaded. The answer is not known until then, and neither can a refresh
+            /// insert into the table.
+            ClusterPtr cluster;
+            try
+            {
+                cluster = distributed->tryGetCluster();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch)
+            {
+                /// Ok: a cluster that cannot be looked up is not known yet either.
+            }
+            if (!cluster)
+                unknown = true;
+            else if (cluster->getLocalShardCount() > 0)
+                return true;
+            break;
+        }
+        if (auto view = castStorage<StorageMaterializedView>(table, DeferredTable::Load))
+        {
+            table = view->tryGetTargetTable();
+            continue;
+        }
+        auto underlying = table->getUnderlyingStorages();
+        table = underlying.size() == 1 ? underlying.front() : nullptr;
+    }
+    if (unknown)
+        return std::nullopt;
+    return false;
+}
+
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+{
+    if (!refresher)
+        return false;
+    /// Only an uncoordinated view persists its schedule itself. A non-APPEND refresh fills a new table
+    /// and exchanges it, so the views over the target never see its rows.
+    auto target = refresher->isCoordinated() ? nullptr : tryGetTargetTable();
+    if (!target)
+        return false;
+    StorageIDSet visited;
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+}
+
 void StorageMaterializedView::startup()
 {
     if (const auto configured_delay_ms = getContext()->getServerSettings()[ServerSetting::startup_mv_delay_ms]; configured_delay_ms)
     {
         pcg64_fast gen{randomSeed()};
-        const auto delay_ms = std::uniform_int_distribution<>(0, 1)(gen) ? configured_delay_ms : 0UL;
+        const auto delay_ms = std::uniform_int_distribution<>(0, 1)(gen) ? configured_delay_ms : 0ULL;
         if (delay_ms)
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
     }
 
     if (refresher)
-        refresher->startup();
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()

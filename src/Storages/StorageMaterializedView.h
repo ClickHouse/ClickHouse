@@ -86,6 +86,11 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
+    /// `ON LOCAL GROUP` changes the refresh settings of a refreshable view.
+    bool supportsLocalGroupSettings() const override;
+    SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const override;
+    void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply) override;
+
     Pipe alterPartition(const StorageMetadataPtr & metadata_snapshot, const PartitionCommands & commands, ContextPtr context) override;
 
     void checkAlterPartitionIsPossible(const PartitionCommands & commands, const StorageMetadataPtr & metadata_snapshot, const Settings & settings, ContextPtr local_context) const override;
@@ -105,6 +110,11 @@ public:
 
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
+
+    /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
+    /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
+    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
+    std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
     StorageID getTargetTableId() const;
 
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
