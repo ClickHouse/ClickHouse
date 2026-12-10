@@ -211,6 +211,29 @@ def download_corpus(path):
         )
 
 
+def upload_corpus(path):
+    corpus_dir = Path(path) / "corpus"
+    for fuzzer_dir in corpus_dir.iterdir():
+        if fuzzer_dir.is_dir() and fuzzer_dir.name.endswith("_fuzzer"):
+            zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
+            with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                zipdir(fuzzer_dir, zipf)
+            S3.copy_file_to_s3(
+                s3_path=f"{Settings.S3_ARTIFACT_BUCKET}/fuzzer/corpus/{fuzzer_dir.name}.zip",
+                local_path=str(zip_file_path),
+            )
+
+
+# same as upload_corpus but without uploading - for testing purposes
+def zip_corpus(path):
+    corpus_dir = Path(path) / "corpus"
+    for fuzzer_dir in corpus_dir.iterdir():
+        if fuzzer_dir.is_dir() and fuzzer_dir.name.endswith("_fuzzer"):
+            zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
+            with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                zipdir(fuzzer_dir, zipf)
+
+
 def deploy_seeds(path):
     """Add the imported seed sets `fuzzer/seeds/<target>/*.zip` to the corpora before a minimization.
 
@@ -260,29 +283,6 @@ def deploy_seeds(path):
             Settings.S3_ARTIFACT_BUCKET,
             ", ".join(orphans),
         )
-
-
-def upload_corpus(path):
-    corpus_dir = Path(path) / "corpus"
-    for fuzzer_dir in corpus_dir.iterdir():
-        if fuzzer_dir.is_dir() and fuzzer_dir.name.endswith("_fuzzer"):
-            zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
-            with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-                zipdir(fuzzer_dir, zipf)
-            S3.copy_file_to_s3(
-                s3_path=f"{Settings.S3_ARTIFACT_BUCKET}/fuzzer/corpus/{fuzzer_dir.name}.zip",
-                local_path=str(zip_file_path),
-            )
-
-
-# same as upload_corpus but without uploading - for testing purposes
-def zip_corpus(path):
-    corpus_dir = Path(path) / "corpus"
-    for fuzzer_dir in corpus_dir.iterdir():
-        if fuzzer_dir.is_dir() and fuzzer_dir.name.endswith("_fuzzer"):
-            zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
-            with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-                zipdir(fuzzer_dir, zipf)
 
 
 def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
