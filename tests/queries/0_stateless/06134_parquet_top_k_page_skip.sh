@@ -24,14 +24,17 @@ LOCAL=(${CLICKHOUSE_LOCAL}
     --use_query_condition_cache=0
     --max_threads=1 --max_parsing_threads=1)
 
-# Pages of about 100 rows.
 PAGES="output_format_parquet_data_page_size = 800, output_format_parquet_batch_size = 100, output_format_parquet_max_dictionary_size = 0"
 
 # Prints the answer with page skipping and whether it equals the answer without, then whether pages were skipped.
+# One process for all three, so the counter is read before the query without page skipping runs.
 compare() {
-    local on off
-    on=$("${LOCAL[@]}" --input_format_parquet_page_filter_push_down=1 --query "$1" 2>&1)
-    off=$("${LOCAL[@]}" --input_format_parquet_page_filter_push_down=0 --query "$1" 2>&1)
+    local out on off
+    out=$("${LOCAL[@]}" --query "$1 SETTINGS input_format_parquet_page_filter_push_down = 1; SELECT '-- 1';
+        SELECT 'pages skipped', sum(value) > 0 FROM system.events WHERE event = 'ParquetTopKPrunedPages'; SELECT '-- 2';
+        $1 SETTINGS input_format_parquet_page_filter_push_down = 0" 2>&1)
+    on=$(sed -n '1,/^-- 1$/p' <<< "${out}" | sed '$d')
+    off=$(sed -n '/^-- 2$/,$p' <<< "${out}" | sed '1d')
     echo "${on}"
     if [ "${on}" = "${off}" ]; then
         echo "OK"
@@ -39,14 +42,29 @@ compare() {
         echo "MISMATCH"
         diff <(echo "${on}") <(echo "${off}")
     fi
-    "${LOCAL[@]}" --input_format_parquet_page_filter_push_down=1 --query "$1 FORMAT Null;
-        SELECT 'pages skipped', sum(value) > 0 FROM system.events WHERE event = 'ParquetTopKPrunedPages'"
+    sed -n '/^-- 1$/,/^-- 2$/p' <<< "${out}" | sed '1d;$d'
 }
+
+# The first file of each pair has the rows that publish the threshold; the second has pages of about 100 rows.
+"${LOCAL[@]}" --query "
+    INSERT INTO FUNCTION file('$DIR/inverted1.parquet') SELECT x AS u64 FROM values('x UInt64', 10, 20);
+    INSERT INTO FUNCTION file('$DIR/inverted2.parquet') SELECT x AS u64 FROM values('x UInt64', 1, 9223372036854775808);
+    INSERT INTO FUNCTION file('$DIR/pages1.parquet') SELECT toInt64(5000 + number) AS k, number AS v FROM numbers(10);
+    INSERT INTO FUNCTION file('$DIR/pages2.parquet')
+        SELECT multiIf(number = 50, 99999, number = 9950, -1, toInt64(number)) AS k, number AS v FROM numbers(10000) SETTINGS $PAGES;
+    INSERT INTO FUNCTION file('$DIR/ties1.parquet') SELECT toInt64(5) AS k, 100 + number AS v FROM numbers(3);
+    INSERT INTO FUNCTION file('$DIR/ties2.parquet')
+        SELECT toInt64(5 + intDiv(number, 100)) AS k, number % 100 AS v FROM numbers(1000) SETTINGS $PAGES;
+    INSERT INTO FUNCTION file('$DIR/nulls1.parquet') SELECT toNullable(toInt64(5000 + number)) AS k, number AS v FROM numbers(10);
+    INSERT INTO FUNCTION file('$DIR/nulls_hi.parquet')
+        SELECT if(number >= 6000 AND number % 1000 BETWEEN 50 AND 99, NULL, toInt64(number))::Nullable(Int64) AS k, number AS v
+        FROM numbers(10000) SETTINGS $PAGES;
+    INSERT INTO FUNCTION file('$DIR/nulls_lo.parquet')
+        SELECT if(number < 4000 AND number % 1000 BETWEEN 50 AND 99, NULL, toInt64(number))::Nullable(Int64) AS k, number AS v
+        FROM numbers(10000) SETTINGS $PAGES"
 
 echo "-- inverted UInt64 statistics (min 2^63, max 1, as polars 0.20 writes them) read as DateTime decode to [-inf, 1]:"
 echo "-- a page is skipped only by bounds that both decode, so the page holding 2^63 (the DateTime maximum) is read"
-"${LOCAL[@]}" --query "SELECT x AS u64 FROM values('x UInt64', 10, 20) FORMAT Parquet" > "$DIR/inverted1.parquet"
-"${LOCAL[@]}" --query "SELECT x AS u64 FROM values('x UInt64', 1, 9223372036854775808) FORMAT Parquet" > "$DIR/inverted2.parquet"
 
 # Swap min_value / max_value in the statistics and the column index of inverted2.parquet (one row group, one page).
 python3 - "$DIR/inverted2.parquet" <<'PYEOF'
@@ -107,20 +125,13 @@ compare "SELECT toUnixTimestamp(u64) FROM file('$DIR/inverted{1,2}.parquet', Par
 compare "SELECT toUnixTimestamp(u64) FROM file('$DIR/inverted{1,2}.parquet', Parquet, 'u64 DateTime') ORDER BY u64 LIMIT 1"
 
 echo "-- pages beyond the threshold are skipped in both directions, by the minimum (ASC) or the maximum (DESC) of the page"
-"${LOCAL[@]}" --query "SELECT toInt64(5000 + number) AS k, number AS v FROM numbers(10) FORMAT Parquet" > "$DIR/pages1.parquet"
-"${LOCAL[@]}" --query "SELECT multiIf(number = 50, 99999, number = 9950, -1, toInt64(number)) AS k, number AS v FROM numbers(10000) SETTINGS $PAGES FORMAT Parquet" > "$DIR/pages2.parquet"
 compare "SELECT k, v FROM file('$DIR/pages{1,2}.parquet') ORDER BY k LIMIT 3"
 compare "SELECT k, v FROM file('$DIR/pages{1,2}.parquet') ORDER BY k DESC LIMIT 3"
 
 echo "-- a page whose bound equals the threshold is read: its rows may still enter the heap by the next sort column"
-"${LOCAL[@]}" --query "SELECT toInt64(5) AS k, 100 + number AS v FROM numbers(3) FORMAT Parquet" > "$DIR/ties1.parquet"
-"${LOCAL[@]}" --query "SELECT toInt64(5 + intDiv(number, 100)) AS k, number % 100 AS v FROM numbers(1000) SETTINGS $PAGES FORMAT Parquet" > "$DIR/ties2.parquet"
 compare "SELECT k, v FROM file('$DIR/ties{1,2}.parquet') ORDER BY k, v LIMIT 3"
 
 echo "-- a Nullable sort column: a page with NULLs is read even when its non-null values are beyond the threshold"
-"${LOCAL[@]}" --query "SELECT toNullable(toInt64(5000 + number)) AS k, number AS v FROM numbers(10) FORMAT Parquet" > "$DIR/nulls1.parquet"
-"${LOCAL[@]}" --query "SELECT if(number >= 6000 AND number % 1000 BETWEEN 50 AND 99, NULL, toInt64(number))::Nullable(Int64) AS k, number AS v FROM numbers(10000) SETTINGS $PAGES FORMAT Parquet" > "$DIR/nulls_hi.parquet"
-"${LOCAL[@]}" --query "SELECT if(number < 4000 AND number % 1000 BETWEEN 50 AND 99, NULL, toInt64(number))::Nullable(Int64) AS k, number AS v FROM numbers(10000) SETTINGS $PAGES FORMAT Parquet" > "$DIR/nulls_lo.parquet"
 for order in "ASC NULLS FIRST" "ASC NULLS LAST"; do
     echo "${order}"
     compare "SELECT k, v FROM file('$DIR/nulls{1,_hi}.parquet') ORDER BY k ${order}, v LIMIT 3"
