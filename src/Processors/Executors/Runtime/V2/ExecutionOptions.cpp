@@ -30,6 +30,25 @@ ExecutionOptions makeExecutionOptions(QueryStatusPtr process_list_element)
     return options;
 }
 
+void reportReadProgress(const ExecutionOptions & options, IProcessor & processor)
+{
+    if (!options.read_progress_callback)
+        return;
+
+    auto progress = processor.getReadProgress();
+    if (!progress)
+        return;
+
+    if (progress->counters.total_rows_approx)
+        options.read_progress_callback->addTotalRowsApprox(progress->counters.total_rows_approx);
+
+    if (progress->counters.total_bytes)
+        options.read_progress_callback->addTotalBytes(progress->counters.total_bytes);
+
+    if (!options.read_progress_callback->onProgress(progress->counters.read_rows, progress->counters.read_bytes, progress->limits))
+        processor.cancel();
+}
+
 }
 
 }

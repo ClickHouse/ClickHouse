@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/IExecutor.h>
+#include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Interpreters/ProcessList.h>
 #include <QueryPipeline/ReadProgressCallback.h>
@@ -29,6 +30,7 @@ struct ExecutionOptions
 };
 
 ExecutionOptions makeExecutionOptions(QueryStatusPtr process_list_element);
+void reportReadProgress(const ExecutionOptions & options, IProcessor & processor);
 
 }
 

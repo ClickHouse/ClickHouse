@@ -109,8 +109,8 @@ void PipelineExecutor::finish()
             return;
     }
 
-    if (options.read_progress_callback)
-        pipeline->reportReadProgress(*options.read_progress_callback);
+    for (const auto & processor : *processors)
+        reportReadProgress(options, *processor);
 
     syncMemoryReservation(options);
     pipeline->finish();

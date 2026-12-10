@@ -1,6 +1,5 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorRunner.h>
 #include <Processors/Port.h>
-#include <QueryPipeline/ReadProgressCallback.h>
 #include <Common/Exception.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
@@ -13,10 +12,27 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+    extern const int QUOTA_EXCEEDED;
+    extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
 namespace Runtime::V2
 {
+
+namespace
+{
+
+bool canNameProcessor(const Exception & exception)
+{
+    return exception.code() != ErrorCodes::TOO_MANY_ROWS_OR_BYTES
+        && exception.code() != ErrorCodes::QUOTA_EXCEEDED
+        && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED
+        && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT;
+}
+
+}
 
 void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
 {
@@ -54,22 +70,20 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
     profiler.startWork(worker_id, processor);
     SCOPE_EXIT({ profiler.finishWork(worker_id, processor); });
 
-    processor.work();
-    ++processor.num_executed_jobs;
-
-    if (options.read_progress_callback)
+    try
     {
-        if (auto progress = processor.getReadProgress())
-        {
-            if (progress->counters.total_rows_approx)
-                options.read_progress_callback->addTotalRowsApprox(progress->counters.total_rows_approx);
+        processor.work();
+        ++processor.num_executed_jobs;
+        reportReadProgress(options, processor);
+    }
+    catch (Exception & exception)
+    {
+        if (!canNameProcessor(exception))
+            throw;
 
-            if (progress->counters.total_bytes)
-                options.read_progress_callback->addTotalBytes(progress->counters.total_bytes);
-
-            if (!options.read_progress_callback->onProgress(progress->counters.read_rows, progress->counters.read_bytes, progress->limits))
-                processor.cancel();
-        }
+        Exception named = exception; /// NOLINT
+        named.addMessage("While executing " + processor.getName());
+        throw named; /// NOLINT
     }
 }
 

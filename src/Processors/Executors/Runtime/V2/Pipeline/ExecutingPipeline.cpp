@@ -250,26 +250,6 @@ bool ExecutingPipeline::allProcessorsFinished() const
     return removals.finishedCount() == processors->size();
 }
 
-void ExecutingPipeline::reportReadProgress(ReadProgressCallback & callback)
-{
-    std::lock_guard lock(mutex);
-    for (const auto & processor : *processors)
-    {
-        auto progress = processor->getReadProgress();
-        if (!progress)
-            continue;
-
-        if (progress->counters.total_rows_approx)
-            callback.addTotalRowsApprox(progress->counters.total_rows_approx);
-
-        if (progress->counters.total_bytes)
-            callback.addTotalBytes(progress->counters.total_bytes);
-
-        if (progress->counters.read_rows || progress->counters.read_bytes)
-            callback.onProgress(progress->counters.read_rows, progress->counters.read_bytes, progress->limits);
-    }
-}
-
 size_t ExecutingPipeline::size() const
 {
     std::lock_guard lock(mutex);

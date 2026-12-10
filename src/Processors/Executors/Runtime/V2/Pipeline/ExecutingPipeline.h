@@ -3,7 +3,6 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/RemovalGroups.h>
 #include <Processors/IProcessor.h>
-#include <QueryPipeline/ReadProgressCallback.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Atomic.h>
@@ -36,7 +35,6 @@ public:
 
     void finish();
     bool allProcessorsFinished() const;
-    void reportReadProgress(ReadProgressCallback & callback);
 
     size_t size() const;
     String dump() const;
