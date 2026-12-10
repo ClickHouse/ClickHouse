@@ -318,11 +318,12 @@ private:
     bool isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const;
     Model::PutObjectOutcome putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const;
 
-    /// True only if the object at `key` carries `idempotency_id`, i.e. whoever set it wrote the object.
-    /// One HeadObject. Logs a failed proof, at warning level if asked.
-    bool isObjectWrittenWithIdempotencyId(
+    /// True only if the object at `key` already is what this write leaves there: it carries `idempotency_id`, i.e.
+    /// whoever set it wrote the object, or it has the bytes and the content type of `body_only_put`, a request that
+    /// sets nothing else on the object. One HeadObject. Logs a failed proof, at warning level if asked.
+    bool isWriteAlreadyApplied(
         const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id,
-        bool warn_if_unproven) const;
+        bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
 

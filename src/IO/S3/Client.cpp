@@ -649,10 +649,11 @@ Model::CreateMultipartUploadOutcome Client::CreateMultipartUpload(CreateMultipar
         request, [this](Model::CreateMultipartUploadRequest & req) { return CreateMultipartUpload(req); });
 }
 
-bool Client::isObjectWrittenWithIdempotencyId(
-    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven) const
+bool Client::isWriteAlreadyApplied(
+    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven,
+    const PutObjectRequest * body_only_put) const
 {
-    if (idempotency_id.empty())
+    if (idempotency_id.empty() && !body_only_put)
         return false;
 
     Expect404ResponseScope scope; /// The object is absent whenever the write did not land.
@@ -682,8 +683,21 @@ bool Client::isObjectWrittenWithIdempotencyId(
 
     const auto & metadata = head_outcome.GetResult().GetMetadata();
     auto it = metadata.find(IDEMPOTENCY_ID_METADATA_KEY);
-    if (it != metadata.end() && it->second == idempotency_id)
+    if (!idempotency_id.empty() && it != metadata.end() && it->second == idempotency_id)
         return true;
+
+    if (body_only_put)
+    {
+        /// The HTTP client has read the body to its end, which leaves the stream failed.
+        auto & body = *body_only_put->GetBody();
+        body.clear();
+        const auto md5 = Aws::Utils::HashingUtils::HexEncode(Aws::Utils::HashingUtils::CalculateMD5(body));
+        const auto & head = head_outcome.GetResult();
+        /// The ETag of an object written by one PUT is the MD5 of its bytes. S3 quotes it.
+        if (!md5.empty() && (head.GetETag() == md5 || head.GetETag() == "\"" + md5 + "\"")
+            && head.GetContentType() == body_only_put->GetContentType())
+            return true;
+    }
 
     LOG_IMPL(log, logs_level, priority, "The object at the key is another write's. Key: {}, Bucket: {}", key, bucket);
     return false;
@@ -708,7 +722,7 @@ Model::CompleteMultipartUploadOutcome Client::CompleteMultipartUpload(CompleteMu
         /// A 412 can be an ordinary lost race for the key; an upload id the server no longer has cannot.
         const bool warn_if_unproven = outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_UPLOAD;
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), warn_if_unproven))
+        if (isWriteAlreadyApplied(bucket, key, request.getIdempotencyId(), warn_if_unproven))
         {
             LOG_INFO(
                 log,
@@ -761,12 +775,20 @@ Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
+    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too. Without an
+    /// id, a PUT that sets nothing on the object but its bytes is proven by them.
     if (!outcome.IsSuccess() && outcome.GetError().GetExceptionName() == "PreconditionFailed")
     {
         const auto & key = request.GetKey();
         const auto & bucket = request.GetBucket();
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false))
+        /// Any other header sets a property of the object: metadata, a condition, encryption, a checksum...
+        const bool body_only = request.GetBody() && client_configuration.extra_headers.empty()
+            && std::ranges::all_of(
+                request.GetRequestSpecificHeaders(), [](const auto & header) { return header.first == "content-length"; });
+
+        if (isWriteAlreadyApplied(
+                bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false, body_only ? &request : nullptr))
         {
             LOG_INFO(log, "Object was put by an earlier attempt of this write. Key: {}, Bucket: {}", key, bucket);
             outcome = Aws::S3::Model::PutObjectOutcome(Aws::S3::Model::PutObjectResult());
