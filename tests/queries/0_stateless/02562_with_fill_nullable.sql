@@ -52,3 +52,18 @@ FROM numbers(2) ORDER BY x ASC WITH FILL FROM 1;
 SELECT '---';
 SELECT if(number < 100, NULL, toNullable(toInt32(number))) AS x
 FROM numbers(2) ORDER BY x ASC WITH FILL FROM 1;
+SELECT '---';
+-- A `NULL` row has no `STALENESS` window, so no generated row follows it, whatever `TO` says.
+SELECT * FROM values('x Nullable(Int32)', (0), (NULL), (2), (NULL))
+ORDER BY x WITH FILL TO 5 STALENESS 2;
+SELECT '---';
+SELECT DISTINCT x FROM
+(
+    SELECT * FROM values('x Nullable(Int32)', (0), (NULL), (2), (NULL))
+    ORDER BY x WITH FILL TO 5 STALENESS 2
+)
+SETTINGS optimize_distinct_in_order = 1;
+SELECT '---';
+-- The interval step of a `NULL` key is not computed either.
+SELECT * FROM values('t Nullable(DateTime(\'UTC\'))', ('2020-01-01 00:00:00'), (NULL), ('2020-01-01 00:00:05'))
+ORDER BY t WITH FILL STALENESS INTERVAL 2 SECOND;

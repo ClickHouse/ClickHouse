@@ -73,3 +73,11 @@ ORDER BY x ASC NULLS FIRST WITH FILL FROM 1 TO 3;
 SELECT '---';
 SELECT * FROM values('p UInt8, x Nullable(Float64)', (0, NULL), (1, 5))
 ORDER BY p ASC NULLS LAST, x ASC NULLS FIRST WITH FILL FROM 1 TO 3;
+SELECT '---';
+
+-- With `STALENESS` the first ordinary value anchors the range too.
+SELECT * FROM values('x Nullable(Int32)', (NULL), (0), (5))
+ORDER BY x ASC NULLS FIRST WITH FILL STALENESS 2;
+SELECT '---';
+SELECT * FROM values('x Float64', (nan), (0), (5))
+ORDER BY x ASC NULLS FIRST WITH FILL STALENESS 2;

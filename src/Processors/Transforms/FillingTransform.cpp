@@ -747,15 +747,14 @@ static bool isNullPlacementDecidable(
 }
 
 /// Under `NULLS FIRST` a range's `NULL` rows are a prefix that no generated row precedes and that does not
-/// anchor the range. Not with `STALENESS`, whose border comes from a row a `NULL` cannot supply.
+/// anchor the range.
 static bool isNullPrefixSkippable(
     const SortDescription & sort_description,
     const SortDescription & fill_description,
-    bool use_with_fill_by_sorting_prefix,
-    bool running_with_staleness)
+    bool use_with_fill_by_sorting_prefix)
 {
     return fillKeyDecidesNullPlacement(sort_description, fill_description, use_with_fill_by_sorting_prefix)
-        && fill_description[0].nulls_direction != fill_description[0].direction && !running_with_staleness;
+        && fill_description[0].nulls_direction != fill_description[0].direction;
 }
 
 /// Under `NULLS FIRST` a `NaN` sorts next to the `NULL`s, before every other value, so it belongs to the
@@ -790,6 +789,7 @@ FillingTransform::FillingTransform(
     , next_row(fill_description_)
     , use_with_fill_by_sorting_prefix(use_with_fill_by_sorting_prefix_)
     , null_placement_decidable(isNullPlacementDecidable(sort_description_, fill_description_, use_with_fill_by_sorting_prefix_))
+    , null_prefix_skippable(isNullPrefixSkippable(sort_description_, fill_description_, use_with_fill_by_sorting_prefix_))
     , process_list_element(std::move(process_list_element_))
 {
     if (interpolate_description)
@@ -838,10 +838,6 @@ FillingTransform::FillingTransform(
 
         checkFillBoundsFitColumnType(descr, type, fill_description[i].direction);
     }
-
-    null_prefix_skippable
-        = isNullPrefixSkippable(sort_description_, fill_description, use_with_fill_by_sorting_prefix, running_with_staleness);
-
     logDebug("fill description", dumpSortDescription(fill_description));
 
     UnorderedSetWithMemoryTracking<size_t> ordinary_sort_positions;

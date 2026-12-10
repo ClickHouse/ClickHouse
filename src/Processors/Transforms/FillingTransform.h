@@ -99,7 +99,6 @@ private:
     const InterpolateDescriptionPtr interpolate_description; /// Contains INTERPOLATE columns
 
     bool running_with_staleness = false; /// True if STALENESS clause was used.
-    bool null_prefix_skippable = false; /// True if the `NULL`/`NaN` rows at the head of a range are a prefix to step over.
     FillingRow filling_row; /// Current row, which is used to fill gaps.
     FillingRow next_row; /// Row to which we need to generate filling rows.
     bool filling_row_inserted = false;
@@ -116,6 +115,7 @@ private:
     bool all_chunks_processed = false;    /// flag to determine if we have already processed all chunks
     const bool use_with_fill_by_sorting_prefix;
     const bool null_placement_decidable;
+    const bool null_prefix_skippable; /// True if the `NULL`/`NaN` rows at the head of a range are a prefix to step over.
 
     /// Used to enforce max_execution_time (and observe KILL QUERY) while generating filling rows,
     /// because a single WITH FILL range can expand into billions of rows within one transform() call

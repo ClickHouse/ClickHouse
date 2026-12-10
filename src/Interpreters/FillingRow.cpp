@@ -629,6 +629,14 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
             /// past the range of the column type only matters if the sequence actually reaches values the
             /// column cannot hold - which `checkGeneratedValueFitsColumnType` rejects per generated value.
             const Field base_value = (*base_row[i])[row_ind];
+
+            /// A `NULL` row has no staleness window: the filling after it stops at the next row, not at `TO`.
+            if (base_value.isNull())
+            {
+                constraints[i] = Field{};
+                continue;
+            }
+
             Field staleness_border = base_value;
             descr.staleness_step_func(staleness_border, 1);
 
