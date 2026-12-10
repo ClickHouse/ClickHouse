@@ -38,18 +38,6 @@ Iceberg::ManifestFileCacheableInfo getManifestFile(
 /// Creates a fully initialized ManifestFileIterator from a cache key.
 /// All entries are drained so that aggregate methods (e.g. getRowsCountInAllFilesExcludingDeleted)
 /// can be called on the returned iterator.
-/// `legacy_schema_scope` is the one of the metadata.json that the manifest is read for (`IcebergDataSnapshot` has it).
-/// Without it, the scope is that of the metadata.json that the schema processor has registered last: for the operations
-/// that work on the latest metadata.
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    ObjectStoragePtr object_storage,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    LoggerPtr log,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
-
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     ObjectStoragePtr object_storage,
     const PersistentTableComponents & persistent_table_components,
@@ -57,14 +45,6 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id);
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    const ManifestFileCacheableInfo & manifest_file,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     const ManifestFileCacheableInfo & manifest_file,
@@ -80,9 +60,6 @@ ManifestFileCacheKeys getManifestList(
     ContextPtr local_context,
     const IcebergPathFromMetadata & filename,
     LoggerPtr log);
-
-/// The v1 `manifests` of a snapshot without `manifest-list`, with Java's defaults: spec 0, sequence number 0, size 0 (unknown).
-ManifestFileCacheKeys getEmbeddedManifests(const Poco::JSON::Object::Ptr & snapshot_object);
 
 /// Reads manifest files ahead, in order, on the IO thread pool. Not thread-safe.
 class ManifestFilesPrefetcher : private boost::noncopyable
@@ -131,8 +108,7 @@ private:
     void fill();
 
     static constexpr size_t max_manifest_files_in_flight = 64;
-    /// Counts only the files that are not in the metadata files cache;
-    /// a file of unknown size (0) counts as the whole budget. A larger file is still read when it is the only one.
+    /// Counts only the files that are not in the metadata files cache. A larger file is still read when it is the only one.
     static constexpr size_t max_manifest_bytes_in_flight = 64 << 20;
 
     const ObjectStoragePtr object_storage;

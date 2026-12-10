@@ -11,8 +11,6 @@ namespace DB
 
 using SimpleTransformPtr = std::shared_ptr<ISimpleTransform>;
 
-bool isMemoryAllocationError(const Exception & e);
-
 /// Receives format and allows to execute
 /// it multiple times for streaming processing of data.
 class StreamingFormatExecutor

@@ -136,7 +136,6 @@ private:
             : entry(entry_)
             , parts_to_do(format_version_)
             , parts_in_progress(format_version_)
-            , affected_rows_by_command(entry_->commands.size())
         {
         }
 
@@ -171,29 +170,10 @@ private:
         time_t latest_fail_time = 0;
         String latest_fail_reason;
         String latest_fail_error_code_name;
-
-        /// The number of rows affected by each command of the mutation in the parts mutated by this replica so far
-        /// (only delete and update commands are counted). Tracked in memory only: zero for the parts mutated before
-        /// the queue state was loaded (e.g. before a server restart) and for the parts fetched from other replicas.
-        VectorWithMemoryTracking<UInt64> affected_rows_by_command;
     };
 
     /// Mapping from znode path to Mutations Status
     std::map<String, MutationStatus> mutations_by_znode;
-
-    /// Mutations whose entries were removed before the mutations were finished on this replica,
-    /// that is, the killed ones, see `isMutationKilled`. The queries waiting for such a mutation are woken up
-    /// when its entry is removed, so the names are needed for a short time only, and only the latest ones are kept.
-    std::set<String> killed_mutations;
-    static constexpr size_t max_remembered_killed_mutations = 1000;
-
-    /// Requires `state_mutex`.
-    void rememberKilledMutation(const String & znode_name);
-
-    /// Tells whether a mutation whose entry has just been removed was killed rather than finished on this replica.
-    /// A mutation that is not greater than the mutation pointer is considered done even if it is not marked
-    /// as done yet, see `tryFinalizeMutations`. Requires `state_mutex`.
-    bool isRemovedMutationKilled(const MutationStatus & status) const;
 
     /// Mapping from part name to postpone reason
     mutable std::map<String, String> current_parts_postpone_reasons;
@@ -212,11 +192,6 @@ private:
     /// Modification time of the `mutation_pointer` znode, i.e. the time when the mutation
     /// it points at was finalized on this replica. Used as `finish_time` of that mutation.
     time_t mutation_pointer_mtime = 0;
-    /// The value that `tryFinalizeMutations` writes to the `mutation_pointer` znode. It is set before the write,
-    /// while `mutation_pointer` and `is_done` of the finalized mutations are updated after it. In between,
-    /// the cleanup thread of another replica can already remove the entries of these mutations,
-    /// and they must not be taken for killed ones, see `isRemovedMutationKilled`.
-    String mutation_pointer_being_written;
 
     /// Provides only one simultaneous call to pullLogsToQueue.
     std::mutex pull_logs_to_queue_mutex;
@@ -274,7 +249,6 @@ private:
         MergeTreeDataMergerMutator & merger_mutator,
         MergeTreeData & data,
         const CommittingBlocks & committing_blocks,
-        bool merges_delayed_after_startup,
         std::unique_lock<SharedMutex> & state_lock) const;
 
     /// Return the version (block number) of the last mutation that we don't need to apply to the part
@@ -497,9 +471,6 @@ public:
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;
 
-    /// Adds the number of rows affected by each delete and update command of mutations while mutating a part by this replica.
-    void addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows);
-
     struct MutationsSnapshot : public MergeTreeData::MutationsSnapshotBase
     {
     public:
@@ -591,17 +562,7 @@ public:
     /// killed doesn't return any ids.
     std::optional<MergeTreeMutationStatus> getIncompleteMutationsStatus(const String & znode_name, std::set<String> * mutation_ids = nullptr) const;
 
-    /// Returns true if this replica has seen the entry of the mutation removed before the mutation was finished here.
-    /// The entry of a finished mutation is removed by the cleanup thread, and `getIncompleteMutationsStatus` returns
-    /// empty optional for it as well, so it is the way to tell a killed mutation from a finished one whose entry is gone.
-    /// It returns false until the queue notices that the entry is removed.
-    bool isMutationKilled(const String & znode_name) const;
-
     std::vector<MergeTreeMutationStatus> getMutationsStatus() const;
-
-    /// The znode names of the mutations not done on this replica that clear `_block_number` / `_block_offset`
-    /// (see `isClearOfBlockColumns`) and have a lower block number than the given one in one of the partitions.
-    Strings getUnfinishedClearsOfBlockColumns(const PartitionIdToMaxBlock & partitions, const StorageInMemoryMetadata & metadata) const;
 
     void removeCurrentPartsFromMutations();
 

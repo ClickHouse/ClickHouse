@@ -1116,7 +1116,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
+                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1193,8 +1193,7 @@ void considerEnablingParallelReplicas(
             const UInt64 period = retry_after == std::numeric_limits<UInt64>::max() ? retry_after : retry_after + 1;
             const UInt64 execution = undecided->executions.fetch_add(1, std::memory_order_relaxed);
             const bool first_retry = undecided->first && execution == 0;
-            /// The first retry does not use the turn, and it is the only one where `execution - 1` would wrap.
-            if (const auto turn = (undecided->first && !first_retry ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
+            if (const auto turn = (undecided->first ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
             {
                 ProfileEvents::increment(undecided->outcome_event);
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRetryDeferred);
@@ -1555,7 +1554,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
+                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);

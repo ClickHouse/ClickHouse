@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
-#include <base/pathToString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -580,6 +579,9 @@ public:
     virtual bool supportsStat() const { return false; }
     virtual struct stat stat(const String & /*path*/) const { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Disk does not support stat"); }
 
+    virtual bool supportsChmod() const { return false; }
+    virtual void chmod(const String & /*path*/, mode_t /*mode*/) { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Disk does not support chmod"); }
+
     /// Was disk created to be used without storage configuration?
     bool isCustomDisk() const { return custom_disk_settings_hash != 0; }
     UInt128 getCustomDiskSettings() const { return custom_disk_settings_hash; }
@@ -689,7 +691,7 @@ public:
 /// Return full path to a file on disk.
 inline String fullPath(const DiskPtr & disk, const String & path)
 {
-    return pathToGenericString(pathFromString(disk->getPath()) / pathFromString(path));
+    return fs::path(disk->getPath()) / path;
 }
 
 /// Return parent path for the specified path.
@@ -698,20 +700,20 @@ inline String parentPath(const String & path)
     if (path == "/")
         return "/";
     if (path.ends_with('/'))
-        return pathToGenericString(pathFromString(path).parent_path().parent_path() / "");
-    return pathToGenericString(pathFromString(path).parent_path() / "");
+        return fs::path(path).parent_path().parent_path() / "";
+    return fs::path(path).parent_path() / "";
 }
 
 /// Return file name for the specified path.
 inline String fileName(const String & path)
 {
-    return pathToGenericString(pathFromString(path).filename());
+    return fs::path(path).filename();
 }
 
 /// Return directory path for the specified path.
 inline String directoryPath(const String & path)
 {
-    return pathToGenericString(pathFromString(path).parent_path() / "");
+    return fs::path(path).parent_path() / "";
 }
 
 

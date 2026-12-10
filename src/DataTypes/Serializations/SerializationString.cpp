@@ -34,7 +34,10 @@ namespace ErrorCodes
 /// Guards a size stream against requesting an unbounded String data allocation.
 static constexpr UInt64 MAX_TOTAL_STRING_SIZE = 1ULL << 48;
 
-void SerializationString::checkStringSize(UInt64 size, const FormatSettings & settings)
+/// The size of a string comes from the data, so it has to be validated before it is used to resize anything.
+/// `format_binary_max_string_size` is a user-facing limit that can be disabled by setting it to `0`,
+/// while `MAX_STRING_SIZE` is a hard limit that is always enforced.
+static void checkStringSize(UInt64 size, const FormatSettings & settings)
 {
     if (settings.binary.max_binary_string_size && size > settings.binary.max_binary_string_size)
         throw Exception(
@@ -176,7 +179,7 @@ void SerializationString::serializeBinaryBulk(const IColumn & column, WriteBuffe
         ? offset + limit
         : size;
 
-    ColumnString::Offset prev_string_offset = offsets[static_cast<ssize_t>(offset) - 1];
+    ColumnString::Offset prev_string_offset = offsets[offset - 1];
     for (size_t i = offset; i < end; ++i)
     {
         ColumnString::Offset next_string_offset = offsets[i];
@@ -900,7 +903,7 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
         return;
 
     size_t end = limit && (offset + limit < size) ? offset + limit : size;
-    UInt64 prev_offset = offset_values[static_cast<ssize_t>(offset) - 1];
+    UInt64 prev_offset = offset_values[offset - 1];
     if constexpr (std::endian::native == std::endian::big)
     {
         for (size_t i = offset; i < end; ++i)
@@ -927,9 +930,9 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
     }
 }
 
-void serializeStringOffsets(ColumnString::OffsetsView offsets, WriteBuffer & ostr, size_t offset, size_t limit)
+void serializeStringOffsets(const ColumnString::Offsets & offsets, WriteBuffer & ostr, size_t offset, size_t limit)
 {
-    const ColumnString::Offset base = offsets[static_cast<ssize_t>(offset) - 1];
+    const ColumnString::Offset base = offsets[offset - 1];
     if (base == 0)
     {
         SerializationNumber<ColumnString::Offset>::serializeBinaryBulk(offsets, ostr, offset, limit);
@@ -1055,8 +1058,8 @@ void SerializationString::serializeBinaryBulkWithSizeStream(
         throw Exception(ErrorCodes::INCORRECT_DATA, "String stream is missing when try to serialize string with separate size stream");
 
     /// Serialize string data
-    size_t begin = (offset == 0) ? 0 : offsets[static_cast<ssize_t>(offset) - 1];
-    size_t end = offsets[static_cast<ssize_t>(offset + limit) - 1];
+    size_t begin = (offset == 0) ? 0 : offsets[offset - 1];
+    size_t end = offsets[offset + limit - 1];
     size_t bytes = end - begin;
     stream->write(reinterpret_cast<const char *>(&column_string.getChars()[begin]), bytes);
     settings.path.pop_back();

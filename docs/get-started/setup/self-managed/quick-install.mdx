@@ -1,6 +1,6 @@
 ---
 description: 'Quickly install ClickHouse using a curl install script'
-keywords: ['ClickHouse', 'install', 'quick', 'curl', 'windows']
+keywords: ['ClickHouse', 'install', 'quick', 'curl']
 sidebarTitle: 'Quick install'
 slug: /install/quick-install
 title: 'Quick install'
@@ -41,28 +41,8 @@ To install just the `clickhouse` binary without `clickhousectl`, set
 curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
 ```
 
-On Windows, run the script with `cmd` instead of `sh`, in Command Prompt or in PowerShell:
-
-```powershell
-curl.exe https://clickhouse.com/ | cmd
-```
-
-It has to be `curl.exe`, not `curl`: in Windows PowerShell, `curl` is an alias of another command.
-In Git Bash, MSYS2 or Cygwin, use `curl https://clickhouse.com/ | sh`, as on Linux.
-Both commands download `clickhouse.exe` into the current directory.
-
 <Note>
 For Mac users: If you're getting errors that the developer of the binary can't be verified, please see [here](/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos).
-</Note>
-
-<Note>
-For Windows users: `clickhouse.exe` is an experimental native build of ClickHouse for Windows, and the port isn't finished.
-It is a build of the `master` branch, without `clickhousectl`, for x86-64 processors with AVX2. Windows 11 on ARM64 runs it under emulation.
-It has `clickhouse-local` and `clickhouse-client`, but not the server, and it lacks most of the integrations.
-See [Build on Linux for Windows](/resources/develop-contribute/build/build-cross-windows#current-state) for the state of the port.
-To run the ClickHouse server on Windows, use the build for Linux in the
-[Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
-run `wsl --install`, and then `curl https://clickhouse.com/ | sh` in the terminal of WSL.
 </Note>
 </Step>
 <Step title="Start clickhouse-local" id="start-clickhouse-local">
@@ -77,8 +57,6 @@ Run the following command to start [clickhouse-local](/concepts/features/tools-a
 ```bash
 ./clickhouse
 ```
-
-On Windows, the command is `.\clickhouse.exe`.
 </Step>
 <Step title="Start clickhouse-server" id="start-clickhouse-server">
 
@@ -88,9 +66,6 @@ start the ClickHouse server using the following command:
 ```bash
 ./clickhouse server
 ```
-
-The native build for Windows doesn't have the server. It can connect to a server on another machine
-with `.\clickhouse.exe client --host <host>`.
 </Step>
 <Step title="Start clickhouse-client" id="start-clickhouse-client">
 

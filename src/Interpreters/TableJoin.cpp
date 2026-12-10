@@ -83,11 +83,9 @@ namespace Setting
     extern const SettingsBool legacy_join_size_limits_trigger_spilling;
     extern const SettingsUInt64 max_bytes_before_external_join;
     extern const SettingsDouble max_bytes_ratio_before_external_join;
-    extern const SettingsHashJoinLayout hash_join_layout;
     extern const SettingsBool enable_join_fixed_hash_table_conversion;
     extern const SettingsBool enable_join_key_only_hash_tables;
     extern const SettingsBool enable_robin_hood_hash_for_joins;
-    extern const SettingsBool enable_robin_hood_hash_under_memory_pressure;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
 }
@@ -236,11 +234,9 @@ TableJoin::TableJoin(
     , max_bytes_before_external_join(JoinSettings::getMaxBytesBeforeExternalJoin(
           settings[Setting::max_bytes_before_external_join],
           settings[Setting::max_bytes_ratio_before_external_join]))
-    , hash_join_layout(settings[Setting::hash_join_layout])
     , enable_join_fixed_hash_table_conversion(settings[Setting::enable_join_fixed_hash_table_conversion])
     , enable_join_key_only_hash_tables(settings[Setting::enable_join_key_only_hash_tables])
     , enable_robin_hood_hash_for_joins(settings[Setting::enable_robin_hood_hash_for_joins])
-    , enable_robin_hood_hash_under_memory_pressure(settings[Setting::enable_robin_hood_hash_under_memory_pressure])
     , join_runtime_filter_from_fixed_hash_table(settings[Setting::join_runtime_filter_from_fixed_hash_table])
     , enable_packed_string_keys_in_hash_join(settings[Setting::enable_packed_string_keys_in_hash_join])
     , max_memory_usage(settings[Setting::max_memory_usage])
@@ -275,11 +271,9 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , enable_software_prefetch_in_join(settings.enable_software_prefetch_in_join)
     , legacy_join_size_limits_trigger_spilling(settings.legacy_join_size_limits_trigger_spilling)
     , max_bytes_before_external_join(settings.getEffectiveMaxBytesBeforeExternalJoin())
-    , hash_join_layout(settings.hash_join_layout)
     , enable_join_fixed_hash_table_conversion(settings.enable_join_fixed_hash_table_conversion)
     , enable_join_key_only_hash_tables(settings.enable_join_key_only_hash_tables)
     , enable_robin_hood_hash_for_joins(settings.enable_robin_hood_hash_for_joins)
-    , enable_robin_hood_hash_under_memory_pressure(settings.enable_robin_hood_hash_under_memory_pressure)
     , join_runtime_filter_from_fixed_hash_table(settings.join_runtime_filter_from_fixed_hash_table)
     , enable_packed_string_keys_in_hash_join(settings.enable_packed_string_keys_in_hash_join)
     , max_memory_usage(settings.max_bytes_in_join)

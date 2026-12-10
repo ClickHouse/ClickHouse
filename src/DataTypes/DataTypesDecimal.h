@@ -27,9 +27,8 @@ namespace ErrorCodes
 /// Int64   18
 /// Int128  38
 /// Int256  76
-/// Int512  153
 /// Operation between two decimals leads to Decimal(P, S), where
-///     P is one of (9, 18, 38, 76, 153); equals to the maximum precision for the biggest underlying type of operands.
+///     P is one of (9, 18, 38, 76); equals to the maximum precision for the biggest underlying type of operands.
 ///     S is maximum scale of operands. The allowed valuas are [0, precision]
 template <is_decimal T>
 class DataTypeDecimal final : public DataTypeDecimalBase<T>
@@ -59,7 +58,6 @@ using DataTypeDecimal32 = DataTypeDecimal<Decimal32>;
 using DataTypeDecimal64 = DataTypeDecimal<Decimal64>;
 using DataTypeDecimal128 = DataTypeDecimal<Decimal128>;
 using DataTypeDecimal256 = DataTypeDecimal<Decimal256>;
-using DataTypeDecimal512 = DataTypeDecimal<Decimal512>;
 
 template <typename T>
 inline const DataTypeDecimal<T> * checkDecimal(const IDataType & data_type)
@@ -76,8 +74,6 @@ inline std::optional<UInt32> tryGetDecimalScale(const IDataType & data_type)
     if (const auto * decimal_type = checkDecimal<Decimal128>(data_type))
         return decimal_type->getScale();
     if (const auto * decimal_type = checkDecimal<Decimal256>(data_type))
-        return decimal_type->getScale();
-    if (const auto * decimal_type = checkDecimal<Decimal512>(data_type))
         return decimal_type->getScale();
     if (const auto * date_time_type = typeid_cast<const DataTypeDateTime64 *>(&data_type))
         return date_time_type->getScale();
@@ -104,8 +100,6 @@ inline UInt32 getDecimalPrecision(const IDataType & data_type)
         return decimal_type->getPrecision();
     if (const auto * decimal_type = checkDecimal<Decimal256>(data_type))
         return decimal_type->getPrecision();
-    if (const auto * decimal_type = checkDecimal<Decimal512>(data_type))
-        return decimal_type->getPrecision();
     if (const auto * date_time_type = typeid_cast<const DataTypeDateTime64 *>(&data_type))
         return date_time_type->getPrecision();
     if (const auto * time_type = typeid_cast<const DataTypeTime64 *>(&data_type))
@@ -128,8 +122,7 @@ inline UInt32 getDecimalScale(const DataTypeDecimal<T> & data_type)
     M(DataTypeDecimal32) \
     M(DataTypeDecimal64) \
     M(DataTypeDecimal128) \
-    M(DataTypeDecimal256) \
-    M(DataTypeDecimal512)
+    M(DataTypeDecimal256)
 
 #define FOR_EACH_DECIMAL_TYPE_PASS(M, X) \
     M(DataTypeDecimal<DateTime64>, X) \
@@ -139,8 +132,7 @@ inline UInt32 getDecimalScale(const DataTypeDecimal<T> & data_type)
     M(DataTypeDecimal32, X) \
     M(DataTypeDecimal64, X) \
     M(DataTypeDecimal128, X) \
-    M(DataTypeDecimal256, X) \
-    M(DataTypeDecimal512, X)
+    M(DataTypeDecimal256, X)
 
 
 template <typename FromDataType, typename ToDataType, typename ReturnType = void>
@@ -240,22 +232,6 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
 #undef DISPATCH
 
-/// Converts a column with the results and errors of `convertFromDecimal` on each row, without a call per row.
-template <typename FromDataType, typename ToDataType>
-requires (IsDataTypeDecimal<FromDataType> && is_arithmetic_v<typename ToDataType::FieldType>)
-void convertFromDecimalBatch(
-    const typename FromDataType::FieldType * __restrict from,
-    typename ToDataType::FieldType * __restrict to,
-    size_t size,
-    UInt32 scale);
-
-#define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    extern template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
-#define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
-FOR_EACH_ARITHMETIC_TYPE(INVOKE);
-#undef INVOKE
-#undef DISPATCH
-
 
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)
@@ -318,15 +294,10 @@ extern template DataTypePtr createDecimalMaxPrecision<Decimal32>(UInt64 scale);
 extern template DataTypePtr createDecimalMaxPrecision<Decimal64>(UInt64 scale);
 extern template DataTypePtr createDecimalMaxPrecision<Decimal128>(UInt64 scale);
 extern template DataTypePtr createDecimalMaxPrecision<Decimal256>(UInt64 scale);
-extern template DataTypePtr createDecimalMaxPrecision<Decimal512>(UInt64 scale);
-
-/// The minimum number of bytes that hold every value of the given precision as a two's-complement integer.
-size_t getDecimalMinimalByteSize(UInt32 precision);
 
 extern template class DataTypeDecimal<Decimal32>;
 extern template class DataTypeDecimal<Decimal64>;
 extern template class DataTypeDecimal<Decimal128>;
 extern template class DataTypeDecimal<Decimal256>;
-extern template class DataTypeDecimal<Decimal512>;
 
 }

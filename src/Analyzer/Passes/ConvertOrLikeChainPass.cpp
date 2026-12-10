@@ -10,7 +10,6 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Field.h>
 
@@ -70,7 +69,7 @@ bool isExpressionNonDeterministic(const QueryTreeNodePtr & node)
     /// Only check ORDINARY functions for determinism, WINDOW/AGGREGATE functions need
     /// to have their children checked instead, so we fall through to the recursive check.
     if (auto * function = node->as<FunctionNode>())
-        if (function->isOrdinaryCall())
+        if (function->isOrdinaryFunction())
             if (auto func = function->getFunctionOrThrow(); !func->isDeterministicInScopeOfQuery())
                 return true;
 
@@ -290,7 +289,11 @@ public:
             return;
         processed_nodes.insert(function_node);
 
-        /// One slot per argument of the OR, in order; a rewritten group's function takes its first branch's slot.
+        /// Each "slot" in the OR's argument list. A slot is either a single non-LIKE branch we kept
+        /// as-is, or a placeholder for a group of LIKE/ILIKE/match patterns sharing the same LHS
+        /// expression. We resolve the placeholder to either a single optimized match function or
+        /// (when the rewrite is unsafe) the original branches kept verbatim, then flatten back into
+        /// the OR's argument list.
         std::vector<QueryTreeNodes> slots;
 
         struct PerKeyData
@@ -298,12 +301,11 @@ public:
             QueryTreeNodePtr key;
             PatternInfo info;
             QueryTreeNodes originals;  /// Original LIKE/ILIKE/match argument nodes for this key
-            VectorWithMemoryTracking<size_t> slot_indices;  /// Slots of `originals`, in order
+            size_t slot_index = 0;     /// Index into `slots` reserved for this key
             bool keep_originals = false;  /// Force keeping originals (e.g. a pattern failed to convert)
         };
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
-        size_t num_pattern_branches = 0;
 
         for (auto & argument : function_node->getArguments())
         {
@@ -403,6 +405,8 @@ public:
                 key_to_index.emplace(like_first_argument, idx);
                 per_key_data.emplace_back();
                 per_key_data.back().key = like_first_argument;
+                per_key_data.back().slot_index = slots.size();
+                slots.emplace_back();  /// reserved placeholder slot
             }
             else
             {
@@ -410,9 +414,6 @@ public:
             }
 
             per_key_data[idx].originals.push_back(argument);
-            per_key_data[idx].slot_indices.push_back(slots.size());
-            slots.push_back({argument});
-            ++num_pattern_branches;
             per_key_data[idx].info.patterns.push_back(std::move(data));
             if (conversion_failed)
                 per_key_data[idx].keep_originals = true;
@@ -448,7 +449,7 @@ public:
         /// LIKE/ILIKE/match (no `URL = 'foo'`-style branches that the index might match independently
         /// of the LIKE chain), and include originals for *all* per-key groups — both rewritten and
         /// the ones we keep as-is (below the threshold or ineligible for a fast path).
-        const bool is_pure_like_chain = num_pattern_branches == slots.size();
+        const bool is_pure_like_chain = per_key_data.size() == slots.size();
 
         bool any_rewrite = false;
         QueryTreeNodes index_hint_originals;
@@ -456,6 +457,7 @@ public:
         for (auto & key_data : per_key_data)
         {
             auto & info = key_data.info;
+            QueryTreeNodes & slot = slots[key_data.slot_index];
 
             std::shared_ptr<FunctionNode> match_function;
 
@@ -540,12 +542,11 @@ public:
                 /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
+                slot = std::move(key_data.originals);
                 continue;
             }
 
-            slots[key_data.slot_indices.front()] = {std::move(match_function)};
-            for (size_t i = 1; i < key_data.slot_indices.size(); ++i)
-                slots[key_data.slot_indices[i]].clear();
+            slot.push_back(std::move(match_function));
             any_rewrite = true;
         }
 

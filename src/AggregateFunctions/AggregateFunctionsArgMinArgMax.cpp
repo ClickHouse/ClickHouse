@@ -2,7 +2,6 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
-#include <AggregateFunctions/SingleValueDataTuple.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
@@ -11,8 +10,6 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
-
-#include <variant>
 
 
 namespace DB
@@ -42,16 +39,10 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
-    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
-    /// constant for them.
-    using ResultLayout = std::monostate;
-    static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
-
     AggregateFunctionArgMinMaxData() = default;
-    AggregateFunctionArgMinMaxData(const DataTypePtr &, const ResultLayout &) {}
+    explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
 
-    static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
+    static bool allocatesMemoryInArena(TypeIndex)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
     }
@@ -73,31 +64,20 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
-    /// one (see `SingleValueTupleLayout::create`).
-    using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
-    static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
-
     [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionArgMinMaxData initialized empty");
     }
 
-    /// The caller guarantees that `result_layout` outlives the state.
-    AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type, const ResultLayout & result_layout) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    explicit AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         : value_data()
     {
-        if (result_layout)
-            new (&result_data.memory) SingleValueDataTuple(*result_layout);
-        else
-            generateSingleValueFromType(result_type, result_data);
+        generateSingleValueFromType(result_type, result_data);
     }
 
-    static bool allocatesMemoryInArena(TypeIndex result_type_index, const ResultLayout & result_layout)
+    static bool allocatesMemoryInArena(TypeIndex result_type_index)
     {
-        const bool result_allocates
-            = result_layout ? SingleValueDataTuple::allocatesMemoryInArena() : singleValueTypeAllocatesMemoryInArena(result_type_index);
-        return result_allocates || ValueType::allocatesMemoryInArena();
+        return singleValueTypeAllocatesMemoryInArena(result_type_index) || ValueType::allocatesMemoryInArena();
     }
 
     ~AggregateFunctionArgMinMaxDataGeneric() { result().~SingleValueDataBase(); }
@@ -157,10 +137,6 @@ private:
     const TypeIndex result_type_index;
     const bool return_both;
 
-    /// The layout of the result, which all states share (see `Data::ResultLayout`). It is empty for the
-    /// numeric data.
-    [[no_unique_address]] const typename Data::ResultLayout result_layout;
-
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data, isMin>>;
 
 public:
@@ -173,7 +149,6 @@ public:
         , serialization_val(this->argument_types[1]->getDefaultSerialization())
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
-        , result_layout(Data::createResultLayout(this->argument_types[0]))
     {
         validateArgMinMaxValueType(type_val, getName());
     }
@@ -201,7 +176,7 @@ public:
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
-        new (place) Data(data_type_res, result_layout);
+        new (place) Data(data_type_res);
     }
 
     [[nodiscard]] String getName() const override
@@ -220,16 +195,6 @@ public:
             else
                 return "argMax";
         }
-    }
-
-    /// The row with the extreme value, the second argument, of the rows that a state receives, and the first
-    /// of several rows with that value, because the value replaces the kept one only when it is strictly
-    /// better. The values need a total order, as for `min` and `max`.
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if (!singleValueTypeIsTotallyOrdered(type_val))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -340,7 +305,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
     {
-        return Data::allocatesMemoryInArena(result_type_index, result_layout);
+        return Data::allocatesMemoryInArena(result_type_index);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -477,7 +442,6 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
         if (which.idx == TypeIndex::TYPE) \
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, parameters, return_both)); /// NOLINT
         FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-        FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
         if (which.idx == TypeIndex::Date)

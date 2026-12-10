@@ -68,13 +68,6 @@ struct FormatSettingsEnums
         ZSTD
     };
 
-    /// The preset of the compressor the `Vortex` writer uses.
-    enum class VortexCompression : uint8_t
-    {
-        DEFAULT,
-        COMPACT
-    };
-
     /// What to do with a column whose type has no first-class Arrow mapping.
     enum class ArrowUnsupportedTypes : uint8_t
     {
