@@ -699,11 +699,23 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
 namespace
 {
 
+/// A stored definition, or one re-created from it for a view (a context with a parent table), had its codecs checked when it was written.
+bool isStoredCodecDefinition(const ContextPtr & context, LoadingStrictnessLevel mode)
+{
+    return !isFreshDefinition(mode) || context->getParentTable();
+}
+
+CodecValidationSettings getCodecValidationSettings(const ContextPtr & context, LoadingStrictnessLevel mode)
+{
+    if (isStoredCodecDefinition(context, mode))
+        return CodecValidationSettings::trusted();
+    return CodecValidationSettings(context->getSettingsRef());
+}
+
 /// The gate guards only new declarations; tables that have them load, are altered and are refreshed without it.
 void checkSubcolumnCodecsAreEnabled(const ContextPtr & context, LoadingStrictnessLevel mode)
 {
-    if (isFreshDefinition(mode) && !context->getParentTable()
-        && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
+    if (!isStoredCodecDefinition(context, mode) && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 }
 
@@ -723,9 +735,7 @@ void applyCodecDeclarations(
     const ContextPtr & context,
     LoadingStrictnessLevel mode)
 {
-    const bool skip_checks = !isFreshDefinition(mode);
-    const CodecValidationSettings codec_validation_settings
-        = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
+    const CodecValidationSettings codec_validation_settings = getCodecValidationSettings(context, mode);
 
     /// The name is resolved as in a query: a column with this name wins, otherwise it is a subcolumn.
     for (const auto & ast : declarations.children)
@@ -846,7 +856,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     }
 
     bool skip_checks = !isFreshDefinition(mode);
-    CodecValidationSettings codec_validation_settings = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context_->getSettingsRef());
+    CodecValidationSettings codec_validation_settings = getCodecValidationSettings(context_, mode);
 
     ColumnsDescription res;
     auto name_type_it = column_names_and_types.begin();
