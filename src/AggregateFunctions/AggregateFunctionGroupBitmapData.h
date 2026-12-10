@@ -554,6 +554,73 @@ public:
             : roaring::internal::ra_get_container_at_index(&high_low_container, static_cast<UInt16>(index), &context.typecode);
     }
 
+    /// The containers of a large 32-bit bitmap indexed by their high 16 bits minus those of the first container, so that a lookup
+    /// does not search for its container.
+    struct LookupTable
+    {
+        struct Entry
+        {
+            const roaring::internal::container_t * container;
+            uint8_t typecode;
+        };
+
+        UInt32 first_key = 0;
+        PODArray<Entry> entries;
+    };
+
+    /// The table is built only if it is small compared to the number of rows, so that it costs little even if the rows would not search
+    /// for containers (e.g. sorted values). A container takes about as long to add as 4 entries.
+    bool buildLookupTable(LookupTable & table, size_t rows) const
+    {
+        if constexpr (use_roaring64)
+            return false;
+        else
+        {
+            if (isSmall())
+                return false;
+
+            const auto & high_low_container = roaring_bitmap->roaring.high_low_container;
+            const size_t containers = high_low_container.size;
+            if (containers == 0)
+                return false;
+
+            const UInt32 first_key = high_low_container.keys[0];
+            const size_t size = high_low_container.keys[containers - 1] - first_key + 1;
+            if ((size + containers * 4) * 4 > rows)
+                return false;
+
+            table.first_key = first_key;
+            table.entries.resize_fill(size, {nullptr, 0});
+            for (size_t i = 0; i < containers; ++i)
+            {
+                auto & entry = table.entries[high_low_container.keys[i] - first_key];
+                entry.container = roaring::internal::ra_get_container_at_index(&high_low_container, static_cast<UInt16>(i), &entry.typecode);
+            }
+            return true;
+        }
+    }
+
+    /// Same as `rb_contains` for a large bitmap, with a table built by `buildLookupTable`.
+    ALWAYS_INLINE UInt8 rb_contains_lookup(UInt64 x, const LookupTable & table) const /// NOLINT
+    {
+        if constexpr (use_roaring64)
+            return rb_contains(x);
+        else
+        {
+            if (x > static_cast<UInt64>(std::numeric_limits<UnsignedT>::max()))
+                return 0;
+
+            const Value value = static_cast<Value>(static_cast<T>(x));
+            /// A key below `first_key` wraps around and is out of the table.
+            const UInt32 index = (value >> 16) - table.first_key;
+            if (index >= table.entries.size())
+                return 0;
+
+            const auto & entry = table.entries[index];
+            return entry.container && roaring::internal::container_contains(entry.container, value & 0xFFFF, entry.typecode);
+        }
+    }
+
     /**
      * Convert elements to integer array, return number of elements
      */
