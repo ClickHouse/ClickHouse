@@ -7588,6 +7588,8 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "timeSeriesTimestampOfMinToGrid"},
             /// Time-series top-k masks over a grid ((k)(key, values) → Array masks)
             {"timeSeriesTopKMasks", "timeSeriesBottomKMasks", "timeSeriesLimitKMasks"},
+            /// Time-series aggregates over the grids of several series (values, histograms → grid)
+            {"timeSeriesGridSum", "timeSeriesGridAvg", "timeSeriesGridCount"},
             /// Time-series aggregates over sample pairs (timestamp, value → samples)
             {"timeSeriesGroupArray", "timeSeriesLastTwoSamples"},
             /// Aggregates over geometries (geometry[, correct_geometry] → Polygon/MultiPolygon)

@@ -26,4 +26,4 @@
 -- the series of h and h2 have the same tags without the metric name and results at other steps: they are merged
 {'job':'api'}	[]	[('1970-01-01 00:02:20.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[]),('1970-01-01 00:03:40.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
 -- the series of h and h3 have results at the same step
--- a function above rate evaluating floats only
+-- a function above rate passing floats only

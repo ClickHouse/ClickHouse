@@ -1,0 +1,32 @@
+-- sum and avg: a float histogram, the metric name dropped
+{}	1970-01-01 00:01:40.000	\N	(true,'unknown',0,0,4,0,0,8,0,[],[],[(0,3),(1,5)],[],[])
+{}	1970-01-01 00:01:40.000	\N	(true,'unknown',0,0,2,0,0,4,0,[],[],[(0,1.5),(1,2.5)],[],[])
+-- the hints of the samples at 110, no reset, stay
+{'job':'a'}	1970-01-01 00:01:50.000	\N	(true,'not_reset',0,0,3,0,0,6,0,[],[],[(0,2),(1,4)],[],[])
+{'job':'b'}	1970-01-01 00:01:50.000	\N	(true,'not_reset',0,0,3.5,0,0,7,0,[],[],[(0,3),(1,4)],[],[])
+{}	1970-01-01 00:01:50.000	\N	(true,'not_reset',0,0,6.5,0,0,13,0,[],[],[(0,5),(1,8)],[],[])
+-- count and group count the histograms with the floats
+{}	1970-01-01 00:01:40.000	2	\N
+{}	1970-01-01 00:01:40.000	2	\N
+{}	1970-01-01 00:01:40.000	1	\N
+-- a group with floats and histograms, or with custom and exponential buckets, gives nothing; a group of one kind gives its kind
+{'job':'a'}	1970-01-01 00:01:40.000	1	\N
+{'job':'b'}	1970-01-01 00:01:40.000	\N	(true,'unknown',0,0,1,0,0,2,0,[],[],[(0,2)],[],[])
+-- floats as over a table without histograms
+{}	1970-01-01 00:01:40.000	3	\N
+{}	1970-01-01 00:01:40.000	1.5	\N
+-- the consumers handling histograms take the result
+{}	1970-01-01 00:01:40.000	8	\N
+{}	1970-01-01 00:01:40.000	2	\N
+{}	1970-01-01 00:01:40.000	\N	(true,'unknown',0,0,4,0,0,8,0,[],[],[(0,3),(1,5)],[],[])
+{}	1970-01-01 00:01:40.000	2	\N
+-- the sum of rates: (count, sum, positive buckets) rounded
+{}	\N	(0.5,0.25,[(0,0.2),(1,0.3)])
+-- offset and a range query
+{}	1970-01-01 00:01:50.000	\N	(true,'unknown',0,0,4,0,0,8,0,[],[],[(0,3),(1,5)],[],[])
+{}	[]	[('1970-01-01 00:01:40.000',true,'unknown',0,0,4,0,0,8,0,[],[],[(0,3),(1,5)],[],[]),('1970-01-01 00:01:50.000',true,'not_reset',0,0,6.5,0,0,13,0,[],[],[(0,5),(1,8)],[],[])]
+-- a fused pair of aggregations counting the histograms
+{}	1970-01-01 00:01:40.000	0	\N
+{}	1970-01-01 00:01:40.000	1	\N
+-- a fused pair over an argument without samples
+-- an operator above sum evaluating floats only

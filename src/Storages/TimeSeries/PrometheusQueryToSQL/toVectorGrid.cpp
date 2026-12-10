@@ -110,8 +110,7 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
             /// toVectorGrid() can only be called with store method CONST_SCALAR or SCALAR_GRID or VECTOR_GRID. A grid with histograms
-            /// isn't expected: the converter routes it only into the functions over histograms and into finalizeSQL() at the root
-            /// (see selectorRequestsHistograms).
+            /// isn't expected: the converter routes it only into the consumers handling histograms (see selectorRequestsHistograms).
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "toVectorGrid: Cannot convert expression {} to {} because of its store method {}",
                             getPromQLText(query_piece, context), StoreMethod::VECTOR_GRID, query_piece.store_method);

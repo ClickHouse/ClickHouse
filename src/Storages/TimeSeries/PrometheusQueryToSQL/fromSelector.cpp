@@ -10,8 +10,11 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyNativeHistogramFunction.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+#include <base/defines.h>
 
 #include <algorithm>
 
@@ -29,26 +32,66 @@ namespace
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
     }
 
-    /// Whether the consumers of `node` up to the root handle native histogram samples: the root returns them in the result (see
-    /// finalizeSQL.cpp), a function over histograms (see `isNativeHistogramFunction`) produces a float grid, so that above it anything
-    /// goes, and a range function with the histogram form (see `isFunctionOverRangeWithHistograms`) passes the histograms it computes
-    /// on to its own consumers. An `offset` or `@` modifier belongs to the expression it modifies.
-    bool consumersHandleHistograms(const Node * node)
+    bool consumersHandleHistograms(const Node * node, const ConverterContext & context);
+
+    /// Whether the aggregation operator `aggregation` and its consumers up to the root handle the native histograms of its argument.
+    bool aggregationHandlesHistograms(const PrometheusQueryTree::AggregationOperator * aggregation, const ConverterContext & context)
+    {
+        switch (getHistogramsInAggregation(aggregation->operator_name))
+        {
+            /// The aggregated histograms go to the consumers of the operator.
+            case HistogramsInAggregation::Aggregated:
+                return consumersHandleHistograms(aggregation, context);
+            /// The counts are floats.
+            case HistogramsInAggregation::Counted:
+                return true;
+            /// The operator skips the histograms anyway.
+            case HistogramsInAggregation::Skipped:
+                return false;
+        }
+        UNREACHABLE();
+    }
+
+    /// Whether the consumers of `node` up to the root handle native histogram samples. An `offset` or `@` modifier belongs to the
+    /// expression it modifies.
+    bool consumersHandleHistograms(const Node * node, const ConverterContext & context)
     {
         const Node * expression = node;
         while (expression->parent && (expression->parent->node_type == NodeType::Offset))
             expression = expression->parent;
 
         const Node * consumer = expression->parent;
+        /// The root returns the histograms in the result (see finalizeSQL.cpp).
         if (!consumer)
             return true;
-        if (consumer->node_type != NodeType::Function)
-            return false;
 
-        const std::string_view function_name = static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name;
-        if (isNativeHistogramFunction(function_name))
-            return true;
-        return isFunctionOverRangeWithHistograms(function_name) && consumersHandleHistograms(consumer);
+        if (consumer->node_type == NodeType::Function)
+        {
+            const std::string_view function_name = static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name;
+            /// A function over histograms gives floats, which any consumer handles.
+            if (isNativeHistogramFunction(function_name))
+                return true;
+            /// A range function with the histogram form passes the histograms it computes on to its own consumers.
+            return isFunctionOverRangeWithHistograms(function_name) && consumersHandleHistograms(consumer, context);
+        }
+
+        if (consumer->node_type == NodeType::AggregationOperator)
+        {
+            const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(consumer);
+            /// The argument of a fused pair of aggregations is converted once, below the left one, for both (see
+            /// applyFusedAggregationBinaryOperator), so it has the histograms if either of them handles them.
+            const Node * parent = aggregation->parent;
+            if (parent && (parent->node_type == NodeType::BinaryOperator))
+            {
+                const auto * pair = static_cast<const PrometheusQueryTree::BinaryOperator *>(parent);
+                if (canFuseAggregationBinaryOperator(pair, context))
+                    return aggregationHandlesHistograms(static_cast<const PrometheusQueryTree::AggregationOperator *>(pair->getLeftArgument()), context)
+                        || aggregationHandlesHistograms(static_cast<const PrometheusQueryTree::AggregationOperator *>(pair->getRightArgument()), context);
+            }
+            return aggregationHandlesHistograms(aggregation, context);
+        }
+
+        return false;
     }
 
     /// Whether the selector `node` reads the native histogram samples of its series next to the float samples
@@ -60,7 +103,7 @@ namespace
     bool selectorRequestsHistograms(const Node * node, const ConverterContext & context)
     {
         const bool is_selector = (node->node_type == NodeType::InstantSelector) || (node->node_type == NodeType::RangeSelector);
-        return context.table_has_histograms && is_selector && consumersHandleHistograms(node);
+        return context.table_has_histograms && is_selector && consumersHandleHistograms(node, context);
     }
 
     SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,

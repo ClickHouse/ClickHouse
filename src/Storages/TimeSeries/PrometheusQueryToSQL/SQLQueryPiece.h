@@ -50,11 +50,13 @@ enum class StoreMethod
     /// point. The aggregate function writes a winning stale histogram as NULL, as a stale float value becomes NULL (see
     /// fromSelector.cpp). An empty array means its kind is present at no grid point and stays empty under `offset` and `@`; a non-empty
     /// one has one element per grid point, for `histograms` at least one of them not NULL (`values` of a range function can have NULLs
-    /// only). The generated SQL tests the emptiness of `histograms` and reads the elements of the histograms (see
-    /// applyNativeHistogramFunction), or passes them on as they are (see finalizeSQL.cpp).
-    /// Produced by an instant selector or by a range function with the histogram form (`rate` and others, see
-    /// isFunctionOverRangeWithHistograms) whose consumers handle histograms (see selectorRequestsHistograms); consumed by
-    /// `histogram_count`, `histogram_sum` and `histogram_avg`, and by finalizeSQL() at the root.
+    /// only). The generated SQL tests the emptiness of `histograms`, counts the samples per step (see
+    /// getOneArgumentAggregationTransform) and reads the elements of the histograms (see applyNativeHistogramFunction), or passes them on
+    /// as they are (see finalizeSQL.cpp).
+    /// Produced by an instant selector, by a range function with the histogram form (`rate` and others, see
+    /// isFunctionOverRangeWithHistograms) and by `sum` and `avg`, when the consumers handle histograms (see
+    /// selectorRequestsHistograms); consumed by `histogram_count`, `histogram_sum` and `histogram_avg`, by the aggregation operators
+    /// and by finalizeSQL() at the root.
     /// Can be used with ResultType::INSTANT_VECTOR, and with RANGE_VECTOR at the root.
     VECTOR_GRID_WITH_HISTOGRAMS,
 

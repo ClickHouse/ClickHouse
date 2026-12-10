@@ -110,17 +110,49 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
     if (argument.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{operator_node, operator_node->result_type, StoreMethod::EMPTY};
 
-    argument = toVectorGrid(std::move(argument), context);
+    const bool with_histograms = (argument.store_method == StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS);
+    if (!with_histograms)
+        argument = toVectorGrid(std::move(argument), context);
 
     auto res = argument;
     res.node = operator_node;
     res.type = operator_node->result_type;
+    res.store_method = StoreMethod::VECTOR_GRID;
+
+    /// In a fused pair only an aggregation counting the histograms handles them. One aggregating them (`sum`, `avg`) evaluates the
+    /// floats only, as an unfused one below a binary operator does, which doesn't handle histograms.
+    const auto handles_histograms = [&](const AggregationOperatorNode * aggregation)
+    {
+        return with_histograms && (getHistogramsInAggregation(aggregation->operator_name) == HistogramsInAggregation::Counted);
+    };
+    const bool left_handles_histograms = handles_histograms(left_aggregation);
+    const bool right_handles_histograms = handles_histograms(right_aggregation);
+    /// The selectors read the histograms only when an aggregation of the pair handles them (see selectorRequestsHistograms).
+    chassert(!with_histograms || left_handles_histograms || right_handles_histograms);
+
+    const auto make_aggregate = [&](
+        const OneArgumentAggregationTransform transform,
+        const bool handle_histograms,
+        const OneArgumentAggregationTransform other_transform) -> ASTPtr
+    {
+        if (handle_histograms || !with_histograms)
+            return transform(handle_histograms);
+        /// `arrayMap` needs arrays of one size, but the floats of a group with histograms only are an empty array. They are resized to
+        /// the result of the other aggregation, which counts the samples, and not to the grid: without GROUP BY an argument without
+        /// rows gives one group, and its counts are empty too.
+        return makeASTFunction(
+            "arrayResize",
+            transform(/*handle_histograms=*/false),
+            makeASTFunction("length", other_transform(/*handle_histograms=*/true)));
+    };
 
     /// Step 1:
     /// SELECT <group> AS new_group,
     ///        arrayMap((x, y) -> f(x, y), <left_aggregate>(values), <right_aggregate>(values)) AS values
     /// FROM argument
     /// [GROUP BY new_group]
+    /// With histograms, an aggregate counting them is <result>(timeSeriesGridCount(values, histograms)), and the other one is
+    /// arrayResize(<aggregate>(values), length(<the counting aggregate>)).
     ASTPtr aggregation_query;
     {
         SelectQueryBuilder builder;
@@ -141,8 +173,8 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
                 makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
                 applyMathBinaryOperatorToAST(
                     operator_node->operator_name, make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y"))),
-            left_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values)),
-            right_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values))));
+            make_aggregate(left_transform, left_handles_histograms, right_transform),
+            make_aggregate(right_transform, right_handles_histograms, left_transform)));
         builder.select_list.back()->setAlias(ColumnNames::Values);
 
         if (left_aggregation->by || left_aggregation->without)

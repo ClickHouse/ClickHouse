@@ -7,7 +7,7 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
-#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
+#include <Core/TimeSeries/KahanBabuskaNeumaierSum.h>
 
 
 namespace DB

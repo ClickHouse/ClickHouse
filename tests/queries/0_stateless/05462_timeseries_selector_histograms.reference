@@ -48,8 +48,8 @@ samples	Array(Tuple(DateTime64(3), Float64))
 -- timestamp_and_value returns the float samples only
 1970-01-01 00:01:40.000	7
 0
--- PromQL: a bare selector gives a NULL value for the histogram of m_mixed at 110 and for a histogram-only series; sum_over_time and count read the float samples only
+-- PromQL: a bare selector gives a NULL value for the histogram of m_mixed at 110 and for a histogram-only series; sum_over_time reads the float samples only, count counts the newest sample of either kind
 1
 \N
 \N
-2
+3

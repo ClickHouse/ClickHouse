@@ -23,6 +23,8 @@ void registerAggregateFunctionTimeseriesGroupArray(AggregateFunctionFactory & fa
 void registerAggregateFunctionTimeSeriesTopKMasks(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeseriesIntegralToGrid(AggregateFunctionFactory & factory);
+void registerAggregateFunctionTimeSeriesGridSum(AggregateFunctionFactory & factory);
+void registerAggregateFunctionTimeSeriesGridCount(AggregateFunctionFactory & factory);
 
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory)
@@ -46,6 +48,8 @@ void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory)
     registerAggregateFunctionTimeSeriesTopKMasks(factory);
     registerAggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid(factory);
     registerAggregateFunctionTimeseriesIntegralToGrid(factory);
+    registerAggregateFunctionTimeSeriesGridSum(factory);
+    registerAggregateFunctionTimeSeriesGridCount(factory);
 }
 
 }

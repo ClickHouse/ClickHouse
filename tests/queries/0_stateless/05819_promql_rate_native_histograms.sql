@@ -103,10 +103,10 @@ SELECT * FROM prometheusQueryRange(ts, 'increase({__name__=~"h2?"}[30s])', 140, 
 SELECT '-- the series of h and h3 have results at the same step';
 SELECT * FROM prometheusQuery(ts, 'increase({__name__=~"h3?"}[30s])', 140); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
--- Intended until aggregations handle histograms (see the native histograms section of
--- docs/concepts/features/connect-to-clickhouse/prometheus/index.mdx): `sum` evaluates the float samples only, so `rate` under it reads no
+-- Intended until `label_replace` handles histograms (see the native histograms section of
+-- docs/concepts/features/connect-to-clickhouse/prometheus/index.mdx): it passes the float samples only, so `rate` under it reads no
 -- histograms and `h` contributes nothing.
-SELECT '-- a function above rate evaluating floats only';
-SELECT * FROM prometheusQuery(ts, 'sum(rate(h[30s]))', 140);
+SELECT '-- a function above rate passing floats only';
+SELECT * FROM prometheusQuery(ts, 'label_replace(rate(h[30s]), "x", "y", "job", ".*")', 140);
 
 DROP TABLE ts;

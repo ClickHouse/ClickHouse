@@ -45,6 +45,16 @@ struct TimeSeriesHistogramRecord
     /// Always zero: the last bytes of the header, which the compiler would otherwise leave unset.
     UInt16 padding;
 
+    /// The arrays of a histogram that a record is written from.
+    struct Arrays
+    {
+        std::span<const Int32> positive_indexes;
+        std::span<const Float64> positive_counts;
+        std::span<const Int32> negative_indexes;
+        std::span<const Float64> negative_counts;
+        std::span<const Float64> custom_values;
+    };
+
     /// Where the arrays of a record are, in bytes from its beginning. The arrays of 8-byte elements come first, so each array is
     /// aligned for its elements.
     struct ArrayOffsets
@@ -96,13 +106,18 @@ struct TimeSeriesHistogramRecord
         return *reinterpret_cast<TimeSeriesHistogramRecord *>(bytes);
     }
 
-    /// The number of bytes of the record of sample `row` of `samples`.
+    /// The number of bytes of the record of sample `row` of `samples`, or of a record with the arrays `arrays`.
     static size_t sizeInBytes(const TimeSeriesHistogramPayloadColumnsView & samples, size_t row);
+    static size_t sizeInBytes(const Arrays & arrays);
 
     /// Writes the record of sample `row` of `samples` with the timestamp `timestamp_` to `to`, which is aligned for it and has
     /// `sizeInBytes(samples, row)` bytes.
     static TimeSeriesHistogramRecord & write(
         char * to, Int64 timestamp_, const TimeSeriesHistogramPayloadColumnsView & samples, size_t row);
+
+    /// Writes a record with the fields of `header` other than the numbers of elements, and with the arrays `arrays`, to `to`,
+    /// which is aligned for it, has `sizeInBytes(arrays)` bytes and doesn't overlap `header` or `arrays`.
+    static TimeSeriesHistogramRecord & write(char * to, const TimeSeriesHistogramRecord & header, const Arrays & arrays);
 
     /// Writes a record with the fields of `header` other than the numbers of elements, with the custom values `custom_values` and
     /// with `num_positive_` positive and `num_negative_` negative buckets, whose indexes and counts are left unset: the caller sets

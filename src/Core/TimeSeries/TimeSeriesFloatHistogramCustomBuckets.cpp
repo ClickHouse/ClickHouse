@@ -1,10 +1,12 @@
 #include <Core/TimeSeries/TimeSeriesFloatHistogramCustomBuckets.h>
 
+#include <Core/TimeSeries/KahanBabuskaNeumaierSum.h>
 #include <Core/TimeSeries/TimeSeriesHistogramBuckets.h>
 #include <base/defines.h>
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 
 namespace DB
@@ -58,16 +60,24 @@ VectorWithMemoryTracking<Float64> TimeSeriesFloatHistogramCustomBuckets::interse
 void TimeSeriesFloatHistogramCustomBuckets::addWithMismatchedBounds(
     bool subtract,
     const BucketsRef & buckets,
+    VectorWithMemoryTracking<Float64> * compensations,
     std::span<const Float64> bounds,
     const BucketsRef & added,
+    std::span<const Float64> added_compensations,
     std::span<const Float64> added_bounds,
     std::span<const Float64> intersected_bounds,
     std::span<Float64> result_counts)
 {
+    const bool compensated = compensations != nullptr;
+    /// Only a plain sum is subtracted from, and only a sum with compensation terms takes the terms of its operand.
+    chassert(compensated ? !subtract : added_compensations.empty());
+
     chassert(result_counts.size() == intersected_bounds.size() + 1);
     std::ranges::fill(result_counts, 0.0);
+    VectorWithMemoryTracking<Float64> count_compensations(compensated ? result_counts.size() : 0, 0.0);
 
-    const auto map_buckets = [&](const BucketsRef & source, std::span<const Float64> source_bounds, bool negate)
+    /// `add_compensation(i, target)` adds the compensation term of bucket `i` of `source` to the target bucket, if there is one.
+    const auto map_buckets = [&](const BucketsRef & source, std::span<const Float64> source_bounds, bool negate, const auto & add_compensation)
     {
         size_t intersected_index = 0;
         for (size_t i = 0; i != source.size(); ++i)
@@ -87,16 +97,27 @@ void TimeSeriesFloatHistogramCustomBuckets::addWithMismatchedBounds(
                     }
                 }
             }
-            const Float64 count = source.counts[i];
-            if (negate)
-                result_counts[target] -= count;
-            else
-                result_counts[target] += count;
+            const Float64 count = negate ? -source.counts[i] : source.counts[i];
+            result_counts[target] = compensated
+                ? timeSeriesKahanAdd(count, result_counts[target], count_compensations[target])
+                : result_counts[target] + count;
+            add_compensation(i, target);
         }
     };
 
-    map_buckets(buckets, bounds, /* negate = */ false);
-    map_buckets(added, added_bounds, subtract);
+    map_buckets(buckets, bounds, /* negate = */ false, [&](size_t i, size_t target)
+    {
+        if (compensated)
+            result_counts[target] = timeSeriesKahanAdd((*compensations)[i], result_counts[target], count_compensations[target]);
+    });
+    map_buckets(added, added_bounds, subtract, [&](size_t i, size_t target)
+    {
+        if (!added_compensations.empty() && (added_compensations[i] != 0))
+            result_counts[target] = timeSeriesKahanAdd(added_compensations[i], result_counts[target], count_compensations[target]);
+    });
+
+    if (compensated)
+        *compensations = std::move(count_compensations);
 }
 
 bool TimeSeriesFloatHistogramCustomBuckets::detectResetWithMismatchedBounds(

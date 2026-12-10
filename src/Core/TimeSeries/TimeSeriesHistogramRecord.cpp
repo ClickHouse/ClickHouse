@@ -133,6 +133,11 @@ size_t TimeSeriesHistogramRecord::sizeInBytes(const View & samples, size_t row)
     return arrayOffsets(shape.num_positive, shape.num_negative, shape.num_custom_values).size;
 }
 
+size_t TimeSeriesHistogramRecord::sizeInBytes(const Arrays & arrays)
+{
+    return arrayOffsets(arrays.positive_indexes.size(), arrays.negative_indexes.size(), arrays.custom_values.size()).size;
+}
+
 TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 timestamp_, const View & samples, size_t row)
 {
     const Shape shape = shapeOf(samples, row);
@@ -168,6 +173,23 @@ TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 ti
 
     /// Two records of one histogram have the same bytes after the timestamp only if the bytes between the arrays and the end are set.
     memset(to + offsets.end, 0, offsets.size - offsets.end);
+
+    return record;
+}
+
+TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, const Record & header, const Arrays & arrays)
+{
+    chassert(arrays.positive_indexes.size() == arrays.positive_counts.size());
+    chassert(arrays.negative_indexes.size() == arrays.negative_counts.size());
+
+    Record & record
+        = writeWithUnsetBuckets(to, header, arrays.positive_indexes.size(), arrays.negative_indexes.size(), arrays.custom_values);
+
+    const ArrayOffsets offsets = record.arrayOffsets();
+    copyElements(arrays.positive_counts, to + offsets.positive_counts);
+    copyElements(arrays.negative_counts, to + offsets.negative_counts);
+    copyElements(arrays.positive_indexes, to + offsets.positive_indexes);
+    copyElements(arrays.negative_indexes, to + offsets.negative_indexes);
 
     return record;
 }

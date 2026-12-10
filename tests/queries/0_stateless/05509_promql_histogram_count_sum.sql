@@ -108,9 +108,9 @@ SELECT tags, value FROM prometheusQuery(ts, 'histogram_sum(two) / histogram_coun
 
 SELECT '-- only an instant selector and a range function over a range selector come with the histograms of their series: over a table storing them any other argument is rejected';
 SELECT value FROM prometheusQuery(ts, 'histogram_count(abs(m))', 115); -- { serverError NOT_IMPLEMENTED }
-SELECT value FROM prometheusQuery(ts, 'histogram_count(sum(m))', 115); -- { serverError NOT_IMPLEMENTED }
+SELECT value FROM prometheusQuery(ts, 'histogram_count(max(m))', 115); -- { serverError NOT_IMPLEMENTED }
 SELECT value FROM prometheusQuery(ts, 'histogram_sum(last_over_time(m[1m:10s]))', 115); -- { serverError NOT_IMPLEMENTED }
-SELECT value FROM prometheusQuery(ts, 'histogram_avg(sum(rate(m[1m])))', 115); -- { serverError NOT_IMPLEMENTED }
+SELECT value FROM prometheusQuery(ts, 'histogram_avg(max(rate(m[1m])))', 115); -- { serverError NOT_IMPLEMENTED }
 SELECT value FROM prometheusQuery(ts, 'histogram_count(histogram_count(m))', 115); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- a wrong number of arguments: the selector with a fixed `@` is repeated with its histograms before the arguments are checked';
