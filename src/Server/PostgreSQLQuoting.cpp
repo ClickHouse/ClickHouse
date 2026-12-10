@@ -121,6 +121,54 @@ size_t readDoubledQuoteToken(std::string_view query, size_t begin, String & valu
     }
 }
 
+/// The position of the quote that continues a string constant ending at `pos`, or `npos`. PostgreSQL joins two
+/// constants that are separated only by whitespace with a newline in it and by `--` comments (`quotecontinue`).
+size_t findContinuationQuote(std::string_view query, size_t pos)
+{
+    bool newline_seen = false;
+    while (pos < query.size())
+    {
+        const char c = query[pos];
+        if (c == '\n' || c == '\r')
+        {
+            newline_seen = true;
+            ++pos;
+        }
+        else if (c == ' ' || c == '\t' || c == '\f' || (newline_seen && c == '\v'))
+            ++pos;
+        else if (c == '-' && pos + 1 < query.size() && query[pos + 1] == '-')
+            pos = std::min(query.find_first_of("\r\n", pos), query.size());
+        else
+            return c == '\'' && newline_seen ? pos : std::string_view::npos;
+    }
+    return std::string_view::npos;
+}
+
+/// Reads a string constant whose first part opens at `begin`, and the parts that continue it.
+/// `read_part` takes the position of an opening quote and returns the position after the closing quote.
+template <typename ReadPart>
+size_t readWithContinuations(std::string_view query, size_t begin, ReadPart && read_part)
+{
+    size_t end = read_part(begin);
+    for (size_t part = findContinuationQuote(query, end); part != std::string_view::npos; part = findContinuationQuote(query, end))
+        end = read_part(part);
+    return end;
+}
+
+/// Reads the digits of a bit-string constant `B'...'` or `X'...'`, which has no escapes. `begin` is the position of the
+/// opening quote. Returns the position after the closing quote.
+size_t readBitString(std::string_view query, size_t begin, bool binary, String & digits)
+{
+    const size_t closing = query.find('\'', begin + 1);
+    if (closing == std::string_view::npos)
+        throwSyntaxError("Unterminated bit-string constant", begin);
+    for (size_t k = begin + 1; k < closing; ++k)
+        if (binary ? (query[k] != '0' && query[k] != '1') : !isHexDigit(query[k]))
+            throwSyntaxError("Invalid digit in a bit-string constant", k);
+    digits.append(query.substr(begin + 1, closing - begin - 1));
+    return closing + 1;
+}
+
 std::optional<UInt32> readHexDigits(std::string_view query, size_t pos, size_t count)
 {
     if (pos + count > query.size())
@@ -257,7 +305,8 @@ String convertPostgreSQLQuoting(std::string_view query)
         if (c == '\'' || c == '"')
         {
             String value;
-            const size_t end = readDoubledQuoteToken(query, pos, value);
+            const auto read_part = [&](size_t begin) { return readDoubledQuoteToken(query, begin, value); };
+            const size_t end = c == '\'' ? readWithContinuations(query, pos, read_part) : read_part(pos);
             if (c == '"' && value.empty())
                 throwSyntaxError("Zero-length quoted identifier", pos);
             appendQuoted(value, c, result);
@@ -378,20 +427,17 @@ String convertPostgreSQLQuoting(std::string_view query)
             if (lower == 'e' && next == '\'')
             {
                 String value;
-                pos = readEscapeString(query, pos + 1, value);
+                pos = readWithContinuations(query, pos + 1, [&](size_t begin) { return readEscapeString(query, begin, value); });
                 appendQuoted(value, '\'', result);
             }
             else if ((lower == 'b' || lower == 'x') && next == '\'')
             {
-                /// A bit-string constant such as `B'0101'` or `X'1F'` has no escapes.
-                const size_t closing = query.find('\'', pos + 2);
-                if (closing == std::string_view::npos)
-                    throwSyntaxError("Unterminated bit-string constant", pos);
-                for (size_t k = pos + 2; k < closing; ++k)
-                    if (lower == 'b' ? (query[k] != '0' && query[k] != '1') : !isHexDigit(query[k]))
-                        throwSyntaxError("Invalid digit in a bit-string constant", k);
-                result.append(query.substr(pos, closing + 1 - pos));
-                pos = closing + 1;
+                String digits;
+                pos = readWithContinuations(query, pos + 1, [&](size_t begin) { return readBitString(query, begin, lower == 'b', digits); });
+                result += c;
+                result += '\'';
+                result += digits;
+                result += '\'';
             }
             else if (lower == 'u' && next == '&' && pos + 2 < query.size() && (query[pos + 2] == '\'' || query[pos + 2] == '"'))
             {

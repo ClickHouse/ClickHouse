@@ -73,6 +73,7 @@ The server reports `standard_conforming_strings = on`, and it reads queries by t
 - In `'...'` and `"..."`, a backslash is an ordinary character. Write a quote as two quotes: `'it''s'`.
 - `E'...'` supports the PostgreSQL backslash escapes, for example `E'a\tb'` and `E'it\'s'`.
 - Dollar-quoted strings such as `$$a\b$$` and `$tag$...$tag$` are supported.
+- A string constant continues on the next line, as in PostgreSQL: `'a'`, a newline, and `'b'` give `'ab'`.
 - `U&'...'` and `U&"..."` are not supported.
 - Syntax that PostgreSQL does not have keeps its ClickHouse meaning: `//` comments, and identifiers and strings in backticks or Unicode quotes. `#` followed by a space is not supported, because it is an operator in PostgreSQL and a comment in ClickHouse.
 - Inline data after `INSERT ... FORMAT <name>` is not supported. Send rows with [`COPY ... FROM STDIN`](#copy). `INSERT ... VALUES` is supported.

@@ -66,6 +66,14 @@ echo "> two lines with // comments that contain quotes"
 run_psql -c "SELECT number FROM numbers(3) // don't expand
 WHERE number = 0 // don't remove"
 
+# A string constant continues after whitespace with a newline in it, also in the `E` and bit-string forms.
+echo "> string constants continued on the next line"
+run_psql -c "SELECT 'a'
+'b' AS s, E'first'
+'it\'s' AS e, 'x' -- comment
+'y' AS c, X'1F'
+'2A' = x'1F2A' AS bits"
+
 echo "> PREPARE and EXECUTE"
 run_psql <<'SQL'
 PREPARE p AS SELECT concat($1, 'x\y') AS v;

@@ -57,6 +57,9 @@ Inline data after `INSERT ... FORMAT CSV` is not supported over the PostgreSQL p
 > two lines with // comments that contain quotes
 number
 0
+> string constants continued on the next line
+s|e|c|bits
+ab|firstit's|xy|1
 > PREPARE and EXECUTE
 v
 a\bx\y
