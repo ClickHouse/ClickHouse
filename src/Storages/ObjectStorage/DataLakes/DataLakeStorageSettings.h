@@ -77,6 +77,10 @@ The period in milliseconds to asynchronously prefetch the latest metadata snapsh
     DECLARE(Bool, iceberg_use_version_hint, false, R"(
 Get latest metadata path from version-hint.text file.
 )", 0) \
+    DECLARE(Bool, delta_lake_read_through_object_storage, false, R"(
+Read the log of a Delta Lake table through the object storage of ClickHouse instead of the object store client of `delta-kernel-rs`.
+Only the reads of the table are affected: the writes still use the client of `delta-kernel-rs`.
+)", DATABASE_AND_TABLE_SETTING) \
     DECLARE(NonZeroUInt64, iceberg_format_version, 2, R"(
 Metadata format version.
 )", DATABASE_AND_TABLE_SETTING) \

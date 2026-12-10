@@ -1764,14 +1764,19 @@ dependencies = [
 name = "delta_kernel_ffi"
 version = "0.30.1"
 dependencies = [
+ "async-trait",
  "bytes",
  "cbindgen",
+ "chrono",
  "delta_kernel",
  "delta_kernel_default_engine",
  "delta_kernel_ffi_macros",
  "derive_more",
+ "futures",
  "libc",
+ "percent-encoding",
  "serde_json",
+ "tokio",
  "tracing",
  "tracing-core",
  "tracing-subscriber",

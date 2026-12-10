@@ -49,6 +49,10 @@ public:
     /// with object storage layer.
     [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
+    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder() const;
+
+    void readThroughObjectStorage(DB::ObjectStoragePtr object_storage) { read_object_storage = std::move(object_storage); }
+
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
     virtual void prepareForTableCreation() const {}
 
@@ -60,6 +64,12 @@ public:
     /// `ExpiredToken` recovery path — the kernel's Rust object_store can't refresh on its
     /// own, and vended creds are static in the C++ client until this callback fires.
     virtual bool refreshCredentials() { return false; }
+
+protected:
+    [[nodiscard]] virtual std::string getTableDirectoryKey() const { return getDataPath(); }
+
+private:
+    DB::ObjectStoragePtr read_object_storage;
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;

@@ -1,0 +1,249 @@
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+
+#if USE_DELTA_KERNEL_RS
+
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
+#include <Interpreters/Context.h>
+#include <Common/Exception.h>
+#include <Common/isValidUTF8.h>
+
+#include <delta_kernel_ffi.hpp>
+
+#include <boost/algorithm/string/replace.hpp>
+
+#include <limits>
+#include <memory>
+
+
+namespace DB::ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_READ_ALL_DATA;
+    extern const int NOT_IMPLEMENTED;
+}
+
+namespace DeltaLake
+{
+
+namespace
+{
+
+struct ObjectStorageContext
+{
+    DB::ObjectStoragePtr object_storage;
+    std::string table_path;
+    std::string table_key;
+    DB::ReadSettings read_settings;
+
+    std::string toKey(std::string_view path) const
+    {
+        if (path.starts_with(table_path))
+            return table_key + std::string(path.substr(table_path.size()));
+        if (path.size() + 1 == table_path.size() && table_path.starts_with(path))
+            return table_key.empty() ? table_key : table_key.substr(0, table_key.size() - 1);
+        throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
+            "The object `{}` read by the Delta Lake kernel is not in the directory `{}` of the table", path, table_path);
+    }
+
+    std::string toPath(const std::string & key) const
+    {
+        if (!key.starts_with(table_key))
+            throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
+                "The listed object `{}` is not in the directory `{}` of the Delta Lake table", key, table_key);
+        return table_path + key.substr(table_key.size());
+    }
+};
+
+std::string withTrailingSlash(std::string path)
+{
+    while (path.starts_with('/'))
+        path.erase(0, 1);
+    while (path.ends_with('/'))
+        path.pop_back();
+    if (!path.empty())
+        path += '/';
+    return path;
+}
+
+std::string tablePathOfLocation(const std::string & table_location)
+{
+    const auto scheme_end = table_location.find("://");
+    if (scheme_end == std::string::npos)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "The location `{}` of the Delta Lake table is not a URL", table_location);
+    const auto path_begin = table_location.find('/', scheme_end + 3);
+    std::string path = path_begin == std::string::npos ? "" : table_location.substr(path_begin);
+    boost::replace_all(path, "%23", "#");
+    return withTrailingSlash(std::move(path));
+}
+
+int64_t toMilliseconds(const DB::ObjectMetadata & metadata)
+{
+    return metadata.last_modified.epochMicroseconds() / 1000;
+}
+
+template <typename T>
+void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::string & message)
+{
+    std::string_view valid_message = message;
+    if (!DB::UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(message.data()), message.size()))
+        valid_message = "The message of the error of the object storage is not valid UTF-8";
+    auto string = ::allocate_kernel_string(KernelUtils::toDeltaString(valid_message), &KernelUtils::allocateError);
+    if (string.tag != ::ExternResult<::ExclusiveRustString *>::Tag::Ok)
+        return;
+    out->tag = ::EngineExecResult<T>::Tag::Failure;
+    out->failure._0 = ::EngineExecError{.etype = etype, .message = string.ok._0};
+}
+
+template <typename T>
+void setCurrentExceptionFailure(::EngineExecResult<T> * out)
+{
+    setFailure(out, ::FFIKernelError::ObjectStoreError, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+}
+
+void readObject(
+    void * context,
+    ::KernelStringSlice path,
+    uint64_t offset,
+    uint64_t length,
+    void * sink,
+    ::ExternalPushBytesFn push,
+    ::EngineExecResult<::ExternalObjectMeta> * out)
+{
+    try
+    {
+        const auto & storage = *static_cast<const ObjectStorageContext *>(context);
+        const auto key = storage.toKey(KernelUtils::fromDeltaString(path));
+
+        auto metadata = storage.object_storage->tryGetObjectMetadata(key, /* with_tags */ false);
+        if (!metadata)
+        {
+            setFailure(out, ::FFIKernelError::FileNotFoundError, fmt::format("The object `{}` does not exist", key));
+            return;
+        }
+
+        const uint64_t size = metadata->size_bytes;
+        const uint64_t begin = std::min(offset, size);
+        const uint64_t end = size - begin < length ? size : begin + length;
+        if (begin < end)
+        {
+            auto in = storage.object_storage->readObject(DB::StoredObject(key, "", size), storage.read_settings);
+            if (begin != 0)
+                in->seek(begin, SEEK_SET);
+            in->setReadUntilPosition(end);
+
+            uint64_t remaining = end - begin;
+            while (remaining != 0 && !in->eof())
+            {
+                const size_t bytes = std::min<uint64_t>(remaining, in->available());
+                push(sink, ::KernelBytesSlice{.ptr = reinterpret_cast<const uint8_t *>(in->position()), .len = bytes});
+                in->position() += bytes;
+                remaining -= bytes;
+            }
+            if (remaining != 0)
+                throw DB::Exception(DB::ErrorCodes::CANNOT_READ_ALL_DATA,
+                    "Read {} bytes instead of {} of the object `{}` from offset {}", end - begin - remaining, end - begin, key, begin);
+        }
+
+        out->tag = ::EngineExecResult<::ExternalObjectMeta>::Tag::Success;
+        out->success._0 = ::ExternalObjectMeta{.size = size, .last_modified_ms = toMilliseconds(*metadata)};
+    }
+    catch (...)
+    {
+        setCurrentExceptionFailure(out);
+    }
+}
+
+void listObjects(
+    void * context,
+    ::KernelStringSlice prefix,
+    ::KernelStringSlice start_after,
+    void * sink,
+    ::ExternalPushObjectsFn push,
+    ::EngineExecResult<bool> * out)
+{
+    try
+    {
+        const auto & storage = *static_cast<const ObjectStorageContext *>(context);
+        const auto prefix_key = withTrailingSlash(storage.toKey(KernelUtils::fromDeltaString(prefix)));
+        std::optional<std::string> start_after_key;
+        if (start_after.len != 0 && storage.object_storage->supportsStartAfterListing())
+            start_after_key = storage.toKey(KernelUtils::fromDeltaString(start_after));
+
+        auto iterator = storage.object_storage->iterate(prefix_key, /* max_keys */ 0, /* with_tags */ false, start_after_key);
+        while (auto batch = iterator->getCurrentBatchAndScheduleNext())
+        {
+            std::vector<std::string> paths;
+            std::vector<::ExternalObject> objects;
+            paths.reserve(batch->size());
+            objects.reserve(batch->size());
+            for (const auto & object : *batch)
+            {
+                const auto & metadata = object->metadata.has_value()
+                    ? *object->metadata
+                    : storage.object_storage->getObjectMetadata(object->relative_path, /* with_tags */ false);
+                paths.push_back(storage.toPath(object->relative_path));
+                objects.push_back(::ExternalObject{
+                    .path = KernelUtils::toDeltaString(paths.back()),
+                    .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
+            }
+            push(sink, ::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()});
+        }
+
+        out->tag = ::EngineExecResult<bool>::Tag::Success;
+        out->success._0 = true;
+    }
+    catch (...)
+    {
+        setCurrentExceptionFailure(out);
+    }
+}
+
+void freeContext(void * context)
+{
+    delete static_cast<ObjectStorageContext *>(context);
+}
+
+}
+
+::ExclusiveEngineBuilder * builderWithObjectStorage(
+    ::ExclusiveEngineBuilder * builder,
+    DB::ObjectStoragePtr object_storage,
+    const std::string & table_location,
+    const std::string & table_directory_key)
+{
+    KernelPointerWrapper<::ExclusiveEngineBuilder, ::free_engine_builder> guard(builder);
+
+    auto read_settings = DB::Context::getGlobalContextInstance()->getReadSettings();
+    read_settings.remote_fs_settings.method = DB::RemoteFSReadMethod::read;
+    read_settings.remote_fs_settings.prefetch = false;
+    read_settings.local_fs_settings.method = DB::LocalFSReadMethod::pread;
+    read_settings.local_fs_settings.prefetch = false;
+
+    auto context = std::make_unique<ObjectStorageContext>(ObjectStorageContext{
+        .object_storage = std::move(object_storage),
+        .table_path = tablePathOfLocation(table_location),
+        .table_key = withTrailingSlash(table_directory_key),
+        .read_settings = std::move(read_settings),
+    });
+    if (table_directory_key.starts_with('/'))
+        context->table_key.insert(0, "/");
+
+    const ::ExternalObjectStorage storage{
+        .context = context.release(),
+        .read = &readObject,
+        .list = &listObjects,
+        .free_context = &freeContext,
+    };
+    return KernelUtils::unwrapResult(
+        ::builder_with_external_object_store(guard.release(), &storage),
+        "builder_with_external_object_store");
+}
+
+}
+
+#endif

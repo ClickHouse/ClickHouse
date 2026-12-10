@@ -5,6 +5,8 @@
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Access/ContextAccess.h>
@@ -102,6 +104,14 @@ std::string escapeForKernelUrl(std::string path)
     return path;
 }
 
+}
+
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder() const
+{
+    auto * builder = createBuilder();
+    if (!read_object_storage)
+        return builder;
+    return builderWithObjectStorage(builder, read_object_storage, getTableLocation(), getTableDirectoryKey());
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
@@ -662,6 +672,11 @@ public:
             "get_engine_builder");
     }
 
+    [[nodiscard]] std::string getTableDirectoryKey() const override
+    {
+        return std::filesystem::absolute(directory).lexically_normal().string();
+    }
+
     /// The kernel's local `object_store` backend requires the table directory to exist before `get_engine_builder`; create it here.
     void prepareForTableCreation() const override
     {
@@ -695,7 +710,15 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString region;
 }
 
-DeltaLake::KernelHelperPtr getKernelHelper(
+namespace DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool delta_lake_read_through_object_storage;
+}
+
+namespace
+{
+
+DeltaLake::KernelHelperPtr createKernelHelper(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage)
 {
@@ -730,6 +753,18 @@ DeltaLake::KernelHelperPtr getKernelHelper(
                                 "Unsupported storage type: {}", configuration->getType());
         }
     }
+}
+
+}
+
+DeltaLake::KernelHelperPtr getKernelHelper(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage)
+{
+    auto helper = createKernelHelper(configuration, object_storage);
+    if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
+        helper->readThroughObjectStorage(object_storage);
+    return helper;
 }
 
 }
