@@ -2187,6 +2187,183 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
     }
 }
 
+/// Like ChangelogTestBrokenWriteAt, but with one more restart between the broken tail and the write_at.
+/// After that restart the broken file is no longer the last one. It runs with the serial startup read
+/// (`startup_read_max_streams = 1`) and with the parallel one (4 streams, and two files in scope after the first restart).
+TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtAfterRestart)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Body always writes with compress_logs=false";
+
+    for (const uint64_t streams : {1, 4})
+    {
+        SCOPED_TRACE("startup_read_max_streams=" + std::to_string(streams));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+
+        const DB::LogFileSettings settings{
+            .force_sync = true, .compress_logs = false, .rotate_interval = 5, .startup_read_max_streams = streams};
+
+        /// The parallel driver is the only one that counts these entries. Two files are in scope after the first restart.
+        const auto parallel_entries_before = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries];
+        const auto expect_driver = [&](bool two_files_in_scope)
+        {
+            const bool parallel_was_used
+                = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries] > parallel_entries_before;
+            EXPECT_EQ(parallel_was_used, streams > 1 && two_files_in_scope);
+        };
+
+        /// 1. Entries 1-3 in changelog_1_5.bin.
+        {
+            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            changelog.init(0, 0);
+            for (size_t i = 1; i <= 3; ++i)
+            {
+                auto entry = getLogEntry(std::to_string(i) + "_hello_world", i * 10);
+                changelog.append(entry);
+            }
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+        }
+        ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+
+        /// 2. A torn tail after entry 3: 20 bytes, which is shorter than a record header (37 bytes), with the version byte 0.
+        /// The reader fails with `CANNOT_READ_ALL_DATA` on it, before it looks at any field, and this is a read error of the
+        /// file. A full header with a version byte that is not known (for example 171) would fail the start with
+        /// `UNKNOWN_FORMAT_VERSION` instead, and the test would never reach the code under test.
+        {
+            DB::WriteBufferFromFile plain_buf(
+                "./logs/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+            std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
+            plain_buf.write(garbage.data(), garbage.size());
+            plain_buf.finalize();
+        }
+
+        /// 3. Restart 1: changelog_1_5.bin is the last file and broken at end, so entries 4-6 go to a new file.
+        {
+            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            changelog.init(0, 0);
+            EXPECT_EQ(changelog.size(), 3);
+            expect_driver(/*two_files_in_scope=*/false);
+            for (size_t i = 4; i <= 6; ++i)
+            {
+                auto entry = getLogEntry(std::to_string(i) + "_hello_world", i * 10);
+                changelog.append(entry);
+            }
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+        }
+        ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
+
+        /// 4. Restart 2: changelog_1_5.bin is not the last file now. Overwrite from index 2 (a Raft log conflict).
+        {
+            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            changelog.init(0, 0);
+            expect_driver(/*two_files_in_scope=*/true);
+            EXPECT_EQ(changelog.size(), 6);
+            auto rewritten_entry = getLogEntry("2_rewritten", 777);
+            changelog.write_at(2, rewritten_entry);
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+            EXPECT_EQ(changelog.size(), 2);
+            EXPECT_EQ(changelog.last_entry()->get_term(), 777);
+        }
+
+        /// 5. Restart 3: the durable entry 2 with term 777 must be read back.
+        {
+            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            changelog.init(0, 0);
+            EXPECT_EQ(changelog.size(), 2);
+            EXPECT_EQ(changelog.last_entry()->get_term(), 777);
+            EXPECT_EQ(changelog.entry_at(2)->get_term(), 777);
+        }
+    }
+}
+
+/// A `write_at` at the first index of a file that is broken at its end rewrites that file from empty (`rotate` finds the
+/// description for the same start index, and opens it with `WriteMode::Rewrite`): the file is not broken any more.
+TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStart)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Body always writes with compress_logs=false";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
+
+    const auto append_entries = [&](DB::KeeperLogStore & changelog, size_t first, size_t last, size_t term_base)
+    {
+        for (size_t i = first; i <= last; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", term_base + i);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    };
+
+    /// Entries 1-3 and a torn tail in changelog_1_5.bin; after a restart the entries 4-6 are in changelog_4_8.bin.
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_entries(changelog, 1, 3, 0);
+    }
+    {
+        DB::WriteBufferFromFile plain_buf("./logs/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+        std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
+        plain_buf.write(garbage.data(), garbage.size());
+        plain_buf.finalize();
+    }
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_entries(changelog, 4, 6, 0);
+    }
+    ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
+
+    /// The file starts at index 1 and is broken, and it is not the last one: write_at at index 1 rewrites it.
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 6);
+
+        const auto broken_before = [&]
+        {
+            for (const auto & status : changelog.getChangelogsStatus())
+                if (fs::path(status.path).filename() == "changelog_1_5.bin")
+                    return status.is_broken;
+            return false;
+        }();
+        EXPECT_TRUE(broken_before);
+
+        auto rewritten_entry = getLogEntry("1_rewritten", 1001);
+        changelog.write_at(1, rewritten_entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        append_entries(changelog, 2, 3, 1000);
+        EXPECT_EQ(changelog.size(), 3);
+
+        bool found = false;
+        for (const auto & status : changelog.getChangelogsStatus())
+        {
+            if (fs::path(status.path).filename() != "changelog_1_5.bin")
+                continue;
+            found = true;
+            EXPECT_TRUE(status.active);
+            EXPECT_FALSE(status.is_broken);
+        }
+        EXPECT_TRUE(found);
+    }
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+    EXPECT_EQ(changelog.size(), 3);
+    EXPECT_EQ(changelog.entry_at(1)->get_term(), 1001);
+    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
+}
+
 TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)
 {
     if (this->enable_compression)
