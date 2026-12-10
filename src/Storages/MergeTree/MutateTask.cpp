@@ -4943,7 +4943,11 @@ MutateTask::MutateTask(
     /// or writes it again for the same rows. So the part is mutated with the sorting key and the primary key
     /// that it has, even if the keys of the table have been changed by ALTER since the part was written.
     ctx->metadata_snapshot = ctx->source_part->getMetadataSnapshotWithKeysOfPart(metadata_snapshot_);
-    ctx->part_has_sorting_key_of_table = ctx->metadata_snapshot->getSortingKey().column_names == metadata_snapshot_->getSortingKey().column_names;
+    /// The directions matter as well: the TTL keeps the result sorted in the order of the part.
+    const auto & sorting_key_of_part = ctx->metadata_snapshot->getSortingKey();
+    const auto & sorting_key_of_table = metadata_snapshot_->getSortingKey();
+    ctx->part_has_sorting_key_of_table = sorting_key_of_part.column_names.size() == sorting_key_of_table.column_names.size()
+        && KeyDescription::getCommonPrefixSize(sorting_key_of_part, sorting_key_of_table) == sorting_key_of_part.column_names.size();
     ctx->storage_snapshot = ctx->data->getStorageSnapshotWithoutData(ctx->metadata_snapshot, context_);
     ctx->space_reservation = space_reservation_;
     ctx->storage_columns = metadata_snapshot_->getColumns().getAllPhysical();
