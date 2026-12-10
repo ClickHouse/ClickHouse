@@ -2338,8 +2338,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 {
                     if (!is_subcolumn_of_owning_alias)
                         return;
-                    auto argument = column_name_to_node.at(column)->clone();
+                    QueryTreeNodePtr argument = column_name_to_node.at(column)->clone();
                     argument->removeAlias();
+                    /// The `Merge` table gives the subcolumn of its own type of the column, which may have elements that
+                    /// the type of the `ALIAS` column of the child lacks, so the column is converted to that type first,
+                    /// as `convertAndFilterSourceStream` does for the columns that are read as a whole.
+                    auto merge_parent = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, column);
+                    if (!merge_parent)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the subcolumn {} is not found in the Merge table", column, required_column_name);
+                    if (!argument->getResultType()->equals(*merge_parent->type))
+                        argument = buildCastFunction(argument, merge_parent->type, modified_context);
                     auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
                     auto & arguments = get_subcolumn_node->getArguments().getNodes();
                     arguments.push_back(std::move(argument));
