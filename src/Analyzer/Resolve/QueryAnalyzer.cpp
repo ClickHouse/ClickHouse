@@ -4750,14 +4750,38 @@ std::optional<bool> QueryAnalyzer::tryExtractConstantConditionBeforeResolution(c
     return tryExtractConstantFromConditionNode(condition_copy);
 }
 
+namespace
+{
+
+/** Call `callback` for the scopes whose aliases are visible from `scope`, from the nearest one, until it returns true.
+  * As in `tryResolveIdentifierInParentScopes`, the aliases of the scopes outside a subquery are not visible
+  * with `enable_global_with_statement = 0`.
+  */
+template <typename Callback>
+void forEachScopeWithVisibleAliases(IdentifierResolveScope & scope, Callback && callback)
+{
+    for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+    {
+        if (callback(*alias_scope))
+            return;
+        if (alias_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
+            && !alias_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
+            return;
+    }
+}
+
+}
+
 /** Whether the value of the unresolved lambda body `node` may depend on the lambda argument `argument_name`.
   * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
   * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
   * The unreachable branches of `if` and `multiIf` with constant conditions are not looked into, as `x` in `if(1, 0, x)`,
   * and neither are the arguments of a called lambda or SQL user defined function that its body does not depend on,
   * as `x` in `f(x)` with `(y -> 0) AS f`. The expressions of the aliases are looked into, as `v` in `WITH x + 1 AS v`,
-  * including the aliases defined inside the body itself, as `z` in `if(1, z, (x AS z))`.
-  * A condition or an argument of a called lambda that refers to a constant alias is constant as well, as `b` in `WITH 1 AS b`.
+  * including the aliases defined inside the body itself, as `z` in `if(1, z, (x AS z))`. The aliases defined inside
+  * a nested or a called lambda are visible only inside it, and a lambda argument shadows an alias of the scope.
+  * A condition or an argument of a called lambda that refers to a constant alias is constant as well, as `b` in `WITH 1 AS b`
+  * or in `if(b, 0, x + (1 AS b))`, unless a column of the same name takes precedence with `prefer_column_name_to_alias`.
   * `bound_names` are the other arguments of the lambda: they shadow the aliases of the scope.
   */
 bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
@@ -4766,73 +4790,115 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     /// Recursive lambdas and aliases are treated conservatively.
     static constexpr size_t max_depth = 32;
 
-    /** The aliases defined inside the lambda bodies that are looked into. They are collected from all the branches
-      * and the nested lambdas, which can only make the result more conservative.
+    /** The lambdas whose bodies are looked into, from the outermost one: the lambda itself, the nested lambdas
+      * and the called lambdas. As in `QueryExpressionsAliasVisitor`, the aliases defined inside a lambda body are collected
+      * from all its branches, but not from the nested lambdas, which have scopes of their own.
+      * An identifier refers to the argument or to the alias of the nearest lambda that defines it, and the arguments
+      * shadow the aliases of the same lambda, as in `tryResolveIdentifier`.
       */
-    std::unordered_map<std::string, QueryTreeNodes> local_aliases;
-    auto collect_local_aliases = [&](this auto && self, const QueryTreeNodePtr & current) -> void
+    struct LambdaFrame
     {
-        if (!current)
-            return;
-        if (current->hasAlias())
-            local_aliases[current->getAlias()].push_back(current);
-        if (current->as<QueryNode>() || current->as<UnionNode>())
-            return;
-        for (const auto & child : current->getChildren())
-            self(child);
+        Names arguments;
+        std::unordered_map<std::string, QueryTreeNodes> aliases;
     };
-    collect_local_aliases(node);
-
-    /// The names of the lambda arguments visible at the current point of the walk, with multiplicity.
-    std::unordered_map<std::string, size_t> visible_lambda_arguments;
-    auto bind_names = [&](const Names & names)
+    std::vector<LambdaFrame> frames;
+    auto push_frame = [&](const Names & arguments, const QueryTreeNodePtr & body)
     {
-        for (const auto & bound_name : names)
-            ++visible_lambda_arguments[bound_name];
-    };
-    auto unbind_names = [&](const Names & names)
-    {
-        for (const auto & bound_name : names)
+        auto & frame = frames.emplace_back();
+        frame.arguments = arguments;
+        auto collect_aliases = [&](this auto && self, const QueryTreeNodePtr & current) -> void
         {
-            auto it = visible_lambda_arguments.find(bound_name);
-            if (--it->second == 0)
-                visible_lambda_arguments.erase(it);
+            if (!current)
+                return;
+            if (current->hasAlias())
+                frame.aliases[current->getAlias()].push_back(current);
+            if (current->as<QueryNode>() || current->as<UnionNode>() || current->as<LambdaNode>())
+                return;
+            for (const auto & child : current->getChildren())
+                self(child);
+        };
+        if (body && body->hasAlias())
+            frame.aliases[body->getAlias()].push_back(body);
+        if (body && !body->as<QueryNode>() && !body->as<UnionNode>() && !body->as<LambdaNode>())
+        {
+            for (const auto & child : body->getChildren())
+                collect_aliases(child);
         }
     };
-    bind_names(bound_names);
-    bind_names({argument_name});
+    Names outer_arguments = bound_names;
+    outer_arguments.push_back(argument_name);
+    push_frame(outer_arguments, node);
 
-    /// The nearest scope that defines the alias shadows the parent scopes.
-    auto find_scope_alias = [&](const std::string & alias_name) -> QueryTreeNodePtr
+    /// The scope that defines an alias visible from `scope`, as in `tryResolveIdentifierInParentScopes`.
+    auto find_scope_alias = [&](const std::string & alias_name) -> std::pair<QueryTreeNodePtr, IdentifierResolveScope *>
     {
-        for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+        QueryTreeNodePtr result;
+        IdentifierResolveScope * defining_scope = nullptr;
+        forEachScopeWithVisibleAliases(scope, [&](IdentifierResolveScope & alias_scope)
         {
-            for (const auto * aliases : {&alias_scope->aliases, &alias_scope->global_with_aliases})
+            for (const auto * aliases : {&alias_scope.aliases, &alias_scope.global_with_aliases})
             {
                 auto alias_it = aliases->alias_name_to_expression_node.find(alias_name);
                 if (alias_it != aliases->alias_name_to_expression_node.end())
-                    return alias_it->second;
+                {
+                    result = alias_it->second;
+                    defining_scope = &alias_scope;
+                    return true;
+                }
             }
+            return false;
+        });
+        return {result, defining_scope};
+    };
+
+    /** What the short identifier `identifier_name` refers to: the expressions of the alias if it is an alias,
+      * or nothing if it is a lambda argument or a column. `is_scope_alias` is set for an alias of the scope.
+      */
+    auto lookup_identifier = [&](const std::string & identifier_name, bool & is_scope_alias) -> QueryTreeNodes
+    {
+        is_scope_alias = false;
+        for (auto frame_it = frames.rbegin(); frame_it != frames.rend(); ++frame_it)
+        {
+            if (std::ranges::find(frame_it->arguments, identifier_name) != frame_it->arguments.end())
+                return {};
+            if (auto alias_it = frame_it->aliases.find(identifier_name); alias_it != frame_it->aliases.end())
+                return alias_it->second;
+        }
+        for (const auto * argument_scope = &scope; argument_scope; argument_scope = argument_scope->parent_scope)
+        {
+            if (argument_scope->expression_argument_name_to_node.contains(identifier_name))
+                return {};
+        }
+        if (auto alias_expression = find_scope_alias(identifier_name).first)
+        {
+            is_scope_alias = true;
+            return {alias_expression};
         }
         return {};
     };
 
-    /// Whether the short identifier `identifier_name` may refer to something other than an alias of the scope.
+    /** Whether the identifier may refer to a column of the scope that defines its alias or of the scopes in between,
+      * which takes precedence over the alias with `prefer_column_name_to_alias`.
+      */
     const bool prefer_column_name_to_alias = scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias];
-    auto may_refer_not_to_scope_alias = [&](const std::string & identifier_name)
+    auto may_refer_to_column = [&](const std::string & identifier_name)
     {
-        if (prefer_column_name_to_alias || visible_lambda_arguments.contains(identifier_name) || local_aliases.contains(identifier_name))
-            return true;
-        for (const auto * argument_scope = &scope; argument_scope; argument_scope = argument_scope->parent_scope)
+        auto * defining_scope = find_scope_alias(identifier_name).second;
+        IdentifierLookup column_lookup{Identifier{identifier_name}, IdentifierLookupContext::EXPRESSION};
+        column_lookup.allow_ambiguous_join_tree_identifier = true;
+        for (auto * column_scope = &scope; column_scope; column_scope = column_scope->parent_scope)
         {
-            if (argument_scope->expression_argument_name_to_node.contains(identifier_name))
+            auto column = identifier_resolver.tryResolveIdentifierFromJoinTree(column_lookup, *column_scope);
+            if (column.resolved_identifier || column.ambiguous_in_join_tree)
                 return true;
+            if (column_scope == defining_scope)
+                break;
         }
         return false;
     };
 
-    /** Replace the identifiers of the aliases of the scope by the copies of their expressions, in place, so that
-      * `b` in `if(b, 0, x)` with `WITH 1 AS b` is known to be constant. An alias is resolved where it is used,
+    /** Replace the identifiers of the aliases by the copies of their expressions, in place, so that `b` in `if(b, 0, x)`
+      * with `WITH 1 AS b` or in `if(b, 0, x + (1 AS b))` is known to be constant. An alias is resolved where it is used,
       * so the identifiers in its expression are replaced in the same way.
       */
     auto bind_scope_aliases = [&](this auto && self, QueryTreeNodePtr & current, size_t depth) -> void
@@ -4843,12 +4909,15 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         if (const auto * identifier_node = current->as<IdentifierNode>())
         {
             const auto & identifier = identifier_node->getIdentifier();
-            if (!identifier.isShort() || may_refer_not_to_scope_alias(identifier.getFullName()))
+            if (!identifier.isShort())
                 return;
-            auto alias_expression = find_scope_alias(identifier.getFullName());
-            if (!alias_expression)
+            bool is_scope_alias = false;
+            auto alias_expressions = lookup_identifier(identifier.getFullName(), is_scope_alias);
+            if (alias_expressions.size() != 1 || !alias_expressions.front())
                 return;
-            auto alias_expression_copy = alias_expression->clone();
+            if (is_scope_alias && prefer_column_name_to_alias && may_refer_to_column(identifier.getFullName()))
+                return;
+            auto alias_expression_copy = alias_expressions.front()->clone();
             alias_expression_copy->removeAlias();
             self(alias_expression_copy, depth + 1);
             current = std::move(alias_expression_copy);
@@ -4898,24 +4967,17 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             if (identifier_name == name)
                 return true;
 
-            /// An alias defined inside the body, as `z` in `x -> if(1, z, (x AS z))`, shadows the aliases of the scope.
-            if (auto local_alias_it = local_aliases.find(identifier_name); local_alias_it != local_aliases.end())
-            {
-                /// The expressions are copied, because the walk below may collect more aliases.
-                auto alias_expressions = local_alias_it->second;
-                for (const auto & alias_expression : alias_expressions)
-                {
-                    if (self(alias_expression, name, depth + 1))
-                        return true;
-                }
-                return false;
-            }
-
             /** An alias is resolved where it is used, so its expression may refer to the argument, as `v` in
-              * `WITH x + 1 AS v SELECT * APPLY (x -> v)`.
+              * `WITH x + 1 AS v SELECT * APPLY (x -> v)`, or `z` in `x -> if(1, z, (x AS z))`.
+              * Another lambda argument does not, as the inner `y` in `WITH x AS y ... x -> arrayMap(y -> y, [1])`.
               */
-            if (auto alias_expression = find_scope_alias(identifier_name))
-                return self(alias_expression, name, depth + 1);
+            bool is_scope_alias = false;
+            auto alias_expressions = lookup_identifier(identifier_name, is_scope_alias);
+            for (const auto & alias_expression : alias_expressions)
+            {
+                if (self(alias_expression, name, depth + 1))
+                    return true;
+            }
             return false;
         }
 
@@ -4931,8 +4993,8 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             const auto & nested_argument_names = lambda_node->getArguments().getNames();
             if (std::ranges::find(nested_argument_names, name) != nested_argument_names.end())
                 return false;
-            bind_names(nested_argument_names);
-            SCOPE_EXIT({ unbind_names(nested_argument_names); });
+            push_frame(nested_argument_names, lambda_node->getExpression());
+            SCOPE_EXIT({ frames.pop_back(); });
             return self(lambda_node->getExpression(), name, depth + 1);
         }
 
@@ -4996,10 +5058,9 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             for (size_t i = 0; i < arguments.size(); ++i)
                 argument_may_depend[i] = self(arguments[i], name, depth + 1);
 
-            /// The aliases defined inside the body of the called lambda are looked into as well.
-            collect_local_aliases(called_body);
-            bind_names(called_argument_names);
-            SCOPE_EXIT({ unbind_names(called_argument_names); });
+            /// The aliases defined inside the body of the called lambda are visible only inside it.
+            push_frame(called_argument_names, called_body);
+            SCOPE_EXIT({ frames.pop_back(); });
 
             for (size_t i = 0; i < arguments.size(); ++i)
             {
@@ -10521,7 +10582,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * An identifier inside a lambda is followed as well, unless it is an argument of an enclosing lambda.
               */
             /** The aliases of the parent scopes are followed as well, as `cond` in
-              * `WITH (x -> identity(* REPLACE (1 AS c))) AS cond SELECT * FROM (SELECT ... WHERE cond(1) GROUP BY c)`.
+              * `WITH (x -> identity(* REPLACE (1 AS c))) AS cond SELECT * FROM (SELECT ... WHERE cond(1) GROUP BY c)`,
+              * unless they are not visible from the subquery with `enable_global_with_statement = 0`.
               * A function name refers only to a lambda alias or to a SQL user defined function, and never to an expression alias:
               * `abs(1)` calls the builtin function even with `WITH ... AS abs`.
               * The nearest scope that defines the name shadows the definitions of the parent scopes, which are not followed,
@@ -10534,8 +10596,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
             auto process_alias = [&](this auto && self, const std::string & alias_name, bool is_function_name, bool is_followed_identifier_alias = false) -> void
             {
-                for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+                bool is_defined = false;
+                forEachScopeWithVisibleAliases(scope, [&](IdentifierResolveScope & visible_scope)
                 {
+                    const auto * alias_scope = &visible_scope;
                     bool is_defined_in_scope = false;
                     if (!is_function_name)
                     {
@@ -10562,9 +10626,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                         }
                     }
 
-                    if (is_defined_in_scope)
-                        return;
-                }
+                    is_defined = is_defined_in_scope;
+                    return is_defined_in_scope;
+                });
+                if (is_defined)
+                    return;
 
                 if (is_function_name && !is_followed_identifier_alias)
                 {
