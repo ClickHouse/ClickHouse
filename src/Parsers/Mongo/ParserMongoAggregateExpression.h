@@ -31,6 +31,16 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value);
   */
 ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value);
 
+/** The condition of a filter on `field` that matches when one of its elements - the field itself,
+  * or its elements when it is an array - equals one of `candidates`, for a field whose elements are
+  * `Dynamic`: a `Dynamic` field, which a wire insert infers for a field that starts with `null`, and
+  * an `Array(Dynamic)` one. The elements of an array a `Dynamic` field holds are compared one by one,
+  * as for an array column; an array held in an array is not flattened. When the candidates are
+  * `numbers`, they are compared by value with the numbers of any type, decimals of any scale too, as
+  * Mongo does: by their shortest text, see `makeCanonicalDynamicNumber`. For a field of any other type, the condition is `static_condition`.
+  */
+ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & candidates, bool numbers, ASTPtr static_condition);
+
 /** The order of the documents a `$group` stage consumes, when a preceding `$sort` established one.
   *
   * Mongo defines the value of the accumulators `$first`, `$last`, `$push`, `$firstN` and `$lastN`

@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include <Core/Field.h>
+#include <IO/WriteHelpers.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -407,12 +408,24 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
     auto decimal_as_float = makeASTFunction("toFloat64OrNull", makeASTFunction("toString", wide_decimal->clone()));
     auto float_text_as_decimal = makeASTFunction(
         "toDecimal256OrNull", makeASTFunction("toString", decimal_as_float->clone()), makeLiteral(Field(UInt64(38))));
+    /// Any other decimal is kept as the `Decimal(76, 38)`, so that equal values of different scales are
+    /// one value: `Decimal(38, 20)` `0.12345678901234567890` and `Decimal(38, 21)`
+    /// `0.123456789012345678900`. A decimal of a larger scale, which `Decimal(76, 38)` would truncate,
+    /// or one outside its range, stays as it is.
+    auto decimal_scale = makeASTFunction(
+        "toUInt32OrZero",
+        makeASTFunction("extract", makeASTFunction("dynamicType", dynamic->clone()), makeLiteral(Field(String(R"(, (\d+)\)$)")))));
     auto decimal = makeASTFunction(
         "multiIf",
         makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), decimal_as_integer->clone()), makeLiteral(Field(false))),
         makeASTFunction("CAST", decimal_as_integer->clone(), makeLiteral(Field(String("Dynamic")))),
         makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), float_text_as_decimal), makeLiteral(Field(false))),
         makeASTFunction("CAST", decimal_as_float->clone(), makeLiteral(Field(String("Dynamic")))),
+        makeASTFunction(
+            "and",
+            makeASTFunction("isNotNull", wide_decimal->clone()),
+            makeASTFunction("lessOrEquals", std::move(decimal_scale), makeLiteral(Field(UInt64(38))))),
+        makeASTFunction("CAST", wide_decimal->clone(), makeLiteral(Field(String("Dynamic")))),
         dynamic->clone());
 
     return makeASTFunction(
@@ -2392,6 +2405,89 @@ ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value)
     if (value.IsObject() && value.MemberCount() == 1 && boolean_operators.contains(stringView(value.MemberBegin()->name)))
         return parseMongoAggregateExpression(value);
     return makeTruthValue(parseMongoAggregateExpression(value));
+}
+
+ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & candidates, bool numbers, ASTPtr static_condition)
+{
+    const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
+    auto identifier = make_intrusive<ASTIdentifier>(field);
+
+    /// The elements of a `Dynamic` field: the elements of an array it holds, and the value itself
+    /// otherwise. A `Dynamic` cannot be converted to an array while it also holds values that are not
+    /// arrays, so each of those is wrapped into an array of itself first.
+    auto held_elements = withValue(makeASTFunction("CAST", identifier->clone(), type("Dynamic")), [&](const ASTPtr & dynamic)
+    {
+        auto is_array = makeASTFunction("startsWith", makeASTFunction("dynamicType", dynamic->clone()), type("Array("));
+        auto wrapped = makeASTFunction("CAST", makeASTFunction("array", dynamic->clone()), type("Dynamic"));
+        return makeASTFunction(
+            "CAST", makeASTFunction("if", std::move(is_array), dynamic->clone(), std::move(wrapped)), type("Array(Dynamic)"));
+    });
+    /// The elements of an `Array(Dynamic)` field, and of a field of any other type, where this only
+    /// has to analyze.
+    auto static_elements = makeASTFunction(
+        "CAST", makeASTFunction("flatten", makeASTFunction("array", identifier->clone())), type("Array(Dynamic)"));
+    auto elements = makeASTFunction("if", makeIsDynamic(identifier), std::move(held_elements), std::move(static_elements));
+
+    ASTPtr membership;
+    if (!numbers)
+    {
+        /// A `Dynamic` compares values of the same type by value. The literals are converted as one
+        /// array, which keeps the query short for a long list of candidates.
+        auto literals = makeASTFunction("array");
+        auto others = makeASTFunction("array");
+        for (const auto & candidate : candidates)
+        {
+            if (candidate->as<ASTLiteral>())
+                literals->arguments->children.push_back(candidate->clone());
+            else
+                others->arguments->children.push_back(makeASTFunction("CAST", candidate->clone(), type("Dynamic")));
+        }
+        ASTPtr dynamic_candidates;
+        if (!literals->arguments->children.empty())
+            dynamic_candidates = makeASTFunction("CAST", std::move(literals), type("Array(Dynamic)"));
+        if (!others->arguments->children.empty())
+            dynamic_candidates = dynamic_candidates ? makeASTFunction("arrayConcat", std::move(dynamic_candidates), std::move(others))
+                                                    : ASTPtr(std::move(others));
+        membership = makeASTFunction("hasAny", std::move(dynamic_candidates), std::move(elements));
+    }
+    else
+    {
+        /** Mongo compares numbers by value whatever their types, while a `Dynamic` compares values of
+          * different types by the names of the types, so numbers are compared by their text, the
+          * shortest one that reads back as the same value: the `Int64` `7`, the `Float64` `7` and the
+          * decimal `7.0` are all `7`, and decimals of different scales lose their trailing zeros, the
+          * same way `makeCanonicalDynamicNumber` takes a decimal for the `Float64` of the same shortest
+          * text. An element that is not a number - a string `7` - has no text to compare. The text of a
+          * literal is written here, which keeps the query short for a long list of candidates.
+          */
+        auto candidate_texts = makeASTFunction("array");
+        for (const auto & candidate : candidates)
+        {
+            const auto * literal = candidate->as<ASTLiteral>();
+            const auto value_type = literal ? literal->value.getType() : Field::Types::Null;
+            if (value_type == Field::Types::Int64)
+                candidate_texts->arguments->children.push_back(makeLiteral(Field(toString(literal->value.safeGet<Int64>()))));
+            else if (value_type == Field::Types::UInt64)
+                candidate_texts->arguments->children.push_back(makeLiteral(Field(toString(literal->value.safeGet<UInt64>()))));
+            else if (value_type == Field::Types::Float64)
+                candidate_texts->arguments->children.push_back(makeLiteral(Field(toString(literal->value.safeGet<Float64>()))));
+            else
+                candidate_texts->arguments->children.push_back(makeASTFunction("toString", candidate->clone()));
+        }
+        auto element = make_intrusive<ASTIdentifier>("__mongo_number_element");
+        auto element_text = makeASTFunction(
+            "if",
+            makeASTFunction(
+                "match", makeASTFunction("dynamicType", element->clone()), makeLiteral(Field(String("^(U?Int|B?Float|Decimal)")))),
+            makeASTFunction("toString", element->clone()),
+            makeLiteral(Field()));
+        auto element_texts = makeASTFunction("arrayMap", makeLambda("__mongo_number_element", std::move(element_text)), std::move(elements));
+        membership = makeASTFunction("hasAny", std::move(candidate_texts), std::move(element_texts));
+    }
+
+    auto has_dynamic_elements = makeASTFunction(
+        "match", makeASTFunction("toTypeName", identifier->clone()), makeLiteral(Field(String(R"(^(Array\()*Dynamic)"))));
+    return makeASTFunction("if", std::move(has_dynamic_elements), std::move(membership), std::move(static_condition));
 }
 
 namespace

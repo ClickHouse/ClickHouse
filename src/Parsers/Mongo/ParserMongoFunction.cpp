@@ -93,6 +93,9 @@ ASTPtr makeEqualityCondition(const std::string & field, ASTPtr constant, Constan
         conditions->arguments->children.push_back(makeASTFunction("has", std::move(field_elements), std::move(representation)));
     }
     ASTPtr condition = conditions->arguments->children.size() == 1 ? conditions->arguments->children.front() : conditions;
+    /// A field whose elements are `Dynamic` may hold a number of any type, also a decimal, or an array.
+    if (category != ConstantCategory::Other)
+        condition = makeMongoDynamicFieldMembership(field, {constant}, category == ConstantCategory::Number, std::move(condition));
     return withTypeBracket(field, category, std::move(condition));
 }
 
@@ -192,11 +195,15 @@ ASTPtr parseFieldOperator(
         /// common type of the array does not convert them back into one type. Those two arrays are
         /// converted as a whole (`makeNumericArrayRepresentation`), not element by element.
         std::map<ConstantCategory, std::array<ASTs, 3>> elements;
+        /// The candidates of each category as they are, for a field whose elements are `Dynamic`
+        /// (see `makeMongoDynamicFieldMembership`).
+        std::map<ConstantCategory, ASTs> dynamic_candidates;
         for (const auto & element : argument.GetArray())
         {
             auto constant = tryParseMongoConstant(element);
             if (!constant)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only constants are supported in the array of '{}'", name);
+            dynamic_candidates[constantCategory(element)].push_back(constant->clone());
             auto & category_elements = elements[constantCategory(element)];
             auto representations = makeNumericConstantRepresentations(field, constant);
             for (size_t i = 0; i < representations.size(); ++i)
@@ -251,6 +258,9 @@ ASTPtr parseFieldOperator(
                 ASTPtr category_condition = category_conditions->arguments->children.size() == 1
                     ? category_conditions->arguments->children.front()
                     : category_conditions;
+                if (category != ConstantCategory::Other)
+                    category_condition = makeMongoDynamicFieldMembership(
+                        field, dynamic_candidates.at(category), category == ConstantCategory::Number, std::move(category_condition));
                 conditions->arguments->children.push_back(withTypeBracket(field, category, std::move(category_condition)));
             }
             condition = conditions->arguments->children.size() == 1 ? conditions->arguments->children.front() : conditions;

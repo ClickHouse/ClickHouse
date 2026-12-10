@@ -2706,7 +2706,7 @@ def test_parser_limits_come_from_the_user_profile(started_cluster):
     node = cluster.instances["node"]
     node.query("DROP USER IF EXISTS mongo_small_queries", password="123")
     node.query(
-        "CREATE USER mongo_small_queries IDENTIFIED WITH plaintext_password BY 'mongo_pass' SETTINGS max_query_size = 1000",
+        "CREATE USER mongo_small_queries IDENTIFIED WITH plaintext_password BY 'mongo_pass' SETTINGS max_query_size = 4000",
         password="123",
     )
     node.query("GRANT SELECT, INSERT, CREATE TABLE, CREATE DATABASE ON db.* TO mongo_small_queries", password="123")
