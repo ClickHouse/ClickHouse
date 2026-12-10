@@ -8,6 +8,7 @@
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -212,19 +213,21 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserGrantQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserGrantQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["GRANT"] =
     {
         .description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 - Grants [privileges](#privileges) to ClickHouse user accounts or roles.
 - Assigns roles to user accounts or to the other roles.
 
 To revoke privileges, use the [REVOKE](/reference/statements/revoke) statement. Also you can list granted privileges with the [SHOW GRANTS](/reference/statements/show#show-grants) statement.
+
+<Note>
+ClickHouse Cloud does not support `GRANT ALL` or `GRANT TABLE ENGINE`. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other ways to grant broad access to a service or a database.
+</Note>
 
 ## Granting Privilege Syntax {#granting-privilege-syntax}
 
@@ -286,11 +289,23 @@ Also `john` has the `GRANT OPTION` privilege, so it can grant other users with p
 Access to the `system` database is always allowed (since this database is used for processing queries).
 
 <Note>
-While there are many system tables which new users can access by default, they  may not be able to access every system table by default without grants.
-Additionally, access to certain system tables such as `system.zookeeper` is restricted for Cloud users for security reasons.
+While there are many system tables which new users can access by default, they may not be able to access every system table by default without grants. Some system tables are restricted in ClickHouse Cloud; see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 You can grant multiple privileges to multiple accounts in one query. The query `GRANT SELECT, INSERT ON *.* TO john, robin` allows accounts `john` and `robin` to execute the `INSERT` and `SELECT` queries over all the tables in all the databases on the server.
+
+## GRANT in ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Everything else on this page applies to both ClickHouse Cloud and self-managed ClickHouse. The [differences in ClickHouse Cloud](/products/cloud/guides/cloud-compatibility) that affect `GRANT` are:
+
+- The [`ALL`](#all) and [`TABLE ENGINE`](#table-engine) privileges are not supported. `GRANT ALL` and `GRANT TABLE ENGINE` fail for every user, including `default`.
+- Access to certain system tables, such as `system.zookeeper`, is restricted for security reasons.
+
+Instead of `GRANT ALL`:
+
+- To give a user full administrative access to the service, grant `default_role`. See [Manage database users](/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+- To give a role every privilege you can grant on one database, use `GRANT CURRENT GRANTS ON db.* TO role`. It copies your privileges at the time you run it. See [How to create a user and role with full access to a single database in ClickHouse Cloud](/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+- For narrower access, create a role with [`CREATE ROLE`](/reference/statements/create/role) and grant it only the [privileges](#privileges) it needs. In the Cloud console, you can also manage database access with [custom roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Wildcard grants {#wildcard-grants}
 
@@ -374,6 +389,15 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `SHOW ROW POLICIES`
       - `SHOW SETTINGS PROFILES`
       - `SHOW USERS`
+  - [`AI FUNCTIONS`](#ai-functions)
+    - `aiClassify`
+    - `aiEmbed`
+    - `aiExtract`
+    - `aiFilter`
+    - `aiGenerate`
+    - `aiRedact`
+    - `aiSimilarity`
+    - `aiTranslate`
   - [`ALTER`](#alter)
     - `ALTER DATABASE`
       - `ALTER DATABASE SETTINGS`
@@ -425,20 +449,25 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE DATABASE`
     - `CREATE DICTIONARY`
     - `CREATE FUNCTION`
-    - `CREATE RESOURCE`
     - `CREATE TABLE`
     - `CREATE VIEW`
-    - `CREATE WORKLOAD`
+  - `CREATE RESOURCE`
+  - `CREATE WORKLOAD`
   - [`dictGet`](#dictget)
   - [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   - [`DROP`](#drop)
     - `DROP DATABASE`
     - `DROP DICTIONARY`
     - `DROP FUNCTION`
-    - `DROP RESOURCE`
     - `DROP TABLE`
     - `DROP VIEW`
-    - `DROP WORKLOAD`
+  - `DROP RESOURCE`
+  - `DROP WORKLOAD`
+  - `HANDLER ADMIN`
+    - `ALTER HANDLER`
+    - `CREATE HANDLER`
+    - `DROP HANDLER`
+    - `SHOW HANDLERS`
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -474,9 +503,11 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
+    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
+    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -823,7 +854,7 @@ Allows a user to execute [SYSTEM](/reference/statements/system) queries accordin
   - `SYSTEM RESTART REPLICA`. Level: `TABLE`. Aliases: `RESTART REPLICA`
   - `SYSTEM BACKGROUND`. Level: `GROUP`
     - `SYSTEM STREAMING ENGINES`. Level: `TABLE`
-    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
+    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
   - `SYSTEM FLUSH`. Level: `GROUP`
     - `SYSTEM FLUSH DISTRIBUTED`. Level: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     - `SYSTEM FLUSH LOGS`. Level: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -841,6 +872,25 @@ Allows using [introspection](/concepts/features/performance/troubleshoot/samplin
   - `addressToLineWithInlines`. Level: `GLOBAL`
   - `addressToSymbol`. Level: `GLOBAL`
   - `demangle`. Level: `GLOBAL`
+
+### AI FUNCTIONS {#ai-functions}
+
+Allows using [AI functions](/reference/functions/regular-functions/ai-functions). Calling an AI function also requires the `NAMED COLLECTION` privilege on the selected credentials.
+
+- `AI FUNCTIONS`. Level: `GROUP`
+  - `aiClassify`. Level: `GLOBAL`
+  - `aiEmbed`. Level: `GLOBAL`
+  - `aiExtract`. Level: `GLOBAL`
+  - `aiFilter`. Level: `GLOBAL`
+  - `aiGenerate`. Level: `GLOBAL`
+  - `aiRedact`. Level: `GLOBAL`
+  - `aiSimilarity`. Level: `GLOBAL`
+  - `aiTranslate`. Level: `GLOBAL`
+
+Examples:
+
+- `GRANT AI FUNCTIONS ON *.* TO john`
+- `GRANT aiGenerate, aiClassify ON *.* TO john`
 
 ### SOURCES {#sources}
 
@@ -861,9 +911,11 @@ Possible parameters:
 - `JDBC`
 - `KAFKA`
 - `MONGO`
+- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
+- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
@@ -1004,6 +1056,8 @@ Assuming a named collection is called abc, we grant privilege CREATE NAMED COLLE
 
 <CloudNotSupportedBadge/>
 
+`GRANT TABLE ENGINE` is not supported in ClickHouse Cloud. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other Cloud differences.
+
 Allows using a specified table engine when creating a table. Applies to [table engines](/reference/engines/table-engines/index).
 
 **Examples**
@@ -1030,8 +1084,7 @@ For example, for the AzureBlobStorage table engine, following grant may be requi
 Grants all the privileges on regulated entity to a user account or a role.
 
 <Note>
-The privilege `ALL` is not supported in ClickHouse Cloud, where the `default` user has limited permissions. Users can grant the maximum permissions to a user by granting the `default_role`. See [here](/products/cloud/guides/security/cloud-access-management/manage-cloud-users) for further details.
-Users can also use the `GRANT CURRENT GRANTS` as the default user to achieve similar effects to `ALL`.
+`GRANT ALL` is not supported in ClickHouse Cloud. For alternatives, see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

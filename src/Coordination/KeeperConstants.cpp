@@ -263,6 +263,10 @@
     M(KeeperReadRequestQueueLockWaitMicroseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds) \
     M(KeeperCommitWaitElapsedMicroseconds) \
+    M(KeeperLogStoreAppend) \
+    M(KeeperLogStoreAppendMicroseconds) \
+    M(KeeperSnapshotWriteMicroseconds) \
+    M(KeeperSnapshotApplyMicroseconds) \
     M(KeeperBatchMaxCount) \
     M(KeeperBatchMaxTotalSize) \
     M(KeeperBatchMaxReadCount) \
@@ -304,6 +308,7 @@
     M(KeeperWatchTriggeredNodeDeleted) \
     M(KeeperWatchTriggeredNodeDataChanged) \
     M(KeeperWatchTriggeredNodeChildrenChanged) \
+    M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
@@ -408,7 +413,7 @@ namespace ProfileEvents
 #undef M
 
 #define M(NAME) NAME,
-extern const std::vector<Event> keeper_profile_events
+[[clang::no_destroy]] extern const std::vector<Event> keeper_profile_events
 {
     APPLY_FOR_KEEPER_PROFILE_EVENTS(M)
 };
@@ -494,7 +499,7 @@ namespace CurrentMetrics
 #undef M
 
 #define M(NAME) NAME,
-extern const std::vector<Metric> keeper_metrics
+[[clang::no_destroy]] extern const std::vector<Metric> keeper_metrics
 {
     APPLY_FOR_KEEPER_METRICS(M)
 };
@@ -522,12 +527,20 @@ namespace HistogramMetrics
 #undef M
 
 
-std::vector<MetricFamily *> keeper_histograms
+/// The caller declares this in PrometheusMetricsWriter.cpp. -Wmissing-prototypes requires a declaration here too.
+const std::vector<MetricFamily *> & getKeeperHistograms();
+
+const std::vector<MetricFamily *> & getKeeperHistograms()
 {
+    /// Resolve family references on first use, after static initialization has completed.
+    static const std::vector<MetricFamily *> histograms
+    {
 #define M(NAME) &(NAME),
-    APPLY_FOR_KEEPER_HISTOGRAMS(M)
+        APPLY_FOR_KEEPER_HISTOGRAMS(M)
 #undef M
-};
+    };
+    return histograms;
+}
 
 }
 

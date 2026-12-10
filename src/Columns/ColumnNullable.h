@@ -14,6 +14,7 @@ namespace DB
 {
 
 using NullMap = ColumnUInt8::Container;
+using NullMapView = ColumnUInt8::ContainerView;
 using ConstNullMapPtr = const NullMap *;
 
 /// Class that specifies nullable columns. A nullable column represents
@@ -41,7 +42,21 @@ public:
     using Base = COWHelper<IColumnHelper<ColumnNullable>, ColumnNullable>;
     static Ptr create(const ColumnPtr & nested_column_, const ColumnPtr & null_map_)
     {
-        return ColumnNullable::create(nested_column_->assumeMutable(), null_map_->assumeMutable());
+        /// Per the doc comment above, the caller may keep its own immutable references — the
+        /// underlying columns may be shared. `assumeMutable` here would `chassert(use_count() == 1)`
+        /// and abort, while `IColumn::mutate` would deep-clone and break invariants of composite
+        /// types like `LowCardinality(Nullable(...))`: inside `ColumnUnique::forEachMutableSubcolumn`,
+        /// after deep-cloning `column_holder`, the recursive call recreates `nested_column_nullable`
+        /// via `ColumnNullable::create(column_holder, nested_null_mask)`. With the cloning variant
+        /// of this overload, `nested_null_mask` (which still aliases the original `ColumnUnique`)
+        /// would be deep-cloned into the new `ColumnNullable`, so subsequent `updateNullMask`
+        /// resizes on `nested_null_mask` no longer propagate to `nested_column_nullable.null_map`.
+        /// Bypass the assertion via const_cast `+ getPtr` — equivalent to the old `assumeMutable`
+        /// fast path. The result is returned as `Ptr` (immutable), and any mutation must go through
+        /// `IColumn::mutate`, which deep-clones shared sub-columns at the proper time.
+        return ColumnNullable::create(
+            const_cast<IColumn *>(nested_column_.get())->getPtr(),
+            const_cast<IColumn *>(null_map_.get())->getPtr());
     }
 
     template <typename ... Args>
@@ -110,11 +125,13 @@ public:
         }
     }
 
+    void insertManyDefaults(size_t length) override;
+
     void popBack(size_t n) override;
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs_, int null_direction_hint) const override;
@@ -131,6 +148,7 @@ public:
 #endif
 
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator &) const override;
+    void compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results, int direction, int nan_direction_hint) const override;
     size_t getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const override;
     void getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int null_direction_hint, Permutation & res) const override;
@@ -140,7 +158,7 @@ public:
                         size_t limit, int null_direction_hint, Permutation & res) const override;
     void updatePermutationWithCollation(const Collator & collator, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int null_direction_hint, Permutation & res, EqualRanges& equal_ranges) const override;
-    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
     void reserve(size_t n) override;
     size_t capacity() const override;
     void prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor) override;
@@ -150,7 +168,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
@@ -200,7 +218,7 @@ public:
         return false;
     }
 
-    ColumnPtr createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
+    ColumnPtr createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
     void updateAt(const IColumn & src, size_t dst_pos, size_t src_pos) override;
 
     bool isNullable() const override { return true; }
@@ -241,11 +259,11 @@ public:
     /// columns.
     void applyNullMap(const ColumnNullable & other);
     void applyNullMap(const ColumnUInt8 & map);
-    void applyNullMap(const NullMap & map);
+    void applyNullMap(NullMapView map);
     void applyNegatedNullMap(const ColumnUInt8 & map);
     /// When `offset` is given, only the rows in `[offset, offset + map.size())` are affected and `map`
     /// covers just that range; otherwise it must cover the whole column.
-    void applyNegatedNullMap(const NullMap & map, size_t offset = 0);
+    void applyNegatedNullMap(NullMapView map, size_t offset = 0);
 
     /// Check that size of null map equals to size of nested column.
     void checkConsistency() const;
@@ -258,14 +276,18 @@ public:
     bool hasStatistics() const override { return nested_column->hasStatistics(); }
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
-    void fillFromRowStorePtrs(const DataTypePtr & type, const RowStorePointers & row_store_ptrs, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
+    void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
+    void gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 * null_map) const override;
+
+    size_t rowStoreOverflowBytes(size_t start, size_t count) const override { return nested_column->rowStoreOverflowBytes(start, count); }
+    void gatherSelectedIntoRows(std::span<const UInt32> source_rows, std::span<char * const> destination_rows, size_t field_offset, const UInt8 * null_map) const override;
 
 private:
     WrappedPtr nested_column;
     WrappedPtr null_map;
 
     template <bool negative>
-    void applyNullMapImpl(const NullMap & map, size_t offset = 0);
+    void applyNullMapImpl(NullMapView map, size_t offset = 0);
 
     /// Probe the nested column's comparable serialization once so unsupported nested
     /// types are rejected even on all-NULL blocks. Shared by the single-row and batch paths.

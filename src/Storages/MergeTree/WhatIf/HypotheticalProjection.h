@@ -26,6 +26,8 @@ struct HypotheticalProjection
         /// empty until the optimizer analyzes the projection
         std::optional<UInt64> marks;
         UInt64 rows = 0;
+        /// the marks of the base table that the optimizer compared `marks` with
+        UInt64 parent_marks = 0;
         bool chosen = false;
         /// the optimizer weighed the projection for this query
         bool weighed = false;
@@ -40,12 +42,22 @@ struct HypotheticalProjection
         String reason;
         /// parent part name -> granules read from its projection part
         std::unordered_map<String, MarkRanges> ranges;
-        /// the read of the base table that the optimizer weighs an aggregate projection against
+        /// the read of the base table that the optimizer weighs the projection against
         RangesInDataParts parent_read;
+        /// set when the read of the base table deferred skip indexes that the optimizer can apply before the comparison
+        struct DeferredSkipIndexes
+        {
+            /// the optimizer applies them for a projection with more marks than this
+            UInt64 above = 0;
+            /// the marks of the base table without them and with them
+            UInt64 marks_before = 0;
+            UInt64 marks_after = 0;
+        };
+        std::optional<DeferredSkipIndexes> deferred_skip_indexes;
     };
     Outcome outcome;
 
-    MergeTreeDataPartPtr findPart(const String & parent_part_name) const
+    [[nodiscard]] MergeTreeDataPartPtr findPart(const String & parent_part_name) const
     {
         auto it = parts.find(parent_part_name);
         return it == parts.end() ? nullptr : it->second;

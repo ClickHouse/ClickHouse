@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace DB
@@ -25,6 +27,7 @@ namespace DB
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
     M(AZURE_LIST_POOL, "AzureObjList") \
+    M(GCS_LIST_POOL, "GCSObjList") \
     M(BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL, "BgBufSchPool") \
     M(BACKGROUND_QUERY, "BackgroundQuery") \
     M(BACKGROUND_SCHEDULE_POOL, "BgSchPool") \
@@ -46,6 +49,7 @@ namespace DB
     M(DATABASE_BACKUP, "DatabaseBackup") \
     M(DATABASE_ON_DISK, "DatabaseOnDisk") \
     M(DATABASE_REPLICAS, "DBReplicas") \
+    M(DATALAKE_GLUE_CATALOG, "GlueCatalog") \
     M(DATALAKE_REST_CATALOG, "RestCatalog") \
     M(DATALAKE_TABLE_SNAPSHOT, "TableSnapshot") \
     M(DDL_WORKER, "DDLWorker") \
@@ -66,12 +70,15 @@ namespace DB
     M(DWARF_DECODER, "DWARFDecoder") \
     M(ERROR_LOG, "ErrorLog") \
     M(EXTERNAL_LOADER, "ExternalLoader") \
+    M(FILE_LOG_WATCH, "FileLogWatch") \
     M(FILESYSTEM_CACHE_DROP, "FSCacheDropKeys") \
     M(GRPC_SERVER_CALL, "gRPCServerCall") \
     M(GRPC_SERVER_QUEUE, "gRPCServerQueue") \
     M(HASHED_DICT_DTOR, "HashedDictDtor") \
     M(HASHED_DICT_LOAD, "HashedDictLoad") \
     M(HASH_JOIN_DTOR, "HashJoinDtor") \
+    M(HDFS_CLIENT_TASKS, "HDFSClientTasks") \
+    M(HDFS_LEASE_RENEWER, "HDFSLeaseRenew") \
     M(HTTP_HANDLER, "HTTPHandler") \
     M(HTTP_SERVER_CONN, "HTTPSrvConn") \
     M(ICEBERG_ITERATOR, "IcebergIter") \
@@ -88,10 +95,7 @@ namespace DB
     M(KEEPER_READ, "KeeperRead") \
     M(KEEPER_TTL_GARBAGE_COLLECTOR, "KeeperTTLGC") \
     M(KEEPER_CONTAINER_GARBAGE_COLLECTOR, "KeeperCntrGC") \
-    M(KAFKA_BACKGROUND, "KafkaBackgrd") \
-    M(KAFKA_BROKER, "KafkaBroker") \
     M(KAFKA_CLEANUP, "KafkaClnup") \
-    M(KAFKA_MAIN, "KafkaMain") \
     M(LOAD_MARKS, "LoadMarksThread") \
     M(LOCAL_SERVER_PTY, "LocalServerPty") \
     M(MEMORY_WORKER, "MemoryWorker") \
@@ -143,6 +147,7 @@ namespace DB
     M(READER_POOL, "Reader") \
     M(READ_TASK_ITERATOR, "ReadTaskIteratr") \
     M(READ_THREAD_POOL, "ThreadPoolRead") \
+    M(REATTACH_TABLES, "ReattachTables") \
     M(REMOTE_FS_READ_THREAD_POOL, "VFSRead") \
     M(REMOTE_FS_WRITE_THREAD_POOL, "VFSWrite") \
     M(RESTORE_COORDINATION, "RestoreCoord") \
@@ -152,7 +157,6 @@ namespace DB
     M(RESTORE_MAKE_TABLE, "Restore_MakeTbl") \
     M(RESTORE_TABLE_DATA, "Restore_TblData") \
     M(RESTORE_TABLE_TASK, "Restore_TblTask") \
-    M(RUNTIME_DATA, "RuntimeData") \
     M(S3_BACKUP_READER, "BackupReaderS3") \
     M(S3_BACKUP_WRITER, "BackupWriterS3") \
     M(S3_COPY_POOL, "S3ObjStor_copy") \
@@ -217,6 +221,17 @@ ThreadName getThreadName();
 /// The calling thread's cached name, by reference: valid while the thread lives, and current after a
 /// later setThreadName. The macOS query profiler reads it for a stopped thread (StackTrace::SuspendedThread).
 const ThreadName & getThreadNameRef();
+
+struct ThreadNamePair
+{
+    /// The OS-level name, restored verbatim; nullopt where it cannot be read
+    std::optional<std::string> comm;
+    /// Restored otherwise
+    ThreadName cached = ThreadName::UNKNOWN;
+};
+
+std::optional<ThreadNamePair> saveThreadName();
+void restoreThreadName(const ThreadNamePair & snapshot);
 
 std::string_view toString(ThreadName name);
 
