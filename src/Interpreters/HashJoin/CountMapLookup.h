@@ -80,7 +80,7 @@ size_t preAggregationHash(size_t map_hash)
 /// took a right row. `bucket_locks` serialize the updates of the probe streams that run it at the same time. `TYPE` is
 /// `hash_table.type()`.
 template <HashJoin::Type TYPE, typename Maps, typename OnGroup>
-void lookupWithCounting(
+ALWAYS_INLINE void lookupWithCounting(
     const HashJoinTable & hash_table,
     const JoinOnKeyColumns & keys,
     const ScatteredBlock::Selector::Range & selector,
@@ -181,7 +181,7 @@ void lookupWithCounting(
                 const size_t run_end = i + std::min(end - i, Table::max_keys - (num_groups - first_group_in_table));
                 for (; i < run_end; ++i)
                 {
-                    auto key_holder = key_getter.getKeyHolder(block_row_begin + i, pool);
+                    auto key_holder = getKeyHolderForFind(key_getter, block_row_begin + i, pool);
                     const auto & key = keyHolderGetKey(key_holder);
                     const size_t hash = map.hash(key);
 
@@ -224,7 +224,7 @@ void lookupWithCounting(
 
     for (size_t i = pre_aggregated_end; i < num_rows; ++i)
     {
-        auto key_holder = key_getter.getKeyHolder(block_row_begin + i, pool);
+        auto key_holder = getKeyHolderForFind(key_getter, block_row_begin + i, pool);
         const auto & key = keyHolderGetKey(key_holder);
         add_group(key, map.hash(key), 1, static_cast<UInt32>(i));
     }
@@ -265,7 +265,8 @@ void lookupWithCounting(
                 {
                     auto & remaining = cell->getMapped().remaining;
                     matches = static_cast<UInt32>(std::min<Int64>(remaining, group.num_rows));
-                    remaining -= matches;
+                    if (matches != 0)
+                        remaining -= matches;
                 }
                 group.matches = matches;
             }

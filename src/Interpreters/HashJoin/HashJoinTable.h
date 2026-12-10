@@ -121,7 +121,18 @@ KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & k
     return getter;
 }
 
-/// Finds a key that `getKeyHolder` gave, with its hash. A direct-addressed map has cells only for the keys in its range.
+/// The key of `row` for `findKeyWithHash`. A direct-addressed map takes keys relative to its minimum key, so a key below the
+/// minimum wraps around to one past the range.
+template <typename KeyGetter>
+ALWAYS_INLINE auto getKeyHolderForFind(KeyGetter & key_getter, size_t row, Arena & pool)
+{
+    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
+        return key_getter.getKeyHolderInRange(row, pool).first;
+    else
+        return key_getter.getKeyHolder(row, pool);
+}
+
+/// Finds a key that `getKeyHolderForFind` gave, with its hash. A direct-addressed map has cells only for the keys in its range.
 template <typename KeyGetter, typename Map>
 ALWAYS_INLINE auto findKeyWithHash(const KeyGetter & key_getter, Map & map, const typename Map::key_type & key, size_t hash)
     -> decltype(map.find(key, hash))
