@@ -1,0 +1,37 @@
+-- the generated TTL and setting of the inner samples table
+AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(180) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time), toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(3660) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 60), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 60), min_time = min(min_time), max_time = max(max_time) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
+-- a copy of the table generates the same TTL from the stored definition
+2	1
+-- a copy pinned to a version without the downsampling setting does not inherit it
+1
+0	0
+-- the rows past both levels keep the last sample of each 60 second interval, and the sample at the start of the row
+1970-01-01 00:00:00.000	[('1970-01-01 00:00:00.000',1),('1970-01-01 00:00:59.000',6)]	1970-01-01 00:00:00.000	1970-01-01 00:00:59.000
+1970-01-01 00:01:00.000	[('1970-01-01 00:01:00.000',7),('1970-01-01 00:01:30.000',8)]	1970-01-01 00:01:00.000	1970-01-01 00:01:30.000
+1970-01-01 00:02:00.000	[('1970-01-01 00:02:11.000',10)]	1970-01-01 00:02:10.000	1970-01-01 00:02:11.000
+-- a late sample in a reduced interval is reduced by the next merge
+1970-01-01 00:00:00.000	[('1970-01-01 00:00:00.000',1),('1970-01-01 00:00:59.000',6)]
+1970-01-01 00:01:00.000	[('1970-01-01 00:01:00.000',7),('1970-01-01 00:01:40.000',0)]
+1970-01-01 00:02:00.000	[('1970-01-01 00:02:11.000',10)]
+-- the rows past the first level only keep the last sample of each 20 second interval, and the sample at the start of the row
+[(0,0),(20,20),(59,59)]
+-- a row expires at the start of its bucket + the bucket step + the offset: a row which is not old enough is kept as is
+['2000-01-02 00:01:00']
+2000-01-01 00:00:00.000	4
+in an hour	60
+-- the intervals count from the Unix epoch for any type and timezone of the timestamps
+[0,7,14,21,28,35,42,49,56,63,69]
+[0,7,14,21,28,35,42,49,56,63,69]
+-- a bucket after 2106 is not expired
+2110-01-01 00:00:00.000	60
+-- the histogram samples are reduced the same way, the float samples of the same row independently
+[(119,100,'unknown')]	[(115,2)]
+[(139,7,'unknown'),(159,4,'reset')]	[]
+-- the generated rules are added to the declared TTL and settings, which are kept by a copy
+AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL toDateTime(bucket, 'UTC') + toIntervalDay(400), toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(61) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time) SETTINGS ttl_only_drop_parts = 1, index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
+2	2	2	2	1	2
+1
+1	60
+-- the recent samples table is not reduced, the setting cannot be altered
+0
+-- invalid values

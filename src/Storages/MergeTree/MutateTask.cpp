@@ -5824,6 +5824,7 @@ bool MutateTask::prepare()
     if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
     {
         ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
         ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
     }
 

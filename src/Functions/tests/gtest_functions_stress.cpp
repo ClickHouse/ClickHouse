@@ -339,6 +339,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     "timeSeriesFromGrid",
     "timeSeriesRange",
     "timeSeriesSliceSortedArray",
+    "timeSeriesDownsampleSortedArray",
     "getMacro",
     "currentProfiles",
     "defaultProfiles",

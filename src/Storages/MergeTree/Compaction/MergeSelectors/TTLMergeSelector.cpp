@@ -264,7 +264,17 @@ TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics 
 
 time_t TTLRowDeleteMergeSelector::getTTLForPart(const PartProperties & part) const
 {
-    return part.general_ttl_info->part_min_ttl;
+    const time_t row_delete_ttl = part.general_ttl_info->row_delete_min_ttl;
+    const time_t column_ttl = part.general_ttl_info->column_min_ttl;
+
+    /// Zero is for no such TTL. A TTL before 1970 is negative, so the maximum cannot pick the present one.
+    if (!row_delete_ttl)
+        return column_ttl;
+
+    if (!column_ttl)
+        return row_delete_ttl;
+
+    return std::min(row_delete_ttl, column_ttl);
 }
 
 bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) const
@@ -275,12 +285,64 @@ bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) con
     if (!part.general_ttl_info.has_value())
         return false;
 
-    return part.general_ttl_info->has_any_non_finished_row_ttls;
+    return part.general_ttl_info->has_any_non_finished_row_delete_ttls;
 }
 
 time_t TTLRowDeleteMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
     return partition_stats.delete_ttl_applied_at;
+}
+
+TTLGroupByRowsMergeSelector::TTLGroupByRowsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+{
+}
+
+time_t TTLGroupByRowsMergeSelector::getTTLForPart(const PartProperties & part) const
+{
+    return part.general_ttl_info->group_by_min_ttl;
+}
+
+bool TTLGroupByRowsMergeSelector::canConsiderPart(const PartProperties & part) const
+{
+    if (part.is_in_volume_where_merges_avoid)
+        return false;
+
+    if (!part.general_ttl_info.has_value())
+        return false;
+
+    return part.general_ttl_info->has_any_non_finished_group_by_ttls;
+}
+
+time_t TTLGroupByRowsMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.group_by_ttl_applied_at;
+}
+
+TTLGroupByPartsMergeSelector::TTLGroupByPartsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+{
+}
+
+time_t TTLGroupByPartsMergeSelector::getTTLForPart(const PartProperties & part) const
+{
+    return part.general_ttl_info->group_by_min_of_max_ttl;
+}
+
+bool TTLGroupByPartsMergeSelector::canConsiderPart(const PartProperties & part) const
+{
+    if (part.is_in_volume_where_merges_avoid)
+        return false;
+
+    if (!part.general_ttl_info.has_value())
+        return false;
+
+    return part.general_ttl_info->has_any_non_finished_group_by_ttls;
+}
+
+time_t TTLGroupByPartsMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.group_by_ttl_applied_at;
 }
 
 TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)

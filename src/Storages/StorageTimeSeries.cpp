@@ -975,6 +975,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
     /// (the numbers of the earlier versions are history and stay literal).
     const String latest_version = std::to_string(TimeSeriesVersion::LATEST);
     const String histograms_version = std::to_string(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+    const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1219,6 +1220,27 @@ See also [Adjusting types of columns](#adjusting-column-types).
 Queries reading a time range use the `bucket` column to select granules by the primary key `(id, bucket)`, and the `min_time` and `max_time`
 columns to skip the rows whose samples are all outside of the range. The function `timeSeriesSliceSortedArray` then cuts out the requested interval
 of the sorted array of samples.
+
+The [samples_downsampling_periods](#settings) setting reduces old samples in place. Each level has the form `offset:interval`,
+for example `30d:5m,180d:1h`: a row whose samples are all older than the offset keeps the last float sample and the last histogram
+sample of each interval (see the function `timeSeriesDownsampleSortedArray`). The levels become rules of the `TTL` of the inner
+samples table, added to the rules declared for it:
+
+```sql
+TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset + samples_bucket_step_seconds)
+    GROUP BY id, bucket
+    SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), interval),
+        histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), interval),
+        min_time = min(min_time),
+        max_time = max(max_time)
+```
+
+A row is reduced when a merge rewrites it; until then queries read the raw samples, and `min_time` stays a lower bound.
+The intervals are `(k * interval, (k + 1) * interval]`, and a row holds the samples of `[bucket, bucket + samples_bucket_step_seconds)`,
+so a sample at exactly `bucket` ends an interval which starts in the previous row: that row keeps its last sample of the interval too.
+The inner table gets the `MergeTree` setting `ttl_group_by_only_fully_expired_parts = 1`, so a part is rewritten once per level,
+when all its rows have expired for it. The recent samples table is not reduced. PromQL queries are not changed:
+a window shorter than the interval of a reduced range can find no sample.
 
 ### Recent samples table {#recent-samples-table}
 
@@ -1665,6 +1687,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `tags_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
 | `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
 | `samples_index_granularity_bytes` | UInt64 | 262144 | Sets `index_granularity_bytes` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine |
+| `samples_downsampling_periods` | String | empty | Downsampling levels of the inner [samples](#samples-table) table as a comma-separated list of `offset:interval` pairs, for example `30d:5m,180d:1h`: a row older than an offset keeps the last float sample and the last histogram sample of each interval, the other samples are removed when the row is merged (see [Samples table](#samples-table)). Every interval must divide `samples_bucket_step_seconds`, every later interval must be a multiple of the previous one, the offsets must increase, and the first offset must be at least `recent_samples_ttl_seconds` + `recent_samples_bucket_step_seconds`. The levels become `TTL ... GROUP BY` rules of the inner table (which can't declare such rules itself), and it gets `ttl_group_by_only_fully_expired_parts = 1`. An empty value keeps every sample. The setting can't be changed by `ALTER`. Requires [version](#schema-versioning) )DOCS_MD" + downsampling_version + R"DOCS_MD( or later |
 | `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
 | `recent_samples_bucket_step_seconds` | UInt64 | 900 | The length in seconds of the time buckets of the [recent samples](#recent-samples-table) table, see `samples_bucket_step_seconds`. The default is 15 minutes; the effective value is pinned into the table definition at CREATE time. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))` | Partition key of the inner [recent samples](#recent-samples-table) table, for example `toStartOfHour(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
@@ -1725,6 +1748,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 10 | External target tables are not supported for new tables: every target of a table of this version is an inner table. The settings `id_type` and `id_generator` are not supported either: the type of the `id` column and the expression generating identifiers are declared in `TAGS INNER COLUMNS` (see [The `id` column](#id-column)). Tables of earlier versions keep their external target tables and these settings. The stored data didn't change |
 | 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
 | )DOCS_MD" + histograms_version + R"DOCS_MD( | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store native histogram samples in the column `histograms` of the same rows as the float samples (integer and float histograms with their own count types, the buckets as pairs of the bucket index and the count), with counter reset hints updated as described [above](#samples-table), and merged by `timeSeriesGroupArray`; the outer column `histograms` and the setting [`native_histogram_bucket_limit`](#settings) were introduced. Tables of earlier versions store no histograms: the Prometheus remote-write protocol drops the native histograms sent to them with a warning |
+| )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
 
 # Functions {#functions}
 

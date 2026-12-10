@@ -40,6 +40,8 @@ PartLogElement::MergeReasonType PartLogElement::getMergeReasonType(MergeType mer
             return TTL_RECOMPRESS_MERGE;
         case MergeType::TTLDrop:
             return TTL_DROP_MERGE;
+        case MergeType::TTLGroupBy:
+            return TTL_GROUP_BY_MERGE;
     }
 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unknown MergeType {}", static_cast<UInt64>(merge_type));
@@ -84,6 +86,7 @@ ColumnsDescription PartLogElement::getColumnsDescription()
             {"TTLDeleteMerge",      static_cast<Int8>(TTL_DELETE_MERGE)},
             {"TTLRecompressMerge",  static_cast<Int8>(TTL_RECOMPRESS_MERGE)},
             {"TTLDropMerge",        static_cast<Int8>(TTL_DROP_MERGE)},
+            {"TTLGroupByMerge",     static_cast<Int8>(TTL_GROUP_BY_MERGE)},
         }
     );
 
@@ -122,6 +125,7 @@ ColumnsDescription PartLogElement::getColumnsDescription()
             "NotAMerge — The current event has the type other than MERGE_PARTS, "
             "RegularMerge — Some regular merge, "
             "TTLDeleteMerge, TTLDropMerge — Cleaning up expired data. "
+            "TTLGroupByMerge — Aggregating expired rows by a `GROUP BY` rule of the table TTL. "
             "TTLRecompressMerge — Recompressing data part with the. "},
         {"merge_algorithm", std::move(merge_algorithm_datatype), "Merge algorithm for the event with type MERGE_PARTS. Can have one of the following values: Undecided, Horizontal, Vertical"},
         {"event_date", std::make_shared<DataTypeDate>(), "Event date."},

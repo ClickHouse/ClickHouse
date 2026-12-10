@@ -2446,6 +2446,7 @@ Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
 Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+The merges with `GROUP BY` TTL are delayed in the same way, separately from the merges with delete TTL.
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
@@ -2453,7 +2454,7 @@ Minimum delay in seconds before repeating a merge with recompression TTL in the 
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Bool, persist_ttl_merge_times, false, R"(
-Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+Store the time of the last merge with delete TTL, with `GROUP BY` TTL and with recompression TTL in the
 `ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
 from it. Without it, the time is kept only in memory: after a server restart every partition with expired
 rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
@@ -2485,6 +2486,28 @@ honoured by rewriting the part, so the merges that clear expired columns are
 still assigned when this setting is enabled. Such a merge rewrites the part
 anyway, and therefore also removes the rows that have expired in it.
 )", 0) \
+    DECLARE(Bool, ttl_group_by_only_fully_expired_parts, false, R"(
+Controls when a background merge is started to apply a `GROUP BY` rule of the
+table `TTL`.
+
+When disabled (by default), a part is merged as soon as some of its rows have
+expired for a rule, and again every `merge_with_ttl_timeout` while it has both
+expired and unexpired rows. Each of these merges rewrites the whole part.
+With `ttl_only_drop_parts`, a part is merged only when its rows have expired
+for every rule of the `TTL`.
+
+When enabled, a part is merged only when all its rows have expired for a
+rule, so it is rewritten once per rule. Each rule is considered separately:
+the part is merged even if other rules of the `TTL` are not due for it yet.
+A row whose `TTL` is 0 never expires, so it is not waited for: the part is
+merged when all its other rows have expired for the rule.
+These merges are started with `ttl_only_drop_parts` too; such a merge rewrites
+the part anyway, and therefore also removes the rows that have expired in it.
+
+The setting only chooses when to start a merge: a merge started for another
+reason still applies the `GROUP BY` rules to the expired rows.
+)", 0, \
+        {"26.12", false, false, "New setting to apply a `GROUP BY` rule of the table `TTL` to a part only once, when all its rows have expired for the rule."}) \
     DECLARE(Bool, materialize_ttl_recalculate_only, false, R"(
 When enabled, `MATERIALIZE TTL` recalculates the stored `TTL` metadata for each data part without removing expired data during that operation. When disabled, normal TTL materialization usually applies the configured row, column, or `GROUP BY` TTL actions. For tables with only row TTL and `ttl_only_drop_parts` enabled, it instead recalculates `TTL` metadata and drops only fully expired parts.
 )", 0) \
