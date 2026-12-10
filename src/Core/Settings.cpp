@@ -11624,6 +11624,10 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
 )", BETA, \
         {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
+    DECLARE(Bool, use_ai_call_result_cache, true, R"(
+When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
+)", BETA, \
+        {"26.12", false, true, "New setting"}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \
@@ -11644,10 +11648,6 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL) \
-    DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
-Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL, \

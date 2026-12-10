@@ -858,6 +858,26 @@ static void setAnalyzedSkipIndexReadRanges(
     }
 }
 
+/// Bounds the task size of a pool of a read by parallel replicas, in order or not.
+/// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
+/// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
+/// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
+/// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
+/// requests to the coordinator.
+static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
+{
+    if (pool_settings.total_query_nodes <= 1)
+        return;
+
+    const size_t replicas = pool_settings.total_query_nodes;
+    const size_t max_marks_per_batch = std::max<size_t>(
+        pool_settings.sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
+    pool_settings.max_min_marks_per_task = std::max<size_t>(
+        settings[Setting::merge_tree_min_read_task_size], max_marks_per_batch / std::max<size_t>(pool_settings.threads, 1));
+    pool_settings.min_marks_for_concurrent_read
+        = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
+}
+
 Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -883,6 +903,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         if (query_info.trivial_limit > 0 && query_info.trivial_limit < total_rows)
             total_rows = query_info.trivial_limit;
     }
+
+    boundTaskSizeForParallelReplicas(pool_settings, context->getSettingsRef());
 
     auto pool = std::make_shared<MergeTreeReadPoolParallelReplicas>(
         extension,
@@ -1474,11 +1496,7 @@ Pipe ReadFromMergeTree::read(
     const auto & settings = context->getSettingsRef();
     size_t sum_marks = parts_with_range.getMarksCountAllParts();
 
-    const size_t total_query_nodes = is_parallel_reading_from_replicas
-        ? std::min<size_t>(
-              context->getClusterForParallelReplicas()->getShardsInfo().at(0).getAllNodeCount(),
-              context->getSettingsRef()[Setting::max_parallel_replicas])
-        : 1;
+    const size_t total_query_nodes = is_parallel_reading_from_replicas ? getReplicasCountForParallelReading() : 1;
 
     PoolSettings pool_settings{
         .threads = max_streams,
@@ -2469,11 +2487,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
     const auto read_type = input_order_info->direction == 1 ? ReadType::InOrder : ReadType::InReverseOrder;
 
-    const size_t total_query_nodes = is_parallel_reading_from_replicas
-        ? std::min<size_t>(
-              context->getClusterForParallelReplicas()->getShardsInfo().at(0).getAllNodeCount(),
-              context->getSettingsRef()[Setting::max_parallel_replicas])
-        : 1;
+    const size_t total_query_nodes = is_parallel_reading_from_replicas ? getReplicasCountForParallelReading() : 1;
 
     PoolSettings pool_settings{
         .threads = num_streams,
@@ -2484,6 +2498,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         .use_columns_cache = info.use_columns_cache,
         .total_query_nodes = total_query_nodes,
     };
+
+    if (is_parallel_reading_from_replicas)
+        boundTaskSizeForParallelReplicas(pool_settings, settings);
 
     const bool is_local_plan_initiator = isParallelReplicasLocalPlanForInitiator();
     /// Split-stream topology requires both sides to speak the announcement-response protocol so
@@ -2699,6 +2716,10 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         PoolSettings per_split = pool_settings;
         const size_t divisor = std::max<size_t>(num_splits, 1);
         per_split.threads = (pool_settings.threads + divisor - 1) / divisor;
+        /// With the bounded task size the pool of a split also sizes its tasks by the marks of a split, as the pool of a
+        /// read out of order does by the marks and the threads of the whole read (see `calculateMinMarksPerTask`).
+        if (pool_settings.max_min_marks_per_task)
+            per_split.sum_marks = std::max<size_t>(pool_settings.sum_marks / divisor, 1);
         return per_split;
     };
 

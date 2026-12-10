@@ -24,6 +24,7 @@ from ci.praktika.result import Result
 from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
     buildx_timeout,
     with_timeout,
@@ -631,7 +632,7 @@ def main():
                     log_files.append(build_log)
                     result = build_rotating_apt_mirrors(
                         f"{image}:{label_version}",
-                        "us-east-1",
+                        APT_MIRROR_REGION,
                         # A mirror that keeps trickling bytes is not bounded by apt's
                         # inactivity timeout, so bound each build to half of what is left,
                         # which keeps room for the build against the next mirror. The

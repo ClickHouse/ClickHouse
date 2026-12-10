@@ -27,8 +27,9 @@ namespace IcebergRESTCatalog
 CompressionMethod getMetadataFileCompressionMethod(const String & path)
 {
     constexpr std::string_view metadata_suffix = ".metadata.json";
+    /// Old tables have compression suffix last: `.metadata.json.gz`.
     if (!path.ends_with(metadata_suffix))
-        return CompressionMethod::None;
+        return chooseCompressionMethod(path, "auto");
     return chooseCompressionMethod(path.substr(0, path.size() - metadata_suffix.size()), "auto");
 }
 

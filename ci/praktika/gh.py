@@ -1295,25 +1295,31 @@ class GH:
         for tag, tag_body in comment_tags_and_bodies.items():
             start_tag = TAG_COMMENT_START.format(TAG=tag)
             end_tag = TAG_COMMENT_END.format(TAG=tag)
+            # A body of None reserves the section without touching it: an existing one is
+            # kept as-is, a missing one is created empty. Used to keep a section (e.g.
+            # the AI review) that another job owns, instead of wiping it on each update.
+            if comment_to_update and tag_body is None and start_tag in body and end_tag in body:
+                continue
+            section = "" if tag_body is None else tag_body
             if not comment_to_update:
-                body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                body += f"{start_tag}\n{section}\n{end_tag}\n"
             else:
                 if start_tag in body and end_tag in body:
                     rex = re.compile(
                         f"{re.escape(start_tag)}.*{re.escape(end_tag)}", re.DOTALL
                     )
-                    replacement = f"{start_tag}\n{tag_body}\n{end_tag}"
+                    replacement = f"{start_tag}\n{section}\n{end_tag}"
                     body, _ = rex.subn(lambda _: replacement, body)
                     if verbose:
                         print(
-                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
                 else:
                     body = body.removesuffix("\n") + "\n"
-                    body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                    body += f"{start_tag}\n{section}\n{end_tag}\n"
                     if verbose:
                         print(
-                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
 
         # Create temp file for body to avoid shell escaping issues
@@ -1588,12 +1594,18 @@ class GH:
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
         )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
         with tempfile.TemporaryDirectory() as tmp_dir:
             # Written to a file, so that the diff is not stripped as the output is.
             diff_path = Path(tmp_dir) / "change.diff"
             # GitHub generates a large diff in the background for a later request.
             cls.get_output_with_retries(
-                f"{compare} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
                 strict=True,
                 retries=6,
             )
