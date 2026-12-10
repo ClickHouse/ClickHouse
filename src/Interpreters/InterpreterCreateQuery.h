@@ -170,8 +170,15 @@ private:
     /// creation of a table function with an explicit column list. Replaces the dictionary name argument with the evaluated name.
     void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
+    /// A table built and checked by `doCreateTable`, but not yet added to its database; see
+    /// `createIvfTableWithTraining` for an example.
+    struct UnpublishedTable;
+    using UnpublishedTablePtr = std::shared_ptr<UnpublishedTable>;
+
     /// Create IStorage and add it to database. If table already exists and IF NOT EXISTS specified, do nothing and return false.
-    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode);
+    /// With `unpublished`, the storage is built and checked, but returned there instead of being added to the database.
+    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
+        UnpublishedTablePtr * unpublished = nullptr);
     BlockIO doCreateOrReplaceTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
     BlockIO doCreateOrReplaceTemporaryTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
 #if CLICKHOUSE_CLOUD
@@ -183,6 +190,10 @@ private:
     /// being filled will be published under: the table itself carries the internal `_tmp_replace_*` name of
     /// `doCreateOrReplaceTable`, so the fill is authorized against `published_table_name` instead.
     BlockIO fillTableIfNeeded(const ASTCreateQuery & create, const String & published_table_name = {});
+
+    /// CREATE of a table organized by IVF: creates the hidden objects, builds and checks the table, and returns the
+    /// pipeline which trains the centroids and then adds the table to its database (see `makeIvfCreatePipeline`).
+    BlockIO createIvfTableWithTraining(ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode);
 
     /// Whether this CREATE MATERIALIZED VIEW ... POPULATE should be populated atomically: the feature
     /// setting is enabled and the query is an immediate INSERT SELECT into a non-window, non-clone view.

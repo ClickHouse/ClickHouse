@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/Statistics/Statistics.h>
@@ -2084,6 +2085,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
+        /// The observer sees the merged rows in the order in which they are written to the new part.
+        if (global_ctx->ivf_merge_observer)
+            global_ctx->ivf_merge_observer->consume(block);
+
         if (global_ctx->merge_may_reduce_rows)
         {
             /// Same rationale as the horizontal-stage `merge` above: keep the row-reducing merge's
@@ -2201,6 +2206,13 @@ std::vector<QueryPipeline> MergeTask::ExecuteAndFinalizeHorizontalPart::createPi
 
 void MergeTask::ExecuteAndFinalizeHorizontalPart::finalize() const
 {
+    /// Notifies the observer that all rows of the new part are written.
+    if (global_ctx->ivf_merge_observer)
+    {
+        global_ctx->ivf_merge_observer->finish();
+        global_ctx->ivf_merge_observer.reset();
+    }
+
     mergeBuiltStatistics(std::move(ctx->build_statistics_transforms), global_ctx);
     finalizeProjections();
     global_ctx->to->finalizeIndexGranularity();
@@ -3661,6 +3673,11 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
       */
 
     global_ctx->watch_prev_elapsed = 0;
+
+    /// Not for the parts of projections: the observer sees the rows of the part of the table.
+    if (!global_ctx->parent_part)
+        global_ctx->ivf_merge_observer = IvfMergeObserver::tryCreate(
+            *global_ctx->metadata_snapshot, global_ctx->data->getStorageID(), global_ctx->future_part->name);
 
     /// We count total amount of bytes in parts
     /// and use direct_io + aio if there is more than min_merge_bytes_to_use_direct_io

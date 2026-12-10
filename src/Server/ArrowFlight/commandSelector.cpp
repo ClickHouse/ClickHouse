@@ -515,6 +515,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     // Regular tables (MergeTree family and others)
     {"AggregatingMergeTree", "TABLE"},
     {"Alias", "TABLE"},
+    {"ClusteredVectorMergeTree", "TABLE"},
     {"CoalescingMergeTree", "TABLE"},
     {"CollapsingMergeTree", "TABLE"},
     {"EmbeddedRocksDB", "TABLE"},

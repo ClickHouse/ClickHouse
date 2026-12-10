@@ -859,6 +859,181 @@ The performance benefit of `QBit` comes from reduced I/O operations, as less dat
 - **Higher precision** (closer to the original data width): More accurate results, slower queries
 - **Lower precision**: Faster queries with approximate results, reduced memory usage
 
+### Billion-scale vector search with IVF {#ivf}
+
+<ExperimentalBadge/>
+
+To create tables with the `ClusteredVectorMergeTree` engine, run `SET allow_experimental_clustered_vector_merge_tree = 1` first.
+In case you run into problems, kindly open an issue in the [ClickHouse repository](https://github.com/clickhouse/clickhouse/issues).
+
+#### Introduction {#ivf-introduction}
+
+IVF (inverted file) indexing is designed for tables with millions to billions of vectors, where an in-memory graph index becomes too expensive and an exhaustive scan reads too much data.
+The vectors are grouped into clusters around trained centroids, and a vector search reads only the clusters nearest to the reference vector.
+
+In ClickHouse, an IVF table is a table with the `ClusteredVectorMergeTree` engine, a `MergeTree` table sorted by a cluster id column.
+"Clustered" refers to the clusters of similar vectors the rows are grouped into, not to clusters of servers:
+
+- **The clusters are ranges of the primary key.** A search is restricted to the nearest clusters by ordinary primary key pruning, so it reads a small, contiguous fraction of the table.
+- **No index to build or hold in memory.** Only the centroids are kept in memory; the vectors stay on disk (or object storage) and parts merge as usual.
+- **Combines with the rest of ClickHouse.** Filters in the `WHERE` clause, the [Quantized codec](#vector-search-with-quantized-codecs) for scanning compact codes, parallel and distributed execution all apply to the probed clusters.
+
+ClickHouse trains the centroids from a sample table, keeps them in an internal table and dictionary owned by the IVF table, and rewrites vector search queries to probe the nearest clusters.
+
+#### Preparing a sample table {#ivf-sample-table}
+
+The centroids are trained from a representative sample of the vectors.
+The sample table must have a vector column with the same name as the IVF table, and at least as many rows as there are clusters (rows hidden from the creating user by a row policy are not counted).
+The sample should be drawn uniformly at random rather than taken from the first rows of a table:
+
+```sql
+CREATE TABLE docs_sample (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO docs_sample
+SELECT vec FROM docs_source WHERE cityHash64(id) % 450 = 0 LIMIT 2000000;
+```
+
+#### Creating an IVF table {#ivf-creating}
+
+```sql
+SET allow_experimental_clustered_vector_merge_tree = 1;
+SET enable_quantized_codec = 1;
+
+CREATE TABLE docs
+(
+    id  UInt64,
+    vec Array(BFloat16) CODEC(Quantized('rabitq', 768))
+)
+ENGINE = ClusteredVectorMergeTree(
+    vec, 'cosineDistance', 768,
+    samples    = 'docs_sample',
+    clustering = hierarchicalKMeans(32768, 512, 20, 2000000, 42, 1))
+ORDER BY id;
+```
+
+The engine adds the cluster id column `cid UInt64 MATERIALIZED __ivfAssign(vec, 'docs')` and puts it first in the sorting key, so the
+table is stored with `ORDER BY (cid, id)`. It also adds the constraint `_ivf_dimensions CHECK length(vec) = 768`. `SHOW CREATE TABLE`
+shows all of them. As a `MATERIALIZED` column, `cid` is computed for every inserted row and is not returned by `SELECT *`.
+
+The engine arguments are:
+
+| Argument | Description |
+|---|---|
+| `vec` | The vector column, of type `Array(Float32)`, `Array(Float64)` or `Array(BFloat16)`. |
+| `'cosineDistance'` or `'L2Distance'` | The distance function used for the search. |
+| `768` | The number of vector dimensions. Inserted vectors must have this length; an insert of a vector of another length fails. |
+| `samples` | The sample table. An unqualified name refers to the database of the IVF table. |
+| `clustering` | The aggregate function which trains the centroids, with its parameters. The first parameter is always the number of clusters. |
+| `cluster_id_column` | Optional. The name of the cluster id column the engine adds, `cid` by default. The table must not declare a column with this name, and `ORDER BY` and `PRIMARY KEY` must not contain it. |
+| `target_cluster_size` | Optional. When parts are merged, the clusters of the new part with more than this number of rows are reported in the server log as candidates for splitting. Clusters are not split automatically yet. |
+
+The parameters of `hierarchicalKMeans` are `(k, branching, max_iter, sample_cap, seed, cosine_distance)`; use `cosine_distance = 1` together with `cosineDistance`.
+
+The clustering function returns either the `k` centroids as `Array(Array(Float32))`, or a tree of centroids as `Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32))`.
+In a tree, level 0 holds the `k` leaves, which are the clusters of the table, and every centroid below the top level has its `parent` at the next level.
+Cluster ids are non-zero, and `parent` is 0 at the top level. ClickHouse replaces the ids of the leaves by its own: each leaf gets a range of cluster ids below 2<sup>55</sup>, the ids of the first training (later trainings get ids of their own, and all ids fit signed 64-bit integers), and clusters split from it later take their ids from this range, so that they are stored next to it.
+`hierarchicalKMeans` returns the first form.
+With 8192 or more clusters, training also derives a coarse level from the clusters returned as plain centroids: about the square root of their number of coarse centroids, stored as level 1 together with the clusters. A tree returned by the clustering function is kept as it is.
+If the result does not satisfy these rules, `CREATE TABLE` fails and the table is not created.
+
+#### Training {#ivf-training}
+
+`CREATE TABLE` trains the centroids from the sample table and creates the table once training is complete, which can take from seconds
+to hours. The declaration of the table is checked before training starts, so a mistake in it fails at once.
+
+While training runs, the client shows the progress of reading the sample table, and the connection stays open however long training
+takes. When the table has been created, the query returns one row per phase, for example:
+
+```text
+┌─phase────┬─elapsed_seconds─┬─details──────────────────────────────────────────────────┐
+│ training │          1835.2 │ 32768 clusters of 768 dimensions, 181 coarse centroids   │
+│ created  │            0.01 │ table default.docs is ready                              │
+└──────────┴─────────────────┴──────────────────────────────────────────────────────────┘
+```
+
+If training fails, for example because the clustering function returns centroids of another dimension, or if the query is cancelled
+or the connection is lost, the table is not created and its internal objects are dropped. Run `CREATE TABLE` again.
+
+`CREATE TABLE` requires `SELECT` on the sample table. Training reads the sample table with the grants, row policies and settings of the
+user who runs `CREATE TABLE`.
+
+#### Inserting data {#ivf-inserting}
+
+Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with the internal function
+`__ivfAssign` and the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)). `__ivfAssign` works like the dictionary form of `assignCentroid`, with cluster ids of the whole `UInt64` range.
+With 8192 or more clusters, the dictionary also holds the coarse level, and a vector is compared with the coarse centroids first and then
+only with the clusters under the 16 nearest ones. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
+
+Usually the `MATERIALIZED` expression computes the cluster id, using several threads:
+
+```sql
+INSERT INTO docs (id, vec)
+SELECT id, vec FROM docs_source
+SETTINGS max_insert_threads = 32;
+```
+
+Precomputed cluster ids, for example from an external clustering pipeline, can be inserted into the `MATERIALIZED` column with the
+setting `insert_allow_materialized_columns`:
+
+```sql
+INSERT INTO docs (id, vec, cid)
+SELECT id, vec, cid FROM docs_source
+SETTINGS insert_allow_materialized_columns = 1;
+```
+
+Cluster id 0 is reserved and must not be inserted: it is never assigned to a cluster, and a future version will use it for rows
+which are not assigned to a cluster yet.
+
+#### Searching {#ivf-searching}
+
+Vector search queries are written as usual; ClickHouse adds the cluster pruning automatically:
+
+```sql
+SELECT id, cosineDistance(vec, {q:Array(Float32)}) AS dist
+FROM docs
+ORDER BY dist
+LIMIT 10
+SETTINGS ivf_nprobe = 64;
+```
+
+Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids> ORDER BY cosineDistance(vec, q) LIMIT 64)`, so only the 64 clusters nearest to the reference vector are read.
+The nearest clusters are found with the HNSW index of the centroids table. The coarse level is used only to assign clusters to inserted rows.
+Other filters of the query, also filters on `cid` and those of row policies, apply to the rows of these clusters: a filter which selects rows of other clusters can return fewer rows than `LIMIT`. To search chosen clusters, filter on `cid` with `ivf_nprobe = 0`.
+
+| Setting | Default | Description |
+|---|---|---|
+| `ivf_nprobe` | 64 | The number of nearest clusters to probe. `0` disables the restriction to the probed clusters. |
+| `ivf_epsilon` | 0 | If greater than 0, probe every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. |
+
+The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a positive `LIMIT`. Queries with aggregation, window functions, `DISTINCT`, `LIMIT BY`, `LIMIT ... WITH TIES`, a negative or fractional `LIMIT` or `OFFSET` depend on rows outside the nearest clusters and are not rewritten.
+
+#### Internal objects {#ivf-internal-objects}
+
+Each IVF table owns a quantizer table, which holds the centroids, and a dictionary, named `_ivf_quantizer_<uuid>` and `_ivf_centroids_dict_<uuid>` after the table UUID.
+They are dropped together with the table. The dependencies of the table on them refuse dropping or renaming them on their own, but
+like the inner tables of materialized views, they are not protected otherwise: with `check_table_dependencies = 0`, they can be dropped
+and renamed. Do not drop, detach, rename, exchange, truncate, alter or insert into them, because the IVF table relies on their names
+and contents.
+They are accessed with the grants of the user: inserting into an IVF table also requires `dictGet` on its dictionary, and searching
+also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
+them already; other users must be granted them explicitly, for example
+``GRANT dictGet ON db.`_ivf_centroids_dict_<uuid>`, SELECT ON db.`_ivf_quantizer_<uuid>` TO user``.
+The search reads only the nearest clusters if the user may also read the cluster id column `cid`; a user who is granted only some
+columns of the table, without `cid`, gets the same results, but every cluster is read.
+The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including retired clusters
+and the coarse level.
+
+#### Limitations {#ivf-limitations}
+
+- Only databases with the `Atomic` engine are supported.
+- Not supported: `Replicated` databases, replicated tables (there is no `ReplicatedClusteredVectorMergeTree` engine), temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
+- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped or renamed, the type of the vector column cannot be changed (to use another type, create a new table and copy the rows, which assigns their clusters again), and the cluster id column keeps its expression `MATERIALIZED __ivfAssign(vec, 'table')`. The vector column cannot have a default expression or a TTL, and `GROUP BY` TTL is not supported: they would change vectors without their cluster ids. The constraint `_ivf_dimensions` cannot be dropped or changed.
+- `ClusteredVectorMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
+- An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
+- If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
+- Cluster ids supplied by `INSERT` are not checked against the centroids.
+- Not supported yet: `BACKUP` and `RESTORE` of IVF tables (the backup of a table would not contain its centroids), `UNDROP TABLE`, `DETACH TABLE` and `ATTACH TABLE` (`DETACH DATABASE` and `ATTACH DATABASE` work), and `ClusteredVectorMergeTree` as the engine of the inner table of a materialized view (a materialized view with `TO` an IVF table works).
+
 ### References {#references}
 
 Blogs:

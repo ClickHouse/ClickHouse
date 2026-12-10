@@ -19,6 +19,7 @@
 #include <Interpreters/TableNameHints.h>
 #include <Storages/IStorage.h>
 #include <Storages/MemorySettings.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageMaterializedView.h>
@@ -74,6 +75,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
@@ -1691,6 +1693,14 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
+        /// The hidden objects of a table organized by IVF (ClusteredVectorMergeTree) are dropped with the table, and UNDROP would
+        /// restore the table without them.
+        {
+            ASTPtr dropped_create = DatabaseOnDisk::parseQueryFromMetadata(
+                log, getContext(), db_disk, it_dropped_table->metadata_path, /*throw_on_error*/ true, /*remove_empty*/ false);
+            if (const auto * create = typeid_cast<const ASTCreateQuery *>(dropped_create.get()); create && isIvfOrganizedCreateQuery(*create))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "UNDROP is not supported for ClusteredVectorMergeTree tables");
+        }
         /// Check the limit before moving the metadata file: a table that cannot be attached must
         /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))

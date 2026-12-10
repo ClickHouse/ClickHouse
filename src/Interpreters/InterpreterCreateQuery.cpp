@@ -82,6 +82,8 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -1287,6 +1289,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))
         normalizeTimeSeriesDefinition(create, getContext(), mode, is_restore_from_backup);
+
+    /// A new ClusteredVectorMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is
+    /// stored with them, so a stored definition (ATTACH, a replica or RESTORE replaying it) already has them.
+    if (mode == LoadingStrictnessLevel::CREATE && !create.attach)
+        addIvfClusterIdColumn(create);
 
     TableProperties properties;
     TableLockHolder as_storage_lock;
@@ -2591,6 +2598,28 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "CREATE CLONE AS is not supported with ON CLUSTER. Consider using separate CREATE and INSERT queries.");
 
+    /// A ClusteredVectorMergeTree table is created by a plain CREATE TABLE on one server: its hidden objects are named
+    /// after the UUID of the table, which the server assigns, and its centroids are trained by that query. Checked
+    /// before ON CLUSTER sends the query to other hosts and before the paths of CREATE OR REPLACE TEMPORARY TABLE; the
+    /// other unsupported forms are checked below.
+    if (!create.attach && isIvfOrganizedCreateQuery(create))
+    {
+        if (!create.cluster.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CREATE TABLE ... ON CLUSTER is not supported for ClusteredVectorMergeTree tables");
+        if (create.isTemporary())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is not supported for temporary tables");
+        if (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "An explicit UUID is not supported for ClusteredVectorMergeTree tables");
+        /// The cluster id column refers to the table and to its dictionary by names passed as strings ('db.table'),
+        /// which can not contain more dots.
+        const String table_database = create.database ? create.getDatabase() : getContext()->getCurrentDatabase();
+        if (create.getTable().contains('.') || table_database.contains('.'))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ClusteredVectorMergeTree is not supported for tables or databases whose name contains a dot");
+    }
+
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
@@ -2733,6 +2762,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
         getContext()->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
     }
+
+    /// ATTACH TABLE (with the stored or a full definition) would take the table without creating or checking its hidden objects,
+    /// whose names also depend on the database. Stored tables are loaded by their database, not by this query.
+    if (create.attach && isIvfOrganizedCreateQuery(create))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ATTACH TABLE is not supported for ClusteredVectorMergeTree tables");
 
     /// Both a definition supplied to this interpreter directly (RESTORE re-parses one from a backup)
     /// and one the branch above re-parsed from stored metadata arrive un-normalized: parsing fills
@@ -3011,6 +3045,43 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         return doCreateOrReplaceTemporaryTable(create, properties, mode);
     }
 
+    /// The inner table of a materialized view is created internally, without the training which creates the table.
+    if (!create.attach && create.is_materialized_view)
+    {
+        const auto * inner_engine = create.getTargetInnerEngine(ViewTarget::To);
+        if (inner_engine && inner_engine->engine && inner_engine->engine->name == "ClusteredVectorMergeTree")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ClusteredVectorMergeTree is not supported as the engine of the inner table of a materialized view");
+    }
+
+    if (!create.attach && isIvfOrganizedCreateQuery(create))
+    {
+        /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the
+        /// table.
+        if (create.replace_table || create.isCreateQueryWithImmediateInsertSelect())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for ClusteredVectorMergeTree tables");
+
+        /// The hidden objects with the centroids are not part of a backup (see StorageMergeTree::backupData), and a
+        /// restored table would be trained again from its samples table.
+        if (is_restore_from_backup)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "RESTORE is not supported for ClusteredVectorMergeTree tables");
+
+        /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the __ivfAssign references of
+        /// the source.
+        if (!as_table_saved.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for ClusteredVectorMergeTree tables");
+
+        /// The hidden objects are created by internal DDL and named after the table UUID. Replicated and Shared
+        /// databases would create the table on every replica, each training its own centroids: replication needs a
+        /// single owner of the centroids, which is not implemented yet.
+        const String database_engine = database ? database->getEngineName() : "";
+        if (database_engine != "Atomic")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ClusteredVectorMergeTree is only supported in Atomic databases, not in {}", database_engine);
+    }
+
     if (create.replace_table
         || (create.replace_view && (database->getEngineName() == "Atomic" || database->getEngineName() == "Replicated")))
     {
@@ -3120,6 +3191,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
+    /// A table organized by IVF trains its centroids first, in the pipeline of this query, and is created only then.
+    if (!create.attach && !create.isTemporary() && isIvfOrganizedCreateQuery(create))
+    {
+        ddl_guard.reset();
+        return createIvfTableWithTraining(create, properties, mode);
+    }
+
     /// Actually creates table
     bool created = doCreateTable(create, properties, ddl_guard, mode);
 
@@ -3158,6 +3236,112 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// If table has dependencies - add them to the graph
     addTableDependencies(create, query_ptr, getContext());
     return fillTableIfNeeded(create);
+}
+
+struct InterpreterCreateQuery::UnpublishedTable
+{
+    StoragePtr storage;
+    DatabasePtr database;
+    /// Keeps other queries from taking the UUID until the table is added to the database.
+    TemporaryLockForUUIDDirectory uuid_lock;
+    /// Held from adding the table to the database until it is started.
+    DDLGuardPtr ddl_guard;
+    bool clear_caches = false;
+    bool published = false;
+
+    ~UnpublishedTable()
+    {
+        if (published || !storage)
+            return;
+        /// The storage was not started; dropping it removes the data directory created by its constructor.
+        try
+        {
+            storage->flushAndShutdown();
+            storage->drop();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("InterpreterCreateQuery", "Cannot remove the data of a table which was not created");
+        }
+    }
+};
+
+BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
+    ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode)
+{
+    /// The hidden objects are named after the UUID of the table, which is assigned here, before the table exists.
+    auto database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
+    const bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
+    assertOrSetUUID(create, database);
+    if (database->isTableExist(create.getTable(), getContext()))
+    {
+        if (create.if_not_exists)
+            return {};
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists",
+            backQuoteIfNeed(create.getDatabase()), backQuoteIfNeed(create.getTable()));
+    }
+
+    const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
+    StorageInMemoryMetadata metadata;
+    metadata.ivf_organization = makeIvfOrganization(create);
+    createIvfInnerObjects(table_id, metadata, getContext());
+
+    /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
+    /// the training; it is added to the database after the training.
+    UnpublishedTablePtr table;
+    std::optional<IvfTraining> training;
+    try
+    {
+        DDLGuardPtr ddl_guard;
+        if (!doCreateTable(create, properties, ddl_guard, mode, &table))
+        {
+            dropIvfInnerObjects(table_id, getContext());
+            return {};
+        }
+        ddl_guard.reset();
+        /// The UUID was assigned above, not by the user.
+        table->clear_caches = table->clear_caches && has_explicit_uuid;
+        training.emplace(prepareIvfTraining(table_id, metadata, getContext()));
+    }
+    catch (...)
+    {
+        table.reset();
+        dropIvfInnerObjects(table_id, getContext());
+        throw;
+    }
+
+    auto add_table = [table, query = query_ptr, context = getContext()]
+    {
+        auto & create_query = query->as<ASTCreateQuery &>();
+        table->ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
+        if (table->database->isTableExist(create_query.getTable(), context))
+        {
+            if (create_query.if_not_exists)
+            {
+                table->ddl_guard.reset();
+                return false;
+            }
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} was created while its centroids were trained",
+                backQuoteIfNeed(create_query.getDatabase()), backQuoteIfNeed(create_query.getTable()));
+        }
+        if (table->clear_caches)
+            context->clearCaches();
+        table->database->createTable(context, create_query.getTable(), table->storage, query);
+        table->published = true;
+        return true;
+    };
+    auto start_table = [table, query = query_ptr, context = getContext()]
+    {
+        /// As in doCreateTable, the table is started under the DDL guard.
+        table->storage->startup();
+        table->ddl_guard.reset();
+        auto & create_query = query->as<ASTCreateQuery &>();
+        addTableDependencies(create_query, query, context);
+    };
+
+    BlockIO io;
+    io.pipeline = makeIvfCreatePipeline(std::move(*training), std::move(add_table), std::move(start_table), getContext());
+    return io;
 }
 
 namespace
@@ -3240,8 +3424,13 @@ catch (...)
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
-                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode)
+                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
+                                           UnpublishedTablePtr * unpublished)
 {
+    if (unpublished && (create.isTemporary() || create.attach || create.has_attach_from_path || create.as_table_function))
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Only CREATE of a table with an engine can be split from adding it to the database");
+
     if (create.isTemporary())
     {
         if (create.if_not_exists && getContext()->tryResolveStorageID({"", create.getTable()}, Context::ResolveExternal))
@@ -3280,6 +3469,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
+
+    /// References of the table to itself in __ivfAssign are replaced by its IVF centroids dictionary, which needs the
+    /// UUID.
+    ColumnsDescription columns = properties.columns;
+    if (!create.attach && isIvfOrganizedCreateQuery(create) && create.columns_list && create.columns_list->columns
+        && rewriteIvfSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(columns));
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
     auto storage_already_exists_error_code = create.is_dictionary ? ErrorCodes::DICTIONARY_ALREADY_EXISTS : ErrorCodes::TABLE_ALREADY_EXISTS;
@@ -3494,7 +3690,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         {
             try
             {
-                res = database->maybeCreateTableInExternalCatalog(getContext(), create, properties.columns);
+                res = database->maybeCreateTableInExternalCatalog(getContext(), create, columns);
             }
             catch (const Exception & e)
             {
@@ -3511,7 +3707,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 data_path,
                 getContext(),
                 getContext()->getGlobalContext(),
-                properties.columns,
+                columns,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
@@ -3560,7 +3756,23 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// A table created with the UUID of a dropped table gets its data path and part names,
     /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+    const bool clear_caches = has_explicit_uuid && !create.attach_short_syntax && !internal
+        && !getContext()->isDDLOrOnClusterInternal();
+
+    if (unpublished)
+    {
+        auto table = std::make_shared<UnpublishedTable>();
+        table->storage = std::move(res);
+        table->database = std::move(database);
+        /// In ClickHouse Cloud, the lock is moved above for Shared databases, which do not get here: ClusteredVectorMergeTree is
+        /// refused in databases other than Atomic (see createTable).
+        table->uuid_lock = std::move(uuid_lock); // NOLINT(bugprone-use-after-move)
+        table->clear_caches = clear_caches;
+        *unpublished = std::move(table);
+        return true;
+    }
+
+    if (clear_caches)
         getContext()->clearCaches();
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);

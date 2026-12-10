@@ -45,6 +45,8 @@ namespace ProfileEvents
 namespace DB
 {
 
+class IvfMergeObserver;
+
 class MergeTask;
 using MergeTaskPtr = std::shared_ptr<MergeTask>;
 class RowsSourcesTemporaryFile;
@@ -227,6 +229,10 @@ private:
         ProjectionDescriptionRawPtr projection{nullptr};
         /// This will be either nullptr or new_data_part, so raw pointer is ok.
         IMergeTreeDataPart * parent_part{nullptr};
+        /// An observer of the merge (the Observer pattern): it sees every block of the new part in the order in which the block is
+        /// written, and is notified when the merge finishes. It reads the merged rows without changing them, so it can collect
+        /// information about the new part along the way. Null when the table does not observe its merges.
+        std::shared_ptr<IvfMergeObserver> ivf_merge_observer;
         MergedPartOffsetsPtr merged_part_offsets;
         ContextPtr context{nullptr};
         time_t time_of_merge{0};

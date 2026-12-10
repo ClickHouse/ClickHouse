@@ -1,0 +1,4 @@
+Without SELECT on cid: not rewritten, every cluster is read
+[1,3,4]
+With SELECT on cid: only the nearest cluster is read
+[1,3]
