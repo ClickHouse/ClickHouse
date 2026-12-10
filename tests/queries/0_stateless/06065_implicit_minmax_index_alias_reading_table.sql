@@ -48,3 +48,21 @@ SELECT count() FROM t_alias_reads_table WHERE id IN t_alias_keys;
 
 DROP TABLE t_alias_reads_table;
 DROP TABLE t_alias_keys;
+
+-- The referenced table is empty at CREATE (#138642): an index over the set built then would skip
+-- granules with matching rows, which needs granules smaller than the 10000 keys.
+DROP TABLE IF EXISTS t_alias_reads_empty;
+DROP TABLE IF EXISTS t_alias_empty_keys;
+
+CREATE TABLE t_alias_empty_keys (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_alias_reads_empty (id UInt64, value UInt64, outside UInt8 ALIAS id NOT IN t_alias_empty_keys)
+ENGINE = MergeTree ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 1, index_granularity = 8192;
+
+INSERT INTO t_alias_empty_keys SELECT number FROM numbers(10000);
+INSERT INTO t_alias_reads_empty SELECT number, number FROM numbers(100000);
+
+SELECT 'empty at create', count() FROM t_alias_reads_empty WHERE id IN t_alias_empty_keys;
+
+DROP TABLE t_alias_reads_empty;
+DROP TABLE t_alias_empty_keys;

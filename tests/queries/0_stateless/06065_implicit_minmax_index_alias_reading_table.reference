@@ -10,3 +10,4 @@ attach	auto_minmax_index_parity
 alter	auto_minmax_index_lit
 alter	auto_minmax_index_parity
 10000
+empty at create	10000
