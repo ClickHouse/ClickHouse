@@ -1,7 +1,6 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
 #include <Processors/Port.h>
 #include <QueryPipeline/printPipeline.h>
-#include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -264,13 +263,7 @@ String ExecutingPipeline::dump() const
     statuses.reserve(processors->size());
 
     for (const auto & processor : *processors)
-    {
-        WriteBufferFromOwnString buffer;
-        buffer << "(" << processor->getNumExecutedJobs() << " jobs)";
-        processor->setDescription(buffer.str());
-
         statuses.emplace_back(records.at(processor.get()).last_status);
-    }
 
     WriteBufferFromOwnString out;
     printPipeline(*processors, statuses, out);

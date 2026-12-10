@@ -73,7 +73,6 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
     try
     {
         processor.work();
-        ++processor.num_executed_jobs;
         reportReadProgress(options, processor);
     }
     catch (Exception & exception)
