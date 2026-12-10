@@ -28,7 +28,7 @@ void collectRowPolicyFilters(
         std::move(result),
         context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER));
 
-    for (const auto & underlying : storage.getUnderlyingStorages())
+    for (const auto & underlying : storage.getUnderlyingStorages(context))
         if (underlying.storage)
             collectRowPolicyFilters(*underlying.storage, underlying.storage_id, context, result, visited);
 }

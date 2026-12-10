@@ -1337,7 +1337,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
             table = view->tryGetTargetTable();
             continue;
         }
-        auto underlying = table->getUnderlyingStorages();
+        auto underlying = table->getUnderlyingStorages(context);
         table = underlying.size() == 1 ? underlying.front().storage : nullptr;
     }
     if (unknown)

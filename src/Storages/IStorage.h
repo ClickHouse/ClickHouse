@@ -152,12 +152,14 @@ public:
     /// `Merge` is not listed: it resolves the policies of its children itself, per child.
     /// Each one comes with the name this storage found it by: its row policies are looked up by that name,
     /// because a concurrent `EXCHANGE TABLES` can change its current name.
+    /// They are found in `context`, the context of the query: a read of this storage in the same query finds the same
+    /// storages, so it reads the ones whose row policies the query applied.
     struct UnderlyingStorage
     {
         StoragePtr storage;
         StorageID storage_id;
     };
-    virtual std::vector<UnderlyingStorage> getUnderlyingStorages() const { return {}; }
+    virtual std::vector<UnderlyingStorage> getUnderlyingStorages(const ContextPtr & /*context*/) const { return {}; }
 
     /// Returns true if the storage is a view of a table or another view.
     virtual bool isView() const { return false; }
