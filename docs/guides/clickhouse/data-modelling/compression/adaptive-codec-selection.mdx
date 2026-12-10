@@ -38,10 +38,8 @@ OPTIMIZE TABLE adaptive;
 The [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function shows which codec the blocks of each column use:
 
 ```sql
-SELECT column, sumMap(codec_block_counts) AS codec_block_counts
-FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
-GROUP BY column
-ORDER BY column;
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
 ```
 
 ```text
@@ -87,53 +85,137 @@ To watch selection at work, insert a third batch into the table from above. It s
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
 ```
 
-[`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) shows the codecs of every part:
+[`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) shows the codecs and the size of each column in every part:
 
 ```sql
-SELECT part_name, column, sumMap(codec_block_counts) AS codec_block_counts
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
 FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
-GROUP BY part_name, column
 ORDER BY part_name, column;
 ```
 
 ```text
-   ┌─part_name─┬─column──┬─codec_block_counts─┐
-1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │
-2. │ all_1_2_1 │ user_id │ {'NONE':245}       │
-3. │ all_3_3_0 │ time    │ {'LZ4':62}         │
-4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │
-   └───────────┴─────────┴────────────────────┘
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
 ```
 
-The merged part `all_1_2_1` has its own codecs. The new part `all_3_3_0` still uses the default `LZ4` on every block.
+The merged part `all_1_2_1` has its own codecs. The new part `all_3_3_0` still uses the default `LZ4` on every block. In the merged part, two million `time` values take 392 KiB. In the new part, one million of them take 3.83 MiB, until a merge rewrites them.
 
 Keep in mind when you use this function:
 
+- It returns one row for every stream of a column in every part. A `Nullable` or `String` column has more than one stream. For one row per column, group by `column` and use `sumMap(codec_block_counts)`.
 - It names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`.
 - It returns no counts for `Compact` parts.
 - Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
 
-[`system.parts_columns`](/reference/system-tables/parts_columns) shows what the codecs mean for the size of each column:
+## Worked example {#worked-example}
+
+This example uses the [Cell Towers](/get-started/sample-datasets/cell-towers) dataset, 43 million rows of integers, dates and coordinates. Load it from the public file:
 
 ```sql
-SELECT name AS part_name, column,
-    formatReadableSize(column_data_compressed_bytes) AS compressed_size,
-    formatReadableSize(column_data_uncompressed_bytes) AS uncompressed_size
-FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 'adaptive' AND active
-ORDER BY part_name, column;
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+To see what selection contributes, make a copy with selection turned off. Then merge both tables into one part each, so that every block has been through a merge:
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+Compare the size of the two tables:
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
 ```
 
 ```text
-   ┌─part_name─┬─column──┬─compressed_size─┬─uncompressed_size─┐
-1. │ all_1_2_1 │ time    │ 392.12 KiB      │ 7.63 MiB          │
-2. │ all_1_2_1 │ user_id │ 15.26 MiB       │ 15.26 MiB         │
-3. │ all_3_3_0 │ time    │ 3.83 MiB        │ 3.81 MiB          │
-4. │ all_3_3_0 │ user_id │ 7.66 MiB        │ 7.63 MiB          │
-   └───────────┴─────────┴─────────────────┴───────────────────┘
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
 ```
 
-In the merged part, two million `time` values take 392 KiB. In the new part, one million of them take 3.83 MiB, until a merge rewrites them.
+With selection the table is 15.7% smaller. Most of that comes from four columns:
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+`samples` is 30% smaller. `created`, `lat` and `lon` are each about 20% smaller. `mergeTreeCodecBlockCounts` shows what was chosen for them. It prints `ZSTD(3)` as `ZSTD(1)`, as noted above.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts─────────────────────────────┐
+1. │ created │ {'T64, ZSTD(1)':2131,'ZSTD(1)':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD(1)':2230,'ZSTD(1)':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD(1)':2146,'ZSTD(1)':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD(1)':2627,'ZSTD(1)':14}     │
+   └─────────┴────────────────────────────────────────────────┘
+```
+
+- `samples` holds small counts and `created` is part of the ordering key. The values within a block need few bits, which is what `T64` stores.
+- `ALP` stores a float that is really a decimal number as an integer. It wins on the blocks of `lat` and `lon` where almost all coordinates have six decimal digits or fewer.
+- Along `lat` the chosen codec changes more than a thousand times. No codec set for the whole column could follow the data like this:
+
+<Frame>
+![The codec of each compressed block of the lat column, with the blocks whose codec is not the smallest in black](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+Each box is one compressed block, read left to right and top to bottom. Selection samples one block in eight, so it does not always write the smallest result. The 447 black blocks, 8.5% of the column, are the ones where trying every codec (`adaptive_codec_selection_period = 1`, at the cost of slower merges) would have chosen differently. They make `lat` 1.4% larger than it could be and the whole table 1.2% larger. The default gets 94% of the possible saving.
 
 ## FAQ {#faq}
 
