@@ -38,6 +38,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Storages/ColumnsDescription.h>
@@ -66,6 +67,7 @@ namespace Setting
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
     extern const SettingsBool use_statistics_for_sum_avg_aggregation;
+    extern const SettingsBool use_primary_key_for_group_by_count;
 }
 
 namespace FailPoints
@@ -588,6 +590,18 @@ struct MinMaxProjectionCandidate
     Block block;
 };
 
+/// Name of the input of `PrimaryKeyCountCandidate::dag` that takes the `count` states, as `count` is named in a projection.
+static constexpr const char * PRIMARY_KEY_COUNT_COLUMN_NAME = "count()";
+
+/// `GROUP BY` keys computed from leading primary key columns, with only `count` aggregates.
+struct PrimaryKeyCountCandidate
+{
+    /// Inputs are primary key columns and `PRIMARY_KEY_COUNT_COLUMN_NAME`, outputs are the query keys and aggregates.
+    ActionsDAG dag;
+    /// Number of leading primary key columns that must not change in a counted granule.
+    size_t prefix_size = 0;
+};
+
 /// An aggregate that can be answered for the parts that have column statistics materialized: `count` from the
 /// number of rows, `min`, `max`, `sum`, `avg` and `sumCount` from the statistics.
 struct StatisticsAggregate
@@ -628,6 +642,9 @@ struct AggregateProjectionCandidates
 {
     VectorWithMemoryTracking<AggregateProjectionCandidate> real;
     std::optional<MinMaxProjectionCandidate> minmax_projection;
+
+    /// If set, try to count the granules with constant `GROUP BY` keys from the primary index.
+    std::optional<PrimaryKeyCountCandidate> primary_key_count;
 
     /// This flag means that DAG for projection candidate should be used in FilterStep.
     bool has_filter = false;
@@ -835,6 +852,64 @@ static bool canMinMaxCountProjectionMatchAggregates(const AggregateDescriptions 
     return true;
 }
 
+/// `compareAt` equality of these types is `GROUP BY` equality, unlike floats with different `NaN` payloads.
+static bool isIndexEqualityGroupByEquality(const DataTypePtr & type)
+{
+    WhichDataType which(removeNullable(removeLowCardinality(type)));
+    return which.isInteger() || which.isDecimal() || which.isStringOrFixedString() || which.isDateOrDate32OrDateTimeOrDateTime64()
+        || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
+/// Match the `GROUP BY` keys to plain columns of the primary key, and the aggregates to `count`.
+static std::optional<PrimaryKeyCountCandidate> getPrimaryKeyCountCandidate(
+    QueryDAG & query,
+    const DAGIndex & query_index,
+    const Names & keys,
+    const AggregateDescriptions & aggregates,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context,
+    size_t max_set_size_for_match)
+{
+    const auto & primary_key = metadata->getPrimaryKey();
+    if (std::ranges::contains(primary_key.column_names, PRIMARY_KEY_COUNT_COLUMN_NAME))
+        return {};
+
+    AggregateProjectionInfo info;
+    info.before_aggregation = primary_key.expression->getActionsDAG().clone();
+    info.keys = info.before_aggregation->findInOutputs(primary_key.column_names);
+    AggregateDescription count;
+    count.function = std::make_shared<AggregateFunctionCount>(DataTypes{});
+    count.column_name = PRIMARY_KEY_COUNT_COLUMN_NAME;
+    info.aggregates.push_back(std::move(count));
+    info.context = context;
+
+    /// Counted granules are inside the exact ranges, where the filter is true, so the filter is not matched.
+    const auto * filter_node = std::exchange(query.filter_node, nullptr);
+    auto dag = analyzeAggregateProjection(info, query, query_index, keys, aggregates, max_set_size_for_match);
+    query.filter_node = filter_node;
+    if (!dag)
+        return {};
+
+    size_t prefix_size = 0;
+    for (const auto * input : dag->getInputs())
+    {
+        if (input->result_name == PRIMARY_KEY_COUNT_COLUMN_NAME)
+            continue;
+
+        /// The index holds key expressions as computed at insert, so only plain columns give the values.
+        size_t pos = std::ranges::find(primary_key.column_names, input->result_name) - primary_key.column_names.begin();
+        if (pos == primary_key.column_names.size() || info.keys[pos]->type != ActionsDAG::ActionType::INPUT
+            || !isIndexEqualityGroupByEquality(input->result_type))
+            return {};
+        prefix_size = std::max(prefix_size, pos + 1);
+    }
+
+    if (prefix_size == 0)
+        return {};
+
+    return PrimaryKeyCountCandidate{.dag = std::move(*dag), .prefix_size = prefix_size};
+}
+
 static AggregateProjectionCandidates getAggregateProjectionCandidates(
     QueryPlan::Node & node,
     AggregatingStep & aggregating,
@@ -858,8 +933,16 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         && !reading.getMutationsSnapshot()->hasLightweightDeletedMask()
         && canMinMaxCountProjectionMatchAggregates(aggregates);
     bool can_use_statistics = allow_implicit_projections && keys.empty();
+    bool can_use_primary_key_count = allow_implicit_projections
+        && context->getSettingsRef()[Setting::use_primary_key_for_group_by_count]
+        && !keys.empty()
+        && metadata->hasPrimaryKey()
+        && std::ranges::all_of(
+            aggregates, [](const auto & aggregate) { return typeid_cast<const AggregateFunctionCount *>(aggregate.function.get()); })
+        && !reading.isParallelReadingEnabled()
+        && !reading.getMergeTreeData().hasEnabledMaskingPolicies(context);
 
-    if (!can_use_minmax_projection && !can_use_statistics && agg_projections.empty())
+    if (!can_use_minmax_projection && !can_use_statistics && !can_use_primary_key_count && agg_projections.empty())
         return candidates;
 
     QueryDAG dag;
@@ -875,7 +958,10 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     candidates.optimize_constant_columns_after_filter = dag.optimize_constant_columns_after_filter;
     /// We can't use minmax projection if filter has non-deterministic functions.
     if (dag.filter_node && !VirtualColumnUtils::isDeterministicInScopeOfQuery(dag.filter_node))
+    {
         can_use_minmax_projection = false;
+        can_use_primary_key_count = false;
+    }
 
     if (can_use_minmax_projection)
     {
@@ -958,6 +1044,10 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             dag.filter_node = original_filter;
         }
     }
+
+    if (can_use_primary_key_count && !candidates.minmax_projection)
+        candidates.primary_key_count
+            = getPrimaryKeyCountCandidate(dag, query_index, keys, aggregates, metadata, context, max_set_size_for_match);
 
     /// When no projection can serve the aggregation, try to answer it directly
     /// from per-part column statistics.
@@ -1050,6 +1140,9 @@ static constexpr const char * EXACT_COUNT_PROJECTION_NAME = "_exact_count_projec
 
 /// Pseudo projection name used to indicate aggregation from column statistics
 static constexpr const char * STATISTICS_PROJECTION_NAME = "_statistics_projection";
+
+/// Pseudo projection name used to indicate counting from the primary index
+static constexpr const char * PRIMARY_KEY_COUNT_PROJECTION_NAME = "_primary_key_count_projection";
 
 /// Compute the states of the aggregate functions over the parts whose column statistics
 /// can answer them exactly, and remove such parts from `remaining_select_result`. Returns a block
@@ -1312,6 +1405,149 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
+/// Count the granules in which the primary key prefix does not change: index rows `g` and `g + 1` bound the rows of granule `g`.
+/// Cuts them from `remaining_select_result` and returns one row of keys and `count` state per run of such granules.
+static Block makeBlockFromPrimaryKey(
+    const PrimaryKeyCountCandidate & candidate,
+    bool has_filter,
+    ReadFromMergeTree::AnalysisResult & remaining_select_result,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const StorageMetadataPtr & metadata,
+    const LoggerPtr & logger)
+{
+    const auto & inputs = candidate.dag.getInputs();
+    const auto & key_column_names = metadata->getPrimaryKey().column_names;
+
+    MutableColumns columns;
+    /// The position in the primary key of the column of each input, or none for the input of `count` states.
+    VectorWithMemoryTracking<std::optional<size_t>> key_positions;
+    for (const auto * input : inputs)
+    {
+        columns.push_back(input->result_type->createColumn());
+        if (input->result_name == PRIMARY_KEY_COUNT_COLUMN_NAME)
+            key_positions.emplace_back();
+        else
+            key_positions.emplace_back(std::ranges::find(key_column_names, input->result_name) - key_column_names.begin());
+    }
+
+    size_t counted_parts = 0;
+    size_t counted_ranges = 0;
+    size_t counted_marks = 0;
+    size_t counted_rows = 0;
+
+    for (auto & part_with_ranges : remaining_select_result.parts_with_ranges)
+    {
+        const auto & part = part_with_ranges.data_part;
+        MarkRanges counted;
+        MarkRanges to_read;
+
+        /// A lightweight delete hides rows, and a pending alter changes the values, that the index does not know about.
+        IMergeTreeDataPart::IndexPtr index;
+        if (!part->hasLightweightDelete() && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
+            index = part->getIndex();
+
+        /// The index can keep fewer columns in memory, see `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`.
+        if (!index || index->size() < candidate.prefix_size)
+        {
+            part_with_ranges.exact_ranges.clear();
+            continue;
+        }
+
+        /// It includes the final mark, which holds the last row of the part, when the part has one.
+        const size_t index_rows = index->front()->size();
+        auto is_counted = [&](size_t mark)
+        {
+            if (mark + 1 >= index_rows)
+                return false;
+            for (size_t i = 0; i < candidate.prefix_size; ++i)
+                if ((*index)[i]->compareAt(mark, mark + 1, *(*index)[i], 1) != 0)
+                    return false;
+            return true;
+        };
+
+        const auto & exact_ranges = part_with_ranges.exact_ranges;
+        size_t exact_range = 0;
+        for (const auto & range : part_with_ranges.ranges)
+        {
+            for (size_t mark = range.begin; mark < range.end; ++mark)
+            {
+                /// With a filter, only the granules in which the primary key analysis proves it true for every row.
+                while (exact_range < exact_ranges.size() && exact_ranges[exact_range].end <= mark)
+                    ++exact_range;
+                bool in_exact_range = exact_range < exact_ranges.size() && exact_ranges[exact_range].begin <= mark;
+
+                auto & target = (!has_filter || in_exact_range) && is_counted(mark) ? counted : to_read;
+                if (!target.empty() && target.back().end == mark)
+                    ++target.back().end;
+                else
+                    target.emplace_back(mark, mark + 1);
+            }
+        }
+
+        /// Adjacent counted granules share the prefix values, so each run is one row.
+        for (const auto & run : counted)
+        {
+            size_t rows = part->index_granularity->getRowsCountInRange(run);
+            for (size_t i = 0; i < inputs.size(); ++i)
+            {
+                if (key_positions[i])
+                {
+                    columns[i]->insert((*(*index)[*key_positions[i]])[run.begin]);
+                }
+                else
+                {
+                    auto & count_column = assert_cast<ColumnAggregateFunction &>(*columns[i]);
+                    count_column.insertDefault();
+                    AggregateFunctionCount::set(count_column.getData().back(), rows);
+                }
+            }
+            counted_rows += rows;
+            counted_marks += run.getNumberOfMarks();
+        }
+
+        if (!counted.empty())
+            ++counted_parts;
+        counted_ranges += counted.size();
+        remaining_select_result.selected_ranges += to_read.size();
+        remaining_select_result.selected_ranges -= part_with_ranges.ranges.size();
+        part_with_ranges.ranges = std::move(to_read);
+        part_with_ranges.exact_ranges = std::move(counted);
+    }
+
+    remaining_select_result.selected_marks -= counted_marks;
+    remaining_select_result.selected_rows -= counted_rows;
+
+    /// Leaving the regular aggregation pays only when most rows are counted.
+    if (counted_rows == 0 || counted_rows < remaining_select_result.selected_rows)
+        return {};
+
+    auto & parts_with_ranges = remaining_select_result.parts_with_ranges;
+    size_t filtered_parts = std::erase_if(parts_with_ranges, [](const auto & part_with_ranges) { return part_with_ranges.ranges.empty(); });
+    remaining_select_result.selected_parts = parts_with_ranges.size();
+    /// The original result may have exceeded_row_limits set because the full table scan was over
+    /// the limit. The reduced result will be re-checked during execution.
+    remaining_select_result.exceeded_row_limits = false;
+    remaining_select_result.exact_ranges_excluded = true;
+
+    auto & stat = remaining_select_result.projection_stats.emplace_back();
+    stat.name = PRIMARY_KEY_COUNT_PROJECTION_NAME;
+    stat.selected_parts = counted_parts;
+    stat.selected_marks = counted_marks;
+    stat.selected_ranges = counted_ranges;
+    stat.selected_rows = counted_rows;
+    stat.filtered_parts = filtered_parts;
+    auto message = PreformattedMessage::create(
+        "Count by primary key is applied: {} granules with {} rows are counted from the primary index. Filtered parts: {}",
+        counted_marks, counted_rows, filtered_parts);
+    stat.description = message.text;
+    LOG_DEBUG(logger, message);
+
+    Block block;
+    for (size_t i = 0; i < inputs.size(); ++i)
+        block.insert(ColumnWithTypeAndName(std::move(columns[i]), inputs[i]->result_type, inputs[i]->result_name));
+    return block;
+}
+
 static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
 {
     IQueryPlanStep * step = node.step.get();
@@ -1435,6 +1671,8 @@ UseProjectionsResult optimizeUseAggregateProjections(
     size_t exact_count = 0;
     /// Stores one row of aggregate function states computed from column statistics.
     Block statistics_block;
+    /// Stores the keys and `count` states of the granules counted from the primary index.
+    Block primary_key_count_block;
     ReadFromMergeTree::AnalysisResultPtr parent_reading_select_result;
     ReadFromMergeTree::AnalysisResultPtr inexact_ranges_select_result;
     if (candidates.minmax_projection)
@@ -1465,10 +1703,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
         if (statistics_block.empty())
             return result;
     }
-    else if (!candidates.real.empty() || !candidates.only_count_column.empty())
+    else if (!candidates.real.empty() || !candidates.only_count_column.empty() || candidates.primary_key_count)
     {
         parent_reading_select_result = reading->getAnalyzedResult();
-        bool find_exact_ranges = !candidates.only_count_column.empty();
+        bool find_exact_ranges = !candidates.only_count_column.empty() || candidates.primary_key_count.has_value();
         if (!parent_reading_select_result || (!parent_reading_select_result->has_exact_ranges && find_exact_ranges))
             parent_reading_select_result = reading->selectRangesToRead(find_exact_ranges);
         if (hypothetical)
@@ -1665,8 +1903,17 @@ UseProjectionsResult optimizeUseAggregateProjections(
             }
         }
 
-        /// No suitable projection found, and exact count optimization is not used.
-        if (!best_candidate && exact_count == 0)
+        if (!best_candidate && candidates.primary_key_count)
+        {
+            /// Like for the exact count, the copy keeps the ranges that are not counted, to be read.
+            inexact_ranges_select_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*parent_reading_select_result);
+            primary_key_count_block = makeBlockFromPrimaryKey(
+                *candidates.primary_key_count, candidates.has_filter, *inexact_ranges_select_result,
+                reading->getMutationsSnapshot(), metadata, logger);
+        }
+
+        /// No suitable projection found, and neither exact count nor count by primary key is used.
+        if (!best_candidate && exact_count == 0 && primary_key_count_block.empty())
         {
             if (hypothetical)
                 recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
@@ -1731,6 +1978,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     if (best_candidate)
         selected_projection_name = best_candidate->projection->name;
 
+    const bool use_primary_key_count = !primary_key_count_block.empty();
     const bool is_local_plan_for_initiator = reading->isParallelReplicasLocalPlanForInitiator();
     bool is_parallel_reading_on_remote_replicas = reading->isParallelReadingEnabled() && !is_local_plan_for_initiator;
     /// Add reading from projection step.
@@ -1767,6 +2015,22 @@ UseProjectionsResult optimizeUseAggregateProjections(
         projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
 
         selected_projection_name = STATISTICS_PROJECTION_NAME;
+        has_parent_parts = !inexact_ranges_select_result->parts_with_ranges.empty();
+        if (has_parent_parts)
+            reading->setAnalyzedResult(std::move(inexact_ranges_select_result));
+        else
+            short_circuited_with_prepared_source = true;
+    }
+    else if (use_primary_key_count)
+    {
+        /// Count by primary key: like the exact count below, the block with keys and `count` states is a prepared
+        /// source, and the granules that are not counted are read. It is declined with parallel replicas.
+        chassert(inexact_ranges_select_result);
+
+        projection_reading = std::make_unique<ReadFromPreparedSource>(
+            Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(primary_key_count_block)))));
+
+        selected_projection_name = PRIMARY_KEY_COUNT_PROJECTION_NAME;
         has_parent_parts = !inexact_ranges_select_result->parts_with_ranges.empty();
         if (has_parent_parts)
             reading->setAnalyzedResult(std::move(inexact_ranges_select_result));
@@ -1893,6 +2157,13 @@ UseProjectionsResult optimizeUseAggregateProjections(
             aggregate_projection_node->step
                 = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(best_candidate->dag));
 
+        aggregate_projection_node->children.push_back(&projection_reading_node);
+    }
+    else if (use_primary_key_count)
+    {
+        aggregate_projection_node = &nodes.emplace_back();
+        aggregate_projection_node->step = std::make_unique<ExpressionStep>(
+            projection_reading_node.step->getOutputHeader(), std::move(candidates.primary_key_count->dag));
         aggregate_projection_node->children.push_back(&projection_reading_node);
     }
     else /// trivial count optimization

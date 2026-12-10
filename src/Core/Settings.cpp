@@ -2501,6 +2501,17 @@ Possible values:
 - 1 — Enabled.
 )", 0, \
         {"26.11", false, true, "New setting to answer `sum`, `avg`, `sumCount` and `count(column)` aggregations without `GROUP BY` and filters from per-part column statistics. previous_value=false so `compatibility` with versions before 26.11 keeps the optimization disabled and restores the pre-existing plan."}) \
+    DECLARE(Bool, use_primary_key_for_group_by_count, true, R"(
+Answer `count` grouped by columns of the primary key from the primary index, for the granules in which these columns and all primary key columns before them do not change. Only the other granules are read.
+
+A granule qualifies when its first row and the first row of the next granule (or the last row of the part) have equal values in the primary key columns up to the last one used by `GROUP BY`. With a filter, a granule qualifies only if the primary key analysis proves the filter true for all its rows. The `GROUP BY` keys must be computed from plain primary key columns or subcolumns of integer, `Decimal`, string, date and time, `Enum`, `UUID` or IP address types. Requires `optimize_use_implicit_projections`.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to answer `count` grouped by primary key columns from the primary index for the granules in which these columns do not change, reading only the other granules. previous_value=false so `compatibility` with versions before 26.12 keeps the optimization disabled."}) \
     DECLARE(Bool, use_top_k_dynamic_filtering, true, R"(
 Enable dynamic filtering optimization when executing a `ORDER BY <column> LIMIT n` query.
 

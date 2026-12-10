@@ -521,6 +521,7 @@ SELECT count() > 0 FROM (
             ON c.org = f.org AND c.sub = f.sub
     ) AS t
     WHERE t.org = 'TARGET'
+    SETTINGS use_primary_key_for_group_by_count = 0
 ) WHERE toUInt64OrZero(extract(explain, 'Granules: ([0-9]+)/')) < toUInt64OrZero(extract(explain, 'Granules: [0-9]+/([0-9]+)'));
 
 SELECT 'INNER JOIN ON, cross-type LowCardinality equi-key above a grouped input, join_use_nulls: result';
