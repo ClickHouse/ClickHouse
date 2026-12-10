@@ -56,6 +56,7 @@
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/DataTypesCache.h>
+#include <DataTypes/TypeTree.h>
 
 
 #include <IO/ReadBufferFromMemory.h>
@@ -335,6 +336,17 @@ String jsonElementToString(const typename JSONParser::Element & element, const F
     WriteBufferFromOwnString buf;
     jsonElementToString<JSONParser>(element, buf, format_settings);
     return buf.str();
+}
+
+/// The text of a floating-point JSON number: as written in the input when the parser kept it, else the shortest text
+/// of its `Float64`. Points into the parsed document or into `buffer`.
+template <typename JSONParser>
+std::string_view jsonDoubleText(const typename JSONParser::Element & element, const FormatSettings & format_settings, String & buffer)
+{
+    if (auto text = element.getNumberText())
+        return *text;
+    buffer = jsonElementToString<JSONParser>(element, format_settings);
+    return buffer;
 }
 
 /// A message quotes untrusted input, so producing one must not recurse deeply or grow huge.
@@ -930,12 +942,11 @@ public:
         }
         else if (insert_settings.allow_type_conversion && element.isDouble() && !format_settings.read_datetime_number_as_raw_value)
         {
-            /// A fractional number is a Unix timestamp truncated to whole seconds. Parse its shortest round-trip
-            /// text through the shared row-input reader so precision-overflow (e.g. `1e39`) is rejected and a
-            /// negative value is clamped to the epoch, matching the row input path. Parity holds only up to
-            /// `Float64` precision: the DOM parser has already rounded the literal, so a value it cannot represent
-            /// exactly can cross the second boundary (`1703363853.9999999` arrives here as `1703363854.0`).
-            String str_value = jsonElementToString<JSONParser>(element, format_settings);
+            /// A fractional number is a Unix timestamp truncated to whole seconds. Parse its text through the
+            /// shared row-input reader so precision-overflow (e.g. `1e39`) is rejected and a negative value is
+            /// clamped to the epoch, matching the row input path.
+            String buffer;
+            std::string_view str_value = jsonDoubleText<JSONParser>(element, format_settings, buffer);
             ReadBufferFromMemory buf(str_value);
             if (!tryReadDateTimeAsNumber(value, buf, saturate) || !buf.eof())
             {
@@ -1066,10 +1077,8 @@ public:
         {
             case ElementType::DOUBLE:
             {
-                // Try to preserve precision by converting to string first
-                // This avoids floating-point precision loss during decimal conversion
-                String str_value = jsonElementToString<JSONParser>(element, format_settings);
-                auto rb = ReadBufferFromMemory{str_value};
+                String buffer;
+                auto rb = ReadBufferFromMemory{jsonDoubleText<JSONParser>(element, format_settings, buffer)};
 
                 if (SerializationDecimal<DecimalType>::tryReadText(value, rb, DecimalUtils::max_precision<DecimalType>, scale))
                 {
@@ -1186,8 +1195,9 @@ public:
                     /// Convert through decimal text rather than `Float64` arithmetic to preserve sub-second
                     /// precision: `convertToDecimal` computes `0.58 * 100 = 57.999...` and truncates to 57 ticks,
                     /// while parsing the text `0.58` at the column scale gives the exact 58 (as the row input path,
-                    /// `CAST` and `toDateTime64` do). Parity holds only up to the `Float64` the DOM parser rounded to.
-                    String str_value = jsonElementToString<JSONParser>(element, format_settings);
+                    /// `CAST` and `toDateTime64` do).
+                    String buffer;
+                    std::string_view str_value = jsonDoubleText<JSONParser>(element, format_settings, buffer);
                     ReadBufferFromMemory buf(str_value);
                     if (!tryReadDateTime64AsNumber(value, scale, buf) || !buf.eof())
                     {
@@ -1304,6 +1314,13 @@ public:
             switch (element.type())
             {
                 case ElementType::DOUBLE:
+                {
+                    /// Seconds at the column scale, as `DecimalNode` reads a number.
+                    String buffer;
+                    auto rb = ReadBufferFromMemory{jsonDoubleText<JSONParser>(element, format_settings, buffer)};
+                    if (SerializationDecimal<Decimal64>::tryReadText(value, rb, DecimalUtils::max_precision<Decimal64>, scale))
+                        break;
+
                     /// Use the non-throwing conversion so that an out-of-range number degrades to the default value.
                     if (!tryConvertToDecimal<DataTypeNumber<Float64>, DataTypeDecimal<Time64>>(element.getDouble(), scale, value))
                     {
@@ -1311,6 +1328,7 @@ public:
                         return false;
                     }
                     break;
+                }
                 case ElementType::UINT64:
                     /// Ticks above the `Int64` range would wrap into a negative time.
                     if (element.getUInt64() > static_cast<UInt64>(std::numeric_limits<Time64::NativeType>::max()))
@@ -3301,6 +3319,11 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                 source_for_exception_message,
                 type->getName());
     }
+}
+
+bool jsonExtractTreeReadsNumberText(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & t) { return isDecimal(t) || isDateTime64(t) || isTime64(t) || isDateTime(t); });
 }
 
 #if USE_SIMDJSON

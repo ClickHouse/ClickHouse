@@ -3175,7 +3175,7 @@ ColumnPtr convertTypedColumnToTyped(
     auto dest_column = dest_type->createColumn();
     auto src_serialization = src_type->getDefaultSerialization();
     auto typed_node = buildJSONExtractTree<JSONParserForConversion>(dest_type, "JSON type conversion");
-    JSONParserForConversion parser;
+    JSONParserForConversion parser(jsonExtractTreeReadsNumberText(*dest_type));
     /// A nested JSON destination reads these object-parser flags, so take them from the format settings as
     /// SerializationJSON::deserializeObject does; a default construction would change stored keys and paths.
     JSONExtractInsertSettings insert_settings;

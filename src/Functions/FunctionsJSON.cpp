@@ -146,7 +146,7 @@ public:
             VectorWithMemoryTracking<Move> moves = prepareMoves(Name::name, arguments, 1, num_index_arguments);
 
             /// Preallocate memory in parser if necessary.
-            JSONParser parser;
+            JSONParser parser(jsonExtractTreeReadsNumberText(*result_type));
             if constexpr (Reservable<JSONParser>)
             {
                 size_t max_size = calculateMaxSize(offsets);
