@@ -153,5 +153,10 @@ FROM (
     SETTINGS use_join_disjunctions_push_down = 1, short_circuit_function_evaluation = 'disable'
 ) WHERE explain ILIKE '%filter column:%';
 
+-- The same for a lambda: `arrayExists` is executed lazily and may throw.
+SELECT t1.k FROM t_disj_throw_left AS t1 INNER JOIN t_disj_throw_right AS t2 ON t1.k = t2.k
+WHERE (t2.b = 1 AND arrayExists(z -> intDiv(10, z) = 10, [t1.x])) OR (t2.b = 2 AND t1.y = 1) ORDER BY t1.k
+SETTINGS use_join_disjunctions_push_down = 1;
+
 DROP TABLE t_disj_throw_left;
 DROP TABLE t_disj_throw_right;
