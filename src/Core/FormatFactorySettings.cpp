@@ -23,7 +23,6 @@ namespace DB
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
-    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, ORCCompression) \
@@ -33,8 +32,7 @@ namespace DB
     M(CLASS_NAME, String) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI) \
-    M(CLASS_NAME, VortexCompression)
+    M(CLASS_NAME, URI)
 
 /*
  * User-specified file format settings for File and URL engines.

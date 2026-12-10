@@ -55,7 +55,7 @@ struct AggregateFunctionUniqUpToData
     UInt8 count = 0;
     char data_ptr[0];
 
-    [[nodiscard]] T load(size_t i) const
+    T load(size_t i) const
     {
         return unalignedLoad<T>(data_ptr + i * sizeof(T));
     }
@@ -65,7 +65,7 @@ struct AggregateFunctionUniqUpToData
         unalignedStore<T>(data_ptr + i * sizeof(T), x);
     }
 
-    [[nodiscard]] size_t size() const
+    size_t size() const
     {
         return count;
     }
@@ -190,34 +190,6 @@ struct AggregateFunctionUniqUpToData<Int256> : AggregateFunctionUniqUpToData<UIn
     }
 };
 
-template <>
-struct AggregateFunctionUniqUpToData<UInt512> : AggregateFunctionUniqUpToData<UInt64>
-{
-    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
-    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
-    {
-        if (count > threshold)
-            return;
-
-        UInt512 value = assert_cast<const ColumnVector<UInt512> &>(column).getData()[row_num];
-        insert(sipHash64(value), threshold);
-    }
-};
-
-template <>
-struct AggregateFunctionUniqUpToData<Int512> : AggregateFunctionUniqUpToData<UInt64>
-{
-    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
-    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
-    {
-        if (count > threshold)
-            return;
-
-        Int512 value = assert_cast<const ColumnVector<Int512> &>(column).getData()[row_num];
-        insert(sipHash64(value), threshold);
-    }
-};
-
 
 template <typename T>
 class AggregateFunctionUniqUpTo final : public IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<T>, AggregateFunctionUniqUpTo<T>>
@@ -232,14 +204,14 @@ public:
     {
     }
 
-    [[nodiscard]] size_t sizeOfData() const override
+    size_t sizeOfData() const override
     {
         return sizeof(AggregateFunctionUniqUpToData<T>) + sizeof(T) * threshold;
     }
 
-    [[nodiscard]] String getName() const override { return "uniqUpTo"; }
+    String getName() const override { return "uniqUpTo"; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
@@ -292,14 +264,14 @@ public:
             num_args = arguments.size();
     }
 
-    [[nodiscard]] size_t sizeOfData() const override
+    size_t sizeOfData() const override
     {
         return sizeof(AggregateFunctionUniqUpToData<UInt64>) + sizeof(UInt64) * threshold;
     }
 
-    [[nodiscard]] String getName() const override { return "uniqUpTo"; }
+    String getName() const override { return "uniqUpTo"; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -397,7 +369,7 @@ AggregateFunctionPtr createAggregateFunctionUniqUpTo(const std::string & name, c
 void registerAggregateFunctionUniqUpTo(AggregateFunctionFactory & factory);
 void registerAggregateFunctionUniqUpTo(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("uniqUpTo", {createAggregateFunctionUniqUpTo, {.description = R"DOC(Calculates the number of distinct values of the argument, but only up to the specified threshold; if the number of distinct values exceeds the threshold, it returns threshold + 1.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {.returns_default_when_only_null = true}});
+    factory.registerFunction("uniqUpTo", {createAggregateFunctionUniqUpTo, {.description = R"DOC(Calculates the number of distinct values of the argument, but only up to the specified threshold; if the number of distinct values exceeds the threshold, it returns threshold + 1.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {true}});
 }
 
 }

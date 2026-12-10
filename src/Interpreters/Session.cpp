@@ -528,14 +528,6 @@ void Session::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
         prepared_client_info->setFromHTTPRequest(request);
 }
 
-void Session::setTLSServerNameIndication(const String & tls_sni)
-{
-    if (session_context)
-        session_context->setTLSServerNameIndication(tls_sni);
-    else
-        prepared_client_info->tls_sni = tls_sni;
-}
-
 void Session::setForwardedFor(const String & forwarded_for)
 {
     if (session_context)
@@ -813,7 +805,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setSettings(session_context->getSettingsRef());
         if (const String database = session_context->getCurrentDatabase(); !database.empty())
             query_context->setCurrentDatabase(database);
-        query_context->addQueryParameters(session_context->getQueryParametersCopy());
+        query_context->addQueryParameters(session_context->getQueryParameters());
     }
 
     /// Query context is ready.

@@ -9,7 +9,6 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -93,9 +92,9 @@ bool parseAccessFlags(IParser::Pos & pos, Expected & expected, AccessFlags & acc
 }
 
 bool parseAccessFlagsWithColumns(IParser::Pos & pos, Expected & expected,
-                                    VectorWithMemoryTracking<std::pair<AccessFlags, Strings>> & access_and_columns)
+                                    std::vector<std::pair<AccessFlags, Strings>> & access_and_columns)
 {
-    VectorWithMemoryTracking<std::pair<AccessFlags, Strings>> res;
+    std::vector<std::pair<AccessFlags, Strings>> res;
 
     auto parse_access_and_columns = [&]
     {
@@ -125,7 +124,7 @@ bool parseAccessRightsElementsWithoutOptions(IParser::Pos & pos, Expected & expe
 
         auto parse_around_on = [&]
         {
-            VectorWithMemoryTracking<std::pair<AccessFlags, Strings>> access_and_columns;
+            std::vector<std::pair<AccessFlags, Strings>> access_and_columns;
             if (!parseAccessFlagsWithColumns(pos, expected, access_and_columns))
                 return false;
 

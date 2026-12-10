@@ -43,61 +43,62 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         ::sort(x.begin(), x.end());
         ::sort(y.begin(), y.end());
 
-        /// F1 - F2 scaled by n1 * n2, so it is exact. It is 0 outside the samples, so both extrema start at 0.
-        Int128 max_s = 0;
-        Int128 min_s = 0;
+        Float64 max_s = std::numeric_limits<Float64>::min();
+        Float64 min_s = std::numeric_limits<Float64>::max();
+        Float64 now_s = 0;
         UInt64 pos_x = 0;
         UInt64 pos_y = 0;
         UInt64 pos_tmp = 0;
         UInt64 n1 = x.size();
         UInt64 n2 = y.size();
 
+        const Float64 n1_d = 1. / static_cast<Float64>(n1);
+        const Float64 n2_d = 1. / static_cast<Float64>(n2);
         const Float64 tol = 1e-7;
 
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
         while (pos_x < x.size() && pos_y < y.size())
         {
-            /// Compare with == first: equal infinities differ by NaN.
-            if (likely(x[pos_x] != y[pos_y] && fabs(x[pos_x] - y[pos_y]) >= tol))
+            if (likely(fabs(x[pos_x] - y[pos_y]) >= tol))
             {
                 if (x[pos_x] < y[pos_y])
                 {
+                    now_s += n1_d;
                     ++pos_x;
                 }
                 else
                 {
+                    now_s -= n2_d;
                     ++pos_y;
                 }
             }
             else
             {
                 pos_tmp = pos_x + 1;
-                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
+                while (pos_tmp < x.size() && unlikely(fabs(x[pos_tmp] - x[pos_x]) <= tol))
                     pos_tmp++;
+                now_s += n1_d * static_cast<Float64>(pos_tmp - pos_x);
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
-                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
+                while (pos_tmp < y.size() && unlikely(fabs(y[pos_tmp] - y[pos_y]) <= tol))
                     pos_tmp++;
+                now_s -= n2_d * static_cast<Float64>(pos_tmp - pos_y);
                 pos_y = pos_tmp;
             }
-            Int128 now_s = static_cast<Int128>(pos_x) * n2 - static_cast<Int128>(pos_y) * n1;
             max_s = std::max(max_s, now_s);
             min_s = std::min(min_s, now_s);
         }
+        now_s += n1_d * static_cast<Float64>(x.size() - pos_x) - n2_d * static_cast<Float64>(y.size() - pos_y);
+        min_s = std::min(min_s, now_s);
+        max_s = std::max(max_s, now_s);
 
-        Int128 d_scaled = 0;
+        Float64 d = 0;
         if (alternative == Alternative::TwoSided)
-            d_scaled = std::max(max_s, -min_s);
+            d = std::max(std::abs(max_s), std::abs(min_s));
         else if (alternative == Alternative::Less)
-            d_scaled = -min_s;
+            d = -min_s;
         else if (alternative == Alternative::Greater)
-            d_scaled = max_s;
-
-        /// The asymptotic series is undefined at 0, and P(D >= 0) = 1.
-        if (d_scaled == 0)
-            return {0, 1};
-
-        Float64 d = static_cast<Float64>(d_scaled) / (static_cast<Float64>(n1) * static_cast<Float64>(n2));
+            d = max_s;
 
         UInt64 g = std::gcd(n1, n2);
         UInt64 nx_g = n1 / g;
