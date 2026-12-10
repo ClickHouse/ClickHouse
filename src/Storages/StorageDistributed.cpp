@@ -30,6 +30,7 @@
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/Utils.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -811,30 +812,12 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     const ClusterPtr & cluster,
     const std::optional<NameSet> & key_columns) const
 {
-    if (remote_table_function_ptr)
-        return;
-
-    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
-    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
-    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
-        for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
-
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
+    for (const auto & remote_table_storage : getLocalShardTables(local_context, cluster))
     {
-        StorageID remote_table_id{remote_database_name, remote_table};
-        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-        if (!remote_table_storage)
-            continue;
-
+        const StorageID remote_table_id{remote_table_storage->getStorageID().database_name, remote_table};
         const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
         for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
         {
@@ -864,6 +847,29 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
                     declared_column->type->getName());
         }
     }
+}
+
+std::vector<StoragePtr> StorageDistributed::getLocalShardTables(ContextPtr local_context, const ClusterPtr & cluster) const
+{
+    if (remote_table_function_ptr)
+        return {};
+
+    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
+    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
+    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    NameOrderedSet remote_database_names;
+    if (cluster->getLocalShardCount() > 0)
+        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+    for (const auto & replicas : cluster->getShardsAddresses())
+        for (const auto & replica : replicas)
+            if (replica.is_this_server && !replica.default_database.empty())
+                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+
+    std::vector<StoragePtr> tables;
+    for (const auto & remote_database_name : remote_database_names)
+        if (auto table = DatabaseCatalog::instance().tryGetTable(StorageID{remote_database_name, remote_table}, local_context))
+            tables.push_back(std::move(table));
+    return tables;
 }
 
 /// Reuses the logic of isPartitionKeySuitsGroupByKey in useDataParallelAggregation.cpp
@@ -1074,10 +1080,12 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+/// `shard_table_expression` receives the node of the result that reads the shard's table; null for a table function.
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
     const StorageSnapshotPtr & distributed_storage_snapshot,
     const StorageID & remote_storage_id,
-    const ASTPtr & remote_table_function)
+    const ASTPtr & remote_table_function,
+    TableExpressionNodePtr & shard_table_expression)
 {
     auto & planner_context = query_info.planner_context;
     const auto & query_context = planner_context->getQueryContext();
@@ -1090,6 +1098,7 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         table_expression_modifiers = query_info_table_function_node->getTableExpressionModifiers();
 
     TableExpressionNodePtr replacement_table_expression;
+    StoragePtr shard_table_storage;
 
     if (remote_table_function)
     {
@@ -1134,6 +1143,7 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         auto column_names_and_types = distributed_storage_snapshot->getColumns(get_column_options);
 
         auto storage = std::make_shared<StorageDummy>(remote_storage_id, ColumnsDescription{column_names_and_types});
+        shard_table_storage = storage;
         auto table_node = std::make_shared<TableNode>(std::move(storage), query_context);
 
         if (table_expression_modifiers)
@@ -1161,7 +1171,13 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         rewriteJoinToGlobalJoinIfNeeded(query_node.getJoinTreeNode());
     }
 
-    return buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
+    auto query_tree_for_shard = buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
+    /// `buildQueryTreeForShard` clones the tree when it replaces a GLOBAL IN or JOIN.
+    if (shard_table_storage)
+        for (const auto & node : extractAllTableReferences(query_tree_for_shard))
+            if (node->as<TableNode &>().getStorage() == shard_table_storage)
+                shard_table_expression = std::static_pointer_cast<TableNode>(node);
+    return query_tree_for_shard;
 }
 
 }
@@ -1194,23 +1210,67 @@ void StorageDistributed::read(
     checkLocalShardAccess(AccessType::SELECT, local_context);
 
     SharedHeader header;
+    SharedHeader shard_header;
 
     SelectQueryInfo modified_query_info = query_info;
 
     {
         StorageID remote_storage_id = StorageID{remote_database, remote_table};
 
+        /// A shard resolves the columns of its own table, `ALIAS` ones too, in that table's types. A column that the tables of the
+        /// replicas on this server have in different types is not cast.
+        DriftedColumnTypes drifted_columns;
+        bool first_shard_table = true;
+        for (const auto & shard_table : getLocalShardTables(local_context, getCluster()))
+        {
+            const auto shard_metadata = shard_table->getInMemoryMetadataPtr(local_context, false);
+            auto shard_drifted_columns = getDriftedColumns(
+                shard_metadata->getColumns(), storage_snapshot->metadata->getColumns(), nullptr, GetColumnsOptions::AllPhysicalAndAliases);
+            std::erase_if(shard_drifted_columns, [](const auto & column) { return !conversionPreservesOrder(*column.second.first, *column.second.second); });
+            if (std::exchange(first_shard_table, false))
+                drifted_columns = std::move(shard_drifted_columns);
+            else
+                std::erase_if(drifted_columns, [&](const auto & column)
+                {
+                    const auto it = shard_drifted_columns.find(column.first);
+                    return it == shard_drifted_columns.end() || !it->second.first->equals(*column.second.first);
+                });
+        }
+
+        TableExpressionNodePtr shard_table_expression;
         auto query_tree_distributed = buildQueryTreeDistributed(modified_query_info,
             query_info.initial_storage_snapshot ? query_info.initial_storage_snapshot : storage_snapshot,
             remote_storage_id,
-            remote_table_function_ptr);
-        Block block = *InterpreterSelectQueryAnalyzer::getSampleBlock(query_tree_distributed, local_context, SelectQueryOptions(processed_stage).analyze());
-        /** For distributed tables we do not need constants in header, since we don't send them to remote servers.
-          * Moreover, constants can break some functions like `hostName` that are constants only for local queries.
-          */
-        for (auto & column : block)
-            column.column = column.column->convertToFullColumnIfConst();
-        header = std::make_shared<const Block>(std::move(block));
+            remote_table_function_ptr,
+            shard_table_expression);
+        auto get_header = [&]
+        {
+            Block block = *InterpreterSelectQueryAnalyzer::getSampleBlock(query_tree_distributed, local_context, SelectQueryOptions(processed_stage).analyze());
+            /** For distributed tables we do not need constants in header, since we don't send them to remote servers.
+              * Moreover, constants can break some functions like `hostName` that are constants only for local queries.
+              */
+            for (auto & column : block)
+                column.column = column.column->convertToFullColumnIfConst();
+            return std::make_shared<const Block>(std::move(block));
+        };
+        header = get_header();
+        shard_header = header;
+        if (shard_table_expression && !drifted_columns.empty())
+        {
+            /// Below `Complete`, `INTERPOLATE` and `LIMIT AFTER/UNTIL` also pass the arguments of the casts to the initiator.
+            QueryTreeNodePtr uncast_query_tree;
+            if (processed_stage != QueryProcessingStage::Complete)
+                uncast_query_tree = query_tree_distributed->clone();
+
+            castDriftedColumns(query_tree_distributed, shard_table_expression, drifted_columns, storage_snapshot->metadata->getColumns(), local_context);
+            shard_header = get_header();
+
+            if (uncast_query_tree && shard_header->columns() != header->columns())
+            {
+                query_tree_distributed = std::move(uncast_query_tree);
+                shard_header = header;
+            }
+        }
 
         /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)
         /// in a separate clone so the AST sent to shards contains the generic function name
@@ -1239,7 +1299,7 @@ void StorageDistributed::read(
 
     ClusterProxy::SelectStreamFactory select_stream_factory =
         ClusterProxy::SelectStreamFactory(
-            header,
+            shard_header,
             storage_snapshot,
             processed_stage);
 
@@ -1249,7 +1309,7 @@ void StorageDistributed::read(
 
     ClusterProxy::executeQuery(
         query_plan,
-        header,
+        shard_header,
         processed_stage,
         remote_storage,
         remote_table_function_ptr,
@@ -1267,6 +1327,18 @@ void StorageDistributed::read(
     /// (e.g., every shard had a missing table with no remote replicas).
     if (!query_plan.isInitialized())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "No available shards to query");
+
+    if (!blocksHaveEqualStructure(*shard_header, *header))
+    {
+        auto rename_actions_dag = ActionsDAG::makeConvertingActions(
+            query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+            header->getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Position,
+            local_context);
+        auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions_dag));
+        rename_step->setStepDescription("Rename cast columns of the shard query");
+        query_plan.addStep(std::move(rename_step));
+    }
 }
 
 
