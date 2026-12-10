@@ -17,6 +17,7 @@ namespace DB
 
 class Context;
 class ASTCreateQuery;
+class ASTFunction;
 class ASTStorage;
 class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
@@ -50,6 +51,10 @@ public:
     /// The grants that settings of a new table require of the user who creates it. They are checked before a distributed or
     /// replicated `CREATE` is queued, because the hosts that run it may not have the user's grants.
     using GetCreateAccessFn = AccessRightsElements(const SettingsChanges & changes);
+
+    /// Whether the engine argument at `position` is an expression or a query that the engine evaluates for every insert or
+    /// read, such as the sharding key of `Distributed`, rather than a value: it may use non-deterministic functions.
+    using IsExpressionArgumentFn = bool(const ASTs & arguments, size_t position);
 
     struct Arguments
     {
@@ -114,6 +119,7 @@ public:
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
         /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
         bool supports_quantized_codec = false;
+        IsExpressionArgumentFn * is_expression_argument_fn = nullptr;
     };
 
     using CreatorFn = std::function<StoragePtr(const Arguments & arguments)>;
@@ -162,6 +168,7 @@ public:
         .stores_data_on_disk = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
+        .is_expression_argument_fn = nullptr,
     }, Documentation documentation = {});
 
     [[nodiscard]] const Storages & getAllStorages() const
@@ -205,6 +212,9 @@ public:
     [[nodiscard]] AccessRightsElements getExportAccess(const ASTCreateQuery & create) const;
     /// See `GetCreateAccessFn`. For the same engines as `getExportAccess`.
     [[nodiscard]] AccessRightsElements getCreateAccess(const ASTCreateQuery & create) const;
+    /// See `checkEngineArgumentsAreDeterministic`. For the engine of the table and the inner engines of a materialized
+    /// view or a `TimeSeries` table, like `getExportAccess`.
+    void checkEngineArgumentsAreDeterministic(const ASTCreateQuery & create, const ContextPtr & context) const;
     /// For `changes` of a table with `engine`: the destinations of every engine, as below, and the source files of `engine` only.
     [[nodiscard]] AccessRightsElements getExportAccess(const SettingsChanges & changes, const String & engine) const;
     /// The grants of every engine for which `changes` send the data elsewhere. It does not depend on the engine of the table,
@@ -219,6 +229,14 @@ private:
 };
 
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
+
+/// Throws if an argument of the engine of a new table or database calls a non-deterministic function, unless
+/// `allow_nondeterministic_engine_arguments` is set: its value could differ on every load of the definition, or be stored
+/// in the definition, a secret included. `currentDatabase` is allowed. The arguments for which `is_expression_argument`
+/// returns true are not checked.
+void checkEngineArgumentsAreDeterministic(
+    const ASTFunction & engine, std::string_view object, StorageFactory::IsExpressionArgumentFn * is_expression_argument,
+    const ContextPtr & context);
 
 /// Rejects a `SETTINGS` name that is neither a setting of this engine nor a query setting. Judges only a fresh definition.
 void checkStorageSettingNames(const StorageFactory::Arguments & args);
