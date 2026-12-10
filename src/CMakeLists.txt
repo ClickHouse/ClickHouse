@@ -953,6 +953,10 @@ target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
+    # The UNIQUE KEY SST writer uses RocksDB's internal filter headers; `-I` finds them before vectorscan's `util/hash.h`.
+    set_source_files_properties(Storages/MergeTree/UniqueKey/SSTIndexWriter.cpp PROPERTIES
+        COMPILE_OPTIONS "-I${ClickHouse_SOURCE_DIR}/contrib/rocksdb"
+        COMPILE_DEFINITIONS "ROCKSDB_PLATFORM_POSIX;$<$<BOOL:${OS_DARWIN}>:OS_MACOSX>")
 endif()
 
 if (TARGET ch_contrib::libpqxx)
