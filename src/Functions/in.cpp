@@ -109,6 +109,11 @@ namespace
 [[nodiscard]] bool hasUnverifiedPreparedKeyComparison(
     const DataTypePtr & probe_type, const DataTypePtr & key_type, bool nested = false)
 {
+    /// `IDataType::equals` treats `Bool` and `UInt8` as equal, although a cast
+    /// to `Bool` normalizes nonzero values and can invent a prepared-set match.
+    if (nested && probe_type->getName() != key_type->getName())
+        return true;
+
     const auto probe = removeNullable(removeLowCardinality(probe_type));
     const auto key = removeNullable(removeLowCardinality(key_type));
     if (const auto * probe_array = typeid_cast<const DataTypeArray *>(probe.get()))
