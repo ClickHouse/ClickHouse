@@ -396,7 +396,7 @@ private:
             /// The protocol identifier is in the namespace of the organization code. It is an
             /// EtherType only for the zero code (RFC 1042) and for the code of 802.1H bridge
             /// tunneling, 00-00-F8; the data of another organization is not dissected.
-            const UInt32 organization_code = (static_cast<UInt32>(byte(3)) << 16) | (static_cast<UInt32>(byte(4)) << 8) | byte(5);
+            const UInt32 organization_code = (byte(3) << 16) | (byte(4) << 8) | byte(5);
             static constexpr UInt32 organization_code_rfc1042 = 0x000000;
             static constexpr UInt32 organization_code_bridge_tunnel = 0x0000F8;
             if (organization_code != organization_code_rfc1042 && organization_code != organization_code_bridge_tunnel)
