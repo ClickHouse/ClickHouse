@@ -5,6 +5,9 @@
 SET optimize_use_projections = 1;
 SET optimize_read_in_order = 0;
 SET optimize_use_implicit_projections = 0;
+-- A serialized plan loses the flag of a `UInt64` literal that fits `Int64` (https://github.com/ClickHouse/ClickHouse/issues/139474):
+-- a plan-based replica does not match it with the projection literal, and fails on `if` of it.
+SET parallel_replicas_plan_based = 0;
 
 DROP TABLE IF EXISTS t_float;
 DROP TABLE IF EXISTS t_float_agg;
