@@ -12,9 +12,10 @@ namespace DB
 class NativeCompressedSink final : public ISink
 {
 public:
-    NativeCompressedSink(SharedHeader header_, WriteBuffer & out_, const String & stream_name_)
+    NativeCompressedSink(SharedHeader header_, WriteBuffer & out_, const String & stream_name_, UInt64 native_revision_)
         : ISink(std::move(header_))
         , stream_name(stream_name_)
+        , native_revision(native_revision_)
         , out(out_)
         , rows_written(0)
     {
@@ -32,6 +33,7 @@ private:
     void initWriterOnce();
 
     const String stream_name;
+    const UInt64 native_revision;
 
     WriteBuffer & out;
     std::unique_ptr<CompressedWriteBuffer> compressed_buf;

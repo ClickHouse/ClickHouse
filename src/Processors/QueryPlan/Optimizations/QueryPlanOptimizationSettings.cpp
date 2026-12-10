@@ -56,6 +56,7 @@ namespace Setting
     extern const SettingsBool group_by_top_k_optimization_shared_boundary;
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
     extern const SettingsBool distributed_plan_execute_locally;
+    extern const SettingsUInt64 distributed_plan_formats_version;
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool optimize_distinct_in_order;
     extern const SettingsBool optimize_limit_by_in_order;
@@ -404,6 +405,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// the decision on whether the plan is distributed at all.
     distributed_plan_fallback_to_local_execution = from[Setting::distributed_plan_fallback_to_local_execution];
     distributed_plan_execute_locally = from[Setting::distributed_plan_execute_locally];
+    distributed_plan_formats_version = from[Setting::distributed_plan_formats_version];
     distributed_plan_default_shuffle_join_bucket_count = from[Setting::distributed_plan_default_shuffle_join_bucket_count];
     distributed_plan_default_reader_bucket_count = from[Setting::distributed_plan_default_reader_bucket_count];
     distributed_plan_min_rows_per_reader = from[Setting::distributed_plan_min_rows_per_reader];

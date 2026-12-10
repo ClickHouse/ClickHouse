@@ -111,6 +111,7 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
             filter_column_type,
             geometry,
             /*filter_lookup_=*/nullptr,
+            settings.distributed_plan_formats.native_revision,
             /*num_forward_destinations_=*/destination_streams.size()));
 
     /// All legs of one filter use exchanges of the same kind, so one serializer (none for a persisted

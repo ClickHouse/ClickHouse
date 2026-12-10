@@ -24,9 +24,10 @@ bool hasStateColumns(const Block & header)
 }
 
 StreamingExchangeSerializingTransform::StreamingExchangeSerializingTransform(
-    SharedHeader input_header, CompressionCodecPtr codec_, size_t max_held_state_packet_bytes_)
+    SharedHeader input_header, CompressionCodecPtr codec_, UInt64 native_revision_, size_t max_held_state_packet_bytes_)
     : IInflatingTransform(std::move(input_header), StreamingExchangeProtocol::packetStreamHeader())
     , codec(std::move(codec_))
+    , native_revision(native_revision_)
     , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     , has_state_columns(hasStateColumns(getInputPort().getHeader()))
 {
@@ -41,7 +42,7 @@ void StreamingExchangeSerializingTransform::consume(Chunk chunk)
     size_t packet_offset = 0;
     {
         WriteBufferFromVector<ColumnString::Chars> out(chars);
-        packet_offset = StreamingExchangeProtocol::writeDataPacket(chunk, getInputPort().getSharedHeader(), out, codec, &type_cache);
+        packet_offset = StreamingExchangeProtocol::writeDataPacket(chunk, getInputPort().getSharedHeader(), out, codec, native_revision, &type_cache);
         out.finalize();
     }
     StreamingExchangeProtocol::finishDataPacket(reinterpret_cast<char *>(chars.data()) + packet_offset, chars.size() - packet_offset);

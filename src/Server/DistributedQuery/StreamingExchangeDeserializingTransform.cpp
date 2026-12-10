@@ -15,9 +15,11 @@ namespace ErrorCodes
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
 
-StreamingExchangeDeserializingTransform::StreamingExchangeDeserializingTransform(SharedHeader output_header, String exchange_id_)
+StreamingExchangeDeserializingTransform::StreamingExchangeDeserializingTransform(
+    SharedHeader output_header, String exchange_id_, UInt64 native_revision_)
     : ISimpleTransform(StreamingExchangeProtocol::packetStreamHeader(), std::move(output_header), /*skip_empty_chunks_=*/ false)
     , exchange_id(std::move(exchange_id_))
+    , native_revision(native_revision_)
 {
 }
 
@@ -40,7 +42,7 @@ void StreamingExchangeDeserializingTransform::transform(Chunk & chunk)
             exchange_id, packet_header.packet_type, packet_header.bytes_size, packet.size());
 
     ReadBufferFromMemory body(packet.data() + sizeof(packet_header), packet_header.bytes_size);
-    auto data_packet = StreamingExchangeProtocol::readDataPacketBody(body, getOutputPort().getHeader(), exchange_id, &type_cache);
+    auto data_packet = StreamingExchangeProtocol::readDataPacketBody(body, getOutputPort().getHeader(), exchange_id, native_revision, &type_cache);
     /// The source reads the end-of-stream marker itself and does not hand it on.
     if (data_packet.end_of_stream)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "End-of-stream packet reached the deserializer of exchange {}", exchange_id);

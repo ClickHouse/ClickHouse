@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -1555,6 +1556,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedPlanFormatsVersion(optimization_settings.distributed_plan_formats_version);
+    const DistributedPlanFormats formats = getDistributedPlanFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;
@@ -1842,7 +1845,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 {
                     /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
                     /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets();
+                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
                     String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
 
                     auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
@@ -1864,7 +1867,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     String read_bucket_param_name;
                     if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets();
+                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
                         read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
                     }
 

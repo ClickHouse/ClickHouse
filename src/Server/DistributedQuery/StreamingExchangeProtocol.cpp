@@ -7,6 +7,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatSettings.h>
@@ -44,6 +45,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
+
+static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version >= StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION
+    && DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version <= StreamingExchangeProtocol::PROTOCOL_VERSION);
 
 namespace StreamingExchangeProtocol
 {
@@ -97,7 +101,8 @@ namespace
 }
 
 size_t writeDataPacket(
-    const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec, NativeWriterTypeCache * type_cache)
+    const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec, UInt64 native_revision,
+    NativeWriterTypeCache * type_cache)
 {
     Stopwatch watch;
     const size_t packet_offset = out.count();
@@ -129,7 +134,7 @@ size_t writeDataPacket(
             out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
         try
         {
-            NativeWriter writer(compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, header, /*format_settings_=*/ std::nullopt,
+            NativeWriter writer(compressed_buf, native_revision, header, /*format_settings_=*/ std::nullopt,
                 /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
@@ -216,7 +221,8 @@ DataPacketPrefix readDataPacketPrefix(const char * body, size_t body_size, const
     return prefix;
 }
 
-DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const String & stream_name, NativeReaderTypeCache * type_cache)
+DataPacket readDataPacketBody(
+    ReadBuffer & body, const Block & header, const String & stream_name, UInt64 native_revision, NativeReaderTypeCache * type_cache)
 {
     UInt64 flags = 0;
     readVarUInt(flags, body);
@@ -251,7 +257,7 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
-        NativeReader reader(compressed_buf, header, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, /*format_settings_=*/ std::nullopt,
+        NativeReader reader(compressed_buf, header, native_revision, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());
