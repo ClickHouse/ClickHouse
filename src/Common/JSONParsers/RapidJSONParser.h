@@ -24,7 +24,6 @@ namespace DB
 /// It provides ability to parse JSONs using rapidjson library.
 struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - value_pool_buffer is arena storage, written before read
 {
-    /// With `keep_number_text` a floating-point number also keeps its input text, see `Element::getNumberText`.
     explicit RapidJSONParser(bool keep_number_text_ = false) : keep_number_text(keep_number_text_) {} /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     /// `document` points to `value_pool`, whose bookkeeping lives inside `value_pool_buffer`, so a
     /// copy or a move would leave one of the three aiming into the other object.
@@ -77,7 +76,6 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
         [[nodiscard]] ALWAYS_INLINE Int64 getInt64() const { return ptr->GetInt64(); }
         [[nodiscard]] ALWAYS_INLINE UInt64 getUInt64() const { return ptr->GetUint64(); }
         [[nodiscard]] ALWAYS_INLINE double getDouble() const { return ptr->GetDouble(); }
-        /// The text of a floating-point number as written in the input, if the parser kept it.
         [[nodiscard]] ALWAYS_INLINE std::optional<std::string_view> getNumberText() const
         {
             if (!ptr->HasNumberText())

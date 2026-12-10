@@ -60,9 +60,7 @@ public:
 template <typename JSONParser>
 std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const DataTypePtr & type, const char * source_for_exception_message);
 
-/// Whether the tree `buildJSONExtractTree` builds for `type` reads the text of a floating-point JSON number, which it
-/// does for `Decimal`, `DateTime64`, `Time64` and `DateTime` at any depth. A parser whose elements go to such a tree is
-/// constructed with `keep_number_text`, otherwise these nodes see only the rounded `Float64`.
+/// Whether the tree for `type` reads number text (`Decimal`, `DateTime64`, `Time64`, `DateTime` at any depth).
 bool jsonExtractTreeReadsNumberText(const IDataType & type);
 
 /// Writes the element as JSON text, descending at most `max_depth` levels and writing `...` in place

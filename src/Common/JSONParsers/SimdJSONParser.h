@@ -278,7 +278,6 @@ struct SimdJSONParser
     /// Store integers that do not fit in 64 bits as raw digit strings on the tape instead of
     /// failing the whole document with `BIGINT_ERROR`, so they can be parsed into wider integer
     /// types (Int128/UInt128/Int256/UInt256).
-    /// With `keep_number_text` a floating-point number also keeps its input text, see `Element::getNumberText`.
     explicit SimdJSONParser(bool keep_number_text = false)
     {
         parser.number_as_string(true);
@@ -328,7 +327,6 @@ struct SimdJSONParser
         [[nodiscard]] ALWAYS_INLINE Int64 getInt64() const { return element.get_int64().value_unsafe(); }
         [[nodiscard]] ALWAYS_INLINE UInt64 getUInt64() const { return element.get_uint64().value_unsafe(); }
         [[nodiscard]] ALWAYS_INLINE double getDouble() const { return element.get_double().value_unsafe(); }
-        /// The text of a floating-point number as written in the input, if the parser kept it.
         [[nodiscard]] ALWAYS_INLINE std::optional<std::string_view> getNumberText() const
         {
             auto text = element.get_number_text();

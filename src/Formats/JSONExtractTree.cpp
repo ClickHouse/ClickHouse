@@ -338,8 +338,6 @@ String jsonElementToString(const typename JSONParser::Element & element, const F
     return buf.str();
 }
 
-/// Reads a floating-point JSON number with `read`: from its text as written in the input when the parser kept it,
-/// and from the shortest text of its `Float64` when it did not or when `read` rejects the kept text.
 template <typename JSONParser, typename Read>
 bool tryReadJSONNumberText(const typename JSONParser::Element & element, const FormatSettings & format_settings, Read && read)
 {
@@ -947,9 +945,9 @@ public:
         }
         else if (insert_settings.allow_type_conversion && element.isDouble() && !format_settings.read_datetime_number_as_raw_value)
         {
-            /// A fractional number is a Unix timestamp truncated to whole seconds. Parse its text through the
-            /// shared row-input reader so precision-overflow (e.g. `1e39`) is rejected and a negative value is
-            /// clamped to the epoch, matching the row input path.
+            /// A fractional number is a Unix timestamp truncated to whole seconds. Parse its
+            /// text through the shared row-input reader so precision-overflow (e.g. `1e39`) is rejected and a
+            /// negative value is clamped to the epoch, matching the row input path.
             if (!tryReadJSONNumberText<JSONParser>(element, format_settings, [&](ReadBuffer & buf) { return tryReadDateTimeAsNumber(value, buf, saturate) && buf.eof(); }))
             {
                 error = fmt::format("cannot read DateTime value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
@@ -1309,7 +1307,6 @@ public:
             {
                 case ElementType::DOUBLE:
                 {
-                    /// Seconds at the column scale, as `DecimalNode` reads a number.
                     if (tryReadJSONNumberText<JSONParser>(element, format_settings, [&](ReadBuffer & rb) { return SerializationDecimal<Decimal64>::tryReadText(value, rb, DecimalUtils::max_precision<Decimal64>, scale); }))
                         break;
 
