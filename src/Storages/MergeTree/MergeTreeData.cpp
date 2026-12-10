@@ -8140,6 +8140,12 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
             /// column, losing the fact that only a structural stream is read. The generic
             /// replacement below remains necessary for dynamic subcolumns, which cannot be
             /// represented in `analysis_columns`.
+            ///
+            /// The dotted name must lead back to the same column. A column may be named like a
+            /// subcolumn of another one (`x.v` next to `x Tuple(v Float64)`), and the dotted name
+            /// then refers to that column, which is why the expression has to spell the subcolumn
+            /// as `getSubcolumn(x, 'v')`. Such a function is left as it is, and it conservatively
+            /// counts as reading the values of the whole column.
             auto replace_get_subcolumn_with_identifier = [&](ASTPtr & ast, const auto & self) -> void
             {
                 if (const auto * function = ast->as<ASTFunction>(); function && function->name == "getSubcolumn" && function->arguments
@@ -8150,10 +8156,13 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
                     if (identifier && literal && literal->value.getType() == Field::Types::String)
                     {
                         const auto & subcolumn_name = literal->value.safeGet<String>();
-                        if (const auto source_column = all_columns_with_helpers.tryGetByName(identifier->getColumnName());
-                            source_column && source_column->type->hasSubcolumn(subcolumn_name))
+                        const String source_column_name = identifier->getColumnName();
+                        String subcolumn_full_name = source_column_name + "." + subcolumn_name;
+                        if (const auto source_column = all_columns_with_helpers.tryGetByName(source_column_name);
+                            source_column && source_column->type->hasSubcolumn(subcolumn_name)
+                            && get_owning_column_or_helper(subcolumn_full_name) == source_column_name)
                         {
-                            ast = make_intrusive<ASTIdentifier>(identifier->getColumnName() + "." + subcolumn_name);
+                            ast = make_intrusive<ASTIdentifier>(std::move(subcolumn_full_name));
                             return;
                         }
                     }
