@@ -523,8 +523,8 @@ void SortingStep::mergeSorting(
             .spilled_to_disk_operator = "sort"},
             sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
 
-    /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the sort cannot spill.
-    const size_t max_bytes_in_block_before_external_sort = tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort : 0;
+    if (sort_settings.max_bytes_in_block_before_external_sort && tmp_data_on_disk == nullptr)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external sorting is not provided");
 
     pipeline.addSimpleTransform(
         [&, increase_sort_description_compile_attempts](
@@ -549,7 +549,7 @@ void SortingStep::mergeSorting(
                 increase_sort_description_compile_attempts_current,
                 sort_settings.max_bytes_before_remerge / num_streams,
                 sort_settings.remerge_lowered_memory_bytes_ratio,
-                max_bytes_in_block_before_external_sort / num_streams,
+                sort_settings.max_bytes_in_block_before_external_sort / num_streams,
                 sort_settings.max_bytes_in_query_before_external_sort,
                 tmp_data_on_disk,
                 sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker);
