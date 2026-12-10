@@ -111,11 +111,14 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
     bool has_method = false;
     bool has_keep_collapsed = false;
 
+    /// The text is not limited in length, and an entry can be given many times: the characters are the steps
+    /// of the parse, so that a long text does not keep the query running after it has to stop.
     size_t position = 0;
     while (position < parameters.size())
     {
         if (parameters[position] == ' ')
         {
+            checkInterruptAtStep(position);
             ++position;
             continue;
         }
@@ -123,6 +126,7 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
         if (end == std::string_view::npos)
             end = parameters.size();
         const std::string_view entry = parameters.substr(position, end - position);
+        checkInterrupt(entry.size());
         position = end;
 
         const size_t separator = entry.find('=');
