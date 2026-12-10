@@ -17,6 +17,11 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
+/// The range of the lease of a query on a worker (`open_query`): the coordinator renews it with status polls that return at
+/// least three times per lease.
+constexpr UInt64 MIN_QUERY_LEASE_MS = 1000;
+constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
+
 /// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;

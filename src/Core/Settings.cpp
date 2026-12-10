@@ -12139,7 +12139,8 @@ stages are started.
     DECLARE(UInt64, distributed_plan_worker_query_lease_ms, 10000, R"(
 How long a stateless worker keeps a distributed query without a request from its coordinator, in milliseconds. A worker
 cancels the tasks of a query not renewed for this long and drops it; the coordinator renews it with its status polls,
-about every second, and fails the query when a worker has not answered them for this long. Must be positive.
+about every second, and fails the query when a worker has not answered them for this long. From 1000 (1 s) to 86400000 (one
+day).
 )", EXPERIMENTAL, \
         {"26.12", 10000, 10000, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_read_in_order, false, R"(

@@ -75,8 +75,9 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , stages_per_flush(stagesPerFlush(context))
     , query_lease_ms(context->getSettingsRef()[Setting::distributed_plan_worker_query_lease_ms])
 {
-    if (query_lease_ms == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be positive");
+    if (query_lease_ms < MIN_QUERY_LEASE_MS || query_lease_ms > MAX_QUERY_LEASE_MS)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be between {} and {}, got {}",
+            MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, query_lease_ms);
 
     for (const auto & worker : workers)
         worker_endpoint_uris.push_back(makeStatelessWorkerEndpointUri(worker.host, worker.stateless_worker_port, context));

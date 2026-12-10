@@ -240,8 +240,9 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
 
 String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms)
 {
-    if (lease_ms == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be positive", unique_query_id);
+    if (lease_ms < MIN_QUERY_LEASE_MS || lease_ms > MAX_QUERY_LEASE_MS)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be between {} and {} ms, got {}", unique_query_id,
+            MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, lease_ms);
     String token = toString(UUIDHelpers::generateV4());
     std::chrono::steady_clock::time_point expires_at;
     {
