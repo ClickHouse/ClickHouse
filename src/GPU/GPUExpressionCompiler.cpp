@@ -11,16 +11,12 @@
 #include <GPU/GPUTypeMapping.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Native.h>
-#include <Functions/FunctionFactory.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/JIT/CHJIT.h>
-#include <Interpreters/castColumn.h>
 #include <Interpreters/JIT/CompileDAG.h>
 
 #include <cuda_runtime_api.h>
@@ -45,9 +41,7 @@
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
 
-#include <functional>
 #include <memory>
-#include <unordered_map>
 #include <unordered_set>
 
 
@@ -149,106 +143,6 @@ bool deviceHasIntrinsic(llvm::StringRef name)
             return true;
     }
     return false;
-}
-
-bool isComparison(const String & name)
-{
-    return name == "equals" || name == "notEquals" || name == "less" || name == "greater" || name == "lessOrEquals"
-        || name == "greaterOrEquals";
-}
-
-/// A constant of a `Decimal`: a column, or a function of constants that the actions folded.
-bool isDecimalConstant(const ActionsDAG::Node & node)
-{
-    return node.column && isColumnConst(*node.column) && isDecimal(node.result_type);
-}
-
-/// A comparison of a `Float32` or `Float64` with a constant `Decimal`, which does not compile.
-bool comparesFloatWithDecimalConstant(const ActionsDAG::Node & node)
-{
-    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !isComparison(node.function_base->getName()))
-        return false;
-    const ActionsDAG::Node & left = *withoutAliases(node.children[0]);
-    const ActionsDAG::Node & right = *withoutAliases(node.children[1]);
-    return (isDecimalConstant(left) && isFloat(right.result_type)) || (isDecimalConstant(right) && isFloat(left.result_type));
-}
-
-/// The actions with each comparison of a `Float32` or `Float64` with a constant `Decimal` made of the constant converted to
-/// `Float64`, as the CPU compares them, converting both to `Float64`: see `FunctionComparison::executeImpl`. None where
-/// they have no such comparison, or a node other than an input, a constant, an alias or a function.
-std::optional<ActionsDAG> withDecimalConstantsAsFloat64(const ActionsDAG & dag)
-{
-    if (std::ranges::none_of(dag.getNodes(), comparesFloatWithDecimalConstant))
-        return {};
-
-    const auto float64 = std::make_shared<DataTypeFloat64>();
-    ActionsDAG converted;
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> copies;
-    bool copied_all = true;
-
-    const auto as_float64 = [&](const ActionsDAG::Node & constant) -> const ActionsDAG::Node &
-    {
-        const ColumnPtr value = castColumn({constant.column, constant.result_type, constant.result_name}, float64);
-        auto values = ColumnFloat64::create();
-        values->insert((*value)[0]);
-        return converted.addColumn(ColumnConst::create(std::move(values), 1), float64, "CAST(" + constant.result_name + ", 'Float64')");
-    };
-
-    std::function<const ActionsDAG::Node *(const ActionsDAG::Node &)> copy = [&](const ActionsDAG::Node & node) -> const ActionsDAG::Node *
-    {
-        if (const auto it = copies.find(&node); it != copies.end())
-            return it->second;
-        ActionsDAG::NodeRawConstPtrs children;
-        for (const auto * child : node.children)
-        {
-            const auto * child_copy = copy(*child);
-            if (!child_copy)
-                return nullptr;
-            children.push_back(child_copy);
-        }
-
-        const ActionsDAG::Node * result = nullptr;
-        switch (node.type)
-        {
-            case ActionsDAG::ActionType::INPUT:
-                result = &converted.addInput(node.result_name, node.result_type);
-                break;
-            case ActionsDAG::ActionType::COLUMN:
-                result = &converted.addColumn(node.column, node.result_type, node.result_name, node.is_deterministic_constant);
-                break;
-            case ActionsDAG::ActionType::ALIAS:
-                result = &converted.addAlias(*children.front(), node.result_name);
-                break;
-            case ActionsDAG::ActionType::FUNCTION:
-                if (comparesFloatWithDecimalConstant(node))
-                {
-                    for (size_t i = 0; i < children.size(); ++i)
-                    {
-                        if (isDecimalConstant(*withoutAliases(node.children[i])))
-                            children[i] = &as_float64(*withoutAliases(node.children[i]));
-                    }
-                    const auto resolver = FunctionFactory::instance().get(node.function_base->getName(), Context::getGlobalContextInstance());
-                    result = &converted.addFunction(resolver, std::move(children), node.result_name);
-                }
-                else
-                    result = &converted.addFunction(node.function_base, std::move(children), node.result_name);
-                break;
-            default:
-                copied_all = false;
-                return nullptr;
-        }
-        copies.emplace(&node, result);
-        return result;
-    };
-
-    for (const auto * output : dag.getOutputs())
-    {
-        const auto * output_copy = copy(*output);
-        if (!output_copy || !copied_all)
-            return {};
-        converted.getOutputs().push_back(output_copy);
-    }
-    return converted;
 }
 
 struct DeviceDAG
@@ -428,8 +322,6 @@ std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const Strin
     }
 
     ActionsDAG expression = ActionsDAG::cloneSubDAG({output_node}, true);
-    if (auto converted = withDecimalConstantsAsFloat64(expression))
-        expression = std::move(*converted);
     const ActionsDAG::Node * root = withoutAliases(expression.getOutputs().front());
 
     auto compiled_dag = deviceDAGOf(*root, refusal);
