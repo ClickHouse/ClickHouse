@@ -356,7 +356,7 @@ bool mustFollowPrecedingConditions(const ActionsDAG::Node * condition, ShortCirc
         return false;
     const bool force_lazy_execution = short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
 
-    std::unordered_map<const ActionsDAG::Node *, bool> is_lazy;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> is_lazy;
     bool result = false;
 
     auto visit = [&](this auto && self, const ActionsDAG::Node * dag_node) -> bool
