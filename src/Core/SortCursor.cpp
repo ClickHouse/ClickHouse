@@ -23,6 +23,20 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Whether `SortQueueVariants` has the queues of the cursors that are specialized for this type of a column.
+/// It does not have them for the 512-bit types, see the comment at `SortQueueVariants::QueueVariants`.
+template <typename ColumnType>
+constexpr bool has_specialized_sort_queue = true;
+
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
+
+}
+
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
 {
     if (block.getColumns().empty())
@@ -99,8 +113,9 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
-                    return true;
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
                 });
         }
         else
@@ -115,8 +130,9 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
-                    return true;
+                    if constexpr (has_specialized_sort_queue<ColumnType>)
+                        initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
+                    return has_specialized_sort_queue<ColumnType>;
                 });
         }
 

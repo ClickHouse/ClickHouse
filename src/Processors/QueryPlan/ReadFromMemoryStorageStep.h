@@ -7,6 +7,7 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -26,7 +27,7 @@ struct MemoryLazyMaterializingRows : public ILazyMaterializingRows
     /// Filled by `filterRangesAndFillRows`: the sorted global row indexes of the rows to read.
     PaddedPODArray<UInt64> rows;
 
-    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override { rows.assign(sorted_indexes); }
+    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override { rows.assign(sorted_indexes.begin(), sorted_indexes.end()); }
 };
 
 using MemoryLazyMaterializingRowsPtr = std::shared_ptr<MemoryLazyMaterializingRows>;
