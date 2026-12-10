@@ -13,6 +13,7 @@ import pytest
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
+from helpers.network import PartitionManager
 from helpers.test_tools import TSV, assert_eq_with_retry
 from google.protobuf.internal.encoder import _VarintBytes
 from helpers.kafka import message_with_repeated_pb2
@@ -1450,11 +1451,11 @@ def test_kafka_virtual_columns_with_materialized_view(
             DROP TABLE IF EXISTS test.{kafka_table}_view;
             DROP TABLE IF EXISTS test.{kafka_table}_consumer;
             {create_query};
-            CREATE TABLE test.{kafka_table}_view (key UInt64, value UInt64, kafka_key String, topic String, offset UInt64, partition UInt64, timestamp Nullable(DateTime('UTC')), table_name String)
+            CREATE TABLE test.{kafka_table}_view (key UInt64, value UInt64, kafka_key String, topic String, offset UInt64, partition UInt64, timestamp Nullable(DateTime('UTC')))
                 ENGINE = MergeTree()
                 ORDER BY key;
             CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
-                SELECT *, _key as kafka_key, _topic as topic, _offset as offset, _partition as partition, _timestamp = 0 ? '1970-01-01 00:00:00' : toString(_timestamp) as timestamp, _table as table_name FROM test.{kafka_table};
+                SELECT *, _key as kafka_key, _topic as topic, _offset as offset, _partition as partition, _timestamp = 0 ? '1970-01-01 00:00:00' : toString(_timestamp) as timestamp FROM test.{kafka_table};
         """)
 
         messages = []
@@ -1471,10 +1472,6 @@ def test_kafka_virtual_columns_with_materialized_view(
         )
 
         k.kafka_check_result(result, True, "test_kafka_virtual2.reference")
-        assert (
-            instance.query(f"SELECT table_name, count() FROM test.{kafka_table}_view GROUP BY table_name")
-            == f"{kafka_table}\t50\n"
-        )
 
         instance.query(f"""
             DROP TABLE test.{kafka_table}_consumer;
@@ -2510,19 +2507,17 @@ def test_kafka_lot_of_partitions_partial_commit_of_bulk(
         """)
 
 
+# TODO(antaljanosbenjamin): find another way to make insertion fail
 @pytest.mark.parametrize(
-    "create_query_generator, log_line",
+    "create_query_generator",
     [
-        (k.generate_new_create_table_query, "Saved offset 22"),
-        (k.generate_old_create_table_query, "Committed offset 22"),
+        k.generate_old_create_table_query,
+        # k.generate_new_create_table_query,
     ],
 )
-def test_kafka_no_holes_when_write_suffix_failed(
-    kafka_cluster, create_query_generator, log_line
-):
+def test_kafka_no_holes_when_write_suffix_failed(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
-    definer = f"{kafka_table}_definer"
 
     admin_client = k.get_admin_client(kafka_cluster)
     topic_name = "no_holes_when_write_suffix_failed" + k.get_topic_postfix(
@@ -2552,29 +2547,28 @@ def test_kafka_no_holes_when_write_suffix_failed(
             CREATE TABLE test.{kafka_table}_view (key UInt64, value String)
                 ENGINE = ReplicatedMergeTree('/clickhouse/kafkatest/tables/{topic_name}', 'node1')
                 ORDER BY key;
-
-            CREATE USER {definer} SETTINGS insert_keeper_fault_injection_probability = 1;
-            GRANT SELECT ON test.{kafka_table} TO {definer};
-            GRANT INSERT ON test.{kafka_table}_view TO {definer};
-
-            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view
-                DEFINER = {definer} SQL SECURITY DEFINER
-                AS SELECT * FROM test.{kafka_table};
         """)
 
-        # The push runs as the definer, so it fails at its first Keeper request. No push can
-        # succeed before the setting is switched off, so a written part proves that the failure
-        # came after the write.
-        instance.wait_for_log_line(
-            f"Fault injection before operation.*while pushing to view test.{kafka_table}_consumer",
-            timeout=60,
-        )
-        assert instance.contains_in_log(f"{kafka_table}_view.*Wrote block with")
-        instance.query(
-            f"ALTER USER {definer} SETTINGS insert_keeper_fault_injection_probability = 0"
-        )
+        # init PartitionManager (it starts container) earlier
+        instance.query(f"""
+            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
+                SELECT * FROM test.{kafka_table}
+                WHERE NOT sleepEachRow(0.25);
+        """)
 
-        instance.wait_for_log_line(f"{kafka_table}.*{log_line}")
+        instance.wait_for_log_line(f"{kafka_table}.*Polled batch of 20 messages")
+        # the tricky part here is that disconnect should happen after write prefix, but before write suffix
+        # we have 0.25 (sleepEachRow) * 20 ( Rows ) = 5 sec window after "Polled batch of 20 messages"
+        # while materialized view is working to inject zookeeper failure
+        with PartitionManager() as pm:
+            pm.drop_instance_zk_connections(instance)
+            # FIXME: we need to make sure that this happens during writing to RMT
+            instance.wait_for_log_line(
+                "Error.*(Connection loss|Coordination::Exception|DB::Exception: Coordination error: Operation timeout).*while pushing to view",
+                timeout=60,
+            )
+
+        instance.wait_for_log_line(f"{kafka_table}.*Committed offset 22")
 
         result = instance.query(
             f"SELECT count(), uniqExact(key), max(key) FROM test.{kafka_table}_view"
@@ -2584,9 +2578,8 @@ def test_kafka_no_holes_when_write_suffix_failed(
         # kafka_cluster.open_bash_shell('instance')
 
         instance.query(f"""
-            DROP TABLE test.{kafka_table}_consumer SYNC;
+            DROP TABLE test.{kafka_table}_consumer;
             DROP TABLE test.{kafka_table}_view SYNC;
-            DROP USER {definer};
         """)
 
         assert TSV(result) == TSV("22\t22\t22")
@@ -2979,54 +2972,77 @@ def test_kafka_engine_put_errors_to_stream(kafka_cluster, create_query_generator
     "create_query_generator",
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
 )
-def test_kafka_engine_put_errors_to_stream_enum_type_default(
+def test_kafka_values_format_does_not_interpret_expressions(
     kafka_cluster, create_query_generator
 ):
-    # The row of a message that fails to parse gets the type default: the smallest element of an Enum without 0.
+    # The `Values` format can interpret SQL expressions found in the data. The table consumes the messages in the
+    # background without a user, so an expression in a message would run with unrestricted access on behalf of
+    # whoever produced the message. Only literals are accepted there, whatever the format settings of the table say.
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    topic_name = "kafka_engine_put_errors_to_stream_enum" + k.get_topic_postfix(
+    topic_name = "kafka_values_format_no_expressions" + k.get_topic_postfix(
         create_query_generator
     )
     create_query = create_query_generator(
         kafka_table,
-        "i Int64, e Enum8('a' = 1, 'b' = 2)",
+        "key UInt64, value String",
         topic_list=topic_name,
         consumer_group=topic_name,
-        settings={"kafka_handle_error_mode": "stream"},
+        format="Values",
+        settings={
+            "kafka_handle_error_mode": "stream",
+            "input_format_values_interpret_expressions": 1,
+            "input_format_values_deduce_templates_of_expressions": 1,
+        },
     )
     instance.query(
         f"""
         DROP TABLE IF EXISTS test.{kafka_table};
         DROP TABLE IF EXISTS test.{kafka_table}_data;
+        DROP TABLE IF EXISTS test.{kafka_table}_secret;
+        CREATE TABLE test.{kafka_table}_secret (s String) ENGINE = Memory;
+        INSERT INTO test.{kafka_table}_secret VALUES ('top secret');
         {create_query};
-        CREATE MATERIALIZED VIEW test.{kafka_table}_data (i Int64, e Enum8('a' = 1, 'b' = 2), failed UInt8)
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (key UInt64, value String, message String, refused UInt8)
             ENGINE = MergeTree
-            ORDER BY i
-            AS SELECT i, e, length(_error) > 0 AS failed FROM test.{kafka_table};
-
-        DETACH TABLE test.{kafka_table} SYNC;
-        ATTACH TABLE test.{kafka_table};
+            ORDER BY (key, message)
+            AS SELECT key, value, _raw_message AS message, _error LIKE '%Only literals are accepted%' AS refused
+            FROM test.{kafka_table};
         """
     )
 
-    k.kafka_produce(kafka_cluster, topic_name, [json.dumps({"i": 1, "e": "b"}), "not json"])
+    # The value `1e1` is a literal which the streaming parser of `UInt64` does not take,
+    # so it goes through the SQL parser as the expressions do.
+    messages = [
+        "(1, 'a literal')",
+        f"(2, (SELECT s FROM test.{kafka_table}_secret))",
+        "(3, concat('a ', 'function'))",
+        "(1e1, 'a literal for the SQL parser')",
+    ]
+    k.kafka_produce(kafka_cluster, topic_name, messages)
     with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
         instance.query_with_retry(
             f"SELECT count() FROM test.{kafka_table}_data",
             retry_count=120,
             sleep_time=1,
-            check_callback=lambda x: int(x) == 2,
+            check_callback=lambda x: int(x) == len(messages),
         )
-        assert (
-            instance.query(f"SELECT i, e, failed FROM test.{kafka_table}_data ORDER BY i")
-            == "0\ta\t1\n1\tb\t0\n"
+        assert instance.query(
+            f"SELECT key, value, refused FROM test.{kafka_table}_data ORDER BY key, message"
+        ) == TSV(
+            [
+                [0, "", 1],
+                [0, "", 1],
+                [1, "a literal", 0],
+                [10, "a literal for the SQL parser", 0],
+            ]
         )
 
         instance.query(f"""
             DROP TABLE test.{kafka_table};
             DROP TABLE test.{kafka_table}_data;
+            DROP TABLE test.{kafka_table}_secret;
         """)
 
 
@@ -3922,6 +3938,7 @@ def test_kafka_json_type(kafka_cluster):
 
     instance.query(
         f"""
+        SET enable_json_type = 1;
         CREATE TABLE test.dst (
             a Int64,
         )

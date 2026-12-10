@@ -54,12 +54,9 @@ done
 
 # Force mode turns the automatic mode off, so these combinations are rejected in every mode alike, even when nothing
 # would be shipped: with `additional_table_filters` a cluster engine is not replaced by its `*Cluster` variant.
-# The rejection is that of query-based parallel replicas: plan-based parallel replicas ships `additional_table_filters`
-# with the plan, so it does not reject the combination.
 for mode in 0 1 2; do
     echo "additional_table_filters in force mode, mode $mode: $($CLICKHOUSE_CLIENT -q "EXPLAIN $FILTERED_QUERY SETTINGS $SETTINGS,
         enable_parallel_replicas = 2, automatic_parallel_replicas_mode = $mode, serialize_query_plan = 0,
-        parallel_replicas_plan_based = 0,
         additional_table_filters = {'t': 'n > 1'}" 2>&1 | grep -oE -m1 'ReadFrom(URL|Cluster)|SUPPORT_IS_DISABLED')"
 done
 

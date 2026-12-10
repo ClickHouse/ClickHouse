@@ -1,8 +1,4 @@
-#include <algorithm>
 #include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
@@ -22,12 +18,10 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -38,14 +32,6 @@ using namespace DB;
 namespace
 {
 
-/// `StorageValues` holds data that exists only for the query reading it, e.g. the block inserted into
-/// the source table of a materialized view: the same plan reads other rows on every execution.
-bool readsQueryLocalData(const IQueryPlanStep & step)
-{
-    const auto * read = typeid_cast<const ReadFromStorageStep *>(&step);
-    return read && typeid_cast<const StorageValues *>(read->getStorage().get());
-}
-
 UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
 {
     SipHash hash;
@@ -54,7 +40,7 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-UInt64 calculateHashFromStep(const SourceStepWithFilter & read)
+UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool for_autopr_plan_matching)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -122,10 +108,10 @@ UInt64 calculateHashFromStep(const SourceStepWithFilter & read)
     /// policies that pass very different numbers of rows to the boundary would otherwise share an
     /// entry.
     if (const auto & row_level_filter = read.getRowLevelFilter())
-        row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+        row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     if (const auto & dag = read.getPrewhereInfo())
         dag->prewhere_actions.updateHash(
-            hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+            hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     return hash.get64();
 }
 
@@ -162,14 +148,14 @@ bool isByteTransparentTransform(const ITransformingStep & transform)
 /// `outputsAreRenamedInputs` below asks a neighbouring yes/no question - may this wrapper be skipped
 /// over entirely - and is stricter: it also rejects forwarding one input twice. This one answers what
 /// the permutation IS, which is what a key needs to tell two orderings of the same columns apart.
-std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const ActionsDAG & dag)
+std::optional<std::vector<size_t>> pureColumnPermutation(const ActionsDAG & dag)
 {
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_index;
+    std::unordered_map<const ActionsDAG::Node *, size_t> input_index;
     const auto & inputs = dag.getInputs();
     for (size_t i = 0; i < inputs.size(); ++i)
         input_index.emplace(inputs[i], i);
 
-    VectorWithMemoryTracking<size_t> result;
+    std::vector<size_t> result;
     result.reserve(dag.getOutputs().size());
     for (const auto * output : dag.getOutputs())
     {
@@ -186,7 +172,7 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
-UInt64 calculateHashFromStep(const ITransformingStep & transform)
+UInt64 calculateHashFromStep(const ITransformingStep & transform, bool for_autopr_plan_matching)
 {
     /// A row-preserving step is transparent for the cache key (contributes nothing) ONLY if it also
     /// leaves the output byte layout unchanged - see `isByteTransparentTransform`. The cache stores
@@ -224,7 +210,7 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform)
                 /// A computing step: hash what it computes, which is the same whether or not a rename was merged into it.
                 SipHash computed_hash;
                 computed_hash.update("computed columns");
-                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front()));
+                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front(), for_autopr_plan_matching));
                 return computed_hash.get64();
             }
         }
@@ -240,6 +226,7 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform)
     SipHashingWriteBuffer wbuf(hash);
     SerializedSetsRegistry registry;
     registry.for_cache_key = true;
+    registry.for_autopr_plan_matching = for_autopr_plan_matching;
     /// The bytes are hashed in-process by the same binary that wrote them and never reach another
     /// node, so the version to write with is simply the one this binary speaks. Leaving it at the
     /// default 0 would make every step that gates on a minimum version (e.g. `WindowStep`) either
@@ -358,7 +345,7 @@ static bool forwardsInputsInOrder(const IQueryPlanStep & step)
     return true;
 }
 
-UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side)
+UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching)
 {
     SipHash hash;
 
@@ -378,13 +365,13 @@ UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, 
             /// other one's sample and picking the wrong build table. Making this build-independent for
             /// Auto-PR needs the two consumers separated first.
             if (side == JoinTableSide::Left && lhs.fromLeft())
-                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             if (side == JoinTableSide::Left && rhs.fromLeft())
-                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             if (side == JoinTableSide::Right && lhs.fromRight())
-                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             if (side == JoinTableSide::Right && rhs.fromRight())
-                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false);
+                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
         }
     }
 
@@ -399,11 +386,14 @@ UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, 
 /// large constants, see `ActionsDAG::updateHash`). A resulting key
 /// collision can only make Auto-PR reuse a slightly-off estimate and so enable/disable parallel
 /// replicas sub-optimally - it never changes query results. We trade that small estimation
-/// imprecision for a simpler, cheaper key.
+/// imprecision for a simpler, cheaper key. Auto-PR also pairs two plans of one query on these keys and
+/// hands one the index analysis of the other, and a constant it leaves out can differ between them, so
+/// that key identifies such a constant by the column holding it (`for_autopr_plan_matching`).
 void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes)
+    std::unordered_map<const QueryPlan::Node *, UInt64> & cache_keys,
+    std::unordered_map<const QueryPlan::Node *, UInt64> & raw_hashes,
+    bool for_autopr_plan_matching)
 {
     struct Frame
     {
@@ -413,17 +403,8 @@ void calculateHashTableCacheKeys(
         SipHash hash{};
     };
 
-    /// A zero raw hash marks a sub-plan over query-local data: no `HashTablesStatistics` entry (sizes measured
-    /// by earlier joins, not table or column statistics) is kept for it. `cache_keys` are not affected.
-    const auto raw_hash_or_none = [&raw_hashes](const QueryPlan::Node & plan_node, UInt64 raw) -> UInt64
-    {
-        const bool query_local = readsQueryLocalData(*plan_node.step)
-            || std::ranges::any_of(plan_node.children, [&raw_hashes](const auto * child) { return raw_hashes.at(child) == 0; });
-        return query_local ? 0 : raw;
-    };
-
     // We use addresses of `left` and `right`, so they should be stable
-    ListWithMemoryTracking<Frame> stack;
+    std::list<Frame> stack;
     stack.push_back({.node = &root});
 
     while (!stack.empty())
@@ -433,10 +414,10 @@ void calculateHashTableCacheKeys(
 
         if (auto * join_step = dynamic_cast<JoinStepLogical *>(node.step.get()))
         {
-            /// `HashTablesStatistics` only feeds the hash join family, so the key is not worth computing elsewhere.
+            // `HashTablesStatistics` is used currently only for `parallel_hash_join`, i.e. the following calculation doesn't make sense for other join algorithms.
             const auto & join_expression = join_step->getJoinOperator().expression;
             bool single_disjunct = join_expression.size() > 1 || (join_expression.size() == 1 && !join_expression.front().isFunction(JoinConditionOperator::Or));
-            const bool calculate = allowHashJoinCacheKeys(
+            const bool calculate = allowParallelHashJoin(
                 join_step->getJoinSettings().join_algorithms,
                 join_step->getJoinOperator().kind,
                 typeid_cast<JoinStepLogicalLookup *>(node.children.back()->step.get()),
@@ -458,12 +439,12 @@ void calculateHashTableCacheKeys(
                     /// (set when the child's frame was popped). Apply this join's per-side
                     /// contribution to produce the child's final cache key, then SipHash-combine
                     /// the two final-keyed children to derive this join's own raw hash.
-                    cache_keys[node.children.at(0)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Left);
-                    cache_keys[node.children.at(1)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Right);
+                    cache_keys[node.children.at(0)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Left, for_autopr_plan_matching);
+                    cache_keys[node.children.at(1)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Right, for_autopr_plan_matching);
                     frame.hash.update(cache_keys[node.children.at(0)]);
                     frame.hash.update(cache_keys[node.children.at(1)]);
                     const auto raw = frame.hash.get64();
-                    raw_hashes[&node] = raw_hash_or_none(node, raw);
+                    raw_hashes[&node] = raw;
                     cache_keys[&node] = raw;
 
                     stack.pop_back();
@@ -575,7 +556,7 @@ void calculateHashTableCacheKeys(
                 for (const auto & column : *node.children.at(1)->step->getOutputHeader())
                     joined_header.insert(column);
                 mixed->getActionsDAG().updateHash(
-                    frame.hash, /*build_independent=*/true, &joined_header, /*with_variable_size_constant_values=*/false);
+                    frame.hash, /*build_independent=*/true, &joined_header, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             }
             /// Mix in the join's output column TYPES. The join produces its `required_output` columns
             /// directly, so two joins over the same inputs/keys that project a different number/types of
@@ -649,11 +630,11 @@ void calculateHashTableCacheKeys(
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
-            frame.hash.update(calculateHashFromStep(*read));
+            frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))
         {
             // Completely ignore the ignored steps (i.e. the ones for which we return 0)
-            if (auto hash = calculateHashFromStep(*transform))
+            if (auto hash = calculateHashFromStep(*transform, for_autopr_plan_matching))
                 frame.hash.update(hash);
         }
 
@@ -685,7 +666,7 @@ void calculateHashTableCacheKeys(
         else
         {
             const auto raw = frame.hash.get64();
-            raw_hashes[&node] = raw_hash_or_none(node, raw);
+            raw_hashes[&node] = raw;
             cache_keys[&node] = raw;
         }
 
@@ -693,16 +674,20 @@ void calculateHashTableCacheKeys(
     }
 }
 
-static void calculateHashTableCacheKeys(const QueryPlan::Node & root, UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys)
+static void calculateHashTableCacheKeys(
+    const QueryPlan::Node & root,
+    std::unordered_map<const QueryPlan::Node *, UInt64> & cache_keys,
+    bool for_autopr_plan_matching)
 {
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-    calculateHashTableCacheKeys(root, cache_keys, raw_hashes);
+    std::unordered_map<const QueryPlan::Node *, UInt64> raw_hashes;
+    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, for_autopr_plan_matching);
 }
 
-UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> calculateHashTableCacheKeys(const QueryPlan::Node & root)
+std::unordered_map<const QueryPlan::Node *, UInt64>
+calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_matching)
 {
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-    calculateHashTableCacheKeys(root, cache_keys);
+    std::unordered_map<const QueryPlan::Node *, UInt64> cache_keys;
+    calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching);
     return cache_keys;
 }
 
@@ -710,9 +695,9 @@ UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> calculateHashTab
 /// So is the cutoff of each cap: the kept-keys one trims the tables to the cap, the per-stream one keeps whole blocks.
 static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UInt64 key)
 {
-    VectorWithMemoryTracking<std::tuple<UInt64, UInt8, bool>> caps;
+    std::vector<std::tuple<UInt64, UInt8, bool>> caps;
     bool has_cap = false;
-    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&aggregating_node};
+    std::vector<const QueryPlan::Node *> stack{&aggregating_node};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -749,24 +734,6 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
     return hash.get64();
 }
 
-/// Mixes the limit of the top-K pruning into the key of a step whose adaptive aggregation prunes its merge by
-/// it. The pruning changes when the frozen tables thaw (see `Aggregator::adaptiveTopKPruningFreesStaging`),
-/// and with it the verdict that a run stores in the statistics (see `Aggregator::adaptiveStagingVerdict`).
-/// The limit sets the count that the pruning compares with, so both depend on it. Such a step then keeps
-/// statistics of its own: the same aggregation without the pruning, or with another limit, neither follows
-/// its verdict nor overwrites it.
-static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating, UInt64 key)
-{
-    const auto & params = aggregating.getParams();
-    if (!params.adaptiveTopKPrunes())
-        return key;
-
-    SipHash hash;
-    hash.update(key);
-    hash.update(params.bucket_top_k);
-    return hash.get64();
-}
-
 void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
 {
     if (!optimization_settings.collect_hash_table_stats_during_aggregation)
@@ -776,17 +743,16 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
     /// NOT hash the plan: hashing serializes plan steps, and some steps that may appear in arbitrary
     /// queries are not serializable (e.g. `ORDER BY ... WITH FILL`, or `INSERT ... FROM INFILE`
     /// plans) and would throw. Only aggregating queries need a key.
-    VectorWithMemoryTracking<QueryPlan::Node *> aggregating_nodes;
+    std::vector<QueryPlan::Node *> aggregating_nodes;
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> stack;
+        std::vector<QueryPlan::Node *> stack;
         stack.push_back(&root);
         while (!stack.empty())
         {
             auto * node = stack.back();
             stack.pop_back();
             /// Without GROUP BY keys the method is `without_key`, whose `init` discards the size
-            /// hint, so such a key can never be consumed, except by the radix partitioned `uniqExact`
-            /// (see `AggregatingStep::canUseRadixUniqExact`).
+            /// hint, so such a key can never be consumed.
             /// A step whose `stats_collecting_params` were left default-constructed (zero
             /// `max_entries_for_hash_table_stats`) keeps no entries, so a key cannot be consumed
             /// there either — stamping one would only make the query collect statistics that are
@@ -794,10 +760,7 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
             /// Skipping such a step also makes a server-level
             /// `max_entries_for_hash_table_stats = 0` a clean disable for aggregation.
             if (const auto * aggregating = typeid_cast<const AggregatingStep *>(node->step.get());
-                aggregating
-                && (!aggregating->getParams().keys.empty()
-                    || (optimization_settings.optimize_uniq_exact_radix_partitioning
-                        && aggregating->canUseRadixUniqExact()))
+                aggregating && !aggregating->getParams().keys.empty()
                 && aggregating->getParams().stats_collecting_params.max_entries_for_hash_table_stats != 0)
                 aggregating_nodes.push_back(node);
             for (auto * child : node->children)
@@ -807,22 +770,18 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
 
     /// Compute every key before stamping any of them, so a key never depends on whether another
     /// (e.g. a nested) aggregation has already been stamped.
-    VectorWithMemoryTracking<std::pair<AggregatingStep *, UInt64>> keys_to_set;
+    std::vector<std::pair<AggregatingStep *, UInt64>> keys_to_set;
     for (auto * aggregating_node : aggregating_nodes)
     {
         /// Hash only the aggregation's own input subtree (this node as the root). This excludes the
         /// steps ABOVE the aggregation (LIMIT, `ORDER BY ... WITH FILL`, ...): they may not be
-        /// serializable, and a LIMIT affects the statistics only through what it sets in the step: the
-        /// step's own cap, and the top-K pruning of the adaptive aggregation.
+        /// serializable, and a LIMIT affects the number of groups only through the step's own cap.
         try
         {
             const auto cache_keys = calculateHashTableCacheKeys(*aggregating_node);
             if (auto it = cache_keys.find(aggregating_node); it != cache_keys.end())
-            {
-                auto * aggregating = typeid_cast<AggregatingStep *>(aggregating_node->step.get());
-                const UInt64 key = mixGroupByCapsIntoKey(*aggregating_node, it->second);
-                keys_to_set.emplace_back(aggregating, mixAdaptiveTopKPruningIntoKey(*aggregating, key));
-            }
+                keys_to_set.emplace_back(
+                    typeid_cast<AggregatingStep *>(aggregating_node->step.get()), mixGroupByCapsIntoKey(*aggregating_node, it->second));
         }
         catch (...)
         {

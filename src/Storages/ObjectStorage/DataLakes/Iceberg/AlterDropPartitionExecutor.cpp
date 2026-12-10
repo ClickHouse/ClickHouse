@@ -22,7 +22,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
@@ -57,14 +56,12 @@ extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int CONCURRENT_ACCESS_NOT_SUPPORTED;
-extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace Setting
 {
 extern const SettingsInt64 iceberg_snapshot_id;
 extern const SettingsInt64 iceberg_timestamp_ms;
-extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
 namespace DataLakeStorageSetting
@@ -273,7 +270,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
 
         auto [snapshot, table_state] = catalog_metadata_file
             ? metadata.getRelevantState(context, *catalog_metadata_file)
-            : metadata.getRelevantState(context, /*force_fetch_latest_metadata=*/true, /*ignore_metadata_pointer_overrides=*/true);
+            : metadata.getRelevantState(context, /*force_fetch_latest_metadata=*/true);
         if (!snapshot)
             return std::nullopt;
 
@@ -286,14 +283,14 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
     }
 
     auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
-    auto metadata_object = deepCopy(getMetadataJSONObject(
+    auto metadata_object = getMetadataJSONObject(
         state.table_state.metadata_file_path,
         object_storage,
         components.metadata_cache,
         context,
         log,
         compression_method,
-        components.table_uuid));
+        components.table_uuid);
 
     const auto format_version = metadata_object->getValue<Int32>(f_format_version);
     if (format_version != 2)
@@ -396,7 +393,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!parsed)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
+            if (partitionEquals(parsed->partition_key_value, target_partition))
                 targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
         }
     };
@@ -413,7 +410,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!entry->parsed_entry)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
+            if (partitionEquals(entry->parsed_entry->partition_key_value, target_partition))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED, "DROP PARTITION is not supported when the selected partition has equality deletes");
         }
@@ -437,24 +434,24 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
     /// Paranoia. Partition's key values are converted from iceberg's manifest to clickhouse's representation
     /// We're trying to protect ourselves against ambiguous conversions which might lead to several partitions matches a single clickhouse's defintion
     Row partition_key_value_for_assert;
-    auto assert_on_ambigious_partition_key = [&](const Row & partition_key_value)
+    auto assert_on_ambigious_partition_key = [&](const auto & parsed_entry)
     {
-        if (!partitionEquals(partition_key_value, target_partition))
+        if (!partitionEquals(parsed_entry.partition_key_value, target_partition))
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Manifest file entry partition value ({}) is different from target ({})",
-                fmt::join(partition_key_value, ", "),
+                fmt::join(parsed_entry.partition_key_value, ", "),
                 fmt::join(target_partition, ", "));
 
         if (partition_key_value_for_assert.empty())
-            partition_key_value_for_assert = partition_key_value;
-        else if (!std::ranges::equal(partition_key_value_for_assert, partition_key_value))
+            partition_key_value_for_assert = parsed_entry.partition_key_value;
+        else if (!std::ranges::equal(partition_key_value_for_assert, parsed_entry.partition_key_value))
         {
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Manifest file entry partition value ({}) is different from previous one ({})",
                 fmt::join(partition_key_value_for_assert, ", "),
-                fmt::join(partition_key_value, ", "));
+                fmt::join(parsed_entry.partition_key_value, ", "));
         }
     };
 
@@ -473,7 +470,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 continue;
             }
 
-            assert_on_ambigious_partition_key(entry->normalized_partition_key_value);
+            assert_on_ambigious_partition_key(parsed_entry);
 
             ++entries_to_remove;
             unprocessed_target_file_paths.erase(storage_path);
@@ -546,7 +543,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
     /// TODO: make generateNextMetadata to accept SnapshotSummaryUpdate
-    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
+    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object}.generateNextMetadata(
         filename_generator,
         metadata_info.path,
         parent_snapshot_id,
@@ -691,40 +688,21 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     /// table can move from uncompressed to e.g. `vN.gz.metadata.json` (external writer or changed
     /// setting), and the replacement metadata must follow the same convention.
     const auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
-    FileNamesGenerator filename_generator(
-        components.path_resolver.getTableLocation(), /* use_uuid_in_metadata */ catalog != nullptr, compression_method, write_format);
-    filename_generator.setBaseMetadataFile(state.table_state.metadata_version, state.table_state.metadata_file_path);
+    FileNamesGenerator filename_generator(components.path_resolver.getTableLocation(), false, compression_method, write_format);
+    filename_generator.setVersion(state.table_state.metadata_version + 1);
     filename_generator.setCompressionMethod(compression_method);
 
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     std::vector<std::string> files_for_cleanup;
     bool committed = false;
-    bool uncertain = false;
 
     SCOPE_EXIT({
-        if (!committed && !uncertain)
+        if (!committed)
             cleanupNotCommited(std::move(files_for_cleanup));
     });
 
     auto [metadata_info, new_snapshot] = writeManifestList(state, plan, filename_generator, files_for_cleanup);
 
-    /// DROP PARTITION writes no rows.
-    if (write_statistics)
-        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
-                /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-                components.path_resolver, object_storage, context))
-            files_for_cleanup.push_back(*statistics_file_path);
-
-    try
-    {
-        committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
-    }
-    catch (const Exception & e)
-    {
-        /// Keep the staged files if the catalog may already reference them.
-        uncertain = e.code() == ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN;
-        throw;
-    }
+    committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
     if (!committed)
         return false;
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <mutex>
 #include <functional>
 
@@ -74,7 +75,8 @@ private:
     mutable std::condition_variable is_update_finished;
 
     bool is_done{false};
-    bool is_discarded{false};
+    /// No thread was free to start the update.
+    bool is_refused{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
@@ -92,7 +94,7 @@ struct CacheDictionaryUpdateQueueConfiguration
 {
     /// Size of update queue
     const size_t max_update_queue_size;
-    /// Size in thead pool of update queue
+    /// Maximum number of parallel updates of the dictionary
     const size_t max_threads_for_updates;
     /// Timeout for trying to push update unit into queue
     const size_t update_queue_push_timeout_milliseconds;
@@ -114,17 +116,21 @@ public:
     CacheDictionaryUpdateQueue(
         String dictionary_name_for_logs_,
         CacheDictionaryUpdateQueueConfiguration configuration_,
+        ThreadPool & update_pool_,
         UpdateFunction && update_func_);
 
     ~CacheDictionaryUpdateQueue();
 
     /// Get configuration that was passed to constructor
-    const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+    [[nodiscard]] const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+
+    /// Get the thread pool that was passed to constructor
+    [[nodiscard]] ThreadPool & getThreadPool() const { return update_pool; }
 
     /// Is queue finished
-    bool isFinished() const { return update_queue.isFinished(); }
+    [[nodiscard]] bool isFinished() const { return update_queue.isFinished(); }
 
-    /// Synchronous wait for update queue to stop. Can be called more than once.
+    /// Synchronous wait for update queue to stop
     void stopAndWait();
 
     /** Try to add update unit into queue.
@@ -158,7 +164,14 @@ private:
     UpdateFunction update_func;
 
     UpdateQueue update_queue;
-    ThreadPool update_pool;
+
+    /// Shared by all cache dictionaries. Do not call `wait` on it: it also runs the jobs of other dictionaries.
+    ThreadPool & update_pool;
+
+    /// The jobs of this queue on `update_pool` that have not exited. A job exits when the queue is empty.
+    std::mutex workers_mutex;
+    size_t running_workers = 0;
+    std::condition_variable workers_finished;
 };
 
 extern template class CacheDictionaryUpdateQueue<DictionaryKeyType::Simple>;

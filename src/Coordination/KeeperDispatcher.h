@@ -257,11 +257,6 @@ public:
         return server->isLeaderAlive();
     }
 
-    int64_t getLeaderID() const
-    {
-        return server->getLeaderID();
-    }
-
     bool isObserver() const
     {
         return server->isObserver();

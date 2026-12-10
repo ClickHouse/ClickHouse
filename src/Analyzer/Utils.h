@@ -11,6 +11,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
@@ -18,7 +19,6 @@
 namespace DB
 {
 
-struct StorageID;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -27,6 +27,7 @@ class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
 
 class JoinNode;
+class QueryNode;
 struct Settings;
 
 struct IdentifierResolveScope;
@@ -80,6 +81,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -235,7 +241,11 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
+/// A node that carries a window definition stays a window function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
+
+/// Returns the types the arguments of a window function must be cast to before it is resolved.
+DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types);
 
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
@@ -355,10 +365,5 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     const std::string & cte_name,
     const QueryTreeNodePtr & scope_node,
     bool throw_on_mismatch);
-
-/// Returns true if the table is the data inserted into a table function by `INSERT INTO FUNCTION ... RETURNING`,
-/// which the RETURNING query reads instead of the table function. The access to the table function is checked when it is executed,
-/// and its name is not in the database catalog, so the `SELECT` grants are not checked for it.
-bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context);
 
 }

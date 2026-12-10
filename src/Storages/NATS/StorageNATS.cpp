@@ -40,6 +40,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -61,7 +62,7 @@ extern const SettingsUInt64 output_format_avro_rows_in_file;
 
 namespace NATSSetting
 {
-extern const NATSSettingsSecretString nats_credentials;
+extern const NATSSettingsString nats_credentials;
 extern const NATSSettingsString nats_credential_file;
 extern const NATSSettingsString nats_ca_file;
 extern const NATSSettingsString nats_client_cert_file;
@@ -74,8 +75,8 @@ extern const NATSSettingsStreamingHandleErrorMode nats_handle_error_mode;
 extern const NATSSettingsUInt64 nats_max_block_size;
 extern const NATSSettingsUInt64 nats_max_rows_per_message;
 extern const NATSSettingsString nats_consumer_name;
-extern const NATSSettingsNonZeroUInt64 nats_num_consumers;
-extern const NATSSettingsSecretString nats_password;
+extern const NATSSettingsUInt64 nats_num_consumers;
+extern const NATSSettingsString nats_password;
 extern const NATSSettingsString nats_queue_group;
 extern const NATSSettingsUInt64 nats_reconnect_wait;
 extern const NATSSettingsString nats_schema;
@@ -84,7 +85,7 @@ extern const NATSSettingsString nats_server_list;
 extern const NATSSettingsUInt64 nats_skip_broken_messages;
 extern const NATSSettingsUInt64 nats_startup_connect_tries;
 extern const NATSSettingsString nats_subjects;
-extern const NATSSettingsSecretString nats_token;
+extern const NATSSettingsString nats_token;
 extern const NATSSettingsString nats_url;
 extern const NATSSettingsString nats_stream;
 extern const NATSSettingsString nats_username;
@@ -125,6 +126,15 @@ namespace
 /// re-parse could read differently - a NUL, a `/`, an empty host, a character outside printable ASCII -
 /// is rejected instead of repaired. Throws `UNACCEPTABLE_URL` for a host the filter does not allow and
 /// `BAD_ARGUMENTS` for an address it cannot parse safely.
+/// An address for an error message: the credentials are hidden with everything before them, since the
+/// address may have no scheme or one that is not valid.
+String addressForErrorMessage(const String & address)
+{
+    if (const auto at_sign = address.rfind('@'); at_sign != String::npos)
+        return String(HIDDEN_SECRET) + address.substr(at_sign);
+    return address;
+}
+
 String validateNATSAddress(const String & address, const RemoteHostFilter & remote_host_filter)
 {
     if (address.contains('\0'))
@@ -140,7 +150,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
 
         for (const char c : scheme.substr(0, scheme_end))
             if (!isAlphaASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", addressForErrorMessage(address));
     }
 
     String credentials;
@@ -153,7 +163,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
         /// non-ASCII), only ASCII control characters (which include DEL) are rejected.
         for (const char c : credentials)
             if (isASCII(c) && !isPrintableASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", addressForErrorMessage(address));
     }
 
     return scheme + credentials + remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
@@ -186,18 +196,11 @@ StorageNATS::StorageNATS(
     , throw_on_startup_failure(mode <= LoadingStrictnessLevel::CREATE)
     , fresh_definition(fresh_definition_)
 {
-    if (fresh_definition
-        && (subjects.empty() || std::any_of(subjects.begin(), subjects.end(), [](const String & s) { return s.empty(); })))
-    {
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Setting `nats_subjects` must contain at least one subject, and subjects must not be empty");
-    }
     auto nats_username = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_username]);
-    auto nats_password = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_password].value));
-    auto nats_token = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_token].value));
+    auto nats_password = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_password]);
+    auto nats_token = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_token]);
     auto nats_credential_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_credential_file]);
-    auto nats_credentials = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_credentials].value));
+    auto nats_credentials = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_credentials]);
     auto nats_ca_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_ca_file]);
     auto nats_client_cert_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_client_cert_file]);
     auto nats_client_key_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_client_key_file]);
@@ -226,10 +229,10 @@ StorageNATS::StorageNATS(
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
            .servers = parseList(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_server_list]), ','),
            .username = nats_username.empty() ? global_username : nats_username,
-           .password = SecretString(nats_password.empty() ? global_password : nats_password),
-           .token = SecretString(nats_token.empty() ? global_token : nats_token),
+           .password = nats_password.empty() ? global_password : nats_password,
+           .token = nats_token.empty() ? global_token : nats_token,
            .credential_file = nats_credential_file.empty() ? global_credential_file : nats_credential_file,
-           .credentials = SecretString(nats_credentials),
+           .credentials = nats_credentials,
            .ca_file = nats_ca_file,
            .client_cert_file = nats_client_cert_file,
            .client_key_file = nats_client_key_file,
@@ -263,6 +266,8 @@ StorageNATS::StorageNATS(
 
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    nats_context->forbidExpressionsInInputData();
 
     event_loop_thread = std::make_unique<ThreadFromGlobalPool>([this] { event_handler.runLoop(); });
 
@@ -718,12 +723,7 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
                 "This NATS engine reads from multiple subjects. "
                 "You must specify `stream_like_engine_insert_queue` to choose the subject to write to");
         }
-        if (subjects.empty() || subjects[0].empty())
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "This NATS engine has no valid subject to write to, check the `nats_subjects` setting");
-        }
+
         subject = subjects[0];
     }
 
@@ -739,7 +739,6 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
     if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
         max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
-        std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
         max_rows,
@@ -1115,10 +1114,6 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
     }
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
-    /// Read all consumers in parallel when CPU slots are available, as Kafka and RabbitMQ do.
-    /// Each NATSSource measures its flush deadline from when its own read begins in generateImpl,
-    /// so consumers also make progress when concurrency control limits available slots.
-    block_io.pipeline.setNumThreads(std::max(block_io.pipeline.getNumThreads(), sources.size()));
 
     {
         CompletedPipelineExecutor executor(block_io.pipeline);
@@ -1452,10 +1447,10 @@ void registerStorageNATS(StorageFactory & factory)
         /// the check that prevents dropping credentials from a named collection.
         auto macros = args.getContext()->getMacros();
         (*nats_settings)[NATSSetting::nats_username] = macros->expand((*nats_settings)[NATSSetting::nats_username]);
-        (*nats_settings)[NATSSetting::nats_password] = macros->expand(String((*nats_settings)[NATSSetting::nats_password].value));
-        (*nats_settings)[NATSSetting::nats_token] = macros->expand(String((*nats_settings)[NATSSetting::nats_token].value));
+        (*nats_settings)[NATSSetting::nats_password] = macros->expand((*nats_settings)[NATSSetting::nats_password]);
+        (*nats_settings)[NATSSetting::nats_token] = macros->expand((*nats_settings)[NATSSetting::nats_token]);
         (*nats_settings)[NATSSetting::nats_credential_file] = macros->expand((*nats_settings)[NATSSetting::nats_credential_file]);
-        (*nats_settings)[NATSSetting::nats_credentials] = macros->expand(String((*nats_settings)[NATSSetting::nats_credentials].value));
+        (*nats_settings)[NATSSetting::nats_credentials] = macros->expand((*nats_settings)[NATSSetting::nats_credentials]);
         (*nats_settings)[NATSSetting::nats_ca_file] = macros->expand((*nats_settings)[NATSSetting::nats_ca_file]);
         (*nats_settings)[NATSSetting::nats_client_cert_file] = macros->expand((*nats_settings)[NATSSetting::nats_client_cert_file]);
         (*nats_settings)[NATSSetting::nats_client_key_file] = macros->expand((*nats_settings)[NATSSetting::nats_client_key_file]);
@@ -1484,25 +1479,6 @@ void registerStorageNATS(StorageFactory & factory)
         if ((*nats_settings)[NATSSetting::nats_consumer_name].changed && !(*nats_settings)[NATSSetting::nats_stream].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "To use NATS jet stream, you must specify `nats_stream` setting");
 
-        /// The consumer semaphore takes an `int`. A bigger value can wrap to a valid one, so it is rejected only for a new definition,
-        /// to keep existing tables loadable.
-        const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
-        const UInt64 num_consumers = (*nats_settings)[NATSSetting::nats_num_consumers].value;
-        if (is_fresh_definition && num_consumers > std::numeric_limits<int>::max())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Setting `nats_num_consumers` can not be bigger than {}, got {}",
-                std::numeric_limits<int>::max(),
-                num_consumers);
-
-        const UInt64 reconnect_wait = (*nats_settings)[NATSSetting::nats_reconnect_wait].value;
-        if (is_fresh_definition && reconnect_wait > std::numeric_limits<int>::max())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Setting `nats_reconnect_wait` can not be bigger than {}, got {}",
-                std::numeric_limits<int>::max(),
-                reconnect_wait);
-
         return std::make_shared<StorageNATS>(
             args.table_id,
             args.getContext(),
@@ -1519,7 +1495,7 @@ void registerStorageNATS(StorageFactory & factory)
         creator_fn,
         SecretArgumentsSpec{
             /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
-            .secret_settings = NATS::settingsToHide(),
+            .secret_settings = NATS::SETTINGS_TO_HIDE,
             .settings_as_arguments = true,
             .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
         },
@@ -1725,7 +1701,9 @@ The number of rows in one NATS message depends on whether the format is row-base
 ## Using JetStream {#using-jetstream}
 
 Before using NATS engine with NATS JetStream, you must create a NATS stream and a durable pull consumer. For this, you can use, for example, the nats utility from the [NATS CLI](https://github.com/nats-io/natscli) package:
-<Accordion title="creating stream">
+<details>
+<summary>creating stream</summary>
+
 ```bash
 $ nats stream add
 ? Stream Name stream_name
@@ -1780,9 +1758,11 @@ State:
            Last Sequence: 0
         Active Consumers: 0
 ```
-</Accordion>
+</details>
 
-<Accordion title="creating durable pull consumer">
+<details>
+<summary>creating durable pull consumer</summary>
+
 ```bash
 $ nats consumer add
 ? Select a Stream stream_name
@@ -1818,7 +1798,7 @@ Last Delivered Message: Consumer sequence: 0 Stream sequence: 0
     Unprocessed Messages: 0
            Waiting Pulls: 0 of maximum 512
 ```
-</Accordion>
+</details>
 
 After creating stream and durable pull consumer, we can create a table with NATS engine. To do this, you need to initialize: nats_stream, nats_consumer_name, and nats_subjects:
 
