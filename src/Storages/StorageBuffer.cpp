@@ -128,7 +128,6 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char storage_buffer_fail_capturing_flush_identity[];
-    extern const char storage_buffer_fail_after_installing_columns[];
 }
 
 /// The identity of the user who inserted rows into a `Buffer`, restored onto the context their flush runs in: otherwise the
@@ -152,16 +151,16 @@ struct BufferWriteIdentity
 
     [[nodiscard]] bool hasSameFlushIdentity(const BufferWriteIdentity & other) const
     {
-        if (std::tie(user_id, current_roles, external_roles, authentication_valid_until,
-                     current_user, initial_user, authenticated_user, quota_key)
-            != std::tie(other.user_id, other.current_roles, other.external_roles, other.authentication_valid_until,
-                        other.current_user, other.initial_user, other.authenticated_user, other.quota_key))
-            return false;
-
         /// By content: equal limits of different sessions are different objects.
-        if (static_cast<bool>(authentication_grants) != static_cast<bool>(other.authentication_grants))
-            return false;
-        return !authentication_grants || authentication_grants->toStringPrecise() == other.authentication_grants->toStringPrecise();
+        const auto grants = [](const BufferWriteIdentity & identity)
+        {
+            return identity.authentication_grants ? std::optional(identity.authentication_grants->toStringPrecise()) : std::nullopt;
+        };
+        return std::tie(user_id, current_roles, external_roles, authentication_valid_until,
+                        current_user, initial_user, authenticated_user, quota_key)
+                == std::tie(other.user_id, other.current_roles, other.external_roles, other.authentication_valid_until,
+                            other.current_user, other.initial_user, other.authenticated_user, other.quota_key)
+            && grants(*this) == grants(other);
     }
 };
 
@@ -886,13 +885,7 @@ static void appendBlock(LoggerPtr log, const Block & from, Block & to)
     size_t old_bytes = to.bytes();
 
     if (to.empty())
-    {
         to = from.cloneEmpty();
-        fiu_do_on(FailPoints::storage_buffer_fail_after_installing_columns,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after installing the columns of an empty Buffer shard");
-        });
-    }
 
     assertBlocksHaveEqualStructure(from, to, "Buffer");
 
@@ -1059,10 +1052,8 @@ public:
         /// Prefer a shard that is empty or holds rows of the same identity, which need not be flushed first.
         StorageBuffer::Buffer * chosen_buffer = nullptr;
         std::unique_lock<std::mutex> chosen_lock;
-        size_t chosen_shard_rows = 0;
         StorageBuffer::Buffer * least_busy_buffer = nullptr;
         std::unique_lock<std::mutex> least_busy_lock;
-        size_t least_busy_shard_rows = 0;
 
         for (size_t try_no = 0; try_no < storage.num_shards; ++try_no)
         {
@@ -1072,22 +1063,20 @@ public:
             {
                 auto & candidate = storage.buffers[shard_num];
                 size_t num_rows = candidate.data.rows();
-                const bool same_identity = !candidate.first_write_time
+                const bool same_identity = !candidate.write_identity
                     || candidate.write_identity->hasSameFlushIdentity(*write_identity);
                 if (same_identity)
                 {
-                    if (!chosen_buffer || num_rows < chosen_shard_rows)
+                    if (!chosen_buffer || num_rows < chosen_buffer->data.rows())
                     {
                         chosen_buffer = &candidate;
                         chosen_lock = std::move(lock);
-                        chosen_shard_rows = num_rows;
                     }
                 }
-                else if (!least_busy_buffer || num_rows < least_busy_shard_rows)
+                else if (!least_busy_buffer || num_rows < least_busy_buffer->data.rows())
                 {
                     least_busy_buffer = &candidate;
                     least_busy_lock = std::move(lock);
-                    least_busy_shard_rows = num_rows;
                 }
             }
 
@@ -1125,7 +1114,7 @@ private:
 
         /// Each block is flushed under one identity. A destinationless `Buffer` would just discard the earlier rows.
         const bool identity_changed = static_cast<bool>(storage.destination_id)
-            && buffer.first_write_time && !buffer.write_identity->hasSameFlushIdentity(*write_identity);
+            && buffer.write_identity && !buffer.write_identity->hasSameFlushIdentity(*write_identity);
 
         if (storage.checkThresholds(buffer, /* direct= */true, current_time, sorted_block.rows(), sorted_block.bytes()) ||
             buffer.metadata_version != metadata_version ||
@@ -1141,25 +1130,16 @@ private:
             buffer.metadata_version = metadata_version;
         }
 
-        const bool shard_was_empty = !buffer.first_write_time;
+        if (!buffer.first_write_time)
+            buffer.first_write_time = current_time;
+
         size_t old_rows = buffer.data.rows();
         size_t old_bytes = buffer.data.allocatedBytes();
 
-        /// A failed first append must not leave the columns it installed in the shard, which has no identity.
-        bool appended = false;
-        SCOPE_EXIT(
-        {
-            if (!appended && shard_was_empty)
-                buffer.data = Block();
-        });
         appendBlock(storage.log, sorted_block, buffer.data);
-        appended = true;
 
-        if (shard_was_empty)
-        {
-            buffer.first_write_time = current_time;
+        if (!buffer.write_identity)
             buffer.write_identity = write_identity;
-        }
 
         storage.total_writes.rows += (buffer.data.rows() - old_rows);
         /// The allocation can shrink after sorting.
@@ -1445,6 +1425,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 
     buffer.data.swap(block_to_write);
     buffer.first_write_time = 0;
+    auto block_identity = std::exchange(buffer.write_identity, nullptr);
 
     size_t block_rows = block_to_write.rows();
     size_t block_bytes = block_to_write.bytes();
@@ -1464,6 +1445,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
             buffer.data.swap(block_to_write);
             if (!buffer.first_write_time)
                 buffer.first_write_time = current_time;
+            buffer.write_identity = std::move(block_identity);
         }
     });
 
@@ -1486,7 +1468,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         * - this could lead to infinite memory growth.
         */
 
-    const bool flushed_under_user_identity = buffer.write_identity && buffer.write_identity->user_id.has_value();
+    const bool flushed_under_user_identity = block_identity && block_identity->user_id.has_value();
 
     /// An operation of another identity that triggers the flush does not get its exception.
     const auto triggering_context = CurrentThread::tryGetQueryContext();
@@ -1497,13 +1479,13 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while capturing the identity that triggered a flush");
         });
-        flushed_for_other_identity = !buffer.write_identity->hasSameFlushIdentity(*captureWriteIdentity(triggering_context));
+        flushed_for_other_identity = !block_identity->hasSameFlushIdentity(*captureWriteIdentity(triggering_context));
     }
 
     Stopwatch watch;
     try
     {
-        writeBlockToDestination(block_to_write, getDestinationTable(), buffer.write_identity);
+        writeBlockToDestination(block_to_write, getDestinationTable(), block_identity);
     }
     catch (...)
     {

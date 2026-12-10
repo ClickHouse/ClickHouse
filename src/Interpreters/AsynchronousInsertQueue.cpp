@@ -819,6 +819,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
             quota_normalized_query_hash = query_context->getNormalizedQueryHash();
     }
 
+    /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
     String auth_initial_address;
     if (const auto user = query_context->getAccess()->tryGetUser();
         user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)

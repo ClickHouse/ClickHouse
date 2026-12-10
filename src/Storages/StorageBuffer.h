@@ -166,7 +166,7 @@ private:
         time_t first_write_time = 0;
         Block data;
 
-        /// The identity the shard's rows are flushed under, set together with `first_write_time`.
+        /// The identity the shard's rows are flushed under; null while the shard holds no rows.
         std::shared_ptr<const BufferWriteIdentity> write_identity;
 
         /// Schema version, checked to avoid mixing blocks with different sets of columns, from
