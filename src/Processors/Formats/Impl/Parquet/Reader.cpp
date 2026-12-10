@@ -5512,10 +5512,10 @@ void Reader::initColumnsCache()
                 ++misses;
             }
 
-            if (columns_cache_writes_possible && cache.shouldAdmit())
+            /// A read of the requested rows of lazy materialization writes them under their set, not in whole chunks (see
+            /// `lookUpFilteredColumns`), so the estimate is charged with their share of each chunk.
+            if (columns_cache_writes_possible && cache.shouldAdmit(/*rows_of_filter=*/ format_filter_info->rows_to_read != nullptr))
             {
-                /// A read of the requested rows of lazy materialization writes them under their set, not in whole chunks (see
-                /// `lookUpFilteredColumns`), so the estimate is charged with their share of each chunk.
                 if (format_filter_info->rows_to_read)
                 {
                     const double requested_share = double(row_group.requested_rows_slice.second - row_group.requested_rows_slice.first)
