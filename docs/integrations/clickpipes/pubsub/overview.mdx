@@ -319,7 +319,7 @@ ClickPipes for Pub/Sub provides **at-least-once** delivery by default and option
 
 | | At-least-once (default) | Exactly-once |
 |---|---|---|
-| Duplicates | Deduplicated on a best-effort basis; occasional duplicates are possible | Each message is inserted exactly once |
+| Duplicates | Deduplicated on a best-effort basis; occasional duplicates are possible | Each message is inserted exactly once, within the destination table's [deduplication window](#exactly-once-delivery) |
 | Throughput | Highest | Significantly lower |
 | Message ordering | Supported | Not supported |
 | When it can be set | Default for every ClickPipe | Only when the ClickPipe is created |
@@ -339,7 +339,7 @@ If your workload can't tolerate occasional duplicates, deduplicate downstream us
 
 #### Exactly-once delivery {#exactly-once-delivery}
 
-With exactly-once delivery, each Pub/Sub message is inserted into ClickHouse exactly once, even across restarts and redeliveries. You choose it when you create the ClickPipe: select **Enable exactly-once delivery** in the last step of the ClickPipes UI, or set `exactlyOnce` on the Pub/Sub source in [OpenAPI](/integrations/clickpipes/programmatic-access/openapi).
+With exactly-once delivery, each Pub/Sub message is inserted into ClickHouse exactly once, even across restarts and redeliveries, as long as a retried insert falls within the destination table's deduplication window (see the note below). You choose it when you create the ClickPipe: select **Enable exactly-once delivery** in the last step of the ClickPipes UI, or set `exactlyOnce` on the Pub/Sub source in [OpenAPI](/integrations/clickpipes/programmatic-access/openapi).
 
 <Note>
 Exactly-once delivery isn't enabled by default. Contact support to enable it for your organization.
@@ -350,7 +350,11 @@ To deliver exactly-once, ClickPipes does two things:
 - **It creates the [managed subscription](#managed-subscriptions) with Pub/Sub [exactly-once delivery](https://cloud.google.com/pubsub/docs/exactly-once-delivery)**, so Pub/Sub doesn't redeliver a message once it has accepted the acknowledgement.
 - **It records the message IDs of each insert block in its internal state store** before inserting the block, and acknowledges the messages only after the insert is confirmed. This is the same mechanism that deduplicates [at-least-once](#at-least-once-delivery) ClickPipes. After a failure, ClickPipes inserts an unconfirmed block again under the same deduplication token, so ClickHouse rejects it if the first attempt had succeeded.
 
-Token deduplication is bounded by the target table's deduplication window. The [note on the deduplication window](/integrations/clickpipes/kafka/best-practices#delivery-semantics) for Kafka ClickPipes applies here too.
+<Note>
+**Deduplication window**
+
+The guarantee depends on the destination table's deduplication window. ClickHouse remembers a block's deduplication token only for the most recent inserts ([`replicated_deduplication_window`](/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window), 10,000 blocks by default) and for a limited time ([`replicated_deduplication_window_seconds`](/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds), one hour by default). If ClickPipes retries a block whose first insert had succeeded after its token has left the window, the block is inserted a second time. Increase both settings on the destination table if a retry can take longer than that, for example after a long outage. The [note on the deduplication window](/integrations/clickpipes/kafka/best-practices#delivery-semantics) for Kafka ClickPipes applies here too.
+</Note>
 
 **Throughput**
 
