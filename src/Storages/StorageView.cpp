@@ -1085,6 +1085,26 @@ std::optional<UInt128> StorageView::getModificationHash(const StorageSnapshotPtr
         if (!referenced_tables_hash)
             return {};
 
+        /// The check of the stored query text inside `computeQueryReferencedTablesModificationHash` cannot see
+        /// non-determinism that is known only after the functions are resolved: the overload resolver of
+        /// `arrayReduce('groupArraySample(1)', ...)` is deterministic, the function it builds is not, and an
+        /// unseeded aggregate function such as `groupArraySample(1)(x)` is not a regular function at all. A query
+        /// that reads this view resolves its body only behind the view boundary, where the planner check of the
+        /// outer query does not look, and `system.tables` does not plan a query at all. So resolve the body here,
+        /// under the same effective context, and fail closed like the planner does.
+        auto inner_query_tree = buildQueryTree(inner_query->clone(), effective_context);
+        QueryTreePassManager pass_manager(effective_context);
+        addQueryTreePasses(
+            pass_manager,
+            /*only_analyze=*/ true,
+            /*positional_arguments_already_resolved=*/ false,
+            /*replaced_storage=*/ nullptr,
+            /*view_source_in_subqueries=*/ false,
+            /*allow_compound_table_identifier_qualification=*/ false);
+        pass_manager.runOnlyResolve(inner_query_tree);
+        if (queryTreeHasNonDeterministicFunction(inner_query_tree))
+            return {};
+
         SipHash hash;
         hash.update(getStorageID().uuid);
         hash.update(storage_snapshot->metadata->getColumns().toString(/*include_comments=*/ false));
