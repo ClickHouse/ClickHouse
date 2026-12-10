@@ -15,6 +15,7 @@
 
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
@@ -326,6 +327,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
+                Stopwatch watch;
                 auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
                 if (!condition || condition->alwaysUnknownOrTrue())
                     continue;
@@ -349,6 +351,11 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
+                add_index_read_stats(index_helper->index.name, DataSkippingIndexReadStats{
+                    .parts = 1,
+                    .granules_before = total_granules,
+                    .granules_after = ranges.getNumberOfMarks(),
+                    .elapsed_us = watch.elapsedMicroseconds()});
                 total_granules = ranges.getNumberOfMarks();
             }
 

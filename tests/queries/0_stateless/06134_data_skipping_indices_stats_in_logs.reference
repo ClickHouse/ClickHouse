@@ -9,3 +9,5 @@ t_skip_index_stats_replacing	NewPart	s_text	Calculated	10000	1	0
 t_skip_index_stats_replacing	MergeParts	s_text	Calculated	10000	1	1
 06134_at_read	t_skip_index_stats.v_minmax	1	1	1
 06134_before_read	t_skip_index_stats.v_minmax	1	1	1
+06134_join_runtime_filter	t_skip_index_stats_fact.idx_id	1	1	1
+06134_top_k	t_skip_index_stats_fact.idx_id	1	1	1

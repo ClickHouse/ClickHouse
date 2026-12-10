@@ -2,6 +2,8 @@
 
 DROP TABLE IF EXISTS t_skip_index_stats;
 DROP TABLE IF EXISTS t_skip_index_stats_replacing;
+DROP TABLE IF EXISTS t_skip_index_stats_fact;
+DROP TABLE IF EXISTS t_skip_index_stats_dim;
 
 CREATE TABLE t_skip_index_stats
 (
@@ -54,6 +56,28 @@ SELECT sum(k) FROM t_skip_index_stats WHERE v >= 19000
 SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0, enable_parallel_replicas = 0, log_comment = '06134_at_read'
 FORMAT Null;
 
+-- Indexes applied only by a JOIN runtime filter and only by the `ORDER BY ... LIMIT` optimization.
+CREATE TABLE t_skip_index_stats_fact (k UInt64, id UInt64, INDEX idx_id id TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 16, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_skip_index_stats_dim (id UInt64, tag String) ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_skip_index_stats_fact SELECT number, number FROM numbers(100000);
+INSERT INTO t_skip_index_stats_dim SELECT number, if(number < 64, 'hot', 'cold') FROM numbers(1000);
+
+-- A throwing `max_rows_to_read` turns off skip indexes on data read, the test profile sets it.
+SELECT count() FROM t_skip_index_stats_fact AS f INNER JOIN t_skip_index_stats_dim AS d ON f.id = d.id WHERE d.tag = 'hot'
+SETTINGS enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 1, join_runtime_filter_min_probe_rows = 0,
+    query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false', join_algorithm = 'hash',
+    use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, max_rows_to_read = 0, use_query_condition_cache = 0,
+    use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, log_comment = '06134_join_runtime_filter'
+FORMAT Null;
+
+SELECT k FROM t_skip_index_stats_fact ORDER BY id LIMIT 1
+SETTINGS use_skip_indexes = 1, use_skip_indexes_for_top_k = 1, use_top_k_dynamic_filtering = 0, use_skip_indexes_on_data_read = 0,
+    use_query_condition_cache = 0, enable_parallel_replicas = 0, log_comment = '06134_top_k'
+FORMAT Null;
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, replaceOne(index, currentDatabase() || '.', ''), s.parts, s.granules_after < s.granules_before, s.granules_after > 0
@@ -64,8 +88,10 @@ ARRAY JOIN
 WHERE current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND is_initial_query
-    AND log_comment IN ('06134_before_read', '06134_at_read')
+    AND log_comment IN ('06134_before_read', '06134_at_read', '06134_join_runtime_filter', '06134_top_k')
 ORDER BY log_comment, index;
 
 DROP TABLE t_skip_index_stats;
 DROP TABLE t_skip_index_stats_replacing;
+DROP TABLE t_skip_index_stats_fact;
+DROP TABLE t_skip_index_stats_dim;

@@ -1984,6 +1984,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const size_t sum_marks_before_top_k = parts_with_ranges.getMarksCountAllParts();
     size_t sum_marks_after_top_k = 0;
     size_t sum_parts_after_top_k = 0;
+    size_t sum_parts_with_top_k_index = 0;
     if (perform_top_k_optimization)
     {
         std::vector<MarkRanges> top_k_granules_result;
@@ -1993,7 +1994,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
         {
             if (!parts_top_k_granules[part_index].empty())
+            {
+                ++sum_parts_with_top_k_index;
                 parts_with_ranges[part_index].ranges = std::move(top_k_granules_result[part_index]);
+            }
             if (!parts_with_ranges[part_index].ranges.empty())
             {
                 sum_parts_after_top_k++;
@@ -2036,6 +2040,18 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
         if (perform_top_k_optimization && sum_marks_after_top_k < sum_marks_before_top_k)
             add_used_index(skip_indexes.skip_index_for_top_k_filtering);
+
+        if (perform_top_k_optimization && sum_parts_with_top_k_index != 0)
+        {
+            context->getQueryContext()->addDataSkippingIndexReadStats(
+                parts_with_ranges.front().data_part->storage.getStorageID(),
+                skip_indexes.skip_index_for_top_k_filtering->index.name,
+                DataSkippingIndexReadStats{
+                    .parts = sum_parts_with_top_k_index,
+                    .granules_before = sum_marks_before_top_k,
+                    .granules_after = sum_marks_after_top_k,
+                    .elapsed_us = top_k_elapsed_us.load(std::memory_order_relaxed)});
+        }
     }
 
     if (metadata_snapshot->hasPrimaryKey())

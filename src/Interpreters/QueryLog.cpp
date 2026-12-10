@@ -106,9 +106,11 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"used_data_skipping_indices", array_low_cardinality_string, "Names of the data skipping indexes that excluded granules from the read, in the form `database.table.index`."},
         {"data_skipping_indices_stats", data_skipping_indices_stats_datatype,
             "The work and the result of each data skipping index in the index analysis, by the name in the form `database.table.index`. "
-            "`parts` is the number of parts the index was applied to, `granules_before` and `granules_after` are the numbers of granules "
-            "that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. "
-            "An index that comes after another one gets only the granules that the other one kept."},
+            "`parts` is the number of parts the index was applied to, once for each condition that the index checked in a part, such as "
+            "the `WHERE` condition, a JOIN runtime filter or the `ORDER BY ... LIMIT` optimization. `granules_before` and `granules_after` are "
+            "the numbers of granules that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. "
+            "An index that comes after another one gets only the granules that the other one kept. "
+            "The granules skipped while reading by the running threshold of `ORDER BY ... LIMIT` are not counted."},
         {"views", array_low_cardinality_string, "Names of the (materialized or live) views present in the query."},
         {"exception_code", std::make_shared<DataTypeInt32>(), "Code of an exception."},
         {"exception", std::make_shared<DataTypeString>(), "Exception message."},
