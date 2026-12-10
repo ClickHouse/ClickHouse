@@ -29,12 +29,12 @@ ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${T} SELECT number FROM numbers(100)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${T} TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${F} AS (v) -> v IN (SELECT x FROM ${T})"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${FS} AS (v, s) -> v IN s"
-${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000, SelectedRows = 1000000000 TO ${U}"
+${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000, read_rows = 1000000000 TO ${U}"
 
-usage() { ${CLICKHOUSE_CLIENT} -q "SELECT queries, profile_events['SelectedRows'] FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
+usage() { ${CLICKHOUSE_CLIENT} -q "SELECT queries, read_rows FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
 read -r prev_queries prev_rows <<< "$(usage)"
 
-# Prints whether the query was charged to `queries` and to the quota over `SelectedRows`.
+# Prints whether the query was charged to `queries` and to the quota over `read_rows`.
 check()
 {
     ${CLICKHOUSE_CLIENT} --user "${U}" -q "$2" > /dev/null
@@ -50,7 +50,6 @@ check "IN" "SELECT count() FROM system.one WHERE dummy IN (SELECT x FROM ${T})"
 check "GLOBAL IN" "SELECT count() FROM system.one WHERE dummy GLOBAL IN (SELECT x FROM ${T})"
 check "no FROM" "SELECT 1 WHERE 1 IN (SELECT x FROM ${T})"
 check "IN table" "SELECT count() FROM system.one WHERE dummy IN ${T}"
-check "scalar subquery" "SELECT (SELECT sum(x) FROM ${T})"
 check "correlated subquery" "SELECT (SELECT count() FROM ${T} WHERE x = dummy) FROM system.one"
 check "UNION" "SELECT dummy FROM system.one UNION ALL SELECT x FROM ${T}"
 check "additional_table_filters" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': 'dummy IN (SELECT x FROM ${T})'}"

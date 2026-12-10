@@ -8,7 +8,6 @@
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -213,13 +212,15 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserGrantQuery::getDocumentation() const
+std::map<String, Documentation> ParserGrantQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["GRANT"] =
     {
         .description = R"DOCS_MD(
+import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
 - Grants [privileges](#privileges) to ClickHouse user accounts or roles.
 - Assigns roles to user accounts or to the other roles.
 
@@ -433,20 +434,20 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE DATABASE`
     - `CREATE DICTIONARY`
     - `CREATE FUNCTION`
+    - `CREATE RESOURCE`
     - `CREATE TABLE`
     - `CREATE VIEW`
-  - `CREATE RESOURCE`
-  - `CREATE WORKLOAD`
+    - `CREATE WORKLOAD`
   - [`dictGet`](#dictget)
   - [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   - [`DROP`](#drop)
     - `DROP DATABASE`
     - `DROP DICTIONARY`
     - `DROP FUNCTION`
+    - `DROP RESOURCE`
     - `DROP TABLE`
     - `DROP VIEW`
-  - `DROP RESOURCE`
-  - `DROP WORKLOAD`
+    - `DROP WORKLOAD`
   - `HANDLER ADMIN`
     - `ALTER HANDLER`
     - `CREATE HANDLER`
@@ -487,11 +488,9 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
-    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
-    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -838,7 +837,7 @@ Allows a user to execute [SYSTEM](/reference/statements/system) queries accordin
   - `SYSTEM RESTART REPLICA`. Level: `TABLE`. Aliases: `RESTART REPLICA`
   - `SYSTEM BACKGROUND`. Level: `GROUP`
     - `SYSTEM STREAMING ENGINES`. Level: `TABLE`
-    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   - `SYSTEM FLUSH`. Level: `GROUP`
     - `SYSTEM FLUSH DISTRIBUTED`. Level: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     - `SYSTEM FLUSH LOGS`. Level: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -888,18 +887,15 @@ Possible parameters:
 - `AZURE`
 - `BIGQUERY`
 - `DISK`
-- `ELASTICSEARCH`
 - `FILE`
 - `HDFS`
 - `HIVE`
 - `JDBC`
 - `KAFKA`
 - `MONGO`
-- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
-- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
@@ -980,19 +976,8 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
-**Revoking:**
-
-```sql
--- Revokes only this filter, other filters on S3 are kept
-REVOKE READ ON S3('s3://foo/.*') FROM john
-
--- Revokes READ on S3, including all filters
-REVOKE READ ON S3 FROM john
-```
-
 **Important limitations:**
 
-- **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
 
@@ -1092,13 +1077,13 @@ Revokes privileges from users or roles.
 
 ## Syntax {#syntax}
 
-**Revoking privileges**
+**Revoking privileges from users**
 
 ```sql
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
 ```
 
-**Revoking roles**
+**Revoking roles from users**
 
 ```sql
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
@@ -1131,7 +1116,7 @@ REVOKE SELECT(wage) ON accounts.staff FROM mira;
 [Original article](/reference/settings/session-settings)
 )DOCS_MD",
         .syntax = R"(
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
 )",
         .related = {"GRANT", "CHECK GRANT", "SHOW"},

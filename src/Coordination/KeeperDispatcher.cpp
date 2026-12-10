@@ -86,11 +86,9 @@ namespace CoordinationSetting
     extern const CoordinationSettingsNonZeroUInt64 max_requests_batch_size;
     extern const CoordinationSettingsUInt64 max_read_batch_bytes_size;
     extern const CoordinationSettingsUInt64 max_read_batch_size;
-    extern const CoordinationSettingsMilliseconds min_session_timeout_ms;
     extern const CoordinationSettingsMilliseconds operation_timeout_ms;
     extern const CoordinationSettingsBool quorum_reads;
     extern const CoordinationSettingsMilliseconds session_shutdown_timeout;
-    extern const CoordinationSettingsMilliseconds session_timeout_ms;
     extern const CoordinationSettingsMilliseconds sleep_before_leader_change_ms;
     extern const CoordinationSettingsBool use_new_dispatcher;
 }
@@ -150,12 +148,12 @@ void KeeperDispatcher::initialize(const Poco::Util::AbstractConfiguration & conf
         snapshots_queue,
         keeper_context,
         snapshot_s3,
-        [this](uint64_t /*log_idx*/, const KeeperRequestForSession & request_for_session, int32_t dispatcher_server_id)
+        [this](uint64_t /*log_idx*/, const KeeperRequestForSession & request_for_session)
         {
             if (dispatcher_old)
                 dispatcher_old->onCommit(request_for_session);
             else
-                dispatcher->onCommit(request_for_session, dispatcher_server_id);
+                dispatcher->onCommit(request_for_session);
         });
 
     bool new_dispatcher_response_thread_started = false;
@@ -686,14 +684,7 @@ int64_t KeeperDispatcher::getSessionID(int64_t session_timeout_ms)
             std::lock_guard lock(new_session_id_mutex);
             new_session_id_requests.erase(request->internal_id);
         }
-        throw Exception(
-            ErrorCodes::TIMEOUT_EXCEEDED,
-            "Cannot receive session id within session timeout ({} ms). "
-            "Effective session timeout is bounded by keeper_server.coordination_settings: "
-            "min_session_timeout_ms={}, session_timeout_ms={}",
-            session_timeout_ms,
-            keeper_context->getCoordinationSettings()[CoordinationSetting::min_session_timeout_ms].totalMilliseconds(),
-            keeper_context->getCoordinationSettings()[CoordinationSetting::session_timeout_ms].totalMilliseconds());
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Cannot receive session id within session timeout");
     }
 
     /// Forcefully wait for request execution because we cannot process any other
@@ -767,31 +758,22 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        try
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
         {
-            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            LOG_DEBUG(log, "Processing config update {}: accepted", action);
+            if (update.accepted)
+                update.accepted->store(true);
+        }
+        else
+        {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
-            if (res == Accepted)
-            {
-                LOG_DEBUG(log, "Processing config update {}: accepted", action);
-                if (update.accepted)
-                    update.accepted->store(true);
-            }
-            else
-            {
-                (void)cluster_update_queue.pushFront(update);
-                LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            (void)cluster_update_queue.pushFront(update);
+            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
 
-                std::this_thread::sleep_for(last_command_was_leader_change
-                    ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                    : 50ms);
-            }
-        }
-        catch (...)
-        {
-            last_command_was_leader_change = false;
-            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
+            std::this_thread::sleep_for(last_command_was_leader_change
+                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
+                : 50ms);
         }
     }
 }
@@ -889,9 +871,8 @@ uint64_t KeeperDispatcher::getSnapDirSize() const
 Keeper4LWInfo KeeperDispatcher::getKeeper4LWInfo() const
 {
     Keeper4LWInfo result = server->getPartiallyFilled4LWInfo();
-    /// The metric is incremented after the request is pushed, so it may briefly be negative if the request is popped first.
     result.outstanding_requests_count
-        = std::max<Int64>(0, CurrentMetrics::values[CurrentMetrics::KeeperOutstandingRequests].load(std::memory_order_relaxed));
+        = CurrentMetrics::values[CurrentMetrics::KeeperOutstandingRequests].load(std::memory_order_relaxed);
     result.alive_connections_count
         = CurrentMetrics::values[CurrentMetrics::KeeperAliveConnections].load(std::memory_order_relaxed);
     return result;

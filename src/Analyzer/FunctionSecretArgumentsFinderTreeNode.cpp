@@ -20,7 +20,7 @@ namespace
 
     /// Whether a nested secret map child is a `key = value` node whose value stays visible when the
     /// map is masked: its key is one of `visible_keys`.
-    bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & visible_keys, const QueryTreeNodePtr & node)
+    bool isNonSecretMapChild(const std::vector<std::string> & visible_keys, const QueryTreeNodePtr & node)
     {
         const auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "equals" || function_node->getArguments().getNodes().size() != 2)
