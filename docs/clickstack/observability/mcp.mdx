@@ -151,7 +151,7 @@ The command prints the new key ID and secret once, so store them in your secret 
 The MCP server runs queries for an API key through the service's generic Query API endpoint. Configure it once on the service the MCP client targets. Where you configure it depends on your deployment.
 
 <Tabs>
-<Tab title="Fully managed ClickHouse Observability" id="api-key-query-endpoint-fully-managed">
+<Tab title="Fully managed" id="api-key-query-endpoint-fully-managed">
 
 The ClickHouse Cloud console doesn't show service settings for fully managed ClickHouse Observability services, so you manage the endpoint from ClickStack:
 
@@ -162,7 +162,7 @@ The ClickHouse Cloud console doesn't show service settings for fully managed Cli
 Only API keys with the **View and Manage ClickStack API** permission for the service are listed. ClickStack always creates the endpoint as read-only, so there's no database role to choose. The endpoint needs at least one API key. To remove the endpoint, turn off **Query API endpoint** and confirm.
 
 </Tab>
-<Tab title="Self-managed ClickHouse Observability" id="api-key-query-endpoint-self-managed">
+<Tab title="Self-managed" id="api-key-query-endpoint-self-managed">
 
 1. Make sure the service is awake, then open **Settings** > **Query API Endpoints** in the ClickHouse Cloud console.
 2. Turn on **Allow use of Query API Endpoints**.
