@@ -2693,7 +2693,7 @@ UInt64 InterpreterSelectQuery::maxBlockSizeByLimit() const
     /// rows after the source has produced them. Limiting the source to `limit + offset` rows
     /// would truncate input BEFORE expansion, so hard consumers of `trivial_limit` (StorageLoop,
     /// system.zeros, generateRandom) could drop output rows that the LIMIT should keep. See
-    /// issue #82279 and the sibling guard in `numbersLikeUtils::shouldPushdownLimit`.
+    /// issue #82279.
     if (expressionContainsArrayJoin(query.select()) || query.arrayJoinExpressionList().first)
         return 0;
 
