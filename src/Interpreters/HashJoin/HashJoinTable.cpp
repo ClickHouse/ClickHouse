@@ -153,13 +153,24 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    auto finish_fill = []<typename Table>(const std::shared_ptr<Table> & table)
+    amac_support = AmacSupport::Unsupported;
+    auto finish_fill = [&]<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (!table)
             return;
         table->computeBucketPrefix();
         if constexpr (is_partitioned_fixed_table<Table>)
             table->restoreMinMaxOptimization();
+        else
+        {
+            static_assert(Table::NUM_BUCKETS <= NUM_HASH_TABLE_BUCKETS);
+            for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
+                bucket_is_robin_hood[i] = table->isRobinHood(i);
+            has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
+            /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
+            amac_support
+                = table->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
+        }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
 }
@@ -255,6 +266,7 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
         key_type = range_type;
         key_range = {min_key, range};
         maps_.template mapOf<source_type>().reset();
+        amac_support = AmacSupport::Unsupported;
         return true;
     };
 

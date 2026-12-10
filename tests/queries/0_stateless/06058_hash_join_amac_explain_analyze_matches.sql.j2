@@ -1,0 +1,39 @@
+-- `EXPLAIN ANALYZE matches = 1` must report the same matched-row counts with `enable_amac_in_hash_join` `on` and `off`.
+-- The AMAC ring lists the output rows of `SEMI` and `ANTI` joins in `matched_rows` and leaves the output filter empty.
+-- 1000 rows per side, keys 0..99 shared: 439 left and 521 right rows match, as in
+-- `04603_explain_analyze_join_matched_rows`. Memory tables keep the plan local, which `EXPLAIN ANALYZE` requires.
+
+SET join_algorithm = 'hash', query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, join_use_nulls = 0;
+SET query_plan_remove_unused_joins = 0, enable_join_fixed_hash_table_conversion = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+
+CREATE TABLE l (k UInt64, v UInt64) ENGINE = Memory;
+CREATE TABLE r (k UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO l SELECT number % 100, number FROM numbers(439);
+INSERT INTO l SELECT 1000 + number, number FROM numbers(561);
+INSERT INTO r SELECT number % 100, number FROM numbers(521);
+INSERT INTO r SELECT 2000 + number, number FROM numbers(479);
+
+{% set kinds = ['ALL INNER', 'ALL LEFT', 'ALL RIGHT', 'ALL FULL', 'ANY RIGHT', 'SEMI LEFT', 'ANTI LEFT', 'ANTI RIGHT', 'ASOF'] -%}
+CREATE TABLE results (kind String, amac String, matched_left String, matched_right String) ENGINE = Memory;
+{% for kind in kinds -%}
+{% for amac in ['off', 'on'] -%}
+INSERT INTO results SELECT '{{ kind }}', '{{ amac }}',
+    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Left: rows%'),
+    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Right: rows%')
+FROM (EXPLAIN ANALYZE matches = 1 SELECT count() FROM l {{ kind }} JOIN r ON l.k = r.k{% if kind == 'ASOF' %} AND l.v >= r.v{% endif %})
+SETTINGS enable_amac_in_hash_join = '{{ amac }}', log_comment = 'amac explain analyze|{{ kind }}|{{ amac }}';
+{% endfor -%}
+{% endfor %}
+-- Each join kind returns its counts with `on`, then `1`: `on` and `off` report the same counts.
+SELECT kind, anyIf(matched_left, amac = 'on'), anyIf(matched_right, amac = 'on'), uniqExact((matched_left, matched_right)) = 1
+FROM results GROUP BY kind ORDER BY kind;
+
+-- Each join kind returns `1`: `JoinProbeAmacRows` is all 1000 left rows with `on` and 0 with `off`.
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[2] AS kind,
+    arraySort(groupArray((splitByChar('|', log_comment)[3], ProfileEvents['JoinProbeAmacRows']))) = [('off', 0), ('on', 1000)]
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment LIKE 'amac explain analyze|%'
+GROUP BY kind ORDER BY kind;

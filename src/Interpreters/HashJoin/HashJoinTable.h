@@ -13,6 +13,7 @@
 #include <absl/functional/function_ref.h>
 
 #include <any>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -291,8 +292,21 @@ public:
         dispatchType([&]<Type TYPE>() { typedMap<TYPE, Maps>(*this).forEachMapped(std::forward<F>(f)); });
     }
 
-    /// Computes the cell prefix sums and the min/max bounds of a direct-addressed map. Call it after the last insert.
+    /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last `insert`.
     void freezeForProbing();
+
+    bool shouldUseAmacLookup(HashJoinAmacMode mode) const
+    {
+        if (mode == HashJoinAmacMode::OFF)
+            return false;
+        if (mode == HashJoinAmacMode::ON)
+            return amac_support != AmacSupport::Unsupported;
+        return amac_support == AmacSupport::LargeTable;
+    }
+
+    bool hasRobinHoodBuckets() const { return has_robin_hood_buckets; }
+    /// Whether each bucket is in the Robin Hood mode, indexed by the bucket number.
+    const bool * bucketIsRobinHood() const { return bucket_is_robin_hood.data(); }
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
@@ -532,6 +546,15 @@ private:
     std::vector<std::unique_ptr<Arena>> arenas;
     BuildSlots slots;
     std::atomic<size_t> num_keys = 0;
+    enum class AmacSupport : uint8_t
+    {
+        Unsupported,
+        SmallTable,
+        LargeTable,
+    };
+    AmacSupport amac_support = AmacSupport::Unsupported;
+    bool has_robin_hood_buckets = false;
+    std::array<bool, NUM_HASH_TABLE_BUCKETS> bucket_is_robin_hood{};
 };
 
 }

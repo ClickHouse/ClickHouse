@@ -4,6 +4,7 @@
 #include <vector>
 #include <base/defines.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 /** Two-level hash table.
@@ -110,6 +111,18 @@ public:
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
+
+    /// Bucket metadata for cell-walking lookups; 32 bytes aligned to 32 so each entry fits in one cache line.
+    struct alignas(32) BucketCells
+    {
+        const Cell * cells;
+        const Cell * cells_end;
+        size_t mask; /// home cell is `cells[hash & mask]`
+        size_t prefix; /// `bucket_cells_prefix` of the bucket
+    };
+
+    /// Set by `computeBucketPrefix`; invalidated by any insert.
+    DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
 
 
     TwoLevelHashTable() = default;
@@ -441,18 +454,24 @@ public:
         return res;
     }
 
-    /// Prefix sums that `offsetInternal` uses to number cells across all buckets.
-    /// Call it after the last insert and before reading offsets, never while another thread reads them.
+    /// Fills `bucket_cells_prefix` (for `offsetInternal`) and `bucket_cells`.
+    /// Call it after the last insert and before reading them, never concurrently with readers.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);
+        bucket_cells.resize(NUM_BUCKETS);
         size_t run = 0;
         for (UInt32 i = 0; i < NUM_BUCKETS; ++i)
         {
+            const size_t cells = impls[i].getBufferSizeInCells();
             bucket_cells_prefix[i] = run;
-            run += impls[i].getBufferSizeInCells();
+            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
+            run += cells;
         }
     }
+
+    /// Whether bucket `bucket` is in the Robin Hood mode.
+    [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
 
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.

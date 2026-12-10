@@ -174,15 +174,13 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
             not_matched += ref_word == 0;
         return probed_rows - not_matched;
     }
-    else if constexpr (source == LeftMatchedSource::OutputFilter)
+    else if constexpr (source == LeftMatchedSource::OutputFilter || source == LeftMatchedSource::OutputFilterComplement)
     {
         chassert(added_columns.need_filter);
-        return countBytesInFilter(added_columns.filter);
-    }
-    else if constexpr (source == LeftMatchedSource::OutputFilterComplement)
-    {
-        chassert(added_columns.need_filter);
-        return probed_rows - countBytesInFilter(added_columns.filter);
+        /// These joins emit at most one row per left row, and `matched_rows` lists those rows. For them, the AMAC ring
+        /// leaves `filter` empty.
+        const size_t kept = added_columns.matched_rows.size();
+        return source == LeftMatchedSource::OutputFilter ? kept : probed_rows - kept;
     }
     else
     {
