@@ -104,7 +104,7 @@ public:
     }
 
     /// The number of time series added.
-    size_t size() const { return metric_name_column->size(); }
+    [[nodiscard]] size_t size() const { return metric_name_column->size(); }
 
     void add(const prometheus::TimeSeries & element)
     {
