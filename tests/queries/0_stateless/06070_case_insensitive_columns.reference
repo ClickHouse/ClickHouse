@@ -1,0 +1,59 @@
+-- setting is off
+-- plain column
+1	alice
+1
+-- qualified column
+1
+1
+1	alice
+1
+1
+-- header names
+Id	UserName	Ts
+1	alice	2020-01-01 00:00:00
+x	UserName
+1	alice
+-- case siblings
+1	2
+-- alias with the name of a column in another case
+2
+2020-01-01
+2020-01-01
+-- expression alias
+2	3	4
+6
+-- JSON path keeps its case
+upper	lower
+upper	lower
+upper	lower
+\N
+-- tuple elements
+10	20
+Point.X	Point.Y
+3	4
+4
+3
+3
+-- Nested
+n.Key	n.Value
+['a','b']	[5,6]
+-- ALIAS column
+Doubled	d
+2	3
+-- JOIN
+1	1	left	right
+Id	ID
+1	1
+-- subqueries
+1
+1
+1
+1
+left
+-- lambda argument
+[2,3]
+[2,3]
+[2]
+-- other clauses
+alice	1
+1

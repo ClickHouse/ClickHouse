@@ -1,0 +1,26 @@
+-- setting off
+-- setting on: the same statements are rejected the same way
+1	10
+5	50
+-- nothing was mutated
+1	10
+5	50
+-- a view is read in another case from outside
+10
+50
+50
+-- a view body with case siblings
+1	2
+1	2
+-- a materialized view
+7	140
+-- ALIAS and DEFAULT expressions over case siblings
+3	2
+3	2
+-- a row policy is stored, additional_table_filters is a part of the query
+2
+3
+3
+-- CREATE TABLE AS SELECT and INSERT SELECT are not stored definitions
+1	10
+5	50

@@ -1,0 +1,80 @@
+-- setting off
+1	l1	[1,2]
+2	l2	[3]
+-- USING
+l1	r1
+1	l1	r1
+1	1	1
+1	l1	[1,2]	1	r1
+l1	r1
+l2	
+l1	r1	t1
+1	l1	t1
+l1	r1
+s	r1
+-- EXCEPT
+l1	[1,2]
+l2	[3]
+[1,2]
+[3]
+1	s
+1	l1	[1,2]
+2	l2	[3]
+1	l1	[1,2]
+2	l2	[3]
+-- REPLACE
+101	l1	[1,2]
+102	l2	[3]
+1	L1	[1,2]
+2	L2	[3]
+7	l1	[1,2]
+7	l2	[3]
+-- COLUMNS list
+1	l1
+2	l2
+1	l1
+2	l2
+2	s
+2
+-- INTERPOLATE
+0	0
+1	1
+2	20
+0	0
+1	1
+2	20
+-- named windows
+1	1
+2	2
+1	1
+2	2
+1	1
+2	1
+1	2
+2	1
+-- CTE names and table aliases
+1
+1
+2
+1
+1
+1
+1	l1	[1,2]
+2	l2	[3]
+1	l1	[1,2]
+2	l2	[3]
+1	r1
+3	r3
+1	l1	[1,2]	r1
+-- ARRAY JOIN aliases
+1	1
+1	2
+2	3
+1	1
+1	2
+2	3
+-- global WITH aliases
+6
+-- table function arguments are resolved as written
+10	6
+10	6

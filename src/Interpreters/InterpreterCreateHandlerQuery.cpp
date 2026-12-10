@@ -39,6 +39,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_columns;
     extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
@@ -229,8 +230,15 @@ void qualifyStatement(ASTPtr & statement, const AddDefaultDatabaseVisitor & visi
     qualify_select(statement);
 }
 
-void checkSelectAccess(const ASTPtr & statement, const ContextPtr & context)
+void checkSelectAccess(const ASTPtr & statement, ContextPtr context)
 {
+    /// The query is stored: column names in it are read as written.
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_columns])
+    {
+        auto exact_names_context = Context::createCopy(context);
+        exact_names_context->setSetting("enable_case_insensitive_columns", false);
+        context = exact_names_context;
+    }
     InterpreterSelectQueryAnalyzer::getSampleBlock(statement->clone(), context, SelectQueryOptions{}.analyze().checkSubqueryTableAccess());
 }
 

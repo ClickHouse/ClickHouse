@@ -1,5 +1,6 @@
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 namespace DB
@@ -82,6 +83,31 @@ void AnalysisTableExpressionData::setColumnNodeMapPopulator(ColumnNodeMapPopulat
 ColumnNameToColumnNodeMap & AnalysisTableExpressionData::emplaceColumnNodeMap() const
 {
     return column_name_to_column_node.emplace();
+}
+
+NamesAndTypes AnalysisTableExpressionData::getColumnsIgnoringCase(std::string_view column_name) const
+{
+    if (!lowercase_column_name_to_positions)
+    {
+        auto & index = lowercase_column_name_to_positions.emplace();
+        index.reserve(column_names_and_types.size());
+        for (size_t i = 0; i < column_names_and_types.size(); ++i)
+            index[toLowerCopyASCII(column_names_and_types[i].name)].push_back(i);
+    }
+
+    NamesAndTypes result;
+    auto it = lowercase_column_name_to_positions->find(toLowerCopyASCII(column_name));
+    if (it == lowercase_column_name_to_positions->end())
+        return result;
+
+    for (size_t position : it->second)
+    {
+        const auto & column = column_names_and_types[position];
+        bool is_duplicate = std::ranges::any_of(result, [&](const auto & added) { return added.name == column.name; });
+        if (!is_duplicate)
+            result.push_back(column);
+    }
+    return result;
 }
 
 }

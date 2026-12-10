@@ -10799,6 +10799,14 @@ When enabled, the analyzer mimics the legacy behavior of moving non-aggregate AN
 When a multi-part identifier like `b.id` could refer to either the column `id` of a table aliased `b` or to a Tuple subcolumn `b.id` of some other column, prefer the alias-prefix interpretation (column `id` of `b`). By default the analyzer prefers the subcolumn. Enable to match the old analyzer's resolution.
 )", 0, \
         {"26.6", false, false, "New compatibility setting"}) \
+    DECLARE(Bool, enable_case_insensitive_columns, false, R"(
+Allows names in a `SELECT` query to be matched ignoring ASCII case when they cannot be resolved as written.
+
+Applies to column names, their table or alias qualifiers, expression aliases and lambda arguments, and to the names of the query itself: CTE names and table aliases, named windows, and the column lists of `USING`, `EXCEPT`, `REPLACE`, `COLUMNS` and `INTERPOLATE`. A name that matches exactly always wins: the case-insensitive match is tried only when the identifier would otherwise be reported as unknown, so a query that works without this setting keeps its meaning, with one exception: a name in a non-strict `EXCEPT` or `REPLACE` list or in a qualified `COLUMNS` list that matches no column is silently ignored without this setting and is matched ignoring case with it. If several names differ from the identifier only in case (for example columns `Id` and `id` referenced as `ID`), the query fails with the `AMBIGUOUS_IDENTIFIER` exception. The result column is named after the matched name, not after the spelling in the query.
+
+Only ASCII letters are compared ignoring case. `JSON` paths and `Map` keys stay case-sensitive. Names of databases and tables in the catalog are not affected. Stored definitions (views, column defaults, mutations, row policies) and table function arguments are resolved as written.
+)", 0, \
+        {"26.12", false, false, "New setting to match column names, their qualifiers, expression aliases and lambda arguments ignoring ASCII case when they cannot be resolved as written."}) \
     DECLARE(Bool, analyzer_compatibility_apply_final_to_all_joined_tables, false, R"(
 Restores the behavior of versions before 26.6, where the `FINAL` modifier specified on the left-most table of a JOIN was incorrectly applied to all other joined tables as well (for engines that support `FINAL`, e.g. `ReplacingMergeTree`). By default `FINAL` applies only to the table it is written on. Enable for compatibility with queries that rely on the old behavior; the recommended fix is to write `FINAL` explicitly on every table that needs it.
 
