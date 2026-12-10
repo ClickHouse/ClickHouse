@@ -90,17 +90,20 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_
 
 DROP TABLE test_not_has_dt;
 
--- `has` prunes with an exact `DateTime64` element. A subsecond element names no `DateTime` value: its cast
--- truncates it, so the atom is relaxed and `notHas` keeps every row.
+-- An exact `DateTime64` element prunes for `has` and `notHas` (the duplicated row is a single-value granule).
+-- A subsecond element names no `DateTime` value: its cast truncates it, so the atom is relaxed and `notHas` keeps that granule.
 DROP TABLE IF EXISTS test_has_dt_lossy;
 CREATE TABLE test_has_dt_lossy (t DateTime('UTC')) ENGINE = MergeTree
 ORDER BY t
 SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 
-INSERT INTO test_has_dt_lossy VALUES ('2026-01-10 12:34:55'), ('2026-01-10 12:34:56'), ('2026-01-10 12:34:57');
+INSERT INTO test_has_dt_lossy VALUES ('2026-01-10 12:34:55'), ('2026-01-10 12:34:56'), ('2026-01-10 12:34:56'), ('2026-01-10 12:34:57');
 
 SELECT count() FROM test_has_dt_lossy WHERE has([toDateTime64('2026-01-10 12:34:56', 3, 'UTC')], t);
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_has_dt_lossy WHERE has([toDateTime64('2026-01-10 12:34:56', 3, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
+SELECT count() FROM test_has_dt_lossy WHERE notHas([toDateTime64('2026-01-10 12:34:56', 3, 'UTC')], t);
+SELECT count() FROM test_has_dt_lossy WHERE notHas([toDateTime64('2026-01-10 12:34:56', 3, 'UTC')], t) SETTINGS use_primary_key = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_has_dt_lossy WHERE notHas([toDateTime64('2026-01-10 12:34:56', 3, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 SELECT count() FROM test_has_dt_lossy WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 3, 'UTC')], t);
 SELECT count() FROM test_has_dt_lossy WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 3, 'UTC')], t) SETTINGS use_primary_key = 0;
 SELECT count() FROM test_has_dt_lossy WHERE has([toDateTime64('2026-01-10 12:34:56.5', 3, 'UTC')], t);
@@ -123,14 +126,14 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_has_
 
 DROP TABLE test_has_dt_interval;
 
--- A `DateTime64(3)` key with `DateTime` and `DateTime64(6)` elements; a sub-millisecond element is truncated
--- by the cast, so `notHas` keeps every row.
+-- A `DateTime64(3)` key with `DateTime` and `DateTime64(6)` elements; a sub-millisecond element is truncated by the cast,
+-- so `notHas` keeps the single-value granule that the exact element prunes.
 DROP TABLE IF EXISTS test_not_has_dt64;
 CREATE TABLE test_not_has_dt64 (t DateTime64(3, 'UTC')) ENGINE = MergeTree
 ORDER BY t
 SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 
-INSERT INTO test_not_has_dt64 VALUES ('2026-01-10 12:34:55.000'), ('2026-01-10 12:34:56.000'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:57.000');
+INSERT INTO test_not_has_dt64 VALUES ('2026-01-10 12:34:55.000'), ('2026-01-10 12:34:56.000'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:57.000');
 
 SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime('2026-01-10 12:34:56', 'UTC')], t);
 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime('2026-01-10 12:34:56', 'UTC')], t);
@@ -140,6 +143,10 @@ SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime64('2026-01-10 12:34:
 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t);
 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t) SETTINGS use_primary_key = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
+SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t);
+SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t) SETTINGS use_primary_key = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 
 DROP TABLE test_not_has_dt64;
 
@@ -172,6 +179,7 @@ SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('2026-01-10')], 
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_date_32 WHERE has([toDate32('2026-01-10')], d)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d);
 SELECT count() FROM test_not_has_date_32 WHERE has([toDate32('1960-01-01'), toDate32('2200-01-01')], d);
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT d FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 
 DROP TABLE test_not_has_date_32;
 
