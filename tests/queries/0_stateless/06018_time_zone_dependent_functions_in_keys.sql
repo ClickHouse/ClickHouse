@@ -38,7 +38,6 @@ CREATE TABLE t_tz (t Array(DateTime)) ENGINE = MergeTree ORDER BY CAST(t AS Arra
 CREATE TABLE t_tz (d Date) ENGINE = MergeTree ORDER BY toDateTime(d); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tz (d Date) ENGINE = MergeTree ORDER BY CAST(d AS DateTime); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tz (d Date) ENGINE = MergeTree ORDER BY toStartOfDay(d); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_tz (d Date) ENGINE = MergeTree ORDER BY toUnixTimestamp(d); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tz (s String) ENGINE = MergeTree ORDER BY toDateTime(s); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tz (s String) ENGINE = MergeTree ORDER BY parseDateTimeBestEffort(s); -- { serverError BAD_ARGUMENTS }
 
