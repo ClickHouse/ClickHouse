@@ -2663,7 +2663,7 @@ constexpr size_t key_runs_before_average_check = 8;
 /// After this many consecutive runs shorter than `min_average_key_run_rows`, the scan stops and leaves them to the
 /// per-row path.
 constexpr size_t max_consecutive_short_key_runs = 32;
-constexpr size_t min_average_key_run_rows = 64;
+constexpr size_t min_average_key_run_rows = 256;
 
 /// `ends[i]` ends run `i` of one value.
 struct KeyRuns
