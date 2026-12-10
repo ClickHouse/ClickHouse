@@ -98,12 +98,18 @@ std::optional<SchemaConverter::AbsentField> SchemaConverter::getAbsentField(
     const TraversalNode & node, std::string_view name, const parq::SchemaElement & element) const
 {
     /// A map or a list that is not a field of the table has no key, value or element of the table.
-    if (!column_mapper || !element.__isset.field_id || node.not_in_datalake_schema)
+    if (!column_mapper || node.not_in_datalake_schema)
+        return {};
+    /// The field id of the file or the one the name mapping assigns. In a file read through a name mapping, a field that
+    /// the mapping gives no field id is not the field of the table; in a file without field ids and a name mapping, the
+    /// fields are taken by position.
+    const std::optional<Int64> field_id_in_file = getFieldId(element);
+    if (!field_id_in_file && name_mapped_field_ids.empty())
         return {};
     String field = fmt::format("{}.{}", node.getColumnMapperPath(), name);
     const auto & encoding = column_mapper->getStorageColumnEncoding();
     auto field_id = encoding.find(field);
-    if (field_id == encoding.end() || field_id->second == element.field_id)
+    if (field_id == encoding.end() || field_id->second == field_id_in_file)
         return {};
 
     AbsentField res;
@@ -111,7 +117,7 @@ std::optional<SchemaConverter::AbsentField> SchemaConverter::getAbsentField(
     res.field = std::move(field);
     res.field_id = field_id->second;
     res.name_in_file = element.name;
-    res.field_id_in_file = element.field_id;
+    res.field_id_in_file = field_id_in_file;
     res.column_name = node.getNameForLogging();
     return res;
 }
@@ -124,8 +130,9 @@ void SchemaConverter::AbsentField::throwIfRequired() const
     if (required)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Required Iceberg field `{}` (field id {}) is missing from the Parquet file: `{}` in its place in column {} has field id {}",
-            field, field_id, name_in_file, column_name, field_id_in_file);
+            "Required Iceberg field `{}` (field id {}) is missing from the Parquet file: `{}` in its place in column {} has {}",
+            field, field_id, name_in_file, column_name,
+            field_id_in_file ? fmt::format("field id {}", *field_id_in_file) : String("no field id in the name mapping"));
 }
 
 void SchemaConverter::checkHasColumns()

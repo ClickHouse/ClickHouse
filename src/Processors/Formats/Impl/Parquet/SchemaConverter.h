@@ -212,9 +212,9 @@ private:
         /// The path of the field in the ColumnMapper (`m.key`, `m.value`, `l.element`) and its field id.
         String field;
         Int64 field_id = 0;
-        /// The field in its place.
+        /// The field in its place and its field id in the file or in the name mapping.
         String name_in_file;
-        Int64 field_id_in_file = 0;
+        std::optional<Int64> field_id_in_file;
         /// The column of the map or list, for exception messages.
         String column_name;
         bool required = false;
