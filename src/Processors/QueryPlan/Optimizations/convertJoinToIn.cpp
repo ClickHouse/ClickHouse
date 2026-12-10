@@ -10,6 +10,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/MaterializedCTE.h>
@@ -56,7 +57,8 @@ static InConversion buildInConversion(
     const SharedHeader & lhs_input_header,
     const NamePairs & name_pairs,
     std::unique_ptr<QueryPlan> in_source,
-    FutureSetSettings set_settings)
+    FutureSetSettings set_settings,
+    const ContextPtr & context)
 {
     ActionsDAG lhs_dag(lhs_input_header->getColumnsWithTypeAndName());
     UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> lhs_outputs;
@@ -91,6 +93,7 @@ static InConversion buildInConversion(
     /// left parameter of IN function
     FunctionOverloadResolverPtr func_tuple_builder =
         std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+    requireFunctionGrantIfListed(*func_tuple_builder, context, FunctionTuple::name);
     const ActionsDAG::Node * in_lhs_arg = left_columns.size() == 1 ?
         left_columns.front() :
         &lhs_dag.addFunction(func_tuple_builder, std::move(left_columns), {});
@@ -111,7 +114,7 @@ static InConversion buildInConversion(
         std::move(set_col), std::make_shared<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
 
     /// IN function
-    auto func_in = FunctionFactory::instance().get("in", nullptr);
+    auto func_in = FunctionFactory::instance().get("in", context);
     const auto & in_node = lhs_dag.addFunction(func_in, {in_lhs_arg, in_rhs_arg}, "");
     lhs_dag.getOutputs().insert(lhs_dag.getOutputs().begin(), &in_node);
 
@@ -392,7 +395,8 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         lhs_in_node->step->getOutputHeader(),
         name_pairs,
         std::move(in_source),
-        std::move(set_settings));
+        std::move(set_settings),
+        settings.context);
 
     {
         auto filter_name = in_conversion.dag.getOutputs().front()->result_name;

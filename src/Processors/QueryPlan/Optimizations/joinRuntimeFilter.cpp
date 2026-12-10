@@ -7,11 +7,10 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/Context.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -48,12 +47,13 @@ namespace QueryPlanOptimizations
 static const ActionsDAG::Node * addNullBypassForAntiJoin(
     ActionsDAG & dag,
     const ActionsDAG::Node * filter_condition,
-    const ColumnsWithTypeAndName & keys)
+    const ColumnsWithTypeAndName & keys,
+    const ContextPtr & context)
 {
     ActionsDAG::NodeRawConstPtrs or_conditions;
     or_conditions.push_back(filter_condition);
 
-    auto is_null_func = FunctionFactory::instance().get("isNull", Context::getGlobalContextInstance());
+    auto is_null_func = FunctionFactory::instance().get("isNull", context);
     for (const auto & key : keys)
     {
         if (isNullableOrLowCardinalityNullable(key.type))
@@ -66,7 +66,7 @@ static const ActionsDAG::Node * addNullBypassForAntiJoin(
     if (or_conditions.size() == 1)
         return filter_condition;
 
-    FunctionOverloadResolverPtr or_func = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionOr>());
+    auto or_func = FunctionFactory::instance().get("or", context);
     return &dag.addFunction(or_func, std::move(or_conditions), {});
 }
 
@@ -130,7 +130,8 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
     ActionsDAG & actions_dag,
     const RuntimeFilterId & id,
     const ColumnWithTypeAndName & key_column,
-    const DataTypePtr & filter_element_type)
+    const DataTypePtr & filter_element_type,
+    const ContextPtr & context)
 {
     const auto & filter_label_node = addRuntimeFilterLabelColumn(actions_dag, id);
 
@@ -141,7 +142,7 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
     if (!key_column.type->equals(*filter_element_type))
         filter_argument = &actions_dag.addCast(key_column_node, filter_element_type, {}, nullptr);
 
-    auto filter_function = FunctionFactory::instance().get("__applyFilter", /*context*/ nullptr);
+    auto filter_function = FunctionFactory::instance().get("__applyFilter", context);
     return actions_dag.addFunction(filter_function, {&filter_label_node, filter_argument}, {});
 }
 
@@ -168,7 +169,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
         join_key_probe_side.name);
 
     /// Add filter lookup to the probe subtree.
-    const auto & filter_condition = createRuntimeFilterCondition(filter_dag, id, join_key_probe_side, common_type);
+    const auto & filter_condition = createRuntimeFilterCondition(filter_dag, id, join_key_probe_side, common_type, optimization_settings.getContext());
 
     /// Add building filter to the build subtree of join.
     QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
@@ -573,12 +574,15 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     ActionsDAG filter_dag(apply_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
     String filter_column_name;
 
+    const auto context = optimization_settings.getContext();
     if (use_tuple_filter)
     {
         auto id = make_id(0);
         const String filter_name = id.name;
         auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
         FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+
+        requireFunctionGrantIfListed(*tuple_func, context, FunctionTuple::name);
 
         /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
         /// The tuple column is a temporary column that must be stripped before the join step sees the right-side header.
@@ -625,10 +629,10 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
             /// Build __applyFilter(label, tuple_node) condition directly,
             /// since the tuple node is freshly created and not yet in the DAG outputs
             const auto & filter_label_node = addRuntimeFilterLabelColumn(filter_dag, id);
-            auto filter_function = FunctionFactory::instance().get("__applyFilter", /*context*/ nullptr);
+            auto filter_function = FunctionFactory::instance().get("__applyFilter", context);
             const auto & condition = filter_dag.addFunction(filter_function, {&filter_label_node, &tuple_node}, {});
 
-            const auto * final_condition = addNullBypassForAntiJoin(filter_dag, &condition, join_keys_probe_side);
+            const auto * final_condition = addNullBypassForAntiJoin(filter_dag, &condition, join_keys_probe_side, context);
             filter_dag.addOrReplaceInOutputs(*final_condition);
 
             filter_column_name = final_condition->result_name;
@@ -661,7 +665,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 distinct_keys_hint,
                 /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
             all_filter_conditions.push_back(
-                check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
+                check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side}, context)
                                             : &filter_condition);
         }
 
@@ -672,7 +676,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         }
         else if (all_filter_conditions.size() > 1)
         {
-            FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
+            auto func_builder_and = FunctionFactory::instance().get("and", context);
 
             const auto & combined_filter_condition = filter_dag.addFunction(func_builder_and, std::move(all_filter_conditions), {});
             filter_dag.addOrReplaceInOutputs(combined_filter_condition);

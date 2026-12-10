@@ -75,6 +75,9 @@ struct QueryPlanOptimizationSettings
 
     explicit QueryPlanOptimizationSettings(ContextPtr from);
 
+    /// The effective context of this plan, including the definer when optimizing a view body.
+    ContextPtr getContext() const { return plan_context ? plan_context->getContext() : nullptr; }
+
     void keepOnlyExplicitlyEnabled(const Settings & from);
 
     /// Allows to globally disable all plan-level optimizations.
@@ -363,6 +366,10 @@ struct QueryPlanOptimizationSettings
     FindSingleNodeRead find_single_node_read;
 
     bool enable_parallel_replicas = false;
+
+private:
+    /// Settings can be kept as part of the plan. Its resource holder owns the interpreter contexts.
+    std::optional<WithContext> plan_context;
 };
 
 }

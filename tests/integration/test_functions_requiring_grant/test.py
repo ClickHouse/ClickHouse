@@ -279,6 +279,26 @@ def test_plan_optimization_records_function_grant():
         ) == f"{enabled}\n"
 
 
+def test_plan_optimization_uses_view_definer():
+    instance.query("CREATE TABLE t (x UInt64, arr Array(UInt64)) ENGINE = Memory")
+    instance.query("INSERT INTO t VALUES (1, []), (2, [42]), (3, [99])")
+    instance.query("CREATE USER A SETTINGS query_plan_top_k_through_array_join = 1")
+    instance.query("CREATE USER B")
+    instance.query("GRANT SELECT ON t TO A")
+    instance.query(
+        "CREATE VIEW v_top_k DEFINER = A SQL SECURITY DEFINER AS "
+        "SELECT arr FROM t ARRAY JOIN arr ORDER BY x LIMIT 1"
+    )
+    try:
+        instance.query("GRANT SELECT ON v_top_k TO B")
+        query = "SELECT arr FROM v_top_k"
+        assert "FUNCTION ON notEmpty" in instance.query_and_get_error(query, user="B")
+        instance.query("GRANT FUNCTION ON notEmpty TO A")
+        assert instance.query(query, user="B") == "42\n"
+    finally:
+        instance.query("DROP VIEW v_top_k")
+
+
 def test_system_functions_readable_without_grant():
     """Listing functions is not calling them, so it shows the listed ones in full to a user who
     cannot execute them."""
