@@ -333,6 +333,7 @@ SFTPURL SFTPURL::parse(const String & url)
             || !tryParse(port_number, port) || port_number == 0 || port_number > 65535)
             throwBadURL(url, "the port is not a number from 1 to 65535");
         result.port = static_cast<UInt16>(port_number);
+        result.port_is_explicit = true;
     }
 
     result.endpoint = String(SFTP_SCHEME);
@@ -446,6 +447,7 @@ void StorageSFTPConfiguration::initializeFromParsedArguments(const SFTPStoragePa
     SFTPURL parsed_url = SFTPURL::parse(parsed_arguments.url);
     host = parsed_url.host;
     port = parsed_url.port;
+    port_is_explicit = parsed_url.port_is_explicit;
     endpoint = parsed_url.endpoint;
 
     /// The credentials given separately are for the cases when the ones in the URL are inconvenient.
@@ -500,6 +502,7 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
     SFTPConnectionParameters parameters;
     parameters.host = host;
     parameters.port = port;
+    parameters.port_is_explicit = port_is_explicit;
     parameters.user = user;
     parameters.password = password;
     parameters.private_key = private_key;
@@ -519,8 +522,9 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
 
     if (context->getApplicationType() == Context::ApplicationType::LOCAL)
     {
-        /// `clickhouse-local` is run by a user for themselves, so it connects the way their `ssh` does.
-        parameters.use_local_identities = true;
+        /// `clickhouse-local` is run by a user for themselves, so it connects the way their `ssh` does:
+        /// with the configuration files of `ssh`, the `ssh-agent`, and the keys and the known hosts of the user.
+        parameters.use_local_ssh_configuration = true;
     }
     else if (user.empty())
     {

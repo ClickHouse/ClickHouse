@@ -310,6 +310,81 @@ def test_authentication(sftp):
     assert "The user name" in error
 
 
+def test_local_ssh_configuration(sftp):
+    # `clickhouse-local` reads the configuration files of `ssh` of its user, as `ssh` does. A server does not.
+    path = f"{sftp.data}/a.csv"
+    directory = "/root/.ssh"
+    files = {
+        "config": f"""
+Host warehouse
+    UserKnownHostsFile {directory}/sftp_test_known_hosts
+
+Host unverified
+    UserKnownHostsFile /dev/null
+    StrictHostKeyChecking no
+
+Host behind-a-jump-host
+    ProxyJump jump.example.com
+
+Host warehouse unverified {cluster.sftp_host}
+    HostName {cluster.sftp_host}
+    Port {cluster.sftp_port}
+    User {sftp.user}
+    IdentityFile {directory}/sftp_test_key
+    IdentitiesOnly yes
+""",
+        "sftp_test_key": sftp.private_key,
+        "sftp_test_known_hosts": f"[{cluster.sftp_host}]:{cluster.sftp_port} {sftp.host_key}\n",
+    }
+
+    def local(query):
+        return node.exec_in_container(
+            ["bash", "-c", 'clickhouse local --query "$0" 2>&1 || true', query]
+        )
+
+    try:
+        for name, content in files.items():
+            node.exec_in_container(
+                [
+                    "bash",
+                    "-c",
+                    f"mkdir -p {directory} && (umask 077 && printf '%s' \"$0\" > {directory}/{name})",
+                    content,
+                ]
+            )
+
+        # The name of the server, the port, the user, the key and the known hosts file are in the configuration.
+        assert local(f"SELECT count() FROM sftp('sftp://warehouse{path}')") == "3\n"
+
+        # What is in the URL takes precedence: it is another server, the one on another port.
+        error = local(
+            f"SELECT count() FROM sftp('sftp://warehouse:{OLD_SERVER_PORT}{path}')"
+        )
+        assert (
+            f"{sftp.user}@{cluster.sftp_host}:{OLD_SERVER_PORT} according to the configuration files"
+            in error
+        )
+
+        # `StrictHostKeyChecking no` of the configuration does not let a server with an unknown key in.
+        query = f"SELECT count() FROM sftp('sftp://unverified{path}')"
+        assert "is not known" in local(query)
+        assert local(f"{query} SETTINGS sftp_strict_host_key_checking = 0") == "3\n"
+
+        error = local(f"SELECT count() FROM sftp('sftp://behind-a-jump-host{path}')")
+        assert "`ProxyJump jump.example.com`" in error
+        assert "is not supported" in error
+
+        # The server has the same files in the home directory of its OS user, and it does not take the key from there.
+        error = node.query_and_get_error(
+            f"SELECT count() FROM sftp('{sftp.endpoint}{path}', host_key = '{sftp.host_key}')"
+        )
+        assert "has rejected the authentication" in error
+    finally:
+        node.exec_in_container(
+            ["bash", "-c", f"cd {directory} && rm -f {' '.join(files)}"]
+        )
+
+
 def test_globs(sftp):
     auth = f"private_key = '{sftp.private_key}', host_key = '{sftp.host_key}'"
 

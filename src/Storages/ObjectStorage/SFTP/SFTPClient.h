@@ -29,6 +29,9 @@ struct SFTPConnectionParameters
 {
     String host;
     UInt16 port = 22;
+    /// Whether the port is given explicitly. If it is not, the configuration files of `ssh` can tell another one,
+    /// where they are read (see `use_local_ssh_configuration`).
+    bool port_is_explicit = false;
     String user;
 
     /// Credentials. A private key is the content of the key file (in the OpenSSH or the PEM format), not a path.
@@ -52,11 +55,12 @@ struct SFTPConnectionParameters
     /// the connections of a table are always checked. It only changes what the error message advises.
     bool strict_host_key_checking_is_forced = false;
 
-    /// Use what the `ssh` program of the current OS user would use: the `ssh-agent`, the identity files
-    /// and the known hosts file in the `.ssh` directory of the home directory of the user, which is taken
-    /// from the passwd database, the same as `ssh` does. It is for `clickhouse-local` only:
-    /// a server must not authenticate queries of its users with the keys of its own OS account.
-    bool use_local_identities = false;
+    /// Connect the way the `ssh` program of the current OS user would: read its configuration files
+    /// (`~/.ssh/config` and `/etc/ssh/ssh_config`), and use the `ssh-agent`, the identity files and the known hosts file
+    /// in the `.ssh` directory of the home directory of the user, which is taken from the passwd database,
+    /// the same as `ssh` does. It is for `clickhouse-local` only: a server must not authenticate queries of its users
+    /// with the keys of its own OS account, and the files of that account must not tell where its queries connect.
+    bool use_local_ssh_configuration = false;
 
     /// `user@host:port`, for messages. It never contains credentials.
     [[nodiscard]] String getDescription() const;

@@ -1570,7 +1570,7 @@ A table with the specified structure for reading the data of the specified files
 The host key tells the server from an impostor, and it is checked before the credentials are sent:
 
 - If the `host_key` argument is specified, the server must have this key.
-- Otherwise the server is looked up in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting and has the format of the `known_hosts` file of OpenSSH. In `clickhouse-local`, if the setting is not specified, the files `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` are used, the same as `ssh` does.
+- Otherwise the server is looked up in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting and has the format of the `known_hosts` file of OpenSSH. In `clickhouse-local`, if the setting is not specified, the files `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` are used, the same as `ssh` does, or the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell.
 - If the key of the server is not known, the query fails. The error message has the fingerprint of the key that the server has presented, to compare it with the one obtained from the administrator of the server and to put it into the `host_key` argument.
 
 The setting `sftp_strict_host_key_checking = 0` lets the query connect to a server whose key is not known. Then anyone in the network path can read and replace the data and get the password. It is the choice of a query for itself, so it works for the table functions that the query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions, and it always verifies the host key. If a table is read on a cluster, the other servers of the cluster verify the host key as well, whatever the settings of the query that reads the table are.
@@ -1583,11 +1583,36 @@ An old server (OpenSSH before 7.2 and other servers of that age) can sign with i
 
 - If `private_key` is specified, it is used for the `publickey` method.
 - If the password is specified, it is used for the `password` method, and then for the `keyboard-interactive` method, which is how the servers that authenticate with PAM ask for the password. A server that requires both a key and a password gets both, in the order it asks for them.
-- In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent` and the key files of the `~/.ssh` directory are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
+- In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent`, the key files of the `~/.ssh` directory and the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
 
-A server never uses the keys of its own OS account for a query, and the user name is required there. The configuration files of `ssh` (`~/.ssh/config`, `/etc/ssh/ssh_config`) are not read.
+A server never uses the keys of its own OS account for a query, and the user name is required there.
 
 An RSA key signs with SHA-2 for a server that announces that it accepts such signatures, as the current servers do, and by the `ssh-rsa` algorithm with SHA-1 for an old server that accepts nothing else.
+
+## Configuration files of ssh {#ssh-configuration-files}
+
+`clickhouse-local` reads the configuration files of `ssh`, which are `~/.ssh/config` and `/etc/ssh/ssh_config`, so it connects to a server the same way as `ssh`, `scp` and `sftp` do, and the server can be addressed by the name it has in these files:
+
+```text
+Host warehouse
+    HostName sftp.example.com
+    Port 2222
+    User reader
+    IdentityFile ~/.ssh/warehouse_ed25519
+```
+
+```bash
+clickhouse-local --query "SELECT count() FROM 'sftp://warehouse/exports/events.parquet'"
+```
+
+The files tell the host name, the port and the user name (`HostName`, `Port`, `User`), the keys (`IdentityFile`, `CertificateFile`, `IdentityAgent`, `IdentitiesOnly`), the known hosts files (`UserKnownHostsFile`, `GlobalKnownHostsFile`) and the algorithms. What the query specifies takes precedence: the user name and the port of the URL, and the `user`, `private_key` and `host_key` arguments.
+
+- `StrictHostKeyChecking` is not taken from the files: a server whose key is not known is accepted only with the `sftp_strict_host_key_checking` setting.
+- `ProxyJump` and `ProxyCommand` are not supported: if the files tell to connect to the server through another host or through a program, the query fails.
+- No programs are run, so `Match exec` never matches.
+- Unlike `ssh`, once `HostName` is read, the `Host` sections that follow it are compared with that host name, not with the name from the URL. So keep what is told about a server in one section, or put `HostName` into the last of them.
+
+A server does not read these files: they belong to its own OS account, not to the users of its queries.
 
 ## Examples {#examples}
 
