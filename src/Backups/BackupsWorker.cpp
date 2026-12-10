@@ -245,6 +245,16 @@ namespace
         BackupFactory::instance().checkSourceAccess(effective_base_backup_info, context, IBackup::OpenMode::READ);
     }
 
+    /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
+    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
+    {
+        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        {
+            if (process_list_element)
+                process_list_element->checkTimeLimit();
+        }
+    }
+
     /// We use slightly different read and write settings for backup/restore
     /// with a separate throttler and limited usage of filesystem cache.
     ReadSettings getReadSettingsForBackup(const ContextPtr & context, const BackupSettings & backup_settings)
@@ -499,6 +509,9 @@ struct BackupsWorker::BackupStarter
     {
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
+
+        /// `BACKUP ... ASYNC` works after the request has ended.
+        backup_context->resetClientRequestCallbacks();
 
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
@@ -1192,6 +1205,9 @@ struct BackupsWorker::RestoreStarter
         restore_settings = RestoreSettings::fromRestoreQuery(*restore_query);
         restore_context->makeQueryContext();
 
+        /// `RESTORE ... ASYNC` works after the request has ended.
+        restore_context->resetClientRequestCallbacks();
+
         /// `makeQueryContext` above reset `restore_context` to a fresh, empty `QueryPrivilegesInfo`. Account the
         /// privileges checked while restoring (in `RestorerFromBackup::checkAccessForObjectsFoundInBackup` and
         /// when creating databases/tables from the backup, all of which run on copies of `restore_context`) to the
@@ -1425,6 +1441,8 @@ void BackupsWorker::doRestore(
             RestorerFromBackup dummy_restorer{restore_elements, restore_settings, nullptr, backup, context, getThreadPool(ThreadPoolId::RESTORE), {}};
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
+
+        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.
