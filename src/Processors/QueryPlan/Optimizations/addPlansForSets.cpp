@@ -212,6 +212,8 @@ struct ReadsOfMaterializedCTEs
     /// A source outside the cut off scopes can read a materialized CTE in a way that is not seen here,
     /// e.g. a remote table, which sends the temporary table of a CTE to the shards.
     bool has_unknown_reads = false;
+    /// The roots of the plans of the sets and the CTEs that can be executed, their scopes are cut off as well.
+    VectorWithMemoryTracking<QueryPlan::Node *> nested_plan_roots;
 };
 
 /// The CTE that the step reads, if it reads the temporary table of a materialized CTE.
@@ -245,25 +247,28 @@ void collectCutOffReads(const QueryPlan::Node & node, ReadsOfMaterializedCTEs & 
         collectCutOffReads(*child, reads);
 }
 
-void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOfMaterializedCTEs & reads);
+void collectLiveReads(const QueryPlan::Node & node, ReadsOfMaterializedCTEs & reads);
 
 void addLiveRead(const MaterializedCTEPtr & cte, ReadsOfMaterializedCTEs & reads)
 {
     /// The plan of a CTE that is read can read other CTEs.
     if (reads.live.insert(cte).second && cte->plan && cte->plan->isInitialized())
-        collectLiveReads(*cte->plan->getRootNode(), /*in_nested_plan=*/ true, reads);
+    {
+        reads.nested_plan_roots.push_back(cte->plan->getRootNode());
+        collectLiveReads(*cte->plan->getRootNode(), reads);
+    }
 }
 
 /// Collect the materialized CTEs that can be read below `node`, outside the scopes cut off by an always-false
 /// filter or a `LIMIT 0`: by the sources, the plans of the sets that are used, and the plans of these CTEs.
-/// Only the scopes of the main plan are cut off (see `cutAlwaysEmptyScopes`), so in the plans of the sets and the CTEs
-/// (`in_nested_plan`) every read counts.
-void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOfMaterializedCTEs & reads)
+/// The scopes in the plans of the sets and the CTEs are cut off as well (see `cutAlwaysEmptyScopes`), e.g. a CTE read
+/// under `LIMIT 0` in the plan of another CTE that is read.
+void collectLiveReads(const QueryPlan::Node & node, ReadsOfMaterializedCTEs & reads)
 {
     if (reads.has_unknown_reads)
         return;
 
-    if (!in_nested_plan && isAlwaysEmptyScopeCut(node))
+    if (isAlwaysEmptyScopeCut(node))
     {
         collectCutOffReads(*node.children.front(), reads);
         return;
@@ -286,13 +291,16 @@ void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOf
     if (const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(step))
     {
         /// The sets that are not used are dropped, see `cutAlwaysEmptyScopes`.
-        const bool sets_are_used = in_nested_plan || hasUsedSets(node);
+        const bool sets_are_used = hasUsedSets(node);
         for (const auto & set : delayed_sets->getSets())
         {
             if (const auto * plan = set->getQueryPlan(); plan && plan->isInitialized())
             {
                 if (sets_are_used)
-                    collectLiveReads(*plan->getRootNode(), /*in_nested_plan=*/ true, reads);
+                {
+                    reads.nested_plan_roots.push_back(plan->getRootNode());
+                    collectLiveReads(*plan->getRootNode(), reads);
+                }
                 else
                     collectCutOffReads(*plan->getRootNode(), reads);
             }
@@ -306,21 +314,32 @@ void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOf
     }
 
     for (const auto * child : node.children)
-        collectLiveReads(*child, in_nested_plan, reads);
+        collectLiveReads(*child, reads);
 }
 
 /// Replace the input of each always-false filter and `LIMIT 0` below `node` by `ReadNothingStep`,
 /// and drop the sets of the `DelayedCreatingSetsStep` that no row reaches.
-void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+/// The new nodes are added to `nodes`, or, in the plans of the sets and the CTEs, which own their nodes,
+/// the input node is replaced in place.
+void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes * nodes)
 {
     if (isAlwaysEmptyScopeCut(node))
     {
         auto *& input = node.children.front();
         if (!typeid_cast<const ReadNothingStep *>(input->step.get()))
         {
-            auto & empty_node = nodes.emplace_back();
-            empty_node.step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
-            input = &empty_node;
+            auto empty_step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
+            if (nodes)
+            {
+                auto & empty_node = nodes->emplace_back();
+                empty_node.step = std::move(empty_step);
+                input = &empty_node;
+            }
+            else
+            {
+                input->step = std::move(empty_step);
+                input->children.clear();
+            }
         }
         return;
     }
@@ -354,7 +373,7 @@ void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan:
         return;
 
     ReadsOfMaterializedCTEs reads;
-    collectLiveReads(*node.children.front(), /*in_nested_plan=*/ false, reads);
+    collectLiveReads(*node.children.front(), reads);
     if (reads.has_unknown_reads)
         return;
 
@@ -372,8 +391,13 @@ void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan:
 
     /// The reads of the removed CTEs are in the cut off scopes and the unused sets, they must not be executed
     /// without the CTEs.
-    cutAlwaysEmptyScopes(*node.children.front(), nodes);
+    cutAlwaysEmptyScopes(*node.children.front(), &nodes);
     eraseMaterializedCTEs(node, ctes_to_remove);
+    for (auto * nested_plan_root : reads.nested_plan_roots)
+    {
+        cutAlwaysEmptyScopes(*nested_plan_root, nullptr);
+        eraseMaterializedCTEs(*nested_plan_root, ctes_to_remove);
+    }
 }
 
 void removeMaterializedCTEsOfAlwaysFalseScopes(QueryPlan::Node & root, QueryPlan::Nodes & nodes)
