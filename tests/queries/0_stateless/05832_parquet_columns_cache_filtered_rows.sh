@@ -43,6 +43,21 @@ check()
 
 check "f = 3" "SELECT count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 3"
 check "f = 5" "SELECT count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 5"
+# Every column a read looks up is taken from the cache by the next read of the same rows.
+for RUN in write read; do
+    MODE="${SETTINGS}"
+    [ "${RUN}" = read ] && MODE="${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}"
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_${RUN}" -q "SELECT count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 2 SETTINGS ${MODE}, use_columns_cache = 1" > /dev/null
+done
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'all hits', sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write') > 0,
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheHits'], log_comment LIKE '%_read')
+            = sumIf(ProfileEvents['ParquetFilteredColumnsCacheHits'] + ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write'),
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_read')
+    FROM system.query_log
+    WHERE log_comment IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_write', '${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_read') AND type = 'QueryFinish'
+        AND current_database = currentDatabase()"
 check "two steps" "SELECT count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 3 AND w > 100"
 # The same rows selected by two different conditions.
 check "same rows 1" "SELECT count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 3 AND k % 2 = 0"
@@ -117,6 +132,8 @@ $CLICKHOUSE_CLIENT -q "
         (SELECT count() FROM system.columns_cache WHERE endsWith(part, '${FILE}') AND column = 'w' AND rows = row_end - row_begin)
     FROM system.query_log
     WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_all_pass_2' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+# Nor is such a row group cut into whole chunks for lookups by rows that cannot happen there.
+$CLICKHOUSE_CLIENT -q "SELECT 'all pass blocks', max(blockSize()) <= 1000, count(), sum(w) FROM file('${FILE}', Parquet, 'k UInt64, w Int16') WHERE k < 1000000 SETTINGS ${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1, input_format_parquet_filter_push_down = 1, input_format_parquet_skip_prewhere_for_matching_row_groups = 1, input_format_parquet_max_block_size = 1000"
 # The columns read after a nondeterministic step are neither looked up nor written by their rows.
 for RUN in 1 2; do
     $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_rand_step" -q "SELECT count() > 0, countIf(w != toInt16(k % 300)) FROM file('${FILE}', Parquet, 'k UInt64, f UInt64, w Int16') PREWHERE f = 3 AND rand() % 2 = 0 SETTINGS ${SETTINGS}, use_columns_cache = 1"

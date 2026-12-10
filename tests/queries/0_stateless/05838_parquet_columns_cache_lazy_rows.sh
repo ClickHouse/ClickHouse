@@ -54,6 +54,21 @@ check "top5" "SELECT ${HASH} FROM (SELECT * FROM ${SOURCE} ORDER BY k, id LIMIT 
 # Every column of the requested rows that can be cached has entries of these rows; the sort columns are read by the
 # first pass, and the array is never cached this way.
 $CLICKHOUSE_CLIENT -q "SELECT 'top5 columns', arraySort(groupUniqArray(column)) FROM system.columns_cache WHERE endsWith(part, '${FILE}') AND rows < row_end - row_begin AND column NOT IN ('id', 'k')"
+# Every column a read looks up is taken from the cache by the next read of the same rows.
+for RUN in write read; do
+    MODE="${SETTINGS}"
+    [ "${RUN}" = read ] && MODE="${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}"
+    $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_${RUN}" -q "SELECT ${HASH} FROM (SELECT * FROM ${SOURCE} ORDER BY k, id LIMIT 7) SETTINGS ${MODE}, use_columns_cache = 1" > /dev/null
+done
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'all hits', sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write') > 0,
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheHits'], log_comment LIKE '%_read')
+            = sumIf(ProfileEvents['ParquetFilteredColumnsCacheHits'] + ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_write'),
+        sumIf(ProfileEvents['ParquetFilteredColumnsCacheMisses'], log_comment LIKE '%_read')
+    FROM system.query_log
+    WHERE log_comment IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_write', '${CLICKHOUSE_TEST_UNIQUE_NAME}_all_hits_read') AND type = 'QueryFinish'
+        AND current_database = currentDatabase()"
 check "top4" "SELECT ${HASH} FROM (SELECT * FROM ${SOURCE} ORDER BY k, id LIMIT 4)"
 check "top3000" "SELECT ${HASH} FROM (SELECT * FROM ${SOURCE} ORDER BY k, id LIMIT 3000)"
 check "filtered" "SELECT ${HASH} FROM (SELECT * FROM ${SOURCE} WHERE id % 1000 = 17 ORDER BY k DESC, id LIMIT 3 OFFSET 2)"

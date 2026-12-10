@@ -949,6 +949,10 @@ private:
     void addToColumnsCacheWrite(
         RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block, ColumnPtr & column, bool has_substituted_defaults);
     void withdrawColumnsCacheWrite(RowGroup::ColumnsCacheWrite & write) const;
+    /// The number of steps run before the primitive column is decoded (`SIZE_MAX - 1` if it is not).
+    size_t stepsBefore(size_t primitive_idx) const;
+    /// The number of leading steps that filter no rows of the row group.
+    size_t stepsBeforeFilter(const RowGroup & row_group) const;
     /// Whether the primitive column can be taken from the columns cache by its rows, see `lookUpFilteredColumns`.
     bool canCacheFilteredColumn(size_t primitive_idx) const;
     void addFilteredColumnToCache(

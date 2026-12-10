@@ -3488,8 +3488,10 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// them into the same subgroups.
     bool filtered_lookups = false;
     const bool filtered_cache_used = filtered_columns_cache_possible && (options.columns_cache->enable_reads || canWriteToColumnsCache());
+    const size_t steps_before_filter = filtered_cache_used ? stepsBeforeFilter(row_group) : 0;
     for (size_t i = 0; i < primitive_columns.size() && filtered_cache_used && !filtered_lookups; ++i)
-        filtered_lookups = !row_group.columns.at(i).served_from_cache && canCacheFilteredColumn(i);
+        filtered_lookups = !row_group.columns.at(i).served_from_cache && canCacheFilteredColumn(i)
+            && (format_filter_info->rows_to_read || stepsBefore(i) > steps_before_filter);
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty()
         || filtered_lookups;
     if (aligned_with_columns_cache)
@@ -5547,12 +5549,8 @@ void Reader::chargeColumnsCacheWriteEstimate()
     for (const RowGroup & row_group : row_groups)
     {
         /// A column cached by the rows that passed a filtering step is charged by what it writes instead, see
-        /// `addFilteredColumnToCache`. The `PREWHERE` steps do not run in a row group with `filter_passes_all_rows`.
-        size_t steps_before_filter = 0;
-        while (steps_before_filter < steps.size()
-               && (!steps[steps_before_filter].filter_column_name.has_value()
-                   || (row_group.filter_passes_all_rows && steps[steps_before_filter].is_query_filter)))
-            ++steps_before_filter;
+        /// `addFilteredColumnToCache`.
+        const size_t steps_before_filter = stepsBeforeFilter(row_group);
 
         for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
         {
@@ -5561,8 +5559,7 @@ void Reader::chargeColumnsCacheWriteEstimate()
             const OutputColumnInfo & info = output_columns.at(*sample_block_to_output_columns_idx[idx]);
             for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
             {
-                const size_t step = primitive_columns[i].first_step_to_calculate;
-                if (filtered_columns_cache_possible && canCacheFilteredColumn(i) && (step == 0 ? steps.size() : step - 1) > steps_before_filter)
+                if (filtered_columns_cache_possible && canCacheFilteredColumn(i) && stepsBefore(i) > steps_before_filter)
                     continue;
                 estimated_bytes_to_write += size_t(std::max<Int64>(0, row_group.columns[i].meta->meta_data.total_uncompressed_size));
             }
@@ -5780,13 +5777,29 @@ void Reader::initFilteredColumnsCache()
     filtered_columns_cache_possible = any_column;
 }
 
+size_t Reader::stepsBefore(size_t primitive_idx) const
+{
+    const size_t step = primitive_columns.at(primitive_idx).first_step_to_calculate;
+    return step == 0 ? steps.size() : step - 1;
+}
+
+size_t Reader::stepsBeforeFilter(const RowGroup & row_group) const
+{
+    /// The `PREWHERE` steps do not run in a row group with `filter_passes_all_rows`.
+    size_t n = 0;
+    while (n < steps.size()
+           && (!steps[n].filter_column_name.has_value() || (row_group.filter_passes_all_rows && steps[n].is_query_filter)))
+        ++n;
+    return n;
+}
+
 bool Reader::canCacheFilteredColumn(size_t primitive_idx) const
 {
     const PrimitiveColumnInfo & pc = primitive_columns.at(primitive_idx);
     /// The first step is decoded for all rows, unless lazy materialization requests them.
     if (pc.first_step_to_calculate == SIZE_MAX || (pc.first_step_to_calculate == 1 && !format_filter_info->rows_to_read))
         return false;
-    if ((pc.first_step_to_calculate == 0 ? steps.size() : pc.first_step_to_calculate - 1) > filtered_columns_cache_steps)
+    if (stepsBefore(primitive_idx) > filtered_columns_cache_steps)
         return false;
     if (pc.idx_in_output_block >= columns_cache_identities.size() || columns_cache_identities[pc.idx_in_output_block] == 0)
         return false;
