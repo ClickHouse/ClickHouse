@@ -653,8 +653,16 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
         /// only a `Nested` column collected from the flattened columns, or the flattened column `a.x` itself.
         /// It is the flattened column of exactly this leaf: a stored column with a shorter name, such as `a.x` for the
         /// leaf `a.x.y`, is another column of the table, and its subcolumns or paths are not the values of the leaf.
-        if (parent_in_part && requested_as_nested && !isNested(parent_in_part->type))
-            is_missing = !nested_leaf_in_part || !stored_columns.hasPhysical(*nested_leaf_in_part);
+        /// This holds for a `Nested` column collected from the flattened columns as well: a part that holds only `n.x`
+        /// of type `Array(JSON)` collects it into `n`, whose subcolumn `x.y` is a path of `x`, not the leaf `n.x.y`.
+        /// A `Nested` column stored as a whole (with `flatten_nested = 0`) holds its leaves itself.
+        if (parent_in_part && requested_as_nested)
+        {
+            if (!isNested(parent_in_part->type))
+                is_missing = !nested_leaf_in_part || !stored_columns.hasPhysical(*nested_leaf_in_part);
+            else if (nested_leaf_in_part && !stored_columns.hasPhysical(name_in_storage))
+                is_missing = !stored_columns.hasPhysical(*nested_leaf_in_part);
+        }
     }
 
     if (is_missing)
