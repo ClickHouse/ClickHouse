@@ -312,10 +312,18 @@ namespace
         {
             /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp[, table_to_write])
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
-            replaceDatabaseNameInArguments(*storage.engine, data, 0);
             /// A qualified 'table_to_write' must follow the renamed database, otherwise it no longer matches 'db_name'.
+            /// It is renamed only together with a plain 'db_name' literal: a 'REGEXP(...)' is not renamed,
+            /// so renaming 'table_to_write' would make it stop matching the regular expression.
             /// An unqualified name and 'auto' are left as is.
-            replaceTableNameInArgument(*storage.engine, data, 2);
+            const auto & engine_args = storage.engine->arguments;
+            const auto * db_name_literal = engine_args && !engine_args->children.empty()
+                ? engine_args->children[0]->as<ASTLiteral>() : nullptr;
+            bool db_name_is_plain_literal = db_name_literal && db_name_literal->value.getType() == Field::Types::String;
+
+            replaceDatabaseNameInArguments(*storage.engine, data, 0);
+            if (db_name_is_plain_literal)
+                replaceTableNameInArgument(*storage.engine, data, 2);
         }
         else if (storage.engine->name == "Overlay" && storage.engine->arguments)
         {
