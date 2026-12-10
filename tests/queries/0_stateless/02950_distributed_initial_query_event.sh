@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags:no-parallel,shard
+# Tags: no-parallel, shard, no-random-detach
+# Tag no-random-detach: the test counts the queries in `system.query_log`, and the internal `ATTACH TABLE` queries are
+#   logged there
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

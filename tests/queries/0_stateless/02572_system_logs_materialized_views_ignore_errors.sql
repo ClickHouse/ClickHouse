@@ -1,6 +1,8 @@
--- Tags: no-parallel, no-replicated-database
+-- Tags: no-parallel, no-replicated-database, no-random-detach
 -- Tag no-parallel: due to attaching to system.query_log
 -- Tag no-replicated-database: Replicated database will has extra queries
+-- Tag no-random-detach: the test checks the queries in `system.query_log`, and the internal `ATTACH TABLE` queries
+--   are logged there
 -- Disable force_primary_key_reverse_order: tests materialized views with system logs, output depends on key direction
 SET force_primary_key_reverse_order = 0;
 

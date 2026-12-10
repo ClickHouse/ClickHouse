@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-encrypted-storage, no-parallel, no-fasttest
+# Tags: no-ordinary-database, no-encrypted-storage, no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: the test holds a `COMMIT` at a failpoint and waits for it, and with a table reattached before
+#   a query of the transaction the failpoint is not reached, so the test times out
 # KILL QUERY ends a COMMIT's wait for a lost Keeper reply; the transaction is finalized later.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

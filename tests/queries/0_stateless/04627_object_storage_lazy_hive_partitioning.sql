@@ -1,5 +1,7 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-random-detach
 -- Tag no-fasttest: Depends on S3
+-- Tag no-random-detach: the hive partitioning of a table follows the settings of the query that constructed it, so a
+--   table reattached before a query with `use_hive_partitioning = 0` has no partition columns
 
 -- CREATE and ATTACH of an object storage table with an explicit schema and format must not access
 -- the endpoint. The hive partitioning sample path is resolved lazily on the first use of the table.

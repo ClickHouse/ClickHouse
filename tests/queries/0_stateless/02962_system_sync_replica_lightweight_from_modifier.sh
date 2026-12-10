@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-msan
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-msan, no-random-detach
+# Tag no-random-detach: the parallel `SYSTEM SYNC REPLICA` of `check_replication_consistency` hold no table lock and
+#   detach the replicas under each other, so a sync fails (HTTP 500 from curl)
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

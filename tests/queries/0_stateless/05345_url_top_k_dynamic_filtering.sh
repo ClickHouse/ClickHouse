@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 # - no-fasttest: reads Parquet files over HTTP from MinIO
 
 # TopN dynamic filtering (`ORDER BY <column> LIMIT n`) for Parquet reads through the `url` table
