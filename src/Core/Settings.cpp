@@ -8658,6 +8658,14 @@ Replace a filter step with an expression step when the filter condition is alway
 Allow to merge expressions into JOIN step during join reordering optimization.
 )", 0, \
         {"26.7", false, true, "New setting. Allow to merge Expression step into JOIN step during join reordering optimization."}) \
+    DECLARE(Bool, query_plan_merge_filters_into_join, true, R"(
+Allows join reordering to move joins across a filter that is placed between them.
+
+A `WHERE` condition that reads several tables is applied after the join of these tables and before the other joins of the query. For example, in `SELECT ... FROM a JOIN b ON a.id = b.id JOIN c ON a.x = c.x WHERE a.v < b.v` the condition `a.v < b.v` is applied to the result of `a JOIN b`. Without this setting the joins before and after such a condition are reordered as two separate groups, so `c` cannot be joined before `b`. With this setting all these joins are reordered together, and the condition is applied as early as the new join order allows.
+
+The result of the query stays the same. As with `query_plan_filter_push_down`, a condition can be evaluated for rows that a later join of the query would remove.
+)", 0, \
+        {"26.12", false, true, "New setting. Merge a filter between joins into the join graph during join reordering."}) \
     DECLARE(Bool, query_plan_convert_join_to_in, false, R"(
 Allow to convert `JOIN` to subquery with `IN` if output columns tied to only left table. May cause wrong results with non-ANY JOINs (e.g. ALL JOINs which is the default).
 )", 0, \

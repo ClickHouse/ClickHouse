@@ -1,0 +1,39 @@
+not merged: the joins keep the written order
+Join: inv[no_stats~5000] ⋈ fact[no_stats~1000] ⋈ dim[no_stats~10]
+Join: inv[no_stats~5000] ⋈ fact[no_stats~1000]
+571	22920
+merged: the small table is joined first
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+571	22920
+a filter above an outer join is merged
+Join: inv[no_stats~5000] ⟖ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+717	30890
+717	30890
+a filter that reads the padded side of an outer join waits for that join
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10] ⟕ opt[no_stats~100])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10] ⟕ opt[no_stats~100]
+filter: equals(__table2.z, 0_UInt8)
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+900	41000
+900	41000
+an equality and a disjunction are merged as well: the condition is not a join key
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+145	6400
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+600	24780
+each part of a conjunction goes to the first join that has its tables
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ opt[no_stats~100] ⋈ dim[no_stats~10])
+filter: greater(plus(__table3.v, __table2.q), 20_UInt8)
+Join: fact[no_stats~1000] ⋈ opt[no_stats~100] ⋈ dim[no_stats~10]
+filter: greater(__table3.v, multiply(__table1.q, 10_UInt8))
+Join: fact[no_stats~1000] ⋈ opt[no_stats~100]
+54	3180
+54	3180
+the parts that one join gets keep the written order: a part still guards the next one
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
+1
