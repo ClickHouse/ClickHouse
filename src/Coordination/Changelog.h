@@ -703,6 +703,10 @@ private:
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
     void removeAllLogs();
+    /// Remove the empty changelog files with start index bigger than `start_index`: a file that a run without appends left (it is
+    /// made at the start, and a clean close with no record leaves it empty). The writer is going to continue the file that is before
+    /// them, or to rotate into a file of the same name, and an empty file would be taken for a gap, or reused with the wrong encoding.
+    void removeEmptyLogsAfter(uint64_t start_index);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);
 

@@ -4197,6 +4197,11 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
+        /// A file after the last file with records can only be an empty one (a run that did not append). It is not a gap of the log,
+        /// and a rotation that finds it would reuse its description with another encoding than the setting. Removed in all the cases
+        /// where the writer starts: continues this file, or goes on in a new file.
+        removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
+
         /// Continue to write into incomplete existing log if it didn't finish with error
         auto & description = existing_changelogs[last_log_read_outcome->log_start_index];
 
@@ -4234,6 +4239,7 @@ void Changelog::finalizeChangelogsAfterRead(
     }
     else if (last_log_read_outcome.has_value())
     {
+        removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
         move_from_latest_logs_disks(existing_changelogs.at(last_log_read_outcome->log_start_index));
     }
 
@@ -4449,6 +4455,24 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
     removeExistingLogs(start_to_remove_from_itr, existing_changelogs.end());
 
     entry_storage.cleanAfter(start_to_remove_from_log_id - 1);
+}
+
+void Changelog::removeEmptyLogsAfter(uint64_t start_index)
+{
+    for (auto it = existing_changelogs.upper_bound(start_index); it != existing_changelogs.end();)
+    {
+        const auto & description = it->second;
+        if (description->disk->existsFile(description->path) && description->disk->getFileSize(description->path) == 0)
+        {
+            LOG_INFO(log, "Removing the empty changelog {}", description->path);
+            description->disk->removeFile(description->path);
+            it = existing_changelogs.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 void Changelog::removeAllLogFilesBefore(uint64_t remove_before_log_start_index)
