@@ -1,14 +1,14 @@
 {
   "groups": [
     {
-      "group": "Introdução",
+      "group": "Introduction",
       "pages": [
         "pt-BR/resources/develop-contribute/introduction/developer-instruction",
         "pt-BR/resources/develop-contribute/introduction/architecture"
       ]
     },
     {
-      "group": "Compilação",
+      "group": "Building",
       "pages": [
         "pt-BR/resources/develop-contribute/build/build",
         "pt-BR/resources/develop-contribute/build/build-osx",
@@ -22,7 +22,7 @@
       ]
     },
     {
-      "group": "Protocolo nativo",
+      "group": "Native protocol",
       "pages": [
         "pt-BR/resources/develop-contribute/native-protocol/protocol",
         "pt-BR/resources/develop-contribute/native-protocol/format",
@@ -30,7 +30,7 @@
       ]
     },
     {
-      "group": "Contribuição",
+      "group": "Contributing",
       "pages": [
         "pt-BR/resources/develop-contribute/contribute/tests",
         "pt-BR/resources/develop-contribute/contribute/continuous-integration",
@@ -43,7 +43,7 @@
       ]
     },
     {
-      "group": "Desenvolvimento de integrações",
+      "group": "Integration development",
       "pages": [
         "pt-BR/resources/develop-contribute/integrations/index",
         "pt-BR/resources/develop-contribute/integrations/building-integrations",
@@ -52,12 +52,12 @@
       ]
     },
     {
-      "group": "Plano de desenvolvimento",
+      "group": "Roadmap",
       "pages": [
         "pt-BR/resources/develop-contribute/roadmap"
       ]
     }
   ],
-  "item": "Desenvolvimento e contribuição",
+  "item": "Development & contributing",
   "root": "pt-BR/resources/develop-contribute/index"
 }

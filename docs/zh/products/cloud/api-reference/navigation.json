@@ -1,9 +1,9 @@
 [
   {
-    "group": "组织",
+    "group": "Organization",
     "pages": [
       {
-        "group": "组织",
+        "group": "Organization",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -30,7 +30,7 @@
         ]
       },
       {
-        "group": "通知",
+        "group": "Notifications",
         "pages": [
           "products/cloud/api-reference/notifications/notification-get-list",
           "products/cloud/api-reference/notifications/notification-types-get-list",
@@ -39,7 +39,7 @@
         ]
       },
       {
-        "group": "账单",
+        "group": "Billing",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
           "products/cloud/api-reference/billing/observability-usage-cost-get",
@@ -49,7 +49,7 @@
         ]
       },
       {
-        "group": "用户管理",
+        "group": "User management",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -63,7 +63,7 @@
         ]
       },
       {
-        "group": "角色管理",
+        "group": "Role Management",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -92,10 +92,10 @@
     ]
   },
   {
-    "group": "服务",
+    "group": "Service",
     "pages": [
       {
-        "group": "服务",
+        "group": "Service",
         "pages": [
           "GET /v1/organizations/{organizationId}/serviceProfiles",
           "GET /v1/organizations/{organizationId}/services",
@@ -134,14 +134,14 @@
         ]
       },
       {
-        "group": "计算仓库",
+        "group": "Warehouse",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
           "products/cloud/api-reference/warehouse/warehouse-get"
         ]
       },
       {
-        "group": "备份",
+        "group": "Backup",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups/{backupId}",
@@ -154,7 +154,7 @@
         ]
       },
       {
-        "group": "快照",
+        "group": "Snapshot",
         "pages": [
           "products/cloud/api-reference/snapshot/snapshot-get-list",
           "products/cloud/api-reference/snapshot/snapshot-get",
@@ -163,7 +163,7 @@
         ]
       },
       {
-        "group": "查询 API 端点",
+        "group": "Query API endpoints",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
@@ -173,7 +173,7 @@
         ]
       },
       {
-        "group": "已保存的查询",
+        "group": "Saved queries",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
@@ -185,7 +185,7 @@
     ]
   },
   {
-    "group": "API 密钥",
+    "group": "API keys",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",
