@@ -40,6 +40,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -139,6 +140,12 @@ namespace
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "resources");
     }
 
+    /// Whether a specified name corresponds to the system table backing SQL-defined handlers (`CREATE HANDLER`).
+    bool isSystemHandlersTableName(const QualifiedTableName & table_name)
+    {
+        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "handlers");
+    }
+
     constexpr auto REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING = "restore_replace_external_engines_to_null";
     constexpr auto REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING = "restore_replace_external_table_functions_to_null";
     constexpr auto REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING = "restore_replace_external_dictionary_source_to_null";
@@ -231,6 +238,9 @@ void RestorerFromBackup::run(Mode mode_)
     /// hosts sharing it (see restoreNamedCollections below), and the stage barrier below makes
     /// every registration visible to it before it reads them.
     registerNamedCollectionsForRestore();
+
+    /// The same for the SQL-defined handlers, which are restored with the data of tables (see `restoreSQLDefinedHandlers`).
+    registerSQLDefinedHandlersForRestore();
 
     /// Check access rights.
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
@@ -387,6 +397,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
+    std::optional<String> sql_defined_handlers_data_path;
 
     {
         std::lock_guard lock{mutex};
@@ -492,6 +503,21 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         /// -- mirroring the access required by CREATE OR REPLACE RESOURCE.
                         if (restore_settings.create_workloads_and_resources == RestoreWorkloadsAndResourcesCreationMode::kReplace)
                             required_access.emplace_back(AccessType::DROP_RESOURCE);
+                    }
+                }
+                else if (isSystemHandlersTableName(table_name))
+                {
+                    /// The `CREATE HANDLER` privilege is required to restore SQL-defined handlers from the `system.handlers`
+                    /// table. Every restored handler is also checked against the user as `CREATE HANDLER` checks it
+                    /// (see `restoreSQLDefinedHandlers`).
+                    if (table_info.has_data && restore_settings.shouldRestoreTableData())
+                    {
+                        required_access.emplace_back(AccessType::CREATE_HANDLER);
+                        /// In the `'replace'` mode an existing handler gets the definition from the backup, as
+                        /// `ALTER HANDLER` setting every clause would give it, so it also requires `ALTER HANDLER`.
+                        if (restore_settings.create_handler == RestoreHandlerCreationMode::kReplace)
+                            required_access.emplace_back(AccessType::ALTER_HANDLER);
+                        sql_defined_handlers_data_path = table_info.data_path_in_backup;
                     }
                 }
                 /// Privileges required to restore ACL system tables are checked separately
@@ -640,6 +666,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (access_restorer)
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
+
+    /// The hosts of `RESTORE ... ON CLUSTER` may run the query with full access, and they cannot check the queries of the
+    /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So the
+    /// handlers this host would restore are checked here, on the initiator.
+    if (mode == Mode::CHECK_ACCESS_ONLY && sql_defined_handlers_data_path)
+        checkAccessToRestoreSQLDefinedHandlersOnCluster(*this, *sql_defined_handlers_data_path);
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
@@ -912,11 +944,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
 
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
-
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
         {
@@ -1026,6 +1053,32 @@ void RestorerFromBackup::registerNamedCollectionsForRestore()
         return;
 
     DB::registerNamedCollectionsDirForRestore(*this, data_path_in_backup);
+}
+
+void RestorerFromBackup::registerSQLDefinedHandlersForRestore()
+{
+    /// The initiating host of a RESTORE ON CLUSTER query checks access rights through a restorer
+    /// without a coordination (see BackupsWorker) and restores nothing, so it registers nothing.
+    if (!restore_coordination || !restore_settings.shouldRestoreTableData())
+        return;
+
+    String data_path_in_backup;
+    {
+        std::lock_guard lock{mutex};
+        for (const auto & [table_name, table_info] : table_infos)
+        {
+            if (isSystemHandlersTableName(table_name) && table_info.has_data)
+            {
+                data_path_in_backup = table_info.data_path_in_backup;
+                break;
+            }
+        }
+    }
+
+    if (data_path_in_backup.empty())
+        return;
+
+    DB::registerSQLDefinedHandlersDirForRestore(*this, data_path_in_backup);
 }
 
 void RestorerFromBackup::restoreNamedCollections()
@@ -1294,11 +1347,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 #if CLICKHOUSE_CLOUD
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
-
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
