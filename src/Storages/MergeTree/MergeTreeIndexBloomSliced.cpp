@@ -1053,7 +1053,7 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeT
     const UInt64 chunk_groups = groupsPerChunk();
     const UInt64 chunk_count = groups == 0 ? 0 : (groups + chunk_groups - 1) / chunk_groups;
 
-    std::vector<BloomSlicedChunkMetadata> serialized_chunks;
+    VectorWithMemoryTracking<BloomSlicedChunkMetadata> serialized_chunks;
     serialized_chunks.reserve(chunks.size());
     for (const auto & source_chunk : chunks)
     {

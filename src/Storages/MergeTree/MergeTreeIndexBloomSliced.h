@@ -4,6 +4,8 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <limits>
@@ -109,7 +111,7 @@ struct BloomSlicedChunkMetadata
     /// the value is the minimum hash count among all tokens in the chunk with that key. Storing the
     /// minimum keeps hash1 collisions safe: a colliding query token may check fewer slices, but never
     /// more than were set for a real matching token.
-    std::unordered_map<UInt64, UInt64> token_hash_counts;
+    UnorderedMapWithMemoryTracking<UInt64, UInt64> token_hash_counts;
     /// Tombstone Bloom filter over the distinct raw tokens of the chunk that the lossy preprocessor
     /// destroyed (raw token `t` is lost iff `tokenize(processConstant(t))` is not fully contained in
     /// the stored token set of some row of the chunk). Probed with raw needle tokens; a hit makes the
@@ -138,7 +140,7 @@ struct BloomSlicedHashPairKeyHash
 struct BloomSlicedVariableTokenGroups
 {
     UInt32 last_local_group = std::numeric_limits<UInt32>::max();
-    std::vector<UInt32> local_groups;
+    VectorWithMemoryTracking<UInt32> local_groups;
 };
 
 struct MergeTreeIndexGranuleBloomSliced final : public IMergeTreeIndexGranule
@@ -165,7 +167,7 @@ struct MergeTreeIndexGranuleBloomSliced final : public IMergeTreeIndexGranule
 
     MergeTreeIndexBloomSlicedParams params;
     UInt64 row_count = 0;
-    std::vector<BloomSlicedChunkMetadata> chunks;
+    VectorWithMemoryTracking<BloomSlicedChunkMetadata> chunks;
     std::optional<BloomSlicedIndexRowRange> current_range;
 };
 
@@ -210,16 +212,16 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     /// flip the build path mid-part; see the constructor for details.
     bool variable_hash_buffering = false;
     UInt64 row_count = 0;
-    std::vector<BloomSlicedChunkMetadata> chunked_hash_chunks;
+    VectorWithMemoryTracking<BloomSlicedChunkMetadata> chunked_hash_chunks;
     VectorWithMemoryTracking<BloomSlicedBytes> chunk_raw_bitmaps;
     VectorWithMemoryTracking<UInt64> chunk_cardinalities;
-    std::unordered_map<BloomSlicedHashPairKey, BloomSlicedVariableTokenGroups, BloomSlicedHashPairKeyHash> variable_hash_chunk_tokens;
+    UnorderedMapWithMemoryTracking<BloomSlicedHashPairKey, BloomSlicedVariableTokenGroups, BloomSlicedHashPairKeyHash> variable_hash_chunk_tokens;
     /// Tombstone state, used only when `params.has_lossy_preprocessor`: distinct lost raw tokens
     /// of the current chunk (deduplicated by their Bloom hash pair - the only form the tombstone
     /// Bloom filter consumes) and a per-chunk memoization of the raw-token probe mapping
     /// `tokenize(processConstant(token))`, which is row-independent.
-    std::unordered_set<BloomSlicedHashPairKey, BloomSlicedHashPairKeyHash> chunk_tombstone_hashes;
-    std::unordered_map<String, std::vector<String>> chunk_probe_tokens_cache;
+    UnorderedSetWithMemoryTracking<BloomSlicedHashPairKey, BloomSlicedHashPairKeyHash> chunk_tombstone_hashes;
+    UnorderedMapWithMemoryTracking<String, std::vector<String>> chunk_probe_tokens_cache;
     std::unordered_set<std::string_view> row_stored_tokens;
     UInt64 chunk_first_group = 0;
     bool has_chunk = false;
