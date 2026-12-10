@@ -180,7 +180,6 @@ Este enfoque resuelve la principal limitación de la cuantización tradicional. 
 A continuación se muestra cómo crear una columna QBit:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  En las versiones 25.10 a 25.12, active el tipo `QBit` con `SET allow_experimental_qbit_type = 1;` antes de crear la table.
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,11 +296,9 @@ Float64, sin embargo, es otra historia. Usa un exponente de 11 bits y una mantis
 
 Veamos QBit en acción con un ejemplo del mundo real que utiliza el conjunto de datos de DBpedia, que contiene 1 millón de artículos de Wikipedia representados como embeddings de Float32.
 
-<div id="setup">
-  ### Configuración {#setup}
-</div>
+### Configuración {#setup}
 
-Primero, crea la tabla
+Primero, crea la table
 
 ```sql
 CREATE TABLE dbpedia
@@ -313,9 +314,9 @@ Inserte los datos desde la línea de comandos:
 
 ```bash
 for i in $(seq 0 25); do
-  echo "Procesando archivo ${i}..."
+  echo "Processing file ${i}..."
   clickhouse client -q "INSERT INTO dbpedia SELECT _id, title, text, \"text-embedding-3-large-1536-embedding\" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/${i}.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;"
-  echo "Archivo ${i} completado."
+  echo "File ${i} complete."
 done
 ```
 
@@ -333,7 +334,7 @@ INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedd
 INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedding" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/25.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;
 ```
 
-Verifique que haya 1 millón de filas en la tabla dbpedia:
+Verifique que haya 1 millón de filas en la table dbpedia:
 
 ```sql
 SELECT count(*)
@@ -349,12 +350,14 @@ FROM dbpedia
 A continuación, añade una columna QBit:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
--- Suponiendo que tienes una tabla con embeddings Float32
+-- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  En las versiones 25.10 a 25.12, habilite el tipo `QBit` con `SET allow_experimental_qbit_type = 1;` antes de añadir la columna.
+</Note>
 
 <div id="search-query">
   ### Consulta de búsqueda {#search-query}
