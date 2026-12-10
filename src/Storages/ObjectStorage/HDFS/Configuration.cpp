@@ -42,6 +42,9 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+static constexpr std::array<std::string_view, 6> named_collection_keys
+    = {"url", "filename", "format", "compression_method", "compression", "structure"};
+
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
     context->getRemoteHostFilter().checkURL(parseURI(url));
@@ -234,6 +237,10 @@ void StorageHDFSConfiguration::fromAST(ASTs & args, ContextPtr context, bool wit
 
 void StorageHDFSConfiguration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
+    /// A stored definition keeps loading with the keys it was created with.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        validateNamedCollectionOverrides(collection, named_collection_keys, context);
+
     HDFSStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);

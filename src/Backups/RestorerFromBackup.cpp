@@ -915,11 +915,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
 
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
-
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
         {
@@ -1297,11 +1292,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 #if CLICKHOUSE_CLOUD
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
-
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).

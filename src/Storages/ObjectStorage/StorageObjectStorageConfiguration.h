@@ -476,7 +476,8 @@ public:
     bool is_replayed_definition = false;
 
     /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
-    /// are then accepted. Unlike `is_replayed_definition`, it exempts no other check.
+    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
+    /// exempts no other check.
     bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.

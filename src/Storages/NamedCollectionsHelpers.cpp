@@ -11,6 +11,8 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Core/Settings.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -18,6 +20,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool throw_on_unknown_storage_setting;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -257,6 +264,29 @@ void checkNamedCollectionOverridesInDictionarySource(
             continue;
 
         checkNamedCollectionOverride(*collection, key, context);
+    }
+}
+
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context)
+{
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & key : collection.getKeys())
+    {
+        if (!collection.isQueryOverridden(key) || std::ranges::find(allowed_keys, key) != allowed_keys.end())
+            continue;
+
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Unexpected key `{}` in named collection: only {} can be passed as key-value arguments. "
+                "Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                key, fmt::join(allowed_keys, ", "));
+
+        LOG_WARNING(
+            getLogger("NamedCollectionsHelpers"),
+            "Ignoring unknown key `{}` passed over named collection {}, because `throw_on_unknown_storage_setting` is disabled",
+            key, collection.getName());
     }
 }
 
