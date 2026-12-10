@@ -972,6 +972,7 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
     auto & table_function_expression = table_function->as<ASTFunction &>();
 
     auto node = std::make_shared<TableFunctionNode>(table_function_expression.name);
+    node->setIsCompoundName(table_function_expression.isCompoundName());
 
     if (table_function_expression.arguments)
     {

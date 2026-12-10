@@ -16,6 +16,7 @@ void enableAllExperimentalSettings(ContextMutablePtr context)
 {
     for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
         context->setSetting(name, 1);
+    context->setSetting("enable_table_namespaces", 1);
     context->setSetting("allow_experimental_funnel_functions", 1);
     context->setSetting("allow_experimental_nlp_functions", 1);
     context->setSetting("allow_fuzz_query_functions", 1);
@@ -74,6 +75,7 @@ void enableAllExperimentalSettings(ContextMutablePtr context)
     context->setSetting("allow_delta_lake_create_table", 1);
     context->setSetting("allow_experimental_paimon_storage_engine", 1);
     context->setSetting("allow_experimental_mmdb_table_engine", 1);
+    context->setSetting("enable_pulsar", 1);
     context->setSetting("allow_dynamic_type_in_join_keys", 1);
     context->setSetting("allow_experimental_alias_table_engine", 1);
     context->setSetting("allow_experimental_database_paimon_rest_catalog", 1);

@@ -280,6 +280,7 @@ public:
         const URIParams & params = {},
         bool glob_url = false,
         bool need_only_count_ = false,
+        bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
         ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr);
 
@@ -345,11 +346,13 @@ private:
     /// see `makeQueryConditionCacheFileKey`. The OpenTelemetry headers added per query are not included.
     UInt128 request_headers_hash;
     bool need_only_count;
+    const bool count_in_one_chunk;
     /// Set when the reads check `READ ON URL` for the redirect targets, see `IStorageURLBase::check_redirect_access`.
     bool check_redirect_access;
     StorageID storage_id;
     size_t total_rows_in_file = 0;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
+    NamesAndTypesList hive_partition_columns_read_by_defaults;
 
     /// The query condition cache is used only for a plain `GET`, whose response depends on the URL alone.
     bool allow_query_condition_cache = false;
