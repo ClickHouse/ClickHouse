@@ -24,6 +24,10 @@ PROFILE_USER_RESPONSES = {
         "settings": {"profile": "auth_profile", "readonly": "1"}
     },
     "unknown_profile_user": {"settings": {"profile": "no_such_auth_profile"}},
+    "spaced_quoted_profile_user": {"settings": {"profile": " 'auth_profile' "}},
+    "unclosed_quote_profile_user": {
+        "settings": {"profile": "'no_such_quoted_auth_profile"}
+    },
 }
 # The responses to this user start with an interim `103 Early Hints` response.
 EARLY_HINTS_USER = "early_hints_user"

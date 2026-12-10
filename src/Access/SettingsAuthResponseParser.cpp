@@ -2,6 +2,7 @@
 
 #include <Access/resolveSetting.h>
 #include <IO/HTTPCommon.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
 #include <Poco/JSON/Object.h>
@@ -41,9 +42,14 @@ SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, Read
                 if (key == "profile")
                 {
                     String name = value.convert<String>();
-                    /// The dump form `'name'` is accepted too.
-                    Field profile = name.starts_with('\'') ? Field::restoreFromDump(name) : Field(name);
-                    result.settings.insert(result.settings.begin(), SettingChange{key, std::move(profile)});
+                    /// The dump form `'name'` is accepted too; any other value is the name itself.
+                    std::string_view dump = name;
+                    trim(dump);
+                    ReadBufferFromString buf(dump);
+                    String unquoted;
+                    bool is_dump = dump.starts_with('\'') && tryReadQuotedString(unquoted, buf) && buf.eof();
+                    result.settings.insert(
+                        result.settings.begin(), SettingChange{key, Field(is_dump ? std::move(unquoted) : std::move(name))});
                 }
                 else
                     result.settings.emplace_back(key, settingStringToValueUtil(key, value));

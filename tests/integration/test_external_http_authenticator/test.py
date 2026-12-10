@@ -214,6 +214,7 @@ def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
             ("profile_user", "3\t1234\n"),
             ("profile_and_value_user", "7\t1234\n"),
             ("quoted_profile_user", "3\t1234\n"),
+            ("spaced_quoted_profile_user", "3\t1234\n"),
         ]:
             assert instance.query(query, user=user, password=GOOD_PASSWORD) == expected
             assert (
@@ -235,13 +236,18 @@ def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
         assert instance.query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
         assert instance.http_query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
 
-        user = "unknown_profile_user"
-        for error in [
-            instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
-            instance.http_query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+        for user, profile in [
+            ("unknown_profile_user", "no_such_auth_profile"),
+            ("unclosed_quote_profile_user", "no_such_quoted_auth_profile"),
         ]:
-            assert "There is no settings profile" in error
-            assert "no_such_auth_profile" in error
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert "There is no settings profile" in error
+                assert profile in error
     finally:
         for user in PROFILE_USER_RESPONSES:
             instance.query(f"DROP USER IF EXISTS {user}")
