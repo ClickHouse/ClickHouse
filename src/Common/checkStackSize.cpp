@@ -85,14 +85,9 @@ static NO_INLINE size_t getStackSize(void ** out_address)
     address = reinterpret_cast<void *>(low_limit);
     size = high_limit - low_limit;
 #elif defined(OS_DARWIN)
-    // pthread_get_stacksize_np() returns a value too low for the main thread on
-    // OSX 10.9, http://mail.openjdk.java.net/pipermail/hotspot-dev/2013-October/011369.html
-    //
-    // Multiple workarounds possible, adopt the one made by https://github.com/robovm/robovm/issues/274
-    // https://developer.apple.com/library/mac/documentation/Cocoa/Conceptual/Multithreading/CreatingThreads/CreatingThreads.html
-    // Stack size for the main thread is 8MB on OSX excluding the guard page size.
+    /// For the main thread it follows `RLIMIT_STACK` at exec, e.g. `ulimit -s`.
     pthread_t thread = pthread_self();
-    size = pthread_main_np() ? (8 * 1024 * 1024) : pthread_get_stacksize_np(thread);
+    size = pthread_get_stacksize_np(thread);
 
     // stack address points to the start of the stack, not the end how it's returned by pthread_get_stackaddr_np
     address = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(thread)) - size);
