@@ -77,8 +77,7 @@ arm e4_url_base_no_scheme    "SELECT 1 SETTINGS url_base = ' http://u:leak05233s
 arm e5_url_base_control      "SELECT 1 SETTINGS url_base = 'https://h/d/'"
 arm e6_s3_base_presigned     "SELECT 1 SETTINGS s3_base = 'https://b/f.csv?X-Amz-Signature=leak05233sig'"
 # All three URL settings follow the one rule, for every scheme: the userinfo is hidden and the rest
-# stays visible, and a value whose scheme is not at the start is hidden whole. In `abfss` the part
-# before '@' is the container, so it is shown unless it has a ':'.
+# stays visible, and a value whose scheme is not at the start is hidden whole.
 arm e7_url_base_abfss        "SELECT 1 SETTINGS url_base = 'abfss://container@account.dfs.core.windows.net/d/'"
 arm e8_avro_abfss_control    "SELECT 1 SETTINGS format_avro_schema_registry_url = 'abfss://u:leak05233avroabfss@h/'"
 arm e9_url_base_az_control   "SELECT 1 SETTINGS url_base = 'az://u:leak05233az@account.blob.core.windows.net/c/'"

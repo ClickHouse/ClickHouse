@@ -209,9 +209,11 @@ bool maskMongoDBConnectionString(String & str)
     {
         hidden.emplace_back(str.rfind("://", password_begin) + std::string_view("://").size(), password_end);
     }
-    else if (auto userinfo = findURIUserinfo(str); userinfo.first != String::npos)
+    else if (size_t authority_begin = findURIAuthority(str); authority_begin != String::npos)
     {
-        hidden.push_back(userinfo);
+        size_t authority_end = std::min(str.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), str.length());
+        if (size_t at_sign = str.rfind('@', authority_end); at_sign != String::npos && at_sign > authority_begin && at_sign < authority_end)
+            hidden.emplace_back(authority_begin, at_sign);
     }
 
     if (hidden.empty())
@@ -255,34 +257,22 @@ size_t findURIAuthority(std::string_view uri)
     return scheme_end + SEPARATOR.length();
 }
 
-std::pair<size_t, size_t> findURIUserinfo(std::string_view uri)
-{
-    static constexpr std::pair NONE{std::string_view::npos, std::string_view::npos};
-
-    const size_t authority_begin = findURIAuthority(uri);
-    if (authority_begin == std::string_view::npos)
-        return NONE;
-
-    const size_t authority_end = std::min(uri.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), uri.length());
-    const size_t at_sign = uri.substr(0, authority_end).rfind('@');
-    if (at_sign == std::string_view::npos || at_sign <= authority_begin)
-        return NONE;
-
-    const std::string_view scheme = uri.substr(0, authority_begin - std::string_view("://").size());
-    const std::string_view userinfo = uri.substr(authority_begin, at_sign - authority_begin);
-    if ((equalsCaseInsensitive(scheme, "abfs") || equalsCaseInsensitive(scheme, "abfss")) && userinfo.find_first_of(":@") == std::string_view::npos)
-        return NONE;
-
-    return {authority_begin, at_sign};
-}
-
 bool maskURIUserinfo(String & url)
 {
-    const auto [userinfo_begin, userinfo_end] = findURIUserinfo(url);
-    if (userinfo_begin == String::npos)
+    size_t authority_begin = findURIAuthority(url);
+    if (authority_begin == String::npos)
         return false;
 
-    url.replace(userinfo_begin, userinfo_end - userinfo_begin, HIDDEN_SECRET);
+    /// `[^/?#]+@` - the userinfo, greedy, so it ends at the last '@' before the path.
+    size_t authority_end = url.find_first_of("/?#", authority_begin);
+    if (authority_end == String::npos)
+        authority_end = url.length();
+
+    size_t at_sign = url.rfind('@', authority_end == 0 ? 0 : authority_end - 1);
+    if (at_sign == String::npos || at_sign < authority_begin || at_sign >= authority_end || at_sign == authority_begin)
+        return false;
+
+    url.replace(authority_begin, at_sign - authority_begin, HIDDEN_SECRET);
     return true;
 }
 
