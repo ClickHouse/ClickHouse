@@ -67,8 +67,8 @@
 
     <!--
         The set build alone (a 10-row probe) and `DISTINCT` over a 33-byte key, in long runs of equal rows; and set
-        builds with a NULL map, which scan only the rows between NULLs: runs of 4 rows over 2048 keys (too short to
-        scan), and runs of 4096 rows in which every other row is NULL.
+        builds with a NULL map whose runs between NULLs are too short to scan: runs of 4 rows over 2048 keys, and runs
+        of 4096 rows in which every other row is NULL.
     -->
     <query>SELECT count() FROM numbers(10) WHERE (number, reinterpretAsUUID(sipHash128(number))) IN (SELECT (k, u) FROM t_in_clustered) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM (SELECT DISTINCT intDiv(number, 4096) AS k, k + 1 AS b, k + 2 AS c, k + 3 AS d, k % 7 AS e FROM numbers_mt(200000000))</query>
