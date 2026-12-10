@@ -82,6 +82,7 @@ $.v[0]	0
 several paths
 0
 0
+dynamic path	0
 $.t[0], $.t	1
 $.t, $.t[0]	1
 $.u, $.u[0]	1
@@ -152,6 +153,7 @@ $.p[0]	0
 $.p[1]	0
 $.p[0].q	0
 $.p[0].r[1]	0
+several paths	0
 everything in shared data
 $.a	0
 $.a.x	0
@@ -159,6 +161,7 @@ $.d[1]	0
 $.e[0].f	0
 $.z.y[0][1]	0
 $.v	0
+several paths	0
 RapidJSON
 $.d[1]	0
 $.e[0].f	0

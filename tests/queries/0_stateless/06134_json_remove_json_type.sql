@@ -70,6 +70,7 @@ SELECT '$.v[0]', countIf(toString(JSONRemove(j, '$.v[0]')) != toString(CAST(JSON
 SELECT 'several paths';
 SELECT countIf(toString(JSONRemove(j, '$.d[0]', '$.d[0]', '$.e[0].f', '$.a')) != toString(CAST(JSONRemove(j::String, '$.d[0]', '$.d[0]', '$.e[0].f', '$.a'), toTypeName(j)))) FROM t_remove;
 SELECT countIf(toString(JSONRemove(j, '$.v', '$.e[0]', '$.z.y[1]', '$.k7[2].b')) != toString(CAST(JSONRemove(j::String, '$.v', '$.e[0]', '$.z.y[1]', '$.k7[2].b'), toTypeName(j)))) FROM t_remove;
+SELECT 'dynamic path', countIf(toString(JSONRemove(j, '$.d.x', '$.d[0]', '$.d[0]')) != toString(CAST(JSONRemove(j::String, '$.d.x', '$.d[0]', '$.d[0]'), toTypeName(j)))) FROM t_remove;
 -- Every value is read back once, after all the paths, as by the cast of the formula.
 DROP TABLE IF EXISTS t_remove_overlap;
 CREATE TABLE t_remove_overlap (j JSON(t Tuple(Int64, String), u Tuple(String, Int64), w Tuple(String, Int64, String), a Array(Tuple(Int64, String)), n JSON(t Tuple(Int64, String)))) ENGINE = Memory;
@@ -149,6 +150,7 @@ SELECT '$.p[0]', countIf(toString(JSONRemove(j, '$.p[0]')) != toString(CAST(JSON
 SELECT '$.p[1]', countIf(toString(JSONRemove(j, '$.p[1]')) != toString(CAST(JSONRemove(j::String, '$.p[1]'), toTypeName(j)))) FROM t_remove_variant;
 SELECT '$.p[0].q', countIf(toString(JSONRemove(j, '$.p[0].q')) != toString(CAST(JSONRemove(j::String, '$.p[0].q'), toTypeName(j)))) FROM t_remove_variant;
 SELECT '$.p[0].r[1]', countIf(toString(JSONRemove(j, '$.p[0].r[1]')) != toString(CAST(JSONRemove(j::String, '$.p[0].r[1]'), toTypeName(j)))) FROM t_remove_variant;
+SELECT 'several paths', countIf(toString(JSONRemove(j, '$.p.x', '$.p[0].q', '$.p[1]')) != toString(CAST(JSONRemove(j::String, '$.p.x', '$.p[0].q', '$.p[1]'), toTypeName(j)))) FROM t_remove_variant;
 
 SELECT 'everything in shared data';
 SELECT '$.a', countIf(toString(JSONRemove(j, '$.a')) != toString(CAST(JSONRemove(j::String, '$.a'), toTypeName(j)))) FROM (SELECT j::JSON(max_dynamic_paths = 0) AS j FROM t_remove);
@@ -157,6 +159,7 @@ SELECT '$.d[1]', countIf(toString(JSONRemove(j, '$.d[1]')) != toString(CAST(JSON
 SELECT '$.e[0].f', countIf(toString(JSONRemove(j, '$.e[0].f')) != toString(CAST(JSONRemove(j::String, '$.e[0].f'), toTypeName(j)))) FROM (SELECT j::JSON(max_dynamic_paths = 0) AS j FROM t_remove);
 SELECT '$.z.y[0][1]', countIf(toString(JSONRemove(j, '$.z.y[0][1]')) != toString(CAST(JSONRemove(j::String, '$.z.y[0][1]'), toTypeName(j)))) FROM (SELECT j::JSON(max_dynamic_paths = 0) AS j FROM t_remove);
 SELECT '$.v', countIf(toString(JSONRemove(j, '$.v')) != toString(CAST(JSONRemove(j::String, '$.v'), toTypeName(j)))) FROM (SELECT j::JSON(max_dynamic_paths = 0) AS j FROM t_remove);
+SELECT 'several paths', countIf(toString(JSONRemove(j, '$.d.x', '$.d[0]', '$.d[0]', '$.z.y[0][0]', '$.z.y[1]')) != toString(CAST(JSONRemove(j::String, '$.d.x', '$.d[0]', '$.d[0]', '$.z.y[0][0]', '$.z.y[1]'), toTypeName(j)))) FROM (SELECT j::JSON(max_dynamic_paths = 0) AS j FROM t_remove);
 
 -- RapidJSON reads the Int128 maximum as a double, so the formula cannot cast it back.
 SELECT 'RapidJSON';
