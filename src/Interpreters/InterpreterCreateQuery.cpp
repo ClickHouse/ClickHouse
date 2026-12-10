@@ -2789,7 +2789,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.targets)
         create.targets->setCurrentDatabase(current_database);
 
-    const bool is_new_definition = !isReplayedTableDefinition(mode, create, getContext());
+    /// Not on `RESTORE`: the restored definition must match the one in the backup.
+    const bool is_new_definition = !isReplayedTableDefinition(mode, create, getContext()) && !is_restore_from_backup;
 
     if (create.select && create.isView())
     {
