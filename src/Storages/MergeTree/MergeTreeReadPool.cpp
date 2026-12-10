@@ -100,8 +100,7 @@ std::optional<ColumnStreams> findColumnStreams(const MergeTreeReadTaskInfo & inf
     return streams;
 }
 
-/// Whether the shares of a read may be cut by bytes; the ranges refiner and `MergeTreeReadPool::allowSharesByBytes` are
-/// known only at the first task.
+/// Whether the shares may be cut by bytes, apart from the ranges refiner and `allowSharesByBytes` (known at the first task).
 bool mayCutSharesByBytes(
     const MergeTreeReaderSettings & reader_settings,
     size_t threads,
@@ -124,7 +123,6 @@ bool mayCutSharesByBytes(
     return true;
 }
 
-/// The marks of the streams of a part.
 struct PartStreams
 {
     struct Stream
@@ -221,7 +219,6 @@ size_t marksFromFrontForBytes(const PartStreams & part, const MarkRanges & range
             continue;
         }
 
-        /// The fewest marks from the begin of the range that hold the rest.
         size_t low = range.begin + 1;
         size_t high = range.end;
         while (low < high)
@@ -602,7 +599,6 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
 
     const size_t min_marks_per_thread = (sum_marks - 1) / threads + 1;
 
-    /// With the marks of the streams of every part, each share holds the same bytes instead of the same marks.
     UInt64 total_bytes = 0;
     for (size_t i = 0; i < part_streams.size(); ++i)
         total_bytes += bytesInRanges(part_streams[i], parts_ranges[i].ranges);

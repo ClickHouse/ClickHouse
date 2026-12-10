@@ -118,7 +118,6 @@ private:
     /// The marks of all threads that no task has taken yet.
     size_t remaining_marks TSA_GUARDED_BY(mutex) = 0;
 
-    /// Set once the shares of the threads are cut, see `fillPerThreadInfo`.
     std::once_flag shares_cut;
     bool shares_by_bytes_allowed = false;
 
