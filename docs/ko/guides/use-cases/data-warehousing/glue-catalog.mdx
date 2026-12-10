@@ -1,16 +1,12 @@
 ---
 slug: /use-cases/data-lake/glue-catalog
-sidebarTitle: 'AWS Glue 카탈로그'
-title: 'AWS Glue 카탈로그'
+sidebarTitle: 'AWS Glue 카탈로그(AWS Glue catalog)'
+title: 'AWS Glue 카탈로그(AWS Glue catalog)'
 description: '이 가이드에서는 ClickHouse와 AWS Glue Data Catalog를 사용해 S3 버킷에 저장된 데이터를 쿼리하는 방법을 단계별로 설명합니다.'
 keywords: ['Glue', '데이터 레이크']
 show_related_blogs: true
 doc_type: 'guide'
 ---
-
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
 
 ClickHouse는 여러 카탈로그(Unity, Glue, Polaris 등)와의 통합을 지원합니다. 이 가이드에서는 ClickHouse와 Glue Data Catalog를 사용하여 S3 버킷의 데이터를 쿼리하는 방법을 단계별로 안내합니다.
 
@@ -18,31 +14,26 @@ ClickHouse는 여러 카탈로그(Unity, Glue, Polaris 등)와의 통합을 지�
   Glue는 다양한 테이블 포맷을 지원하지만, 이 통합에서는 Iceberg 테이블만 지원합니다.
 </Note>
 
-<div id="configuring">
-  ## AWS에서 Glue 설정하기
-</div>
+## AWS에서 Glue 설정하기 {#configuring}
 
 Glue 카탈로그에 연결하려면 다음이 필요합니다:
 
 * 카탈로그의 AWS 리전
-* Access Key ID/Access Secret Key (v25.12+) 또는 AWS Role ARN (v26.2+)
+* 액세스 키 ID/Access Secret Key (v25.12+) 또는 AWS Role ARN (v26.2+)
 
 AWS Role 인증을 사용하는 경우 AWS Role Session Name은 추가적인 선택 필드입니다.
 
 <Note>
-  `SET allow_database_glue_catalog = 1;`을 사용해 이를 활성화해야 합니다.
+  이 카탈로그는 버전 26.12부터 기본적으로 활성화됩니다. 이전 버전을 사용하거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정된 경우에는 다음 명령으로 활성화하십시오:
+  `SET allow_database_glue_catalog = 1;`
 </Note>
 
-<div id="connecting">
-  ## Glue 데이터 카탈로그와 ClickHouse 연결 만들기
-</div>
+## Glue 데이터 카탈로그와 ClickHouse 연결 만들기 {#connecting}
 
 AWS Glue Catalog 구성이 완료되면 인증을 수행하고 ClickHouse와 AWS Glue Catalog 간
 연결을 설정할 수 있습니다.
 
-<div id="aws-access-key-secret">
-  ### AWS 액세스 키/시크릿 키
-</div>
+### AWS 액세스 키/시크릿 키 {#aws-access-key-secret}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -54,9 +45,7 @@ SETTINGS
     aws_secret_access_key = '<secret-key>'
 ```
 
-<div id="aws-role">
-  ### AWS Role
-</div>
+### AWS Role {#aws-role}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -68,9 +57,7 @@ SETTINGS
     aws_role_session_name = 'clickhouse-glue-session' 
 ```
 
-<div id="query-glue-catalog">
-  ## ClickHouse를 사용해 Glue 데이터 카탈로그 쿼리하기
-</div>
+## ClickHouse를 사용해 Glue 데이터 카탈로그 쿼리하기 {#query-glue-catalog}
 
 이제 연결이 설정되었으므로 Glue 데이터 카탈로그를 쿼리할 수 있습니다:
 
@@ -222,9 +209,7 @@ SHOW CREATE TABLE `iceberg-benchmark.hitsiceberg`;
   └─────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-into-clickhouse">
-  ## 데이터 레이크의 데이터를 ClickHouse로 로드하기
-</div>
+## 데이터 레이크의 데이터를 ClickHouse로 로드하기 {#loading-data-into-clickhouse}
 
 Glue에서 ClickHouse로 데이터를 로드해야 한다면, 먼저 로컬 ClickHouse 테이블을 생성하세요:
 

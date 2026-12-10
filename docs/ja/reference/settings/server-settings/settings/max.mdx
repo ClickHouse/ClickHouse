@@ -179,6 +179,10 @@ ClickHouseサーバー によって接続が閉じられるまでに、単一の
 <max_session_timeout>3600</max_session_timeout>
 ```
 
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />テーブルの起動時に `SharedMergeTree` パーツのディスクメタデータキャッシュを読み込むスレッドの数です。これらのスレッドはすべてのテーブルで共有されます。
+
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />

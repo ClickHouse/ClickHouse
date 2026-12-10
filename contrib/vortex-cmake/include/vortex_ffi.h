@@ -116,6 +116,16 @@ enum class FFI_VortexTaskQueue
     IO = 1,
 };
 
+/// The preset of the BtrBlocks compressor.
+enum class FFI_VortexCompression : int32_t
+{
+    /// The default schemes, which are fast to write and to decode.
+    Default = 0,
+    /// Also Zstd for strings and binary and Pco for numbers. The files are smaller, and slower to
+    /// write and to decode.
+    Compact = 1,
+};
+
 struct FFI_VortexExpression;
 
 struct FFI_VortexReader;
@@ -138,6 +148,13 @@ struct FFI_VortexColumnView
     /// column writes no values. A timestamp type has no time zone.
     const char *clickhouse_type;
 };
+
+/// Returns the current value of a dynamic comparison as a new literal, which the library frees, or
+/// null while there is none. Called from the threads that run the scan, concurrently.
+using FFI_VortexDynamicValueCallback = FFI_VortexExpression*(*)(void *context);
+
+/// Frees the context of a dynamic comparison.
+using FFI_VortexDynamicReleaseCallback = void(*)(void *context);
 
 /// Reports that a task of this queue became runnable. It must not call back into the library:
 /// schedule `vortex_ffi_runtime_run` somewhere and return. Can be called on any thread, and
@@ -222,13 +239,22 @@ struct FFI_VortexScanCallbacks
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
 
-/// Zero-initialize for the default compression.
+/// The preset of one column.
+struct FFI_VortexColumnCompression
+{
+    /// The index of the column in the schema.
+    uint64_t column;
+    FFI_VortexCompression compression;
+};
+
+/// Zero-initialize for the defaults.
 struct FFI_VortexWriterOptions
 {
-    /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
-    /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
-    /// and to decode.
-    bool compact;
+    /// The preset of the columns that `column_compressions` does not name.
+    FFI_VortexCompression compression;
+    /// Borrowed during the creation of the writer.
+    const FFI_VortexColumnCompression *column_compressions;
+    uint64_t num_column_compressions;
 };
 
 extern "C" {
@@ -239,12 +265,16 @@ void vortex_ffi_free_string(char *string);
 const char *vortex_ffi_version();
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
-/// and its children are valid until `on_chunk` returns.
+/// and its children are valid until `on_chunk` returns, or for a split of
+/// `vortex_ffi_reader_min_max`, until it is freed.
 ///
 /// # Safety
-/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
-/// `last` must be writable.
+/// `split` must be the split of the current `on_chunk` call or a live one of
+/// `vortex_ffi_reader_min_max`, `max_rows` must be positive, and `last` must be writable.
 FFI_VortexColumnView vortex_ffi_split_next(FFI_VortexSplit *split, size_t max_rows, bool *last);
+
+/// Frees a split of `vortex_ffi_reader_min_max`. The split of an `on_chunk` call is the scan's.
+void vortex_ffi_split_free(FFI_VortexSplit *split);
 
 /// Returns a child view covering the parent rows or their list elements.
 ///
@@ -305,6 +335,20 @@ FFI_VortexExpression *vortex_ffi_expr_compare(FFI_VortexComparisonOperator compa
                                               const FFI_VortexExpression *rhs,
                                               char **error);
 
+/// Creates `lhs op value` for a value that changes while the scan runs, such as the threshold of an
+/// `ORDER BY ... LIMIT`. The scan asks `value` for it each time it evaluates the comparison, for the
+/// statistics zones it prunes as well as for the rows it filters, and keeps every row while there
+/// is none. `prototype` is a literal of the type of the values. Takes over `context`, also on
+/// failure, and calls `release` once the last copy of the expression is gone, which can be after
+/// the scans that were given it are freed.
+FFI_VortexExpression *vortex_ffi_expr_dynamic_compare(FFI_VortexComparisonOperator comparison,
+                                                      const FFI_VortexExpression *lhs,
+                                                      const FFI_VortexExpression *prototype,
+                                                      FFI_VortexDynamicValueCallback value,
+                                                      FFI_VortexDynamicReleaseCallback release,
+                                                      void *context,
+                                                      char **error);
+
 /// Creates a Kleene, three-valued AND of two boolean expressions.
 FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
 
@@ -358,6 +402,15 @@ uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
 /// Returns zero on success.
 int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *out_schema, char **error);
+
+/// Builds a split from the statistics in the file footer, without reading any data. Its rows are
+/// the minimum and the maximum of each of the given top-level columns and, if a column has nulls, a
+/// row with a null in such columns and the minimum in the others: each column has the minimum, the
+/// maximum and the nulls of the file. The bounds of floats skip NaN. Returns null without an error
+/// if the footer lacks the exact minimum and maximum of a column, or the exact null count of a
+/// nullable one. The caller reads the split with `vortex_ffi_split_next` and frees it with
+/// `vortex_ffi_split_free`.
+FFI_VortexSplit *vortex_ffi_reader_min_max(const FFI_VortexReader *reader, const char *const *columns, uint64_t num_columns, char **error);
 
 /// Frees the reader. Every scan created on it has to be freed first.
 void vortex_ffi_reader_free(FFI_VortexReader *reader);

@@ -8,12 +8,14 @@ use arrow_array::{RecordBatch, StructArray};
 use arrow_schema::{Schema, SchemaRef};
 use vortex::arrow::ArrowSessionExt;
 use vortex::compressor::BtrBlocksCompressorBuilder;
+use vortex::dtype::FieldPath;
 use vortex::file::{WriteOptionsSessionExt, WriteStrategyBuilder};
 use vortex::io::{IoBuf, VortexWrite};
 use vortex::session::VortexSession;
 
 use crate::ffi_wrap;
-use crate::runtime::{make_session, DropDeferredOnExit, FFI_VortexRuntime, HostRuntime};
+use crate::runtime::{DropDeferredOnExit, FFI_VortexRuntime, HostRuntime};
+use crate::session::shared_session;
 
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 pub type FFI_VortexWriteCallback =
@@ -64,13 +66,46 @@ impl VortexWrite for CallbackWriter {
     }
 }
 
-/// Zero-initialize for the default compression.
+/// The preset of the BtrBlocks compressor.
+#[repr(i32)]
+#[derive(Clone, Copy, Default)]
+pub enum FFI_VortexCompression {
+    /// The default schemes, which are fast to write and to decode.
+    #[default]
+    Default = 0,
+    /// Also Zstd for strings and binary and Pco for numbers. The files are smaller, and slower to
+    /// write and to decode.
+    Compact = 1,
+}
+
+impl FFI_VortexCompression {
+    /// The strategy that the writer builds by default, with the compressor of the preset.
+    fn strategy(self, session: &VortexSession) -> WriteStrategyBuilder {
+        let compressor = BtrBlocksCompressorBuilder::from_session(session);
+        WriteStrategyBuilder::from_session(session).with_btrblocks_builder(match self {
+            Self::Default => compressor,
+            Self::Compact => compressor.with_compact(),
+        })
+    }
+}
+
+/// The preset of one column.
+#[repr(C)]
+pub struct FFI_VortexColumnCompression {
+    /// The index of the column in the schema.
+    pub column: u64,
+    pub compression: FFI_VortexCompression,
+}
+
+/// Zero-initialize for the defaults.
+#[derive(Default)]
 #[repr(C)]
 pub struct FFI_VortexWriterOptions {
-    /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
-    /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
-    /// and to decode.
-    pub compact: bool,
+    /// The preset of the columns that `column_compressions` does not name.
+    pub compression: FFI_VortexCompression,
+    /// Borrowed during the creation of the writer.
+    pub column_compressions: *const FFI_VortexColumnCompression,
+    pub num_column_compressions: u64,
 }
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
@@ -100,7 +135,8 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
             } else {
                 (*runtime).host()
             };
-            let session = make_session(&runtime);
+            let _enter = runtime.enter();
+            let session = shared_session();
             let dtype = session
                 .arrow()
                 .from_arrow_schema(&arrow_schema)
@@ -110,13 +146,25 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
                 write,
             };
             let mut write_options = session.write_options();
-            if !options.is_null() && (*options).compact {
-                // The strategy the writer builds by default, with the compact preset.
-                let compressor = BtrBlocksCompressorBuilder::from_session(&session).with_compact();
-                let strategy = WriteStrategyBuilder::from_session(&session)
-                    .with_btrblocks_builder(compressor)
-                    .build();
-                write_options = write_options.with_strategy(strategy);
+            if !options.is_null() {
+                let options = &*options;
+                let mut strategy = options.compression.strategy(&session);
+                if options.num_column_compressions != 0 {
+                    for column in std::slice::from_raw_parts(
+                        options.column_compressions,
+                        options.num_column_compressions as usize,
+                    ) {
+                        let field = arrow_schema
+                            .fields()
+                            .get(column.column as usize)
+                            .ok_or_else(|| format!("No column {} in the schema", column.column))?;
+                        strategy = strategy.with_field_writer(
+                            FieldPath::from_name(field.name().as_str()),
+                            column.compression.strategy(&session).build(),
+                        );
+                    }
+                }
+                write_options = write_options.with_strategy(strategy.build());
             }
             let writer = write_options.writer(sink, dtype);
             Ok(Box::into_raw(Box::new(FFI_VortexWriter {

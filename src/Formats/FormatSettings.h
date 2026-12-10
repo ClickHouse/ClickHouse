@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
@@ -579,6 +580,9 @@ struct FormatSettings : FormatSettingsEnums
         bool output_string_as_string = true;
         VortexCompression output_compression = VortexCompression::DEFAULT;
         bool parallel_encoding = true;
+        /// The presets of single columns, which replace `output_compression` for them. The output format
+        /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
+        VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
     } vortex{};
 
     struct CapnProto
@@ -625,6 +629,17 @@ struct FormatSettings : FormatSettingsEnums
         String input_table_name;
         String output_table_name = "table";
     } sqlite{};
+
+    struct
+    {
+        String sheet;
+        String range;
+        /// Not set means automatic detection.
+        std::optional<bool> header;
+        bool skip_empty_rows = true;
+        String output_sheet_name = "Sheet1";
+        bool output_write_header = true;
+    } excel{};
 
     struct
     {

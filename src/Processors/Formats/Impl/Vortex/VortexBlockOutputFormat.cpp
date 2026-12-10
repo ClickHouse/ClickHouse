@@ -2,6 +2,7 @@
 
 #if USE_VORTEX
 
+#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteBuffer.h>
@@ -23,6 +24,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int CANNOT_WRITE_TO_OSTREAM;
 extern const int INCORRECT_DATA;
 }
@@ -118,6 +120,15 @@ static FormatSettings getArrowFormatSettings(const FormatSettings & format_setti
     return result;
 }
 
+static FFI_VortexCompression toVortexCompression(FormatSettings::VortexCompression compression)
+{
+    switch (compression)
+    {
+        case FormatSettings::VortexCompression::DEFAULT: return FFI_VortexCompression::Default;
+        case FormatSettings::VortexCompression::COMPACT: return FFI_VortexCompression::Compact;
+    }
+}
+
 VortexBlockOutputFormat::VortexBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
     : IOutputFormat(header_, out_)
     , format_settings(format_settings_)
@@ -181,6 +192,16 @@ void VortexBlockOutputFormat::rethrowBackgroundException()
 void VortexBlockOutputFormat::initWriter()
 {
     const auto & header = getPort(PortKind::Main).getHeader();
+    VectorWithMemoryTracking<FFI_VortexColumnCompression> column_compressions;
+    UnorderedSetWithMemoryTracking<size_t> seen_columns;
+    for (const auto & [name, preset] : format_settings.vortex.output_compression_by_column)
+    {
+        const size_t index = header.getPositionByName(name);
+        if (!seen_columns.insert(index).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);
+        column_compressions.push_back({index, toVortexCompression(SettingFieldVortexCompressionTraits::fromString(preset))});
+    }
+
     ::ArrowSchema c_schema{};
     ArrowIPC::exportSchemaToC(header.getNames(), header.getDataTypes(), arrow_format_settings, c_schema);
     /// The library takes the schema over (it moves the struct out without marking ours released), so it is
@@ -205,8 +226,10 @@ void VortexBlockOutputFormat::initWriter()
         runtime = vortex_ffi_runtime_new(this, vortexFFIWriterNotifyCallback);
     }
 
-    FFI_VortexWriterOptions options{};
-    options.compact = format_settings.vortex.output_compression == FormatSettings::VortexCompression::COMPACT;
+    FFI_VortexWriterOptions options{
+        .compression = toVortexCompression(format_settings.vortex.output_compression),
+        .column_compressions = column_compressions.data(),
+        .num_column_compressions = column_compressions.size()};
 
     char * error = nullptr;
     handed_over = true;

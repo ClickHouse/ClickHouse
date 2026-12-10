@@ -33,6 +33,7 @@ const auto PULSAR_MAX_THREAD_WORK_DURATION_MS = 60'000;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
+    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, Milliseconds) \
     M(CLASS_NAME, ORCCompression) \

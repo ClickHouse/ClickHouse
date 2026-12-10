@@ -3,6 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/ColumnNumbers.h>
 #include <Core/Settings.h>
@@ -76,6 +77,8 @@ enum class GroupByKind : uint8_t
 /// Replaces every folded constant by its source expression. The result is only a lookup key.
 QueryTreeNodePtr unfoldConstants(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * constant_node = node->as<ConstantNode>())
         return constant_node->hasSourceExpression() ? unfoldConstants(constant_node->getSourceExpression()) : node;
 
@@ -291,7 +294,7 @@ void resolveGroupingFunctions(QueryTreeNodePtr & query_node, ContextPtr context)
                 grouping_sets_used_aggregation_keys_list.emplace_back();
                 auto & grouping_sets_used_aggregation_keys = grouping_sets_used_aggregation_keys_list.back();
 
-                QueryTreeNodePtrWithHashSet used_keys_in_set;
+                QueryTreeNodePtrWithLocalHashSet used_keys_in_set;
 
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {

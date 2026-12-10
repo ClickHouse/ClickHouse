@@ -28,6 +28,7 @@ use vortex::extension::datetime::{AnyTemporal, TemporalMetadata, TimeUnit};
 use vortex::mask::{AllOr, Mask};
 
 use crate::ffi_wrap;
+use crate::runtime::DropDeferredOnExit;
 
 /// A decoded column owned by the split.
 #[repr(C)]
@@ -744,11 +745,12 @@ pub struct FFI_VortexColumnView {
 }
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
-/// and its children are valid until `on_chunk` returns.
+/// and its children are valid until `on_chunk` returns, or for a split of
+/// `vortex_ffi_reader_min_max`, until it is freed.
 ///
 /// # Safety
-/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
-/// `last` must be writable.
+/// `split` must be the split of the current `on_chunk` call or a live one of
+/// `vortex_ffi_reader_min_max`, `max_rows` must be positive, and `last` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_split_next(
     split: *mut FFI_VortexSplit,
@@ -760,6 +762,15 @@ pub unsafe extern "C" fn vortex_ffi_split_next(
     let (view, is_last) = split.next(max_rows);
     unsafe { *last = is_last };
     view
+}
+
+/// Frees a split of `vortex_ffi_reader_min_max`. The split of an `on_chunk` call is the scan's.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_split_free(split: *mut FFI_VortexSplit) {
+    if !split.is_null() {
+        let _drop_deferred = DropDeferredOnExit;
+        unsafe { drop(Box::from_raw(split)) };
+    }
 }
 
 /// Returns a child view covering the parent rows or their list elements.

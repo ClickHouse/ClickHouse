@@ -82,7 +82,7 @@ Structure de la section `users` :
 
 ### user_name/password {#user-namepassword}
 
-Le mot de passe peut être spécifié en clair ou en SHA256 (format hexadécimal).
+Le mot de passe peut être spécifié en clair ou sous forme de hachage SHA256, SCRAM-SHA-256, double SHA1 ou bcrypt.
 
 * Pour définir un mot de passe en clair (**non recommandé**), placez-le dans un élément `password`.
 
@@ -90,31 +90,45 @@ Le mot de passe peut être spécifié en clair ou en SHA256 (format hexadécimal
 
 <a id="password_sha256_hex" />
 
-* Pour définir un mot de passe à l’aide de son hash SHA256, placez-le dans un élément `password_sha256_hex`.
+* Pour définir un mot de passe à l’aide de son hachage SHA256, placez-le dans un élément `password_sha256_hex`.
 
   Par exemple, `<password_sha256_hex>65e84be33532fb784c48129675f9eff3a682b27168c0ea744b2cf58ee02337c5</password_sha256_hex>`.
 
-  Exemple de génération d’un mot de passe depuis le shell :
+  Exemple de génération d’un mot de passe depuis le shell :
 
   ```bash
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha256sum | tr -d '-'
   ```
 
-  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hash SHA256 correspondant.
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage SHA256 correspondant.
 
 <a id="password_double_sha1_hex" />
 
-* Pour assurer la compatibilité avec les clients MySQL, le mot de passe peut être spécifié sous forme de hash double SHA1. Placez-le dans l’élément `password_double_sha1_hex`.
+* Pour assurer la compatibilité avec les clients MySQL, le mot de passe peut être spécifié sous forme de hachage double SHA1. Placez-le dans l’élément `password_double_sha1_hex`.
 
   Par exemple, `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`.
 
-  Exemple de génération d’un mot de passe depuis le shell :
+  Exemple de génération d’un mot de passe depuis le shell :
 
   ```bash
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
   ```
 
-  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hash double SHA1 correspondant.
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage double SHA1 correspondant.
+
+<a id="password_bcrypt_hash" />
+
+* Pour définir un mot de passe à l’aide de son hachage bcrypt, placez-le dans un élément `password_bcrypt_hash`.
+
+  Par exemple, `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  Exemple de génération d’un mot de passe depuis le shell (nécessite le paquet Python `bcrypt`) :
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage bcrypt correspondant.
 
 ### Configuration de l’authentification TOTP {#totp-authentication-configuration}
 
@@ -210,9 +224,9 @@ Remplacez `ssh-ed25519` par `ssh-rsa` ou `ecdsa-sha2-nistp256` dans le cas des a
 
 Un même utilisateur peut être configuré avec plusieurs méthodes d’authentification à l’aide de l’élément `<auth_methods>`. Cela permet à un utilisateur de s’authentifier avec n’importe laquelle des méthodes indiquées — par exemple, un utilisateur peut disposer à la fois d’un mot de passe et d’un identifiant LDAP, et pourra se connecter avec l’un ou l’autre.
 
-Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom arbitraire qui contient exactement un type d’authentification. Le nom de cet élément conteneur (par ex. `<method1>`, `<primary>`, `<a1>`) n’a pas d’importance ; seul l’élément d’authentification imbriqué est utilisé.
+Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom arbitraire qui contient exactement un type d’authentification. Le nom de cet élément conteneur (par ex. `<method1>`, `<primary>`, `<a1>`) n’a pas d’importance ; seul l’élément d’authentification imbriqué est utilisé.
 
-**Exemple : plusieurs mots de passe**
+**Exemple : plusieurs mots de passe**
 
 ```xml
 <users>
@@ -229,7 +243,7 @@ Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom ar
 </users>
 ```
 
-**Exemple : plusieurs types d’authentification**
+**Exemple : plusieurs types d’authentification**
 
 ```xml
 <users>
@@ -251,26 +265,27 @@ Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom ar
 </users>
 ```
 
-Les types d&#39;authentification suivants sont pris en charge dans `<auth_methods>` :
+Les types d&#39;authentification suivants sont pris en charge dans `<auth_methods>` :
 
 * **`password`** — mot de passe en clair
 * **`password_sha256_hex`** — hachage SHA256 du mot de passe
 * **`password_scram_sha256_hex`** — hachage SCRAM-SHA-256 du mot de passe
 * **`password_double_sha1_hex`** — hachage double SHA1 du mot de passe
+* **`password_bcrypt_hash`** - hachage bcrypt du mot de passe
 * **`ldap`** — authentification via le serveur LDAP
 * **`kerberos`** — authentification Kerberos
 * **`ssl_certificates`** — authentification par certificat SSL
 * **`ssh_keys`** — authentification par clé SSH
 * **`http_authentication`** — authentification HTTP
 
-**Règles et restrictions :**
+**Règles et restrictions :**
 
 * `<auth_methods>` **ne peut pas** être utilisé avec des méthodes d&#39;authentification définies au niveau de l&#39;utilisateur. Utilisez soit l&#39;une, soit l&#39;autre, mais pas les deux.
 * `<auth_methods>` doit contenir au moins une méthode d&#39;authentification.
 * Chaque élément conteneur dans `<auth_methods>` doit contenir exactement un type d&#39;authentification (à l&#39;exception de `<ssh_keys>`, qui peut en contenir plusieurs, pour la compatibilité descendante).
-* TOTP (`<time_based_one_time_password>`) est défini au niveau de l&#39;utilisateur (en dehors de `<auth_methods>`) et s&#39;applique à toutes les méthodes basées sur un mot de passe de la liste. Au moins une méthode basée sur un mot de passe est requise lorsque TOTP est activé.
+* TOTP (`<time_based_one_time_password>`) est défini au niveau de l&#39;utilisateur (en dehors de `<auth_methods>`) et s&#39;applique à toutes les méthodes fondées sur un mot de passe de la liste. Au moins une méthode fondée sur un mot de passe est requise lorsque TOTP est activé.
 
-**Exemple : `auth_methods` avec TOTP**
+**Exemple : `auth_methods` avec TOTP**
 
 ```xml
 <users>
@@ -292,7 +307,7 @@ Les types d&#39;authentification suivants sont pris en charge dans `<auth_method
 </users>
 ```
 
-Dans cet exemple, la vérification TOTP s’applique à la méthode par mot de passe (`<password>`), tandis que la méthode LDAP s’authentifie de manière indépendante auprès du serveur externe.
+Dans cet exemple, la vérification TOTP s’applique à la méthode fondée sur un mot de passe (`<password>`), tandis que la méthode LDAP s’authentifie de manière indépendante auprès du serveur externe.
 
 ### access_management
 

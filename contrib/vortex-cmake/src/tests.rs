@@ -812,14 +812,20 @@ fn ffi_writer_compact() {
         Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
     )])
     .unwrap();
-    let write = |compact| unsafe {
+    let write = |compression| unsafe {
         write_file_with_options(
             ptr::null(),
             vec![batch.clone()],
-            &FFI_VortexWriterOptions { compact },
+            &FFI_VortexWriterOptions {
+                compression,
+                ..Default::default()
+            },
         )
     };
-    let (default, compact) = (write(false), write(true));
+    let (default, compact) = (
+        write(FFI_VortexCompression::Default),
+        write(FFI_VortexCompression::Compact),
+    );
     assert!(
         compact.len() < default.len(),
         "compact: {} bytes, default: {} bytes",
@@ -882,7 +888,14 @@ fn ffi_writer_threads_write_identical_files() {
         })
         .collect();
     for compact in [false, true] {
-        let options = FFI_VortexWriterOptions { compact };
+        let options = FFI_VortexWriterOptions {
+            compression: if compact {
+                FFI_VortexCompression::Compact
+            } else {
+                FFI_VortexCompression::Default
+            },
+            ..Default::default()
+        };
         let alone = unsafe { write_file_with_options(ptr::null(), batches.clone(), &options) };
         let host = TestHost::new(4);
         let shared = unsafe { write_file_with_options(host.runtime(), batches.clone(), &options) };
