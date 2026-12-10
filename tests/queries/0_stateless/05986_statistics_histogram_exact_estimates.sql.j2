@@ -1,0 +1,62 @@
+-- `histogram(M)` statistics give exact estimates while the summary of the most common values has not evicted any rows:
+-- for a column with at most as many distinct values as the summary size, also across merged parts. The estimated rows of
+-- a table are read from the plan of a join with a one-row table.
+-- Random settings limits: query_plan_optimize_join_order_limit=(10, None); use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_optimize_join_order_randomize=(0, 0)
+SET allow_statistics = 1, use_statistics = 1, materialize_statistics_on_insert = 1;
+SET enable_analyzer = 1, enable_parallel_replicas = 0;
+-- The parts are small, load their statistics anyway.
+SET min_marks_per_part_to_load_statistics = 0;
+SET allow_suspicious_low_cardinality_types = 1;
+
+{#- The estimated rows of `table` with `cond`, from the plan of a join with the one-row table `one`. -#}
+{%- macro estimate(table, cond) -%}
+toUInt64OrNull((SELECT extract(explain, '{{ table }}\\[(\\d+)\\]') FROM (EXPLAIN actions = 1, compact = 1, pretty = 1 SELECT count() FROM {{ table }}, one WHERE {{ table }}.k = one.k AND {{ cond }}) WHERE explain LIKE '%⋈%' LIMIT 1))
+{%- endmacro %}
+{#- Prints `cond`, whether the estimate is exact, and the actual rows. -#}
+{%- macro check_exact(table, conds) -%}
+{%- for cond in conds %}
+SELECT '{{ cond | replace("'", "\\'") }}', estimate = actual, actual FROM (SELECT {{ estimate(table, cond) }} AS estimate, (SELECT count() FROM {{ table }} WHERE {{ cond }}) AS actual);
+{%- endfor %}
+{%- endmacro %}
+{%- set merged_conds = ['x = -10', 'x = 47.5', 'x = -8.75', 'x = 1000', 'x < 5', 'x <= 5', 'x > 47.5', 'x >= 47.5', 'x > -8.75 AND x < 20', 'x >= -10 AND x <= 47.5'] %}
+
+DROP TABLE IF EXISTS one;
+DROP TABLE IF EXISTS t;
+DROP TABLE IF EXISTS lc;
+DROP TABLE IF EXISTS merged;
+
+CREATE TABLE one (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+INSERT INTO one VALUES (1);
+
+SELECT 'Duplicates and range endpoints';
+CREATE TABLE t (id UInt64, k UInt64, x Int32 STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+-- 0, 1 and 2 occur 3000, 4000 and 5000 times.
+INSERT INTO t SELECT number, 1, multiIf(number < 3000, 0, number < 7000, 1, 2) FROM numbers(12000);
+{{ check_exact('t', ['x = 1', 'x < 1', 'x <= 1', 'x > 1', 'x >= 1', 'x >= 0 AND x <= 2', 'x >= 0 AND x < 2', 'x > 0 AND x <= 2', 'x > 0 AND x < 2', 'x = 3', 'x < 0']) }}
+
+SELECT 'LowCardinality';
+CREATE TABLE lc (id UInt64, k UInt64, x LowCardinality(Int32) STATISTICS(histogram(64))) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+INSERT INTO lc SELECT number, 1, number % 10 FROM numbers(100);
+{{ check_exact('lc', ['x < 5', 'x = 3', 'x >= 7']) }}
+
+-- 24 distinct values `-10 + 2.5 * r` for r in [0, 23], skewed towards small r. The summary size of `histogram(24)` is
+-- 24, so the statistics of the parts and the statistics merged from them are exact.
+CREATE TABLE merged (id UInt64, k UInt64, x Float64 STATISTICS(histogram(24))) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+-- Keep the three parts, so the estimator merges their statistics.
+SYSTEM STOP MERGES merged;
+{%- for begin in [0, 5000, 10000] %}
+INSERT INTO merged SELECT number, 1, -10 + 2.5 * (cityHash64(number, 1) % (cityHash64(number, 2) % 24 + 1)) FROM numbers({{ begin }}, 5000);
+{%- endfor %}
+
+SELECT 'Few distinct values in three parts';
+{{ check_exact('merged', merged_conds) }}
+
+SELECT 'Few distinct values after OPTIMIZE FINAL';
+SYSTEM START MERGES merged;
+OPTIMIZE TABLE merged FINAL;
+{{ check_exact('merged', merged_conds) }}
+
+DROP TABLE t;
+DROP TABLE lc;
+DROP TABLE merged;
+DROP TABLE one;
