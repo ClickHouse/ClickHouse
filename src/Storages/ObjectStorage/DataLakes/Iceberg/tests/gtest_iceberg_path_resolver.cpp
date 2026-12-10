@@ -281,6 +281,8 @@ TEST(IcebergPathResolver, OutsideLocation)
 
     check({"another bucket", "s3://bucket/x/t", "x/t", s3Storage(), "s3://other/y/z", std::nullopt});
     check({"more directories outside the location than in the table root", "/a/b/c/t", "t", localStorage(), "/q/x", std::nullopt});
+    check({"more directories outside the location than in the table root, containing the table root", "/a/b/c/t", "t", localStorage(),
+        "/q/t/x", "t/x"});
     check({"another storage", "file:///a/t", "a/t", localStorage(), "s3://bucket/x/snap.avro", std::nullopt});
 }
 
