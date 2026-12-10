@@ -16,6 +16,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
 #include <Common/re2.h>
@@ -1077,6 +1078,13 @@ PocoHTTPClientGCPOAuth::BearerToken PocoHTTPClientGCPOAuth::requestBearerToken()
     url.setScheme("http");
     url.setHost(metadata_service);
     url.setPath(fmt::format("{}/{}/token", request_token_path, service_account));
+
+    /// The metadata service can come from a user setting. With `check_name_resolution`, the HTTP connection pool
+    /// lets the hosts of the server's own connections through (`NameResolutionFilter::addInternalHost`), so it
+    /// does not stop a metadata service on the host of, say, a cluster replica: check it against
+    /// `remote_url_allow_hosts` here, as the GCP metadata host is not exempt from `check_name_resolution`.
+    if (NameResolutionFilter::isEnabled())
+        remote_host_filter.checkURL(url);
 
     Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, url.toString(), Poco::Net::HTTPRequest::HTTP_1_1);
     request.add("metadata-flavor", "Google");
