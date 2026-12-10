@@ -587,14 +587,16 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
             continue;
         }
 
-        /// An ended task is news until it is acknowledged, a running one when it has new progress or log lines.
+        /// An ended task is news until it is acknowledged, a failing one until it ends, so a lost reply does not lose its failure,
+        /// and a running one when it has new progress or log lines.
         bool news = !status.progress.empty() || (status.logs && status.logs->rows.rows() != 0);
         if (auto failure = task_state->failure->get())
         {
             status.result = Result::TaskFailing;
             status.message = failure->message;
             status.error_code = failure->code;
-            news |= !task_state->failure_reported.exchange(true);
+            task_state->failure_reported = true;
+            news = true;
         }
         if (news)
             running.push_back({std::move(task_id), std::move(status)});

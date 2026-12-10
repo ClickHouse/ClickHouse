@@ -167,7 +167,7 @@ private:
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
         /// The wake-up of the task's query.
         QueryWakeupPtr query_wakeup;
-        /// A status reply has carried the task's failure.
+        /// A status reply has carried the task's failure, so a poll no longer replies at once for it.
         std::atomic<bool> failure_reported = false;
     };
 
