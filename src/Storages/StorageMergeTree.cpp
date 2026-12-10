@@ -2030,6 +2030,9 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
 
 std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationCommandsUnlocked(std::lock_guard<std::mutex> & /*lock*/) const
 {
+    if (current_mutations_by_version.empty())
+        return {};
+
     const auto min_data_versions = getMinPartDataVersions(getDataPartsVectorForInternalUsage());
 
     std::map<std::string, MutationCommands> result;

@@ -738,6 +738,10 @@ void IPolygonDictionary::extractPolygons(const ColumnPtr & column)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Every ring included in a polygon or excluded from it should contain at least 3 points");
 
+    /// Polygon ids must follow the attribute rows, so a block without rows adds no polygon.
+    if (column->empty())
+        return;
+
     /** Adding the first empty polygon */
     data.addPolygon(true);
 
