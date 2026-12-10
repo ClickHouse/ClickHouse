@@ -3701,8 +3701,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         value = folded_constants->shareValue(*function_cache_key, std::move(value));
 
                     /// The call itself is the expression: the plan has only the outermost constant of
-                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now. A scalar subquery
-                    /// is deterministic within the query, but it can be `(SELECT now())`, so its source counts too.
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
                     const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
                     if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
                         folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
