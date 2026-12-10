@@ -3290,6 +3290,10 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
             /// saturated `merges_mutations_memory_usage_soft_limit`.
             if (!canEnqueueBackgroundTask())
             {
+                /// `selectPartsToMutate` is skipped, so replace the reasons it recorded in an earlier pass
+                /// (e.g. no free threads): `system.mutations` must report the memory gate that blocks it now.
+                current_parts_postpone_reasons.clear();
+                current_parts_postpone_reasons[PostponeReasons::ALL_PARTS_KEY] = PostponeReasons::REACH_MEMORY_LIMIT;
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300),
                     "Didn't start mutation: current background tasks memory usage ({}) or the memory reserved by scheduled "
                     "background tasks ({}) is more than the limit ({})",
