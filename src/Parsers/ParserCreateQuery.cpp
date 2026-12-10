@@ -2869,7 +2869,10 @@ ENGINE = <Engine>
 
 The `Default` codec can be specified to reference default compression which may depend on different settings (and properties of data) in runtime.
 Example: `value UInt64 CODEC(Default)` — the same as lack of codec specification.
-See also [Adaptive Codec Selection](#adaptive-codec-selection).
+
+<Note>
+For columns without an explicit codec, ClickHouse chooses a codec for each block by itself. See [Adaptive Codec Selection](#adaptive-codec-selection) below and the [guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection).
+</Note>
 
 Also you can remove current CODEC from the column and use default compression from config.xml:
 
@@ -2929,6 +2932,8 @@ SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase
 2. │ user_id │ {'NONE':123}       │
    └─────────┴────────────────────┘
 ```
+
+The [adaptive codec selection guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) has a worked example on a real dataset and answers common questions.
 
 ## General Purpose Codecs {#general-purpose-codecs}
 
