@@ -70,4 +70,4 @@ plain=$(reserved_for_merge_with_retries 1048576 "")
 
 echo "$((plain > 0))"
 # Before the fix the overridden table reserved 64 MiB eager buffers per stream (more than 40 times as much).
-echo "$((overridden < 2 * plain))"
+echo "$((overridden > 0 && overridden < 2 * plain))"

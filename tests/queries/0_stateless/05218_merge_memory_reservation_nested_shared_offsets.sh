@@ -81,4 +81,4 @@ arrays=$(reserved_for_merge_with_retries "a Array(UInt64), b Array(UInt64), c Ar
 # The merge was selected and its estimate reserved before it parked on the failpoint.
 echo "$((arrays > 0))"
 # The shared offsets stream of the Nested columns is priced once, not once per sibling column.
-echo "$((nested < arrays))"
+echo "$((nested > 0 && nested < arrays))"

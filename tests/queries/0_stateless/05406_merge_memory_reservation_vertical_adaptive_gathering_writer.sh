@@ -69,4 +69,4 @@ whole_part_adaptive=$(reserved_for_merge_with_retries 50)
 never_adaptive=$(reserved_for_merge_with_retries 1000)
 
 echo "$((whole_part_adaptive > 0))"
-echo "$((whole_part_adaptive >= never_adaptive))"
+echo "$((never_adaptive > 0 && whole_part_adaptive >= never_adaptive))"

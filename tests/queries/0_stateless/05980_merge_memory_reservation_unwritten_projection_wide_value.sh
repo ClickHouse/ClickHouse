@@ -70,4 +70,4 @@ unused_projection=$(reserved_for_merge_with_retries 1)
 
 echo "$((baseline > 0))"
 # Before the fix the unwritten projection raised the reservation more than 18 times.
-echo "$((unused_projection < 2 * baseline))"
+echo "$((unused_projection > 0 && unused_projection < 2 * baseline))"

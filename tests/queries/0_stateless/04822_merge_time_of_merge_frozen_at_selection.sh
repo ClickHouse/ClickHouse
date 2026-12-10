@@ -30,35 +30,56 @@ trap cleanup EXIT
 # selector NOT bound by it is TTLPartDropMergeSelector, which drops a FULLY expired part the moment its
 # max TTL passes - so one row of the last part gets a far-future TTL, keeping every part it ends up in
 # alive. The only merges ever selected are then the ones this test issues.
-$CLICKHOUSE_CLIENT -q "
-    DROP TABLE IF EXISTS t_time_of_merge_frozen;
-    CREATE TABLE t_time_of_merge_frozen (k UInt64, d DateTime) ENGINE = MergeTree ORDER BY k
-        TTL d + INTERVAL 10 SECOND
-        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
-    INSERT INTO t_time_of_merge_frozen SELECT number, now() FROM numbers(1000);
-    INSERT INTO t_time_of_merge_frozen SELECT number + 1000, now() FROM numbers(1000);
-    INSERT INTO t_time_of_merge_frozen SELECT number + 2000, now() FROM numbers(1000);
-    INSERT INTO t_time_of_merge_frozen SELECT 100000, now() + INTERVAL 1 HOUR;
-"
+function setup_and_select()
+{
+    $CLICKHOUSE_CLIENT -q "
+        DROP TABLE IF EXISTS t_time_of_merge_frozen;
+        CREATE TABLE t_time_of_merge_frozen (k UInt64, d DateTime) ENGINE = MergeTree ORDER BY k
+            TTL d + INTERVAL 10 SECOND
+            SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
+        INSERT INTO t_time_of_merge_frozen SELECT number, now() FROM numbers(1000);
+        INSERT INTO t_time_of_merge_frozen SELECT number + 1000, now() FROM numbers(1000);
+        INSERT INTO t_time_of_merge_frozen SELECT number + 2000, now() FROM numbers(1000);
+        INSERT INTO t_time_of_merge_frozen SELECT 100000, now() + INTERVAL 1 HOUR;
+    "
 
-$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT plain_merge_task_pause_before_prepare"
+    $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT plain_merge_task_pause_before_prepare"
 
-# The merge is selected here (and its timestamp captured), within the TTL window of the rows just
-# inserted, then parks on the failpoint before it starts executing.
-$CLICKHOUSE_CLIENT --optimize_throw_if_noop 1 -q "OPTIMIZE TABLE t_time_of_merge_frozen FINAL" &
-optimize_pid=$!
+    # The merge is selected here (and its timestamp captured), within the TTL window of the rows just
+    # inserted, then parks on the failpoint before it starts executing.
+    $CLICKHOUSE_CLIENT --optimize_throw_if_noop 1 -q "OPTIMIZE TABLE t_time_of_merge_frozen FINAL" &
+    optimize_pid=$!
 
-# Wait until the merge is selected and paused (it is already registered in system.merges by then).
-selected=0
-for _ in {1..600}
+    # Wait until the merge is selected and paused (it is already registered in system.merges by then).
+    local selected=0
+    for _ in {1..600}
+    do
+        selected=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.merges WHERE database = currentDatabase() AND table = 't_time_of_merge_frozen'")
+        [ "$selected" -ge 1 ] && break
+        sleep 0.1
+    done
+    [ "$selected" -ge 1 ] || return 1
+
+    # The merge was selected before this moment. If no row has expired yet, its selection clock predates
+    # the TTL boundary, which the test relies on.
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT min(d) + INTERVAL 10 SECOND > now() FROM t_time_of_merge_frozen WHERE k < 100000")" = "1" ]
+}
+
+# A slow setup or selection can reach the TTL boundary first: then release the merge and start over.
+established=0
+for _ in {1..5}
 do
-    selected=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.merges WHERE database = currentDatabase() AND table = 't_time_of_merge_frozen'")
-    [ "$selected" -ge 1 ] && break
-    sleep 0.1
+    if setup_and_select
+    then
+        established=1
+        break
+    fi
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT plain_merge_task_pause_before_prepare"
+    wait $optimize_pid
 done
-if [ "$selected" -lt 1 ]
+if [ "$established" -ne 1 ]
 then
-    echo "The merge was not selected in time"
+    echo "The merge was not selected before the TTL boundary"
 fi
 
 # Let the TTL boundary of the ordinary rows pass while the selected merge is held on the failpoint.
