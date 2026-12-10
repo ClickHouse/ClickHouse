@@ -10331,6 +10331,17 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
+    DECLARE(Bool, use_iceberg_top_k_file_pruning, true, R"(
+Read the data files of an `ORDER BY ... LIMIT` over an Iceberg table in the order of their manifest bounds of the first `ORDER BY` column. The data files that cannot hold a row of the result are skipped without being opened.
+
+Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering).
+
+The data files are read in manifest order, as without this setting, when the read has:
+- more than one data manifest,
+- fewer than two data files, or
+- more than 100000 manifest entries.
+)", 0, \
+        {"26.12", false, true, "New setting to order and skip Iceberg data files by their manifest bounds for ORDER BY ... LIMIT."}) \
     DECLARE(Bool, use_datalake_metadata_statistics, false, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \

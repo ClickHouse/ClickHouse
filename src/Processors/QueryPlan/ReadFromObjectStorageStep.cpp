@@ -297,6 +297,8 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
 void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     createIterator();
+    if (top_k_filter && !read_in_order)
+        iterator_wrapper->setTopKFilter(top_k_filter);
     if (read_in_order && read_in_order_files.empty())
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);

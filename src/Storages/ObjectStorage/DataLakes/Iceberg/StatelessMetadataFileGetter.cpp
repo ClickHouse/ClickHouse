@@ -377,6 +377,18 @@ ManifestFileCacheKeys getManifestList(
                         i,
                         count_field);
             }
+            Int64 entries_count = 0;
+            for (const auto * count_field : {f_added_files_count, f_existing_files_count, f_deleted_files_count})
+            {
+                auto count = manifest_list_deserializer.hasPath(count_field)
+                    ? manifest_list_deserializer.getValueFromRowByName(i, count_field) : Field();
+                if (count.isNull() || count.safeGet<Int64>() < 0
+                    || common::addOverflow(entries_count, count.safeGet<Int64>(), entries_count))
+                {
+                    entries_count = -1;
+                    break;
+                }
+            }
 
             std::optional<UInt64> first_row_id;
             if (manifest_list_format_version > 2 && manifest_list_deserializer.hasPath(f_manifest_first_row_id))
@@ -388,7 +400,8 @@ ManifestFileCacheKeys getManifestList(
 
             manifest_file_cache_keys.emplace_back(
                 manifest_file_name, manifest_length, added_sequence_number, added_snapshot_id.safeGet<Int64>(), content_type,
-                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id);
+                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id,
+                entries_count);
 
             insertRowToLogTable(
                 local_context,

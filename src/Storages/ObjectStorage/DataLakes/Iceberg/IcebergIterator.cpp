@@ -3,12 +3,17 @@
 
 #include <cstddef>
 #include <memory>
+#include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/ProcessList.h>
+#include <Interpreters/convertFieldToType.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/String.h>
 #include <Common/Exception.h>
 
 
@@ -67,6 +72,7 @@ extern const Event IcebergMinMaxPrunedDeleteFiles;
 extern const Event IcebergPartitionPrunedFiles;
 extern const Event IcebergPartitionPrunedManifestFiles;
 extern const Event IcebergRuntimeFilterPrunedFiles;
+extern const Event IcebergTopKPrunedFiles;
 };
 
 
@@ -83,6 +89,7 @@ extern const SettingsBool use_iceberg_partition_pruning;
 extern const SettingsBool use_iceberg_manifest_list_partition_pruning;
 extern const SettingsBool enable_join_runtime_filters_index_analysis;
 extern const SettingsBool use_join_runtime_filters_for_iceberg_pruning;
+extern const SettingsBool use_iceberg_top_k_file_pruning;
 };
 
 namespace Iceberg
@@ -176,6 +183,96 @@ std::shared_ptr<const ActionsDAG> makeManifestFilterDag(const ActionsDAG * filte
 
 }
 
+/// The data files of the one data manifest of the read, taken before the first one is handed out, then handed out in
+/// the order of their bound of the sort column that comes first in the TopN order: the lower bound for ascending
+/// order, the upper bound for descending. A file whose bound is beyond the threshold at its turn is skipped.
+struct IcebergIterator::TopKFileOrder
+{
+    struct File
+    {
+        Iceberg::ProcessedManifestFileEntryPtr entry;
+        /// A value of the sort column in the read block; Null if the manifest has no bound that can be used.
+        Field bound;
+        /// The file may hold NULLs of the sort column, which its bounds do not cover.
+        bool may_have_nulls = true;
+    };
+
+    std::shared_ptr<const FormatTopKFilterInfo> filter;
+    Int32 field_id = 0;
+    DataTypePtr column_type;
+    /// `Field::operator<` orders by the Field type first, so a bound is used only if it has the type of the values.
+    Field::Types::Which expected_field_type = Field::Types::Null;
+    bool ascending = true;
+    /// NULLs come before every value in the order of the TopN.
+    bool nulls_first = false;
+    bool sort_column_is_nullable = false;
+    QueryStatusPtr query_status;
+
+    /// Guards the members below.
+    std::mutex mutex;
+    std::condition_variable all_taken;
+    std::vector<File> files;
+    size_t next_file = 0;
+    /// Threads taking a file from the manifest.
+    size_t takers = 0;
+    bool manifests_exhausted = false;
+    /// The gather is over, so `files` are handed out.
+    bool gathered = false;
+    /// More files than `MAX_OBJECTS`: `files` keep the manifest order, and the rest of the manifest is read after them.
+    bool overflow = false;
+    /// The time limit is reached with `timeout_overflow_mode = 'break'`: the read ends.
+    bool stopped = false;
+    std::exception_ptr exception;
+
+    File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
+    {
+        File file{std::move(entry), Field(), true};
+        /// The statistics of a file matched by unconfirmed names may describe other columns.
+        if (file.entry->matched_by_unconfirmed_names)
+            return file;
+        /// The value read for an identity partition column is the partition value, whatever the file stores.
+        if (file.entry->common_partition_specification)
+            for (const auto & partition_field : *file.entry->common_partition_specification)
+                if (partition_field.source_id == field_id && Poco::toLower(partition_field.transform_name) == "identity")
+                    return file;
+        const auto & parsed_entry = *file.entry->parsed_entry;
+        if (auto info = parsed_entry.columns_infos.find(field_id); info != parsed_entry.columns_infos.end())
+            file.may_have_nulls = !info->second.nulls_count.has_value() || *info->second.nulls_count != 0;
+        const auto bounds = Iceberg::getDataFileHyperrectangles(
+            *file.entry, {{field_id, column_type}}, Iceberg::IcebergPathFromMetadata::deserialize(file.entry->manifest_file_path));
+        auto it = bounds.find(field_id);
+        if (it == bounds.end())
+            return file;
+        const Field & bound = ascending ? it->second.left : it->second.right;
+        if (bound.isNull())
+            return file;
+        Field converted = tryConvertFieldToType(bound, *filter->threshold_tracker->getDataType(), nullptr, {}, /*strict=*/ true);
+        if (!converted.isNull() && converted.getType() == expected_field_type)
+            file.bound = std::move(converted);
+        return file;
+    }
+
+    bool canBeSkipped(const File & file) const
+    {
+        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
+            return false;
+        const auto & tracker = *filter->threshold_tracker;
+        /// A value equal to the threshold may still enter the heap by the other sort columns.
+        return tracker.isSet() && !tracker.isValueInsideThreshold(file.bound);
+    }
+
+    /// Files without a bound first: they are read anyway. Otherwise the order of the manifest.
+    void order()
+    {
+        std::stable_sort(files.begin(), files.end(), [this](const File & lhs, const File & rhs)
+        {
+            if (lhs.bound.isNull() || rhs.bound.isNull())
+                return lhs.bound.isNull() && !rhs.bound.isNull();
+            return ascending ? lhs.bound < rhs.bound : rhs.bound < lhs.bound;
+        });
+    }
+};
+
 IcebergIterator::IcebergIterator(
     ObjectStoragePtr object_storage_,
     ContextPtr local_context_,
@@ -250,6 +347,12 @@ IcebergIterator::IcebergIterator(
         }
     }
 
+    data_manifests_count = data_manifest_keys.size();
+    if (data_manifests_count == 1)
+    {
+        single_data_manifest_files = data_manifest_keys[0].live_files_count;
+        single_data_manifest_entries = data_manifest_keys[0].entries_count;
+    }
     delete_manifests_left = delete_manifest_keys.size();
     ManifestFileCacheKeys manifest_keys = std::move(delete_manifest_keys);
     manifest_keys.insert(
@@ -524,11 +627,164 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
     }
 }
 
+void IcebergIterator::setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter)
+{
+    if (!top_k_filter || !top_k_filter->threshold_tracker || !table_state_snapshot || top_k_file_order
+        || !local_context->getSettingsRef()[Setting::use_iceberg_top_k_file_pruning])
+        return;
+
+    /// The files of one data manifest are held until it is read to its end anyway, and master waits for its download.
+    if (data_manifests_count != 1 || single_data_manifest_files < 2 || single_data_manifest_entries < 0
+        || single_data_manifest_entries > static_cast<Int64>(ObjectIteratorListingAllForTopKQueryConditionCache::MAX_OBJECTS))
+        return;
+
+    const auto & tracker = *top_k_filter->threshold_tracker;
+    /// The bounds are in the byte order of the values, while a collation orders strings otherwise.
+    if (tracker.getCollator())
+        return;
+
+    const auto & schema_processor = *persistent_components.schema_processor;
+    const auto field_id = schema_processor.tryGetColumnIDByName(table_state_snapshot->schema_id, top_k_filter->column_name);
+    if (!field_id)
+        return;
+    const auto field = schema_processor.tryGetFieldCharacteristics(table_state_snapshot->schema_id, *field_id);
+    if (!field)
+        return;
+    /// The bounds are compared with the threshold, a value of the sort column in the read block. They do not cover NaN.
+    if (!field->type->equals(*tracker.getDataType()) || WhichDataType(removeNullable(field->type)).isFloat())
+        return;
+
+    auto order = std::make_unique<TopKFileOrder>();
+    order->filter = std::move(top_k_filter);
+    order->field_id = *field_id;
+    order->column_type = field->type;
+    order->expected_field_type = removeNullable(tracker.getDataType())->getDefault().getType();
+    order->ascending = tracker.getDirection() == 1;
+    order->nulls_first = tracker.getNullsDirection() != tracker.getDirection();
+    order->sort_column_is_nullable = tracker.getDataType()->isNullable();
+    order->query_status = local_context->getProcessListElement();
+    LOG_DEBUG(logger, "Data files are read in the order of their manifest bounds of column {} (field id {}) for TopN",
+        order->filter->column_name, *field_id);
+    top_k_file_order = std::move(order);
+}
+
+Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKOrder()
+{
+    auto & order = *top_k_file_order;
+    std::unique_lock lock(order.mutex);
+    while (!order.gathered)
+    {
+        if (order.exception)
+            std::rethrow_exception(copyMutableException(order.exception));
+        if (order.stopped)
+            return nullptr;
+        if (order.manifests_exhausted)
+        {
+            if (order.takers != 0)
+            {
+                order.all_taken.wait(lock);
+                continue;
+            }
+            try
+            {
+                if (!order.overflow)
+                    order.order();
+                LOG_DEBUG(logger, "{} data files {} for TopN, {} without a bound", order.files.size(),
+                    order.overflow ? "taken in manifest order" : "ordered",
+                    std::ranges::count_if(order.files, [](const auto & file) { return file.bound.isNull(); }));
+            }
+            catch (...)
+            {
+                if (!order.exception)
+                    order.exception = std::current_exception();
+                order.all_taken.notify_all();
+                std::rethrow_exception(copyMutableException(order.exception));
+            }
+            order.gathered = true;
+            order.all_taken.notify_all();
+            break;
+        }
+        /// One manifest is read by one thread at a time, so more takers would only wait for each other.
+        if (order.takers != 0)
+        {
+            order.all_taken.wait(lock);
+            continue;
+        }
+
+        ++order.takers;
+        lock.unlock();
+        std::optional<TopKFileOrder::File> file;
+        bool time_limit_reached = false;
+        std::exception_ptr error;
+        try
+        {
+            if (order.query_status && !order.query_status->checkTimeLimit())
+                time_limit_reached = true;
+            else if (auto entry = nextDataFileEntry())
+                file = order.makeFile(std::move(entry));
+        }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+        lock.lock();
+        --order.takers;
+        if (!error && file)
+        {
+            try
+            {
+                order.files.push_back(std::move(*file));
+            }
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+        }
+        if (error)
+        {
+            /// The files taken so far are not all files: nobody may hand them out.
+            if (!order.exception)
+                order.exception = error;
+            order.all_taken.notify_all();
+            std::rethrow_exception(copyMutableException(order.exception));
+        }
+        if (time_limit_reached)
+        {
+            order.stopped = true;
+            order.all_taken.notify_all();
+            return nullptr;
+        }
+        if (!file)
+            order.manifests_exhausted = true;
+        else if (order.files.size() > ObjectIteratorListingAllForTopKQueryConditionCache::MAX_OBJECTS)
+        {
+            order.overflow = true;
+            order.manifests_exhausted = true;
+        }
+    }
+
+    while (order.next_file < order.files.size())
+    {
+        auto & file = order.files[order.next_file++];
+        if (order.canBeSkipped(file))
+        {
+            ProfileEvents::increment(ProfileEvents::IcebergTopKPrunedFiles);
+            file.entry.reset();
+            continue;
+        }
+        return std::move(file.entry);
+    }
+    if (!order.overflow)
+        return nullptr;
+    lock.unlock();
+    return nextDataFileEntry();
+}
+
 ObjectInfoPtr IcebergIterator::next(size_t)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergMetadataReadWaitTimeMicroseconds);
     ensureDeletesReady();
-    while (auto manifest_file_entry = nextDataFileEntry())
+    while (auto manifest_file_entry = top_k_file_order ? nextDataFileEntryInTopKOrder() : nextDataFileEntry())
     {
         if (runtime_filter_pruning && runtime_filter_pruning->canBePruned(manifest_file_entry))
         {
