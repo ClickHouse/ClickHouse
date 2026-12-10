@@ -1,5 +1,6 @@
 #include <Processors/Executors/Runtime/V2/Engine/Worker.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Wyrd/Facade/Enabled.h>
 #include <Common/Wyrd/Facade/Futex.h>
 #include <Common/Wyrd/Facade/Random.h>
@@ -62,7 +63,7 @@ Worker::Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, size_t worker
     , runner(pool.pipeline, profiler, pool.options, worker_id)
     , local_tasks(fmt::format("worker[{}].local_tasks", worker_id))
 {
-    Wyrd::setName(wakeups, "worker[{}].wakeups", worker_id);
+    Wyrd::setName(park_futex, "worker[{}].park_futex", worker_id);
 }
 
 bool Worker::keepRunning(WorkerSlot & slot, std::atomic_bool * yield_flag)
@@ -98,14 +99,15 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
 
         /// Parking logic
         {
-            UInt32 wakeups_before = wakeups.load();
+            UInt32 park_futex_before = park_futex.load();
             if (!pool.coordinator.startParking(worker_id))
                 continue;
 
             if (noWorkLeft())
             {
                 metrics.parks += 1;
-                Wyrd::futexWaitFetch(wakeups, wakeups_before);
+                CPULeaseParkGuard park_guard;
+                Wyrd::futexWaitFetch(park_futex, park_futex_before);
             }
 
             pool.coordinator.becomeNormal(worker_id);
@@ -205,15 +207,23 @@ void Worker::wakeWorker()
     {
         case WakeOutcome::Skipped:
             metrics.wake_skips += 1;
+            spawn_is_pending = false;
             return;
         case WakeOutcome::Woken:
             metrics.wakes += 1;
+            spawn_is_pending = false;
             return;
         case WakeOutcome::Spawned:
             metrics.spawns += 1;
+            spawn_is_pending = false;
+            return;
+        case WakeOutcome::NoSlot:
+            metrics.no_op_wakes += 1;
+            spawn_is_pending = true;
             return;
         case WakeOutcome::AllBusy:
             metrics.no_op_wakes += 1;
+            spawn_is_pending = false;
             return;
     }
 }
@@ -235,7 +245,7 @@ void Worker::execute(ExecutingProcessor & executing)
     const auto & finished_processors = runner.getFinishedProcessors();
     pool.pipeline.recordAsFinished(finished_processors);
 
-    if (runnable.size() > 1)
+    if (runnable.size() > 1 || spawn_is_pending)
         wakeWorker();
 }
 
@@ -269,8 +279,8 @@ void Worker::handOver()
 
 void Worker::wake()
 {
-    wakeups.fetch_add(1);
-    Wyrd::futexWakeOne(wakeups);
+    park_futex.fetch_add(1);
+    Wyrd::futexWakeOne(park_futex);
 }
 
 const WorkerMetrics & Worker::getMetrics() const

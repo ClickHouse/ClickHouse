@@ -30,6 +30,7 @@ enum class WakeOutcome : UInt8
     Skipped,
     Woken,
     Spawned,
+    NoSlot,
     AllBusy,
 };
 

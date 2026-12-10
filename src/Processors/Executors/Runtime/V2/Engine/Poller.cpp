@@ -231,6 +231,7 @@ void Poller::run()
             case WakeOutcome::Spawned:
                 metrics.spawns += 1;
                 break;
+            case WakeOutcome::NoSlot:
             case WakeOutcome::AllBusy:
                 metrics.no_op_wakes += 1;
                 break;

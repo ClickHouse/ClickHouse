@@ -171,9 +171,7 @@ UInt32 LocalQueue::size() const
 
 UInt32 LocalQueue::freeSlots() const
 {
-    const UInt32 current_head = head.load();
-    const auto [tail, taken] = unpackBounds(bounds.load());
-    return capacity - (current_head - tail);
+    return capacity - size();
 }
 
 }

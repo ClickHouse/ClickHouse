@@ -1,6 +1,7 @@
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/CurrentThread.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <Common/setThreadName.h>
@@ -42,17 +43,22 @@ void WorkerPool::initializeExecution()
 void WorkerPool::runSlot(AcquiredSlotPtr slot, std::atomic_bool * yield_flag)
 {
     const size_t worker_id = slot->slot_id;
+    ISlotLease * const outer_lease = getCurrentCPUSlot();
 
     coordinator.enter(worker_id);
     try
     {
-        WorkerSlot worker_slot(std::move(slot), options.memory_reservation, options.memory_tracker);
+        if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
+            setCurrentCPUSlot(lease);
+
+        WorkerSlot worker_slot(slot, options.memory_reservation, options.memory_tracker);
         workers[worker_id].run(worker_slot, yield_flag);
     }
     catch (...)
     {
         fail(std::current_exception());
     }
+    setCurrentCPUSlot(outer_lease);
     coordinator.leave(worker_id);
 }
 
@@ -261,7 +267,10 @@ WakeOutcome WorkerPool::wakeWorker()
         if (coordinator.wakeOne())
             return WakeOutcome::Woken;
 
-    return grow(1) > 0 ? WakeOutcome::Spawned : WakeOutcome::AllBusy;
+    if (grow(1) > 0)
+        return WakeOutcome::Spawned;
+
+    return workers_count.load() < max_threads ? WakeOutcome::NoSlot : WakeOutcome::AllBusy;
 }
 
 PoolMetrics WorkerPool::getMetrics() const

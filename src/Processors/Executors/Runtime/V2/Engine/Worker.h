@@ -53,7 +53,8 @@ private:
     LocalQueue local_tasks;
     std::array<ExecutingProcessor *, LocalQueue::capacity> tmp_buffer{};
 
-    Wyrd::Atomic<UInt32> wakeups = 0;
+    Wyrd::Atomic<UInt32> park_futex = 0;
+    bool spawn_is_pending = false;
 };
 
 }

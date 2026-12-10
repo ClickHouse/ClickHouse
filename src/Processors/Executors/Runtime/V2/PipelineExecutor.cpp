@@ -6,6 +6,7 @@
 #include <QueryPipeline/printPipeline.h>
 #include <Common/Exception.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 
@@ -122,6 +123,8 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
         cancel(IProcessor::CancelReason::CancelledByTimeout);
 
     num_threads = std::max<size_t>(num_threads, 1);
+    if (num_threads == 1 && getCurrentCPUSlot())
+        concurrency_control = false;
 
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
@@ -139,7 +142,7 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
         return false;
 
     if (!pool)
-        start(1, true);
+        start(1, /*concurrency_control=*/ !getCurrentCPUSlot());
 
     pool->runUntil(yield_flag);
 
