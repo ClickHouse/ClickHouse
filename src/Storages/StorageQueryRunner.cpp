@@ -368,7 +368,8 @@ public:
                         *user_id,
                         local_context->getExternalRoles(),
                         local_context->getAuthenticationGrants(),
-                        local_context->getAuthenticationValidUntil());
+                        local_context->getAuthenticationValidUntil(),
+                        local_context->getClientInfo().authenticated_user_id);
 
                     job_context->setCurrentRoles(local_context->getCurrentRoles(), /*check_grants=*/ false);
                     break;
