@@ -1789,6 +1789,7 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperChangelogStartupStitchMicroseconds, "Wall time spent stitching per-file parallel startup read results into LogEntryStorage state", ValueType::Microseconds) \
     M(KeeperChangelogStartupReadEntries, "Number of changelog records validated by the parallel Keeper startup reader", ValueType::Number) \
     M(KeeperChangelogStartupReadBytes, "Number of physical bytes (checksum + header + blob) read from changelog files by the parallel Keeper startup reader", ValueType::Bytes) \
+    M(KeeperChangelogZeroTailTruncations, "Number of Keeper changelog files truncated at startup because they ended with zero bytes after the last record (left by a crash in a file that was written with zeros beyond its records)", ValueType::Number) \
     M(KeeperSnapshotWrittenBytes, "Number of bytes written to snapshot files in Keeper", ValueType::Bytes) \
     M(KeeperSnapshotFileSyncMicroseconds, "Time spent in fsync for Keeper snapshot files", ValueType::Microseconds) \
     \

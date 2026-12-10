@@ -315,6 +315,7 @@
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
     M(KeeperChangelogStartupReadBytes) \
+    M(KeeperChangelogZeroTailTruncations) \
     M(KeeperSnapshotWrittenBytes) \
     M(KeeperSnapshotFileSyncMicroseconds) \
     M(KeeperSnapshotRemoteLoaderErrors) \

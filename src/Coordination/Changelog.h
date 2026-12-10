@@ -4,6 +4,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <chrono>
@@ -79,6 +80,9 @@ struct ChangelogRecord
     ChangelogRecordHeader header;
     nuraft::ptr<nuraft::buffer> blob;
 };
+
+/// The checksum that is stored before the record header. It is never 0 for a record with an all-zero header.
+Checksum computeRecordChecksum(const ChangelogRecord & record);
 
 struct ChangelogFileOperation;
 using ChangelogFileOperationPtr = std::shared_ptr<ChangelogFileOperation>;
@@ -722,15 +726,33 @@ private:
         bool compressed_log = false;
     };
 
-    /// Shared tail of the serial and parallel startup reads: decides what to do with the on-disk log
-    /// set based on what the read produced -- remove everything, continue writing into an incomplete
-    /// last log, or start writing after a clean last log -- then makes sure every file (including the
+    /// A changelog file that the startup read found to end with zero bytes after its last valid record, the way a crash
+    /// leaves a file that was preallocated and written with zeros beyond its records.
+    struct ZeroTailFile
+    {
+        ChangelogFileDescriptionPtr description;
+        /// Physical size of the file without the zeros: the end of the last valid record
+        uint64_t valid_end = 0;
+        uint64_t zero_bytes = 0;
+        /// Index of the last valid record
+        uint64_t last_index = 0;
+        bool compressed_log = false;
+    };
+
+    /// Cuts the zero tail off the file and makes the new size durable. Returns false, and leaves the file as it is,
+    /// if the file is compressed or not on a local disk, or if anything fails.
+    bool truncateZeroTail(const ZeroTailFile & file);
+
+    /// Shared tail of the serial and parallel startup reads: truncates the zero tails of the files, decides what to do
+    /// with the on-disk log set based on what the read produced -- remove everything, continue writing into an
+    /// incomplete last log, or start writing after a clean last log -- then makes sure every file (including the
     /// new writer's) lives on the correct disk.
     void finalizeChangelogsAfterRead(
         uint64_t last_commited_log_index,
         uint64_t remove_logs_before_index,
-        const std::optional<LastChangelogReadOutcome> & last_log_read_outcome,
-        bool last_log_is_not_complete) TSA_REQUIRES(writer_mutex);
+        std::optional<LastChangelogReadOutcome> last_log_read_outcome,
+        bool last_log_is_not_complete,
+        const VectorWithMemoryTracking<ZeroTailFile> & zero_tail_files) TSA_REQUIRES(writer_mutex);
 
     /// Thread for operations on changelog file, e.g. removing the file
     void backgroundChangelogOperationsThread();

@@ -14,6 +14,7 @@
 #include <Coordination/KeeperCommon.h>
 #include <Disks/DiskLocal.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
@@ -58,6 +59,7 @@ namespace ProfileEvents
     extern const Event KeeperChangelogStartupStitchMicroseconds;
     extern const Event KeeperChangelogStartupReadEntries;
     extern const Event KeeperChangelogStartupReadBytes;
+    extern const Event KeeperChangelogZeroTailTruncations;
     extern const Event DirectorySync;
     extern const Event DirectorySyncElapsedMicroseconds;
 }
@@ -87,6 +89,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_FSYNC;
+    extern const int CANNOT_READ_ALL_DATA;
 }
 
 namespace FailPoints
@@ -100,6 +103,7 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_fill_exception[];
     extern const char keeper_changelog_preallocate_no_space[];
     extern const char keeper_changelog_write_thread_before_append[];
+    extern const char keeper_changelog_zero_tail_truncate_error[];
 }
 
 namespace
@@ -136,18 +140,10 @@ void moveChangelogBetweenDisks(
 
 constexpr auto DEFAULT_PREFIX = "changelog";
 
-Checksum computeRecordChecksum(const ChangelogRecord & record)
-{
-    SipHash hash;
-    hash.update(record.header.version);
-    hash.update(record.header.index);
-    hash.update(record.header.term);
-    hash.update(record.header.value_type);
-    hash.update(record.header.blob_size);
-    if (record.header.blob_size != 0)
-        hash.update(reinterpret_cast<char *>(record.blob->data_begin()), record.blob->size());
-    return hash.get64();
-}
+/// Size of a record header on disk: checksum, version, index, term, value type and blob size.
+constexpr size_t CHANGELOG_RECORD_HEADER_BYTES
+    = sizeof(Checksum) + sizeof(ChangelogVersion) + sizeof(uint64_t) + sizeof(uint64_t) + sizeof(int32_t) + sizeof(uint64_t);
+static_assert(CHANGELOG_RECORD_HEADER_BYTES == 37);
 
 struct RemoveChangelog
 {
@@ -159,6 +155,19 @@ struct MoveChangelog
     DiskPtr new_disk;
 };
 
+}
+
+Checksum computeRecordChecksum(const ChangelogRecord & record)
+{
+    SipHash hash;
+    hash.update(record.header.version);
+    hash.update(record.header.index);
+    hash.update(record.header.term);
+    hash.update(record.header.value_type);
+    hash.update(record.header.blob_size);
+    if (record.header.blob_size != 0)
+        hash.update(reinterpret_cast<char *>(record.blob->data_begin()), record.blob->size());
+    return hash.get64();
 }
 
 using ChangelogFileOperationVariant = std::variant<RemoveChangelog, MoveChangelog>;
@@ -730,21 +739,29 @@ struct ChangelogReadResult
     /// Whether the changelog file was written using compression
     bool compressed_log;
     bool error;
+
+    /// Index of the last valid record, including records skipped for retention.
+    uint64_t last_record_index{0};
+
+    /// The file ends with zero bytes after its last valid record (see `readChangelogRecordOrZeroTail`).
+    /// This is the clean end of the file, not an error. `zero_tail_bytes` is the number of those bytes.
+    bool zero_tail{false};
+    uint64_t zero_tail_bytes{0};
 };
 
-ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & filepath)
+/// Reads the rest of a record whose checksum is already read. The header fields come from `header_buf` and the blob
+/// from `read_buf`: these are the same buffer, or `header_buf` is a memory buffer with the header bytes that are
+/// already read from `read_buf`.
+ChangelogRecord
+readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_buf, ReadBuffer & read_buf, const std::string & filepath)
 {
-    /// Read checksum
-    Checksum record_checksum = 0;
-    readIntBinary(record_checksum, read_buf);
-
     /// Read header
     ChangelogRecord record;
-    readIntBinary(record.header.version, read_buf);
-    readIntBinary(record.header.index, read_buf);
-    readIntBinary(record.header.term, read_buf);
-    readIntBinary(record.header.value_type, read_buf);
-    readIntBinary(record.header.blob_size, read_buf);
+    readIntBinary(record.header.version, header_buf);
+    readIntBinary(record.header.index, header_buf);
+    readIntBinary(record.header.term, header_buf);
+    readIntBinary(record.header.value_type, header_buf);
+    readIntBinary(record.header.blob_size, header_buf);
 
     if (record.header.version > CURRENT_CHANGELOG_VERSION)
         throw Exception(
@@ -775,6 +792,73 @@ ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & f
     }
 
     return record;
+}
+
+ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & filepath)
+{
+    /// Read checksum
+    Checksum record_checksum = 0;
+    readIntBinary(record_checksum, read_buf);
+
+    return readChangelogRecordAfterChecksum(record_checksum, read_buf, read_buf, filepath);
+}
+
+/// Consumes the rest of `buf`. Returns whether every byte of it is zero.
+bool restOfBufferIsZero(ReadBuffer & buf)
+{
+    while (!buf.eof())
+    {
+        if (!std::all_of(buf.position(), buf.buffer().end(), [](char c) { return c == 0; }))
+            return false;
+        buf.position() = buf.buffer().end();
+    }
+    return true;
+}
+
+/// Reads the next record of a sequential scan. Returns `nullopt` at a zero tail: an all-zero record header followed by
+/// zero bytes up to the end of the file, or 1-36 bytes before the end of the file that are all zero.
+///
+/// A zero tail is what a crash leaves in a file that was preallocated and written with zeros beyond its records. A real record
+/// never has an all-zero header, because a Raft log index is never 0 (and the checksum of an all-zero header is not 0, so the
+/// zeros could not pass the checksum check either). The rule does not depend on the setting, so a
+/// file that was written with zeros is read in the same way whatever the settings of the next start are.
+///
+/// An all-zero header followed by a non-zero byte is not the end of the file but a hole in it: zeros where a record was
+/// written. This is corruption, and it must raise an error, never be taken for the end of the file.
+///
+/// The zero check is the first thing done with the header bytes, before any validation of the fields.
+std::optional<ChangelogRecord> readChangelogRecordOrZeroTail(ReadBuffer & read_buf, const std::string & filepath)
+{
+    char header_bytes[CHANGELOG_RECORD_HEADER_BYTES];
+    const size_t bytes_read = read_buf.read(header_bytes, sizeof(header_bytes));
+    const size_t header_position = read_buf.count() - bytes_read;
+
+    if (bytes_read != 0 && std::all_of(header_bytes, header_bytes + bytes_read, [](char c) { return c == 0; }))
+    {
+        if (restOfBufferIsZero(read_buf))
+            return std::nullopt;
+
+        throw Exception(
+            ErrorCodes::CHECKSUM_DOESNT_MATCH,
+            "Found an all-zero record header at position {} of log {} followed by non-zero data",
+            header_position,
+            filepath);
+    }
+
+    if (bytes_read < sizeof(header_bytes))
+        throw Exception(
+            ErrorCodes::CANNOT_READ_ALL_DATA,
+            "Cannot read the header of a record at position {} of log {}: {} bytes found, {} bytes expected",
+            header_position,
+            filepath,
+            bytes_read,
+            sizeof(header_bytes));
+
+    ReadBufferFromMemory header_buf(header_bytes, sizeof(header_bytes));
+    Checksum record_checksum = 0;
+    readIntBinary(record_checksum, header_buf);
+
+    return readChangelogRecordAfterChecksum(record_checksum, header_buf, read_buf, filepath);
 }
 
 LogEntryPtr logEntryFromRecord(const ChangelogRecord & record)
@@ -849,7 +933,14 @@ public:
             {
                 result.last_position = read_buf->count();
 
-                auto record = readChangelogRecord(*read_buf, filepath);
+                auto maybe_record = readChangelogRecordOrZeroTail(*read_buf, filepath);
+                if (!maybe_record)
+                {
+                    result.zero_tail = true;
+                    result.zero_tail_bytes = read_buf->count() - result.last_position;
+                    break;
+                }
+                auto & record = *maybe_record;
 
                 /// Check for duplicated changelog ids
                 if (entry_storage.contains(record.header.index))
@@ -857,6 +948,7 @@ public:
 
                 result.total_entries_read_from_log += 1;
                 result.total_bytes_read_from_log = read_buf->count();
+                result.last_record_index = record.header.index;
 
                 /// Read but skip this entry because our state is already more fresh
                 if (record.header.index < start_log_index)
@@ -966,10 +1058,18 @@ ChangelogFileStartupReadResult readChangelogFile(
             const size_t last_position = read_buf->count();
             result.read_result.last_position = static_cast<off_t>(last_position);
 
-            auto record = readChangelogRecord(*read_buf, filepath);
+            auto maybe_record = readChangelogRecordOrZeroTail(*read_buf, filepath);
+            if (!maybe_record)
+            {
+                result.read_result.zero_tail = true;
+                result.read_result.zero_tail_bytes = read_buf->count() - last_position;
+                break;
+            }
+            auto & record = *maybe_record;
 
             result.read_result.total_entries_read_from_log += 1;
             result.read_result.total_bytes_read_from_log = read_buf->count();
+            result.read_result.last_record_index = record.header.index;
 
             if (record.header.index >= start_log_index)
             {
@@ -1023,6 +1123,19 @@ void markBrokenIfReadFailed(ChangelogFileDescription & file_description, const C
 {
     if (read_result.error)
         file_description.broken_at_end = true;
+}
+
+/// What `Changelog::finalizeChangelogsAfterRead` needs to cut the zero tail off a file that was read. `ZeroTailFileType` is
+/// `Changelog::ZeroTailFile`: it is private, and so it cannot be named here.
+template <typename ZeroTailFileType>
+ZeroTailFileType makeZeroTailFile(const ChangelogFileDescriptionPtr & description, const ChangelogReadResult & read_result)
+{
+    return ZeroTailFileType{
+        .description = description,
+        .valid_end = read_result.total_bytes_read_from_log,
+        .zero_bytes = read_result.zero_tail_bytes,
+        .last_index = read_result.last_record_index,
+        .compressed_log = read_result.compressed_log};
 }
 
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
@@ -1082,7 +1195,7 @@ struct StitchState
 
     /// Indices into `results` of the files that the serial loop would have read, in order. The parallel driver
     /// applies the per-file effects of a read (which `replayStartupMetadata` must not do) to exactly these files.
-    std::vector<size_t> read_result_indices;
+    VectorWithMemoryTracking<size_t> read_result_indices;
 };
 
 /// Replays the serial control flow over metadata only -- decisions, no LogEntryStorage mutation.
@@ -1160,13 +1273,18 @@ StitchState replayStartupMetadata(
             }
             else
             {
-                if (!stitch_state.last_log_read_result->error)
+                if (!stitch_state.last_log_read_result->error && !stitch_state.last_log_read_result->zero_tail)
                     throw Exception(
                         ErrorCodes::CORRUPTED_DATA,
                         "Some records were lost, last found log index {}, while the next log index on disk is {}. Manual intervention "
                         "is necessary for recovery but removing changelogs can lead to data loss.",
                         stitch_state.last_read_index,
                         file_description->from_log_index);
+
+                /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
+                /// (see `finalizeChangelogsAfterRead`), as for a read error.
+                stitch_state.last_log_read_result->error = true;
+                stitch_state.last_log_is_not_complete = true;
                 break;
             }
         }
@@ -3851,6 +3969,10 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
     uint64_t last_read_index = 0;
 
     uint64_t remove_logs_before_index = 0;
+
+    /// Files that end with zero bytes after their last record; they are truncated in `finalizeChangelogsAfterRead`
+    VectorWithMemoryTracking<ZeroTailFile> zero_tail_files;
+
     /// Got through changelog files in order of start_index
     for (const auto & [changelog_start_index, changelog_description_ptr] : existing_changelogs)
     {
@@ -3887,7 +4009,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                 }
                 else
                 {
-                    if (!last_log_read_result->error)
+                    if (!last_log_read_result->error && !last_log_read_result->zero_tail)
                     {
                         throw Exception(
                             ErrorCodes::CORRUPTED_DATA,
@@ -3896,6 +4018,11 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                             last_read_index,
                             changelog_description.from_log_index);
                     }
+
+                    /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
+                    /// (see `finalizeChangelogsAfterRead`), as for a read error.
+                    last_log_read_result->error = true;
+                    last_log_is_not_complete = true;
                     break;
                 }
             }
@@ -3904,6 +4031,9 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
             auto log_read_result = reader.readChangelog(entry_storage, start_to_read_from, log);
 
             markBrokenIfReadFailed(*changelog_description_ptr, log_read_result);
+
+            if (log_read_result.zero_tail)
+                zero_tail_files.push_back(makeZeroTailFile<ZeroTailFile>(changelog_description_ptr, log_read_result));
 
             /// We didn't find the first required log in this changelog so we move to the next changelog
             /// This can happen in case we failed to rename changelog to a name with correct first and last log index
@@ -3939,17 +4069,100 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
             .error = last_log_read_result->error,
             .compressed_log = last_log_read_result->compressed_log};
 
-    finalizeChangelogsAfterRead(last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete);
+    finalizeChangelogsAfterRead(
+        last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete, zero_tail_files);
+}
+
+bool Changelog::truncateZeroTail(const ZeroTailFile & file)
+{
+    const auto & description = file.description;
+    DiskPtr disk;
+    std::string path;
+    description->withReadLock(
+        [&]
+        {
+            disk = description->disk;
+            path = description->path;
+        });
+
+    try
+    {
+        fiu_do_on(FailPoints::keeper_changelog_zero_tail_truncate_error,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "keeper_changelog_zero_tail_truncate_error");
+        });
+
+        /// Positions in a compressed file are offsets in the decompressed stream, and `DiskEncrypted` has its own sizes. A
+        /// compressed file never gives a zero tail (zeros that are appended to it decompress to nothing, or fail to decode),
+        /// and the latest log disk is local when `force_sync` is on, so this is a guard that fails closed, not a path that is
+        /// taken today.
+        if (file.compressed_log || !dynamic_cast<const DiskLocal *>(disk.get()))
+        {
+            LOG_WARNING(
+                log,
+                "Cannot truncate the {} zero bytes after the last record of changelog {}: it is {}",
+                file.zero_bytes,
+                path,
+                file.compressed_log ? "compressed" : "not on a local disk");
+            return false;
+        }
+
+        disk->truncateFile(path, file.valid_end);
+
+        /// The new size must be durable before anything appends to the file or moves it.
+        auto buffer = disk->writeFile(path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append);
+        buffer->sync();
+        buffer->finalize();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot truncate the zero tail of changelog {}", path));
+        return false;
+    }
+
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogZeroTailTruncations);
+    LOG_INFO(
+        log,
+        "Changelog {} ends with {} zero bytes after its last record (index {}), truncated to {} bytes",
+        path,
+        file.zero_bytes,
+        file.last_index,
+        file.valid_end);
+    return true;
 }
 
 void Changelog::finalizeChangelogsAfterRead(
     uint64_t last_commited_log_index,
     uint64_t remove_logs_before_index,
-    const std::optional<LastChangelogReadOutcome> & last_log_read_outcome,
-    bool last_log_is_not_complete)
+    std::optional<LastChangelogReadOutcome> last_log_read_outcome,
+    bool last_log_is_not_complete,
+    const VectorWithMemoryTracking<ZeroTailFile> & zero_tail_files)
 {
     if (remove_logs_before_index)
         removeAllLogFilesBefore(remove_logs_before_index);
+
+    /// Zero bytes after the last record are the clean end of a file, but nothing may be written after them: the writer
+    /// opens an existing file with `O_APPEND`, and the records would land behind the zeros, where the next read stops.
+    /// So cut the zeros off, and make that durable, before the writer is initialized or any file is moved.
+    for (const auto & zero_tail_file : zero_tail_files)
+    {
+        const auto & description = zero_tail_file.description;
+
+        /// The files before a gap were removed above
+        const auto it = existing_changelogs.find(description->from_log_index);
+        if (it == existing_changelogs.end() || it->second != description)
+            continue;
+
+        if (truncateZeroTail(zero_tail_file))
+            continue;
+
+        /// Fail closed: nothing ever appends after the zeros of this file (`Changelog::writeAt` rotates instead)
+        description->broken_at_end = true;
+
+        /// The last file is not continued either, the writer starts a new one as for a read error
+        if (last_log_read_outcome && last_log_read_outcome->log_start_index == description->from_log_index)
+            last_log_read_outcome->error = true;
+    }
 
     const auto move_from_latest_logs_disks = [&](auto & description)
     {
@@ -4096,8 +4309,15 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
     StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, last_commited_log_index, log);
+    VectorWithMemoryTracking<ZeroTailFile> zero_tail_files;
     for (const size_t i : stitch_state.read_result_indices)
-        markBrokenIfReadFailed(*results[i].file_description, results[i].read_result);
+    {
+        const auto & read_result = results[i].read_result;
+        markBrokenIfReadFailed(*results[i].file_description, read_result);
+
+        if (read_result.zero_tail)
+            zero_tail_files.push_back(makeZeroTailFile<ZeroTailFile>(results[i].file_description, read_result));
+    }
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
@@ -4112,7 +4332,11 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
             .compressed_log = stitch_state.last_log_read_result->compressed_log};
 
     finalizeChangelogsAfterRead(
-        last_commited_log_index, stitch_state.remove_logs_before_index, last_log_read_outcome, stitch_state.last_log_is_not_complete);
+        last_commited_log_index,
+        stitch_state.remove_logs_before_index,
+        last_log_read_outcome,
+        stitch_state.last_log_is_not_complete,
+        zero_tail_files);
 
     /// (5) seed the cache with the last live entry (skipped in unlimited mode). Reads max_log_id,
     /// not stitch_state.last_read_index, since finalizeChangelogsAfterRead may have trimmed it.
