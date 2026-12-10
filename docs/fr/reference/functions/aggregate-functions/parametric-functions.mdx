@@ -598,7 +598,7 @@ Cette fonction se comporte comme [sumMap](/fr/reference/functions/aggregate-func
 
 **Valeur renvoyée**
 
-* Renvoie un tuple de deux tableaux : les clés dans l’ordre trié et les valeurs additionnées pour les clés correspondantes.
+* Renvoie un tuple de deux tableaux : les clés dans l’ordre trié et les valeurs additionnées pour les clés correspondantes.
 
 **Exemple**
 
@@ -609,7 +609,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt16, requests UInt64)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -638,13 +638,13 @@ Cette fonction se comporte de la même manière que [sumMap](/fr/reference/funct
 
 **Paramètres**
 
-* `keys_to_keep` : [Array](/fr/reference/data-types/array) de clés à utiliser pour le filtre.
-* `keys` : [Array](/fr/reference/data-types/array) de clés.
-* `values` : [Array](/fr/reference/data-types/array) de valeurs.
+* `keys_to_keep` : [Array](/fr/reference/data-types/array) de clés à utiliser pour le filtre.
+* `keys` : [Array](/fr/reference/data-types/array) de clés.
+* `values` : [Array](/fr/reference/data-types/array) de valeurs.
 
 **Valeur renvoyée**
 
-* Renvoie un tuple de deux tableaux : les clés dans l&#39;ordre trié, et les valeurs additionnées pour les clés correspondantes.
+* Renvoie un tuple de deux tableaux : les clés dans l&#39;ordre trié, et les valeurs additionnées pour les clés correspondantes.
 
 **Exemple**
 
@@ -657,7 +657,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt8, requests UInt8)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Renvoie la valeur de l’événement suivant qui correspond à une chaîne d’événements.
 
-*Fonction expérimentale, `SET allow_experimental_funnel_functions = 1` pour l’activer.*
+*Fonction expérimentale, `SET enable_funnel_functions = 1` pour l’activer.*
+
+<Note>
+  Dans les versions 21.7 à 26.8, activez `sequenceNextNode` avec `SET allow_experimental_funnel_functions = 1;`.
+</Note>
 
 **Syntaxe**
 
@@ -712,8 +716,8 @@ sequenceNextNode(direction, base)(timestamp, event_column, base_condition, event
 
 **Arguments**
 
-* `timestamp` — Nom de la colonne contenant l’horodatage. Types de données pris en charge : [Date](/fr/reference/data-types/date), [DateTime](/fr/reference/data-types/datetime) et d’autres types d’entiers non signés.
-* `event_column` — Nom de la colonne contenant la valeur du prochain événement à renvoyer. Types de données pris en charge : [String](/fr/reference/data-types/string) et [Nullable(String)](/fr/reference/data-types/nullable).
+* `timestamp` — Nom de la colonne contenant le timestamp. Types de données pris en charge : [Date](/fr/reference/data-types/date), [DateTime](/fr/reference/data-types/datetime) et d’autres types d’entiers non signés.
+* `event_column` — Nom de la colonne contenant la valeur du prochain événement à renvoyer. Types de données pris en charge : [String](/fr/reference/data-types/string) et [Nullable(String)](/fr/reference/data-types/nullable).
 * `base_condition` — Condition que le point de base doit satisfaire.
 * `event1`, `event2`, ... — Conditions décrivant la chaîne d’événements. [UInt8](/fr/reference/data-types/int-uint).
 
@@ -722,13 +726,13 @@ sequenceNextNode(direction, base)(timestamp, event_column, base_condition, event
 * `event_column[next_index]` — Si le motif correspond et que la valeur suivante existe.
 * `NULL` - Si le motif ne correspond pas ou que la valeur suivante n’existe pas.
 
-Type : [Nullable(String)](/fr/reference/data-types/nullable).
+Type : [Nullable(String)](/fr/reference/data-types/nullable).
 
 **Exemple**
 
 Cette fonction peut être utilisée lorsque les événements sont A-&gt;B-&gt;C-&gt;D-&gt;E et que vous voulez connaître l’événement qui suit B-&gt;C, c’est-à-dire D.
 
-La requête suivante recherche l’événement qui suit A-&gt;B :
+La requête suivante recherche l’événement qui suit A-&gt;B :
 
 ```sql title="Query"
 CREATE TABLE test_flow (
