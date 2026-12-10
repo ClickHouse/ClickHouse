@@ -362,12 +362,16 @@ TYPED_TEST(HTTPEarlyResponseTest, EarlySuccessIsReadAfterTheBody)
 /// it arrives while the body is sent.
 TYPED_TEST(HTTPEarlyResponseTest, LongFieldWithinItsLimit)
 {
+    /// Small buffers, so that the body cannot leave before the client has parsed the whole header in pieces.
+    this->session->socket().setSendBufferSize(4096);
+    this->peer.setReceiveBufferSize(4096);
     const std::string value(9000, 'v');
     Poco::Net::HTTPHeaderLimits limits;
     limits.value_length = 16384;
     auto body = this->sendAndAnswer("HTTP/1.1 403 Forbidden\r\nX-Long: " + value + "\r\nContent-Length: 0\r\n\r\n", limits);
     DB::writeString(std::string(this->body_size, 'x'), *body);
     body->finalize();
+    EXPECT_TRUE(body->stoppedByResponse());
 
     Poco::Net::HTTPResponse response;
     auto response_body = DB::receiveHTTPResponse(*this->session, response);
@@ -382,15 +386,16 @@ TYPED_TEST(HTTPEarlyResponseTest, FieldLimitHoldsBeforeTheHeaderEnds)
     std::string answer = "HTTP/1.1 404 Not Found\r\n";
     for (size_t i = 0; i < 200; ++i)
         answer += "X-" + std::to_string(i) + ": v\r\n";
+    /// Small buffers, so that the body cannot leave while the peer does not read: only the write can throw.
+    this->session->socket().setSendBufferSize(4096);
+    this->peer.setReceiveBufferSize(4096);
     auto body = this->sendAndAnswer(answer);
 
     try
     {
         DB::writeString(std::string(this->body_size, 'x'), *body);
         body->finalize();
-        Poco::Net::HTTPResponse response;
-        DB::receiveHTTPResponse(*this->session, response);
-        FAIL() << "A response header with too many fields was accepted";
+        FAIL() << "A response header with too many fields was accepted while the body was sent";
     }
     catch (const DB::Exception & e)
     {
