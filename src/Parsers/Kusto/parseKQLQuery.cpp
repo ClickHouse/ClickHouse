@@ -11,6 +11,7 @@
 #include <Common/StringUtils.h>
 
 #include <Poco/String.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -28,7 +29,7 @@ namespace
 /// `SET` is not a KQL statement, but the dialect has to be switchable from inside it -
 /// otherwise a session that turned KQL on could never turn it off. Recognized only in the
 /// unambiguous `SET name =` shape, so a table called `set` still works.
-bool looksLikeSetStatement(const std::vector<KQLToken> & tokens)
+bool looksLikeSetStatement(const VectorWithMemoryTracking<KQLToken> & tokens)
 {
     return tokens.size() >= 3 && tokens[0].type == KQLTokenType::BareWord && Poco::toLower(String(tokens[0].text())) == "set"
         && tokens[1].type == KQLTokenType::BareWord && tokens[2].type == KQLTokenType::Equals;
@@ -43,7 +44,7 @@ bool looksLikeSetStatement(const std::vector<KQLToken> & tokens)
 /// comment swallowed into it counts against `max_query_size`.
 const char * afterStatementSeparator(const char * pos, const char * end)
 {
-    const std::vector<KQLToken> tokens = KQLLexer(pos, end).tokenize();
+    const VectorWithMemoryTracking<KQLToken> tokens = KQLLexer(pos, end).tokenize();
     size_t index = 0;
     while (index < tokens.size() && tokens[index].type == KQLTokenType::Semicolon)
         ++index;
@@ -96,7 +97,7 @@ ASTPtr parseKQLQuery(
     /// actually reads that far. Raising eagerly would fail statement 1 because statement 20
     /// contains a bad literal.
     KQLLexer lexer(pos, end);
-    std::vector<KQLToken> tokens = lexer.tokenize();
+    VectorWithMemoryTracking<KQLToken> tokens = lexer.tokenize();
 
     if (tokens.size() == 1 && tokens.front().isEnd())
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Empty query");
@@ -145,7 +146,7 @@ ASTPtr tryParseKQLSetStatement(
     size_t max_parser_backtracks)
 {
     KQLLexer lexer(pos, end);
-    std::vector<KQLToken> tokens = lexer.tokenize();
+    VectorWithMemoryTracking<KQLToken> tokens = lexer.tokenize();
 
     if (!looksLikeSetStatement(tokens))
         return nullptr;

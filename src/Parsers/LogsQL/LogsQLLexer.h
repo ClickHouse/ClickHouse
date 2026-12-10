@@ -5,6 +5,7 @@
 
 #include <string_view>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -75,14 +76,14 @@ public:
     /// Case-insensitive comparison of the current token with the given keywords.
     /// Quoted tokens never match keywords.
     [[nodiscard]] bool isKeyword(std::string_view keyword) const;
-    [[nodiscard]] bool isKeywordAny(const std::vector<std::string_view> & keywords) const;
+    [[nodiscard]] bool isKeywordAny(const VectorWithMemoryTracking<std::string_view> & keywords) const;
 
     /// True if the current token finishes a query part: "|", ")", ";" or end of input.
     [[nodiscard]] bool isQueryPartTrailer() const;
 
     /// Reads a compound token: the current token glued with the following adjacent tokens.
     /// Tokens from `stop_tokens` are not glued. Throws if the current token cannot start a compound token.
-    String nextCompoundToken(const std::vector<std::string_view> & stop_tokens = {});
+    String nextCompoundToken(const VectorWithMemoryTracking<std::string_view> & stop_tokens = {});
 
     /// The start of the raw text of the current token. Used to determine the consumed part of the query.
     [[nodiscard]] const char * getTokenBegin() const { return token_begin; }
@@ -113,7 +114,7 @@ public:
 
     /// Checks that if the previous token is adjacent (no whitespace in between), it is one of the allowed ones.
     /// Otherwise throws a "missing whitespace" error. Mirrors lexer.checkPrevAdjacentToken from VictoriaLogs.
-    void checkPrevAdjacentToken(const std::vector<std::string_view> & allowed) const;
+    void checkPrevAdjacentToken(const VectorWithMemoryTracking<std::string_view> & allowed) const;
 
     static bool isWord(std::string_view text);
 
@@ -147,7 +148,7 @@ private:
             examined_end = true;
     }
 
-    [[nodiscard]] bool isAllowedCompoundToken(const std::vector<std::string_view> & stop_tokens) const;
+    [[nodiscard]] bool isAllowedCompoundToken(const VectorWithMemoryTracking<std::string_view> & stop_tokens) const;
 
     String decodeDoubleQuoted(const char *& pos) const;
     String decodeBacktickQuoted(const char *& pos) const;

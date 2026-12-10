@@ -43,6 +43,16 @@ namespace
     }
 }
 
+bool isNoSpaceLeftOnDevice(int err)
+{
+#if defined(EDQUOT)
+    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
+    if (err == EDQUOT)
+        return true;
+#endif
+    return err == ENOSPC;
+}
+
 WriteBufferToFileSegment::WriteBufferToFileSegment(FileSegment * file_segment_, size_t buffer_size)
     : WriteBufferFromFileBase(buffer_size, nullptr, 0)
     , file_segment(file_segment_)
@@ -123,7 +133,7 @@ std::optional<WriteBufferToFileSegment::NoSpace> WriteBufferToFileSegment::tryWr
     catch (const ErrnoException & e)
     {
         const int code = e.getErrno();
-        if (!stop_on_no_space_left_on_device || (code != ENOSPC && code != EDQUOT))
+        if (!stop_on_no_space_left_on_device || !isNoSpaceLeftOnDevice(code))
         {
             LOG_WARNING(getLogger("WriteBufferToFileSegment"), "Failed to write to the underlying buffer ({})", file_segment->getInfoForLog());
             throw;
