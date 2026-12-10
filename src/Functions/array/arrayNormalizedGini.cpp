@@ -10,7 +10,9 @@
 #include <Functions/IFunction.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/NaNUtils.h>
 
+#include <algorithm>
 #include <numeric>
 #include <pdqsort.h>
 
@@ -136,21 +138,39 @@ private:
         const PaddedPODArray<T1> & array1, size_t offset,
         PODArrayWithStackMemory<T2, 1024> & array2, size_t array_size)
     {
-        auto sort_idx = sortIndexes(array1, offset, array_size);
+        static constexpr Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
 
-        PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+        /// NaN has no place in the orders below: a NaN label makes every coefficient NaN, a NaN prediction the predicted and normalized ones.
+        if (std::any_of(array2.begin(), array2.end(), [](T2 x) { return isNaN(x); }))
+            return {nan, nan, nan};
+
+        bool has_nan_prediction = false;
         for (size_t i = 0; i < array_size; ++i)
-            sorted_array2[i] = array2[sort_idx[i]];
+            has_nan_prediction |= isNaN(array1[offset + i]);
 
         Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
+        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
-        PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
-
-        Float64 pred_cumsum = 0;
-        for (size_t i = 0; i < array_size; ++i)
+        Float64 pred_gini = nan;
+        if (!has_nan_prediction)
         {
-            pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
-            pred_cumsum_ratio[i] = pred_cumsum;
+            auto sort_idx = sortIndexes(array1, offset, array_size);
+
+            PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+            for (size_t i = 0; i < array_size; ++i)
+                sorted_array2[i] = array2[sort_idx[i]];
+
+            PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
+
+            Float64 pred_cumsum = 0;
+            for (size_t i = 0; i < array_size; ++i)
+            {
+                pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
+                pred_cumsum_ratio[i] = pred_cumsum;
+            }
+
+            Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
+            pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         }
 
         pdqsort(array2.begin(), array2.end());
@@ -163,11 +183,7 @@ private:
             ltv_cumsum_ratio[i] = ltv_cumsum;
         }
 
-        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
-        Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
         Float64 accumulate_ltv_ratio = std::accumulate(ltv_cumsum_ratio.begin(), ltv_cumsum_ratio.end(), 0.0);
-
-        Float64 pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         Float64 gini_labels = (random_gain_cumsum_ratio - accumulate_ltv_ratio) / static_cast<Float64>(array_size);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
@@ -403,7 +419,7 @@ private:
 
 REGISTER_FUNCTION(NormalizedGini)
 {
-    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.";
+    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.\n\nIf a predicted value is `NaN`, the first and the third element of the result are `NaN`. If a label is `NaN`, all three are `NaN`.";
     FunctionDocumentation::Syntax doc_syntax = "arrayNormalizedGini(predicted, label)";
     FunctionDocumentation::Arguments doc_arguments = {
         {"predicted", "The predicted value.", {"Array(T)"}},

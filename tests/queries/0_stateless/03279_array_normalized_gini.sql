@@ -78,3 +78,11 @@ FROM numbers(2)
 SETTINGS max_block_size = 2; -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 DROP TABLE t;
+
+-- NaN, whatever the order: a NaN prediction gives (nan, label coefficient, nan), a NaN label gives (nan, nan, nan).
+SELECT arrayNormalizedGini([nan, 0.5, 0.2, 0.9], [1, 0, 1, 0]);
+SELECT arrayNormalizedGini([0.9, 0.2, 0.5, nan], [0, 1, 0, 1]);
+SELECT arrayNormalizedGini(materialize([0.9, 0.2, 0.5, nan]), [0, 1, 0, 1]);
+SELECT arrayNormalizedGini([0.9, 0.2, 0.5, nan], materialize([0, 1, 0, 1]));
+SELECT arrayNormalizedGini(CAST([0.9, 0.2, 0.5, nan] AS Array(Float32)), [0, 1, 0, 1]);
+SELECT arrayNormalizedGini([0.1, 0.5, 0.2, 0.9], [1, nan, 1, 0]);

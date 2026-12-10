@@ -126,34 +126,42 @@ private:
             if (len < 4)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "At least four data points are needed for function {}", getName());
 
-            src_sorted.assign(src_vec.begin() + prev_src_offset, src_vec.begin() + src_offset);
+            src_sorted.clear();
+            for (size_t j = prev_src_offset; j < src_offset; ++j)
+                if (!isNaN(src_vec[j]))
+                    src_sorted.push_back(static_cast<Float64>(src_vec[j]));
             std::sort(src_sorted.begin(), src_sorted.end());
 
-            Float64 q1 = 0;
-            Float64 q2 = 0;
+            /// NaN values have no place in the order, so the quartiles are taken over the other values.
+            Float64 q1 = std::numeric_limits<Float64>::quiet_NaN();
+            Float64 q2 = std::numeric_limits<Float64>::quiet_NaN();
+            if (src_sorted.size() >= 4)
+            {
+                Float64 n = static_cast<Float64>(src_sorted.size());
 
-            Float64 p1 = static_cast<Float64>(len) * min_percentile;
-            if (p1 == static_cast<Float64>(static_cast<Int64>(p1)))
-            {
-                size_t index = static_cast<size_t>(p1) - 1;
-                q1 = (src_sorted[index] + src_sorted[index + 1]) / 2;
-            }
-            else
-            {
-                size_t index = static_cast<size_t>(std::ceil(p1)) - 1;
-                q1 = src_sorted[index];
-            }
+                Float64 p1 = n * min_percentile;
+                if (p1 == static_cast<Float64>(static_cast<Int64>(p1)))
+                {
+                    size_t index = static_cast<size_t>(p1) - 1;
+                    q1 = (src_sorted[index] + src_sorted[index + 1]) / 2;
+                }
+                else
+                {
+                    size_t index = static_cast<size_t>(std::ceil(p1)) - 1;
+                    q1 = src_sorted[index];
+                }
 
-            Float64 p2 = static_cast<Float64>(len) * max_percentile;
-            if (p2 == static_cast<Float64>(static_cast<Int64>(p2)))
-            {
-                size_t index = static_cast<size_t>(p2) - 1;
-                q2 = (src_sorted[index] + src_sorted[index + 1]) / 2;
-            }
-            else
-            {
-                size_t index = static_cast<size_t>(std::ceil(p2)) - 1;
-                q2 = src_sorted[index];
+                Float64 p2 = n * max_percentile;
+                if (p2 == static_cast<Float64>(static_cast<Int64>(p2)))
+                {
+                    size_t index = static_cast<size_t>(p2) - 1;
+                    q2 = (src_sorted[index] + src_sorted[index + 1]) / 2;
+                }
+                else
+                {
+                    size_t index = static_cast<size_t>(std::ceil(p2)) - 1;
+                    q2 = src_sorted[index];
+                }
             }
 
             Float64 iqr = q2 - q1; /// interquantile range
@@ -179,6 +187,8 @@ REGISTER_FUNCTION(SeriesOutliersDetectTukey)
 {
     FunctionDocumentation::Description description = R"(
 Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
+
+`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. If fewer than four values are not `NaN`, every score is `NaN`.
     )";
     FunctionDocumentation::Syntax syntax = "seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])";
     FunctionDocumentation::Arguments arguments = {

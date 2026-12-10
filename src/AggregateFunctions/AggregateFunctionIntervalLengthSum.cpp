@@ -11,6 +11,7 @@
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/assert_cast.h>
+#include <Common/NaNUtils.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <IO/ReadHelpers.h>
@@ -70,6 +71,12 @@ struct AggregateFunctionIntervalLengthSumData
 
         segments.insert(std::begin(other.segments), std::end(other.segments));
 
+        if (hasNaN())
+        {
+            sorted = false;
+            return;
+        }
+
         /// either sort whole container or do so partially merging ranges afterwards
         if (!sorted && !other.sorted)
         {
@@ -100,6 +107,15 @@ struct AggregateFunctionIntervalLengthSumData
 
         ::sort(std::begin(segments), std::end(segments));
         sorted = true;
+    }
+
+    /// A segment with a NaN end has no place in the order of the segments, and the length of the union is undefined.
+    bool hasNaN() const
+    {
+        if constexpr (is_floating_point<T>)
+            return std::any_of(segments.begin(), segments.end(), [](const Segment & s) { return isNaN(s.first) || isNaN(s.second); });
+        else
+            return false;
     }
 
     void serialize(WriteBuffer & buf) const
@@ -151,6 +167,9 @@ private:
     {
         if (data.segments.empty())
             return 0;
+
+        if (data.hasNaN())
+            return std::numeric_limits<TResult>::quiet_NaN();
 
         data.sort();
 
@@ -293,6 +312,8 @@ Takes multiple numeric ranges and calculates the total length when all overlappi
 Arguments must be of the same data type.
 Otherwise, an exception will be thrown.
 </Note>
+
+If a `start` or `end` value is `NaN`, the result is `NaN`.
     )";
     FunctionDocumentation::Syntax syntax = R"(
 intervalLengthSum(start, end)
