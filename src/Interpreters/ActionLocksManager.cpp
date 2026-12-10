@@ -9,6 +9,8 @@
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -125,8 +127,12 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
         StoragePtr owner = lockOwner(table);
         if (owner == provider)
             owner = nullptr;
-        if (provider->addPendingActionLock(action_type, owner) && !owner)
-            return;
+        if (provider->addPendingActionLock(action_type, owner))
+        {
+            has_pending_locks.store(true, std::memory_order_relaxed);
+            if (!owner)
+                return;
+        }
     }
 
     /// For a wrapper, this is still called for its own part of the action, e.g. to stop the refreshes of a view.
@@ -201,6 +207,9 @@ void ActionLocksManager::takeLocksOfLoadedLazyTable(const StoragePtr & table, co
 
 bool ActionLocksManager::hasAny(const StoragePtr & table) const
 {
+    if (auto provider = findUnloadedActionLockProvider(table); provider && !provider->getPendingActionTypes().empty())
+        return true;
+
     const auto * key = lockKey(table);
     std::lock_guard lock(mutex);
 
@@ -218,6 +227,9 @@ bool ActionLocksManager::hasAny(const StoragePtr & table) const
 VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
 {
     VectorWithMemoryTracking<StorageActionBlockType> result;
+    if (auto provider = findUnloadedActionLockProvider(table))
+        result = provider->getPendingActionTypes();
+
     const auto * key = lockKey(table);
     std::lock_guard lock(mutex);
 
@@ -226,7 +238,7 @@ VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTy
         return result;
 
     for (const auto & [action_type, action_lock] : it->second.locks)
-        if (!action_lock.expired())
+        if (!action_lock.expired() && std::find(result.begin(), result.end(), action_type) == result.end())
             result.push_back(action_type);
 
     return result;
@@ -234,6 +246,9 @@ VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTy
 
 bool ActionLocksManager::hasAny() const
 {
+    if (has_pending_locks.load(std::memory_order_relaxed))
+        return true;
+
     std::lock_guard lock(mutex);
 
     for (const auto & [_, owner_locks] : storage_locks)

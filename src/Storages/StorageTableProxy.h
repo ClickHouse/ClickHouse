@@ -196,6 +196,18 @@ public:
         pending_action_locks.erase({action_type, owner});
     }
 
+    /// The actions recorded by `addPendingActionLock` and not undone yet, under any key.
+    /// Empty once the table is loaded: then the locks are in `ActionLocksManager`.
+    VectorWithMemoryTracking<StorageActionBlockType> getPendingActionTypes() const
+    {
+        VectorWithMemoryTracking<StorageActionBlockType> result;
+        std::lock_guard lock{nested_mutex};
+        for (const auto & [key, _] : pending_action_locks)
+            if (result.empty() || result.back() != key.first)
+                result.push_back(key.first);
+        return result;
+    }
+
     /// Nothing was locked in a table that was never started, but a loaded one has to resume its background work.
     /// Does not wait for a load in progress, see `getLoadedTable`.
     void onActionLockRemove(StorageActionBlockType action_type) override
