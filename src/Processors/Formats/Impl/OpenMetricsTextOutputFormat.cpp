@@ -426,7 +426,8 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
 
     /// A histogram metric point is valid only as a whole (https://prometheus.io/docs/specs/om/open_metrics_spec/#histogram):
     /// it has a `+Inf` bucket, its bucket counts are cumulative, so they do not decrease as `le` grows,
-    /// and its `_count` (`_gcount`), if present, equals the `+Inf` bucket. Check that for every label
+    /// its `_count` (`_gcount`), if present, equals the `+Inf` bucket, and it has `_count` (`_gcount`)
+    /// if and only if it has `_sum` (`_gsum`). Check that for every label
     /// set and timestamp before any of this family's bytes are written. The series of a label set are
     /// adjacent and its buckets are ordered by increasing `le` and precede `_count` (see the sort above).
     if (current_family.type == "histogram" || current_family.type == "gaugehistogram")
@@ -436,8 +437,10 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
             double last_bucket = 0;
             std::optional<double> inf_bucket;
             std::optional<double> count;
+            bool has_sum = false;
         };
         const std::string_view count_name = (*suffixes)[1];
+        const std::string_view sum_name = (*suffixes)[2];
 
         MapWithMemoryTracking<Int64, HistogramPoint> histogram_points; /// by timestamp, for one label set
         const auto check_histogram_points = [&]
@@ -454,6 +457,14 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                         "at timestamp {} for output format '{}'",
                         current_family.type, current_family.name, current_family.name, count_name,
                         formatSampleValue(*point.count), formatSampleValue(*point.inf_bucket),
+                        millisToSecondsString(ms), FORMAT_NAME);
+                if (point.count.has_value() != point.has_sum)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "OpenMetrics {} '{}' has '{}{}' without '{}{}' at timestamp {} for output format '{}': "
+                        "they must be present together",
+                        current_family.type, current_family.name,
+                        current_family.name, point.has_sum ? sum_name : count_name,
+                        current_family.name, point.has_sum ? count_name : sum_name,
                         millisToSecondsString(ms), FORMAT_NAME);
             }
             histogram_points.clear();
@@ -476,6 +487,10 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                 if (key.suffix_rank == 1)
                 {
                     point.count = value;
+                }
+                else if (key.suffix_rank == 2)
+                {
+                    point.has_sum = true;
                 }
                 else if (key.suffix_rank == 0)
                 {

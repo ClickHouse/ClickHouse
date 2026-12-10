@@ -38,6 +38,7 @@ SELECT metric_name, 'g' AS metric_family, 'gaugehistogram' AS type, tags, [(toDa
     SELECT 1 AS n, 'g_bucket' AS metric_name, map('le', '-1') AS tags, 1. AS value
     UNION ALL SELECT 2, 'g_bucket', map('le', '+Inf'), 1.
     UNION ALL SELECT 3, 'g_gsum', map(), -1.5
+    UNION ALL SELECT 4, 'g_gcount', map(), 1.
 ) ORDER BY n FORMAT OpenMetrics;
 SELECT 't' AS metric_name, 'gauge' AS type, [(toDateTime64(1, 3), -1.5), (toDateTime64(2, 3), nan)] AS samples FORMAT OpenMetrics;
 

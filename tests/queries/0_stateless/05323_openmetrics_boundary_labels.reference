@@ -8,6 +8,7 @@ h_sum{m="a"} 9.5 0
 h_bucket{m="b",le="1e-1"} 0 0
 h_bucket{m="b",le="+Inf"} 1 0
 h_count{m="b"} 1 0
+h_sum{m="b"} 0.5 0
 # EOF
 # TYPE s summary
 s{quantile="0.05"} 1 0

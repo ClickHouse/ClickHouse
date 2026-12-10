@@ -11,6 +11,7 @@ s_count 10 0
 # TYPE g gaugehistogram
 g_bucket{le="+Inf"} 1 0
 g_gcount 1 0
+g_gsum 0.5 0
 # EOF
 # TYPE build info
 build_info{version="1"} 1 0

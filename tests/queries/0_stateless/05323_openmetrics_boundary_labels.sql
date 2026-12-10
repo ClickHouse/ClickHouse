@@ -17,6 +17,7 @@ SELECT metric_name, 'h' AS metric_family, 'histogram' AS type, tags, [(fromUnixT
     UNION ALL SELECT 7, 'h_count', [('m', 'b')], 1.0
     UNION ALL SELECT 8, 'h_bucket', [('m', 'b'), ('le', '+Inf')], 1.0
     UNION ALL SELECT 9, 'h_bucket', [('le', '-1'), ('m', 'a')], 0.0
+    UNION ALL SELECT 10, 'h_sum', [('m', 'b')], 0.5
 ) ORDER BY n FORMAT OpenMetrics;
 
 -- Quantiles in a lexicographic order that differs from the numeric one, with `_count` first.

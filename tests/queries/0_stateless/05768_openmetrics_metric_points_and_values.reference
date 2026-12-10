@@ -25,6 +25,7 @@ c_total 5 5
 # TYPE g gaugehistogram
 g_bucket{le="-1"} 1 1
 g_bucket{le="+Inf"} 1 1
+g_gcount 1 1
 g_gsum -1.5 1
 # EOF
 # TYPE t gauge
