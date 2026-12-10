@@ -43,6 +43,11 @@ public:
 
     using Entries = ListWithMemoryTracking<Entry>;
 
+    History() = default;
+    /// A copy of the entries would be referred to by the locations and the positions of the original.
+    History(const History &) = delete;
+    History & operator=(const History &) = delete;
+
     /// The local time with milliseconds, as it is written to the file. The entries are ordered by it as by a string.
     static std::string currentTimestamp();
 

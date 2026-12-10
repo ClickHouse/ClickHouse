@@ -55,6 +55,9 @@ read_until(b'WHERE 1')
 # The terminal is gone: the client finds the end of its input and exits.
 os.close(master)
 output += client.communicate()[0]
+# A client that was killed by a signal, such as an abort, must not pass for one that has exited.
+if client.returncode < 0:
+    print('The client was killed by the signal', -client.returncode)
 print('The second query was run' if b'the second query was run' in output else 'The second query was not run')
 PYEOF
 

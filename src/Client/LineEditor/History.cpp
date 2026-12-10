@@ -199,14 +199,16 @@ void History::load(const std::string & path)
 
 void History::save(const std::string & path)
 {
+    /// The records of the file go first: of the records with the same time, the ones that are in the file already
+    /// were saved before, and the sort keeps their order.
     Records records;
-    records.reserve(entries.size());
-    for (const Entry & entry : entries)
-        records.push_back(Record{entry.timestamp, entry.text});
-
     /// The path is UTF-8, which on Windows is not what a path made of a narrow string is taken for.
     if (std::filesystem::exists(pathFromString(path)))
         readRecords(path, records);
+
+    records.reserve(records.size() + entries.size());
+    for (const Entry & entry : entries)
+        records.push_back(Record{entry.timestamp, entry.text});
     sortAndRemoveDuplicates(records);
     trimRecords(records, max_size);
 

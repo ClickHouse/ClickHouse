@@ -222,6 +222,10 @@ Editor::~Editor()
 
 void Editor::enableBracketedPaste()
 {
+    /// A redirected output is not a terminal: the control sequence would be a part of the data written to it.
+    if (!terminal.isOutputInteractive() || !terminal.supportsEditing())
+        return;
+
     /// It is told to the terminal again even if it is enabled already: a program that has used the terminal
     /// in the meantime, such as an editor of the text, could have turned it off.
     terminal.enableBracketedPaste();
