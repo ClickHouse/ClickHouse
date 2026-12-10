@@ -10334,12 +10334,13 @@ Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filte
     DECLARE(Bool, use_iceberg_top_k_file_pruning, true, R"(
 Read the data files of an `ORDER BY ... LIMIT` over an Iceberg table in the order of their manifest bounds of the first `ORDER BY` column. The data files that cannot hold a row of the result are skipped without being opened.
 
-Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering).
+Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering) and a table in the `Parquet` format (the default).
 
-The data files are read in manifest order, as without this setting, when the read has:
-- more than one data manifest,
-- fewer than two data files, or
-- more than 100000 manifest entries.
+The data files are read in manifest order, as without this setting, when:
+- the read has more than one data manifest, fewer than two data files, or more than 100000 manifest entries,
+- the manifest list does not record the number of files of the manifest,
+- the first `ORDER BY` column has a floating-point type or a collation,
+- the type of the column in the table differs from its type in the Iceberg schema, for example `Int64` for an optional `long` field.
 )", 0, \
         {"26.12", false, true, "New setting to order and skip Iceberg data files by their manifest bounds for ORDER BY ... LIMIT."}) \
     DECLARE(Bool, use_datalake_metadata_statistics, false, R"(
