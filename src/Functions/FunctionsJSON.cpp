@@ -910,11 +910,9 @@ public:
         return calculateResultType(columns);
     }
 
-    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
+private:
+    FunctionBasePtr buildFunction(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// This overrides `IFunctionOverloadResolver::build`, which checks the privileges.
-        checkPrivilegesOnBuild();
-
         DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
         NullPresence null_presence = getNullPresense(arguments);
         DataTypePtr return_type = wrapReturnType(arguments, json_return_type, null_presence);
@@ -927,7 +925,6 @@ public:
             null_presence, allow_simdjson, argument_types, return_type, json_return_type, format_settings, settings_hash);
     }
 
-private:
     /// Applies the `Nothing` / `Nullable` handling on top of the type `Impl` computed.
     static DataTypePtr wrapReturnType(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & json_return_type, const NullPresence & null_presence)

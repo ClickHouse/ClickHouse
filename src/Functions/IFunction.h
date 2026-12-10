@@ -484,7 +484,7 @@ class IFunctionOverloadResolver : public std::enable_shared_from_this<IFunctionO
 public:
     virtual ~IFunctionOverloadResolver() = default;
 
-    virtual FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
 
     /// Checks the privileges required to use the function. `build` calls it before anything else.
     /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
@@ -498,6 +498,7 @@ public:
     /// `checkAccessOnBuild` and the `FUNCTION` grant required by `requireFunctionGrantOnBuild`. `build` calls it, and
     /// so must the code which checks the privileges of a function without building it.
     void checkPrivilegesOnBuild() const;
+    void checkPrivilegesOnBuild(const ColumnsWithTypeAndName & arguments) const;
 
     /// Require `GRANT FUNCTION ON <function_name>` when the resolver is built. An explicit user context supplies
     /// its own access check (including for `SQL SECURITY DEFINER`). Without one, use the query attached to the
@@ -604,6 +605,8 @@ public:
 
 protected:
 
+    /// Specialize this when the function handles argument and result types without the default adaptors.
+    virtual FunctionBasePtr buildFunction(const ColumnsWithTypeAndName & arguments) const;
     virtual FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & /* arguments */, const DataTypePtr & /* result_type */) const;
 
     virtual DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const;

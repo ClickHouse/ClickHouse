@@ -70,20 +70,27 @@ def test_unlisted_function_does_not_need_grant():
     assert instance.query("SELECT plus(1, 2)", user="A") == "3\n"
 
 
-def test_listed_function_requires_grant():
+@pytest.mark.parametrize(
+    "function,query,expected",
+    [
+        ("hex", "SELECT hex('a')", "61\n"),
+        (
+            "JSONExtractString",
+            """SELECT JSONExtractString('{"key":"value"}', 'key')""",
+            "value\n",
+        ),
+    ],
+)
+def test_listed_function_requires_grant(function, query, expected):
     instance.query("CREATE USER A")
 
-    assert "Not enough privileges" in instance.query_and_get_error(
-        "SELECT hex('a')", user="A"
-    )
+    assert "Not enough privileges" in instance.query_and_get_error(query, user="A")
 
-    instance.query("GRANT FUNCTION ON hex TO A")
-    assert instance.query("SELECT hex('a')", user="A") == "61\n"
+    instance.query(f"GRANT FUNCTION ON {function} TO A")
+    assert instance.query(query, user="A") == expected
 
-    instance.query("REVOKE FUNCTION ON hex FROM A")
-    assert "Not enough privileges" in instance.query_and_get_error(
-        "SELECT hex('a')", user="A"
-    )
+    instance.query(f"REVOKE FUNCTION ON {function} FROM A")
+    assert "Not enough privileges" in instance.query_and_get_error(query, user="A")
 
 
 @pytest.mark.parametrize("name", ["rank", "DENSE_RANK"])

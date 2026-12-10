@@ -3598,8 +3598,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// The cache is shared by all scopes of the query, but the access rights depend on the settings
                 /// of the scope (for example, `allow_introspection_functions` in the `SETTINGS` of a subquery).
                 /// `build` checks them, so check them also when the cached function is reused.
-                function->checkPrivilegesOnBuild();
-                function->checkArgumentsAccessOnBuild(argument_columns);
+                function->checkPrivilegesOnBuild(argument_columns);
             }
 
             function_base = cached_function;

@@ -3,6 +3,7 @@
         <functions_requiring_grant>
             <!-- Upper case on purpose: a case-insensitive function listed in another case must still be protected. -->
             <function>HEX</function>
+            <function>JSONExtractString</function>
             <function>listed_udf</function>
             <function>isValidASCII</function>
             <function>FQDN</function>

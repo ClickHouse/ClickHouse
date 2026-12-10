@@ -962,11 +962,20 @@ void IFunctionOverloadResolver::requireFunctionGrantOnBuild(std::shared_ptr<cons
     function_grant_name = std::move(function_name);
 }
 
-FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
+void IFunctionOverloadResolver::checkPrivilegesOnBuild(const ColumnsWithTypeAndName & arguments) const
 {
     checkPrivilegesOnBuild();
     checkArgumentsAccessOnBuild(arguments);
+}
 
+FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
+{
+    checkPrivilegesOnBuild(arguments);
+    return buildFunction(arguments);
+}
+
+FunctionBasePtr IFunctionOverloadResolver::buildFunction(const ColumnsWithTypeAndName & arguments) const
+{
     FunctionBasePtr base;
 
     /// Use FunctionBaseDynamicAdaptor if default implementation for Dynamic is enabled and we have Dynamic type in arguments.
