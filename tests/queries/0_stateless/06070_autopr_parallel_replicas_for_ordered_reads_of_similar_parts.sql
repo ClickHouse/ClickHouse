@@ -1,7 +1,7 @@
--- A request of a replica to a pool of a read in order takes marks of every part of the pool at once, and the parts
--- share the bound of a request. So a read of several parts of a similar size is handed out in as many requests as one
--- part of their size together, and automatic parallel replicas must count its tasks so: counted in whole tasks of the
--- biggest part, such a read is never distributed.
+-- A request of a replica to a pool of a read in order takes marks of every part of the pool at once: a task of each,
+-- unless that is more than the bound of a request, which the parts then share. Here the bound is what limits a
+-- request, so the read is handed out in more requests than a part has tasks, and automatic parallel replicas must count
+-- its tasks so: counted in whole tasks of the biggest part, such a read is never distributed.
 
 DROP TABLE IF EXISTS t_ordered_similar_parts;
 
