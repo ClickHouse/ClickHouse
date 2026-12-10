@@ -92,8 +92,7 @@ static ColumnPtr getDateTime64ToScalarLossMap(
 }
 
 /// Marks the values of a `Decimal` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
-/// zero and one, and an integer or a type with a smaller scale drops the digits below its scale. A float compares with
-/// the value as a float (see `floatValuesMissKeyValues`), and any other type holds the value exactly or not at all.
+/// zero and one, an integer or a smaller scale drops the low digits; a float and any other type need no check.
 template <typename DecimalType>
 static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & column, const DataTypePtr & to_type)
 {
