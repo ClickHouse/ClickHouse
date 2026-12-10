@@ -7200,7 +7200,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         if (!index.isImplicitlyCreated())
         {
             for (const String & col : index.expression->getRequiredColumns())
+            {
                 columns_in_explicit_indices.emplace(col, index.name);
+                if (const auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, col))
+                    columns_in_explicit_indices.emplace(column->getNameInStorage(), index.name);
+            }
         }
     }
 

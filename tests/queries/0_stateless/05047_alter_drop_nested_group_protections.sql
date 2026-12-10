@@ -560,3 +560,22 @@ SETTINGS alter_column_secondary_index_mode = 'throw';
 INSERT INTO nested_clear_secondary_index VALUES (1, 2, 3);
 ALTER TABLE nested_clear_secondary_index CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE nested_clear_secondary_index;
+
+-- CLEAR COLUMN of an unflattened Nested column must respect alter_column_secondary_index_mode = 'throw' for explicit secondary indices on subcolumns
+SET flatten_nested = 0;
+DROP TABLE IF EXISTS nested_clear_unflattened_secondary_index;
+
+CREATE TABLE nested_clear_unflattened_secondary_index
+(
+    n Nested(a UInt64, b UInt64),
+    x UInt64,
+    INDEX idx_na `n.a` TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY x
+SETTINGS alter_column_secondary_index_mode = 'throw';
+
+INSERT INTO nested_clear_unflattened_secondary_index VALUES ([(1, 2)], 1);
+ALTER TABLE nested_clear_unflattened_secondary_index CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE nested_clear_unflattened_secondary_index;
+SET flatten_nested = 1;
