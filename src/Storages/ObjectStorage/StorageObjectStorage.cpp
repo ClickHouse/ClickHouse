@@ -1386,14 +1386,21 @@ void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const
         && !hasPartitionStrategyArgument(args))
     {
         /// An implicit strategy `none` on a non-globbed path (a `CREATE` under
-        /// `file_like_engine_default_partition_strategy = 'wildcard'`) is not recoverable from
-        /// the path shape on reload: `initPartitionStrategy` resolves such a path to `hive` when
-        /// loading from metadata. It must therefore be persisted as an explicit
-        /// `partition_strategy = 'none'` engine argument, which only the S3 and Azure parsers
-        /// accept. For any other backend, refuse the definition instead of creating a table
-        /// that silently switches to the `hive` strategy after a server restart.
+        /// `file_like_engine_default_partition_strategy = 'wildcard'`, or a stored definition from before 26.6
+        /// whose partition key `hive` can't take) is not always recoverable from the definition on reload:
+        /// `initPartitionStrategy` resolves such a path to `hive` when loading from metadata if `hive` can
+        /// take the key. It must therefore be persisted as an explicit `partition_strategy = 'none'` engine
+        /// argument, which only the S3 and Azure parsers accept.
         const auto storage_type = configuration->getType();
         if (storage_type != ObjectStorageType::S3 && storage_type != ObjectStorageType::Azure)
+        {
+            /// On `ATTACH`, `RESTORE` or replicated-DDL replay the strategy was derived from the stored
+            /// definition, and the next load derives it the same way.
+            if (!configuration->is_create_query)
+                return;
+
+            /// For a `CREATE` on any other backend, refuse the definition instead of creating a table
+            /// that silently switches to the `hive` strategy after a server restart.
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "`PARTITION BY` without an explicit `partition_strategy` resolves to 'none' under "
@@ -1401,6 +1408,7 @@ void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const
                 "`partition_strategy = 'none'` in the table metadata, so the table would change to the 'hive' "
                 "strategy after a server restart. Set `file_like_engine_default_partition_strategy = 'hive'` "
                 "or remove `PARTITION BY`");
+        }
 
         ASTs partition_strategy_args{
             make_intrusive<ASTIdentifier>("partition_strategy"),

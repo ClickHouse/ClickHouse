@@ -1,0 +1,26 @@
+-- keys 'hive' can't take: no strategy
+t_nullable		none
+t_low_cardinality		none
+t_expression		none
+t_unknown_column		none
+t_tuple_with_float		none
+t_every_column		none
+t_schema_hash		none
+-- keys 'hive' can take: 'hive', definition unchanged
+t_string	k	
+t_tuple	(a, b)	
+t_expression_naming_column	toString(k)	
+-- short ATTACH
+t_nullable		none
+t_string	k	
+-- an explicit 'hive' is still checked
+BAD_ARGUMENTS
+-- CREATE is unchanged
+t_create_string	k	
+BAD_ARGUMENTS
+-- a table with no strategy reads and writes the file at the path
+3
+3
+-- startup with stored definitions that have no 'partition_strategy'
+t_nullable		
+t_string	k	
