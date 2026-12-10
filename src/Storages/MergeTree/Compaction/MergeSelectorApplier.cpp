@@ -91,11 +91,39 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDrop);
     }
 
-    /// Aggregate rows - 2 priority
+    /// Delete rows - 2 priority
+    if (!ctx.merge_constraints.empty() && !ctx.merge_tree_settings[MergeTreeSetting::ttl_only_drop_parts])
+    {
+        TTLRowDeleteMergeSelector delete_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+
+        if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
+            return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
+    }
+
+    /// Delete columns - 3 priority
+    ///
+    /// `ttl_only_drop_parts` trades the merges that delete expired rows for dropping whole parts once
+    /// every row in them has expired. A column TTL has no such alternative - the only way to clear an
+    /// expired column is to rewrite the part - so this selector runs regardless of that setting.
+    if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyColumnTTL())
+    {
+        TTLColumnDeleteMergeSelector delete_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+
+        if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
+            return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
+    }
+
+    /// Aggregate rows - 4 priority
+    ///
+    /// It goes after the merges deleting rows and columns: such a merge leaves no expired row or column in its part, while
+    /// a part partly expired for a `GROUP BY` rule stays eligible after its merge. Taken first, it could win every time
+    /// and postpone the deletion in the other parts until the rule expires for all its rows.
     ///
     /// `ttl_group_by_only_fully_expired_parts` is for the `GROUP BY` TTLs what `ttl_only_drop_parts` is for the TTLs
     /// deleting rows: a part is taken only when all its rows have expired for a `GROUP BY` TTL, not as soon as one has.
-    /// Such a part is taken regardless of `ttl_only_drop_parts`, as the drop selector above needs every TTL of the table
+    /// Such a part is taken regardless of `ttl_only_drop_parts`, as the drop selector needs every TTL of the table
     /// to have expired.
     /// A partition is postponed by its last `GROUP BY` merge, not by the last merge deleting rows, and vice versa.
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyGroupByTTL())
@@ -116,30 +144,6 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
             if (auto merge_ranges = group_by_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
                 return pack(ctx, std::move(merge_ranges), MergeType::TTLGroupBy);
         }
-    }
-
-    /// Delete rows - 3 priority
-    if (!ctx.merge_constraints.empty() && !ctx.merge_tree_settings[MergeTreeSetting::ttl_only_drop_parts])
-    {
-        TTLRowDeleteMergeSelector delete_ttl_selector(
-            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
-
-        if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
-            return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
-    }
-
-    /// Delete columns - 4 priority
-    ///
-    /// `ttl_only_drop_parts` trades the merges that delete expired rows for dropping whole parts once
-    /// every row in them has expired. A column TTL has no such alternative - the only way to clear an
-    /// expired column is to rewrite the part - so this selector runs regardless of that setting.
-    if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyColumnTTL())
-    {
-        TTLColumnDeleteMergeSelector delete_ttl_selector(
-            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
-
-        if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
-            return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
     }
 
     /// Recompression - 5 priority
