@@ -53,7 +53,8 @@ The document is not the inserted text:
 - Keys are sorted by their paths. For `{"a":{"x":1},"a-c":2,"a!":3}`, `JSONExtractKeys` returns `['a!','a-c','a']`.
 - A value and a sub-object at the same path are two members with the same key, and the value comes first.
   For `'{"a":1,"a.b":2}'::JSON`, `JSONExtractInt(j, 'a')` returns `1`, and `JSONExtractInt(j, 'a', 'b')` returns `0`.
-- A typed path is always present, and the root is always an object.
+- A typed path is always present, unless it is `NULL` and `type_json_skip_null_typed_paths = 1`.
+  The root is always an object.
 
 The results differ from `String` input in a few cases:
 
