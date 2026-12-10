@@ -36,6 +36,7 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int FILE_DOESNT_EXIST;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -133,7 +134,109 @@ void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::
 template <typename T>
 void setCurrentExceptionFailure(::EngineExecResult<T> * out)
 {
-    setFailure(out, ::FFIKernelError::ObjectStoreError, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+    const auto etype = DB::getCurrentExceptionCode() == DB::ErrorCodes::FILE_DOESNT_EXIST
+        ? ::FFIKernelError::FileNotFoundError
+        : ::FFIKernelError::ObjectStoreError;
+    setFailure(out, etype, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+}
+
+template <typename Push, typename Item>
+class Sink
+{
+public:
+    Sink(void * sink_, Push push_) : sink(sink_), push(push_) {}
+
+    void operator()(Item item) const { push(sink, item); }
+
+private:
+    void * sink;
+    Push push;
+};
+
+template <typename T, typename F>
+void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
+{
+    try
+    {
+        T result = f(*static_cast<const ObjectStorageContext *>(context));
+        out->tag = ::EngineExecResult<T>::Tag::Success;
+        out->success._0 = result;
+    }
+    catch (...)
+    {
+        setCurrentExceptionFailure(out);
+    }
+}
+
+::ExternalObjectMeta readObjectImpl(
+    const ObjectStorageContext & storage,
+    std::string_view path,
+    uint64_t offset,
+    uint64_t length,
+    const Sink<::ExternalPushBytesFn, ::KernelBytesSlice> & emit)
+{
+    const auto key = storage.toKey(path);
+    auto metadata = storage.object_storage->tryGetObjectMetadata(key, /* with_tags */ false);
+    if (!metadata)
+        throw DB::Exception(DB::ErrorCodes::FILE_DOESNT_EXIST, "The object `{}` does not exist", key);
+
+    const uint64_t size = metadata->size_bytes;
+    const uint64_t begin = std::min(offset, size);
+    const uint64_t end = size - begin < length ? size : begin + length;
+    if (begin < end)
+    {
+        auto in = storage.open(key, *metadata);
+        if (begin != 0)
+            in->seek(begin, SEEK_SET);
+        in->setReadUntilPosition(end);
+
+        uint64_t remaining = end - begin;
+        while (remaining != 0 && !in->eof())
+        {
+            const size_t bytes = std::min<uint64_t>(remaining, in->available());
+            emit(::KernelBytesSlice{.ptr = reinterpret_cast<const uint8_t *>(in->position()), .len = bytes});
+            in->position() += bytes;
+            remaining -= bytes;
+        }
+        if (remaining != 0)
+            throw DB::Exception(DB::ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Read {} bytes instead of {} of the object `{}` from offset {}", end - begin - remaining, end - begin, key, begin);
+    }
+
+    return ::ExternalObjectMeta{.size = size, .last_modified_ms = toMilliseconds(*metadata)};
+}
+
+bool listObjectsImpl(
+    const ObjectStorageContext & storage,
+    std::string_view prefix,
+    std::string_view start_after,
+    const Sink<::ExternalPushObjectsFn, ::FfiSlice<::ExternalObject>> & emit)
+{
+    const auto prefix_key = withTrailingSlash(storage.toKey(prefix));
+    std::optional<std::string> start_after_key;
+    if (!start_after.empty() && storage.object_storage->supportsStartAfterListing())
+        start_after_key = storage.toKey(start_after);
+
+    auto iterator = storage.object_storage->iterate(prefix_key, /* max_keys */ 0, /* with_tags */ false, start_after_key);
+    while (auto batch = iterator->getCurrentBatchAndScheduleNext())
+    {
+        std::vector<std::string> paths;
+        std::vector<::ExternalObject> objects;
+        paths.reserve(batch->size());
+        objects.reserve(batch->size());
+        for (const auto & object : *batch)
+        {
+            const auto & metadata = object->metadata.has_value()
+                ? *object->metadata
+                : storage.object_storage->getObjectMetadata(object->relative_path, /* with_tags */ false);
+            paths.push_back(storage.toPath(object->relative_path));
+            objects.push_back(::ExternalObject{
+                .path = KernelUtils::toDeltaString(paths.back()),
+                .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
+        }
+        emit(::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()});
+    }
+    return true;
 }
 
 void readObject(
@@ -145,48 +248,10 @@ void readObject(
     ::ExternalPushBytesFn push,
     ::EngineExecResult<::ExternalObjectMeta> * out)
 {
-    try
+    runCallback(context, out, [&](const ObjectStorageContext & storage)
     {
-        const auto & storage = *static_cast<const ObjectStorageContext *>(context);
-        const auto key = storage.toKey(KernelUtils::fromDeltaString(path));
-
-        auto metadata = storage.object_storage->tryGetObjectMetadata(key, /* with_tags */ false);
-        if (!metadata)
-        {
-            setFailure(out, ::FFIKernelError::FileNotFoundError, fmt::format("The object `{}` does not exist", key));
-            return;
-        }
-
-        const uint64_t size = metadata->size_bytes;
-        const uint64_t begin = std::min(offset, size);
-        const uint64_t end = size - begin < length ? size : begin + length;
-        if (begin < end)
-        {
-            auto in = storage.open(key, *metadata);
-            if (begin != 0)
-                in->seek(begin, SEEK_SET);
-            in->setReadUntilPosition(end);
-
-            uint64_t remaining = end - begin;
-            while (remaining != 0 && !in->eof())
-            {
-                const size_t bytes = std::min<uint64_t>(remaining, in->available());
-                push(sink, ::KernelBytesSlice{.ptr = reinterpret_cast<const uint8_t *>(in->position()), .len = bytes});
-                in->position() += bytes;
-                remaining -= bytes;
-            }
-            if (remaining != 0)
-                throw DB::Exception(DB::ErrorCodes::CANNOT_READ_ALL_DATA,
-                    "Read {} bytes instead of {} of the object `{}` from offset {}", end - begin - remaining, end - begin, key, begin);
-        }
-
-        out->tag = ::EngineExecResult<::ExternalObjectMeta>::Tag::Success;
-        out->success._0 = ::ExternalObjectMeta{.size = size, .last_modified_ms = toMilliseconds(*metadata)};
-    }
-    catch (...)
-    {
-        setCurrentExceptionFailure(out);
-    }
+        return readObjectImpl(storage, KernelUtils::fromDeltaString(path), offset, length, {sink, push});
+    });
 }
 
 void listObjects(
@@ -197,41 +262,10 @@ void listObjects(
     ::ExternalPushObjectsFn push,
     ::EngineExecResult<bool> * out)
 {
-    try
+    runCallback(context, out, [&](const ObjectStorageContext & storage)
     {
-        const auto & storage = *static_cast<const ObjectStorageContext *>(context);
-        const auto prefix_key = withTrailingSlash(storage.toKey(KernelUtils::fromDeltaString(prefix)));
-        std::optional<std::string> start_after_key;
-        if (start_after.len != 0 && storage.object_storage->supportsStartAfterListing())
-            start_after_key = storage.toKey(KernelUtils::fromDeltaString(start_after));
-
-        auto iterator = storage.object_storage->iterate(prefix_key, /* max_keys */ 0, /* with_tags */ false, start_after_key);
-        while (auto batch = iterator->getCurrentBatchAndScheduleNext())
-        {
-            std::vector<std::string> paths;
-            std::vector<::ExternalObject> objects;
-            paths.reserve(batch->size());
-            objects.reserve(batch->size());
-            for (const auto & object : *batch)
-            {
-                const auto & metadata = object->metadata.has_value()
-                    ? *object->metadata
-                    : storage.object_storage->getObjectMetadata(object->relative_path, /* with_tags */ false);
-                paths.push_back(storage.toPath(object->relative_path));
-                objects.push_back(::ExternalObject{
-                    .path = KernelUtils::toDeltaString(paths.back()),
-                    .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
-            }
-            push(sink, ::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()});
-        }
-
-        out->tag = ::EngineExecResult<bool>::Tag::Success;
-        out->success._0 = true;
-    }
-    catch (...)
-    {
-        setCurrentExceptionFailure(out);
-    }
+        return listObjectsImpl(storage, KernelUtils::fromDeltaString(prefix), KernelUtils::fromDeltaString(start_after), {sink, push});
+    });
 }
 
 void freeContext(void * context)
