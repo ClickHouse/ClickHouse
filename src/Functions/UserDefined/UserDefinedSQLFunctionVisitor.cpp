@@ -5,7 +5,6 @@
 #include <memory>
 #include <optional>
 #include <stack>
-#include <unordered_set>
 
 #include <fmt/format.h>
 
@@ -93,7 +92,7 @@ String makeFreshLambdaArgument(const IAST & expansion, const auto & reserved_nam
 /// the analyzer expands the SQL functions of `APPLY f` by itself and names the resulting columns after the original
 /// expression (`f(a)`), while the lambda makes it name them after the expanded body.
 /// Not if a lambda named `f` takes precedence over the SQL function in the analyzer.
-bool needsRewriteOfApplyOfSQLFunction(const ASTColumnsApplyTransformer & apply_transformer, const ContextPtr & context, const std::unordered_set<String> & shadowed_names) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+bool needsRewriteOfApplyOfSQLFunction(const ASTColumnsApplyTransformer & apply_transformer, const ContextPtr & context, const UnorderedSetWithMemoryTracking<String> & shadowed_names)
 {
     if (apply_transformer.lambda || apply_transformer.parameters || apply_transformer.func_name.empty())
         return false;
@@ -111,7 +110,7 @@ ASTPtr makeLambdaCallingFunction(const String & function_name, const String & la
 }
 
 /// Puts the expanded lambda instead of `APPLY f` if the materialization of `uuid_type_version` changes it.
-void setExpandedLambdaOfApply(ASTColumnsApplyTransformer & apply_transformer, const ASTPtr & expanded_lambda, const std::unordered_set<String> & shadowed_names) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+void setExpandedLambdaOfApply(ASTColumnsApplyTransformer & apply_transformer, const ASTPtr & expanded_lambda, const UnorderedSetWithMemoryTracking<String> & shadowed_names)
 {
     /// The lambdas declared in the rest of the query shadow the functions of the same name in the body.
     if (!applyUUIDTypeVersionInPlace(*expanded_lambda->clone(), 2, shadowed_names))
@@ -228,7 +227,7 @@ bool UserDefinedSQLFunctionVisitor::visitImpl(
         /// The expressions of `APPLY` used not to be expanded here, so the analyzer resolved a lambda of the same name
         /// before the SQL function. Keep that precedence for them. Elsewhere, the expansion is unchanged.
         if (inside_apply && lambda_names.contains(function->name))
-            return;
+            return has_replacement;
 
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
         LambdaPrecedence precedence{lambda_names, inside_apply ? &lambda_names : nullptr, lambda_names};

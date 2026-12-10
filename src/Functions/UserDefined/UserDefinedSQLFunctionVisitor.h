@@ -5,7 +5,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
-#include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -36,7 +36,7 @@ public:
 
 private:
     /// The type of `collectLambdaNames`.
-    using LambdaNames = std::unordered_set<String>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of `collectLambdaNames`
+    using LambdaNames = UnorderedSetWithMemoryTracking<String>;
 
     /// What the names of the parameters of a SQL function mean in a part of its body.
     struct Scope;

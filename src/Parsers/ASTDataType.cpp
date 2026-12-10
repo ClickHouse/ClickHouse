@@ -22,8 +22,8 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
-#include <unordered_set>
-#include <vector>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -62,7 +62,7 @@ bool isBareUUIDTypeName(const String & name)
     return equalsCaseInsensitiveString(name, "uuid");
 }
 
-using LambdaNames = std::unordered_set<String>;
+using LambdaNames = UnorderedSetWithMemoryTracking<String>;
 
 bool substituteBareUUIDInPlace(
     IAST & ast, bool in_table_function_position, std::string_view replacement, const LambdaNames * lambda_names = nullptr);
@@ -261,7 +261,7 @@ bool tableFunctionHasNamedStructureArgument(std::string_view name)
 ///
 /// This must follow the individual table-function signatures. In particular, a string which happens to look like
 /// a columns list is still data for `format(format, data)`, and must not be rewritten.
-std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_function)
+VectorWithMemoryTracking<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_function)
 {
     if (!table_function.arguments)
         return {};
@@ -294,7 +294,7 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
 
     const auto all_columns_list_arguments = [&arguments](size_t begin)
     {
-        std::vector<ASTPtr *> result;
+        VectorWithMemoryTracking<ASTPtr *> result;
         if (arguments.size() <= begin)
             return result;
         result.reserve(arguments.size() - begin);
@@ -309,9 +309,9 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
     /// `TableFunctionObjectStorage::parseArguments` and `AzureStorageParsedArguments::fromAST`), the `SETTINGS` clause,
     /// the first `extra_credentials(...)` and the trailing key-value arguments, such as `partition_strategy = 'hive'`,
     /// do not take a positional slot.
-    const auto azure_structure_argument = [&arguments](size_t first_argument) -> std::vector<ASTPtr *>
+    const auto azure_structure_argument = [&arguments](size_t first_argument) -> VectorWithMemoryTracking<ASTPtr *>
     {
-        std::vector<ASTPtr *> positional_arguments;
+        VectorWithMemoryTracking<ASTPtr *> positional_arguments;
         bool seen_settings = false;
         bool seen_extra_credentials = false;
         for (size_t index = first_argument; index < arguments.size(); ++index)
@@ -347,7 +347,7 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
     };
 
     if (equalsCaseInsensitiveString(table_function.name, "format"))
-        return arguments.size() == 3 ? std::vector{argument_at(1)} : std::vector<ASTPtr *>{};
+        return arguments.size() == 3 ? VectorWithMemoryTracking<ASTPtr *>{argument_at(1)} : VectorWithMemoryTracking<ASTPtr *>{};
     if (equalsCaseInsensitiveString(table_function.name, "generateRandom") || equalsCaseInsensitiveString(table_function.name, "input")
         || equalsCaseInsensitiveString(table_function.name, "null"))
         return {argument_at(0)};
@@ -355,7 +355,7 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
     /// (see `TableFunctionValues::parseArguments`); otherwise it is the first row. Folding a constant string
     /// expression there would change which overload the persisted query uses, so only a literal is rewritten.
     if (equalsCaseInsensitiveString(table_function.name, "values"))
-        return (arguments.size() > 1 && arguments[0]->as<ASTLiteral>()) ? std::vector{argument_at(0)} : std::vector<ASTPtr *>{};
+        return (arguments.size() > 1 && arguments[0]->as<ASTLiteral>()) ? VectorWithMemoryTracking<ASTPtr *>{argument_at(0)} : VectorWithMemoryTracking<ASTPtr *>{};
     if (equalsCaseInsensitiveString(table_function.name, "file") || equalsCaseInsensitiveString(table_function.name, "url")
         || equalsCaseInsensitiveString(table_function.name, "s3") || equalsCaseInsensitiveString(table_function.name, "gcs")
         || equalsCaseInsensitiveString(table_function.name, "oss") || equalsCaseInsensitiveString(table_function.name, "cosn")
@@ -395,15 +395,15 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
         || equalsCaseInsensitiveString(table_function.name, "paimonAzureCluster"))
         return azure_structure_argument(1);
     if (equalsCaseInsensitiveString(table_function.name, "mongodb"))
-        return arguments.size() == 3 || arguments.size() == 4 ? std::vector{argument_at(2)}
-            : arguments.size() >= 6 && arguments.size() <= 8  ? std::vector{argument_at(5)}
-                                                               : std::vector<ASTPtr *>{};
+        return arguments.size() == 3 || arguments.size() == 4 ? VectorWithMemoryTracking<ASTPtr *>{argument_at(2)}
+            : arguments.size() >= 6 && arguments.size() <= 8  ? VectorWithMemoryTracking<ASTPtr *>{argument_at(5)}
+                                                               : VectorWithMemoryTracking<ASTPtr *>{};
     if (equalsCaseInsensitiveString(table_function.name, "redis"))
         return {argument_at(2)};
     /// As in `TableFunctionYTsaurus::parseArguments`, the first `SETTINGS` clause does not take a positional slot.
     if (equalsCaseInsensitiveString(table_function.name, "ytsaurus"))
     {
-        std::vector<ASTPtr *> positional_arguments;
+        VectorWithMemoryTracking<ASTPtr *> positional_arguments;
         bool seen_settings = false;
         for (auto & argument : arguments)
         {
@@ -426,7 +426,7 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
 
 /// Fold every argument of the function into a string, recursively. Fails when any argument is not a
 /// constant string expression this folder understands.
-bool foldFunctionArgumentsToStrings(ASTFunction & function, std::vector<String> & values, const LambdaNames * lambda_names)
+bool foldFunctionArgumentsToStrings(ASTFunction & function, VectorWithMemoryTracking<String> & values, const LambdaNames * lambda_names)
 {
     values.clear();
     values.reserve(function.arguments->children.size());
@@ -506,7 +506,7 @@ bool foldConstantStringExpression(ASTPtr & argument, const LambdaNames * lambda_
 
     const auto is = [&](std::string_view name) { return equalsCaseInsensitiveString(function->name, name); };
 
-    std::vector<String> values;
+    VectorWithMemoryTracking<String> values;
 
     if (is("concat"))
     {
@@ -639,7 +639,7 @@ const ASTPtr * getNamedTableFunctionArgument(const ASTPtr & argument)
   * `uuid_type_version = 2`, or `UUID1` to pin the historical type.
   */
 /// Aliases of identifiers, as in `WITH f AS g`: alias -> name of the identifier.
-using IdentifierAliases = std::vector<std::pair<String, String>>;
+using IdentifierAliases = VectorWithMemoryTracking<std::pair<String, String>>;
 
 void collectLambdaNamesImpl(const IAST & ast, LambdaNames & lambda_names, IdentifierAliases & identifier_aliases)
 {
@@ -674,7 +674,7 @@ void collectLambdaNamesImpl(const IAST & ast, LambdaNames & lambda_names, Identi
 }
 
 /// A call `f('UUID')` of such a name passes an ordinary string, not a type name.
-void collectLambdaNames(const IAST & ast, std::unordered_set<String> & lambda_names)
+void collectLambdaNames(const IAST & ast, UnorderedSetWithMemoryTracking<String> & lambda_names)
 {
     IdentifierAliases identifier_aliases;
     collectLambdaNamesImpl(ast, lambda_names, identifier_aliases);

@@ -2,7 +2,7 @@
 
 #include <Parsers/ASTExpressionList.h>
 
-#include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -56,7 +56,7 @@ bool applyUUIDTypeVersionInPlace(IAST & ast, UInt64 uuid_type_version);
 /** The same, for a subtree taken out of a larger query: `outer_lambda_names` are the names of the lambdas declared in
   * the rest of the query (see `collectLambdaNames`), which take precedence over the functions of the same name.
   */
-bool applyUUIDTypeVersionInPlace(IAST & ast, UInt64 uuid_type_version, const std::unordered_set<String> & outer_lambda_names);
+bool applyUUIDTypeVersionInPlace(IAST & ast, UInt64 uuid_type_version, const UnorderedSetWithMemoryTracking<String> & outer_lambda_names);
 
 /** Rewrites every bare `UUID` type name in an AST subtree to its explicit historical alias `UUID1`, in the same
   * places `applyUUIDTypeVersionInPlace` rewrites it to `UUID2` (data types and type names in string literals).
@@ -71,7 +71,7 @@ bool pinHistoricalUUIDTypeNamesInPlace(IAST & ast);
   * aliases of identifiers that lead to them, as in `WITH (x -> x) AS f, f AS g`. Such a lambda takes precedence over
   * a function of the same name. Lambda scopes are not tracked, so the result is conservative.
   */
-void collectLambdaNames(const IAST & ast, std::unordered_set<String> & lambda_names);
+void collectLambdaNames(const IAST & ast, UnorderedSetWithMemoryTracking<String> & lambda_names);
 
 template <typename... Args>
 boost::intrusive_ptr<ASTDataType> makeASTDataType(const String & name, Args &&... args)
