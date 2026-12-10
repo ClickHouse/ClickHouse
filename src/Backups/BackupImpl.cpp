@@ -553,23 +553,25 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
                     backup_name_for_logging,
                     base_params.backup_info.toStringForLogging());
         }
-        base_backup = BackupFactory::instance().createBackup(base_params);
+        auto opened_base_backup = BackupFactory::instance().createBackup(base_params);
 
-        if ((open_mode == OpenMode::READ) && (base_backup_uuid != base_backup->getUUID()))
+        if ((open_mode == OpenMode::READ) && (base_backup_uuid != opened_base_backup->getUUID()))
         {
             throw Exception(
                 ErrorCodes::WRONG_BASE_BACKUP,
                 "Backup {}: The base backup {} has different UUID ({} != {})",
                 backup_name_for_logging,
-                base_backup->getNameForLogging(),
-                toString(base_backup->getUUID()),
+                opened_base_backup->getNameForLogging(),
+                toString(opened_base_backup->getUUID()),
                 (base_backup_uuid ? toString(*base_backup_uuid) : ""));
         }
 
         if (open_mode == OpenMode::READ)
-            base_params.base_backup_chain->add(base_backup->getUUID());
+            base_params.base_backup_chain->add(opened_base_backup->getUUID());
 
-        base_backup_uuid = base_backup->getUUID();
+        /// Cached only after the checks pass, so a base that fails them is checked again on the next call.
+        base_backup_uuid = opened_base_backup->getUUID();
+        base_backup = std::move(opened_base_backup);
     }
     return base_backup;
 }

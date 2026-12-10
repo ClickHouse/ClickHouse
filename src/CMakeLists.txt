@@ -180,6 +180,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)
@@ -1074,6 +1078,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1152,12 +1158,10 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    macro (grep_wyrd_gtest_sources BASE_DIR DST_VAR)
-        file(GLOB_RECURSE "${DST_VAR}" CONFIGURE_DEPENDS RELATIVE "${BASE_DIR}" "gtest_wyrd*.cpp")
-    endmacro()
-
-    # attach all wyrd gtest sources
-    grep_wyrd_gtest_sources("${ClickHouse_SOURCE_DIR}/src" wyrd_gtest_sources)
+    # attach all wyrd gtest sources. They are a subset of `dbms_gtest_sources`, so it saves another recursive glob
+    # over `src`, here and in the check of globs that runs at every build.
+    set(wyrd_gtest_sources ${dbms_gtest_sources})
+    list(FILTER wyrd_gtest_sources INCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
 
     # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`

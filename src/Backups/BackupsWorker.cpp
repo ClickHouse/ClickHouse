@@ -159,6 +159,49 @@ namespace
         return status == BackupStatus::RESTORING;
     }
 
+    /// Lets other hosts know that the current host has finished its work successfully.
+    /// The initiator waits for other hosts first, and then removes the coordination info.
+    void finishCoordinationOnSuccess(IBackupOrRestoreCoordination & coordination, bool is_internal)
+    {
+        if (!is_internal)
+            coordination.waitOtherHostsFinish(/* throw_if_error = */ true);
+
+        /// Let other hosts know that the current host has finished its work.
+        coordination.finish(/* throw_if_error = */ true);
+
+        if (!is_internal)
+        {
+            /// All the hosts working on this backup or restore have finished their work, so we can remove the coordination info now.
+            if (!coordination.allHostsFinished())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
+            coordination.cleanup(/* throw_if_error = */ true);
+        }
+    }
+
+    /// Lets other hosts know that the current host has encountered an error and has finished its work.
+    void reportErrorAndFinish(IBackupOrRestoreCoordination & coordination, std::exception_ptr exception, bool is_internal)
+    {
+        /// Let other hosts know we got an error.
+        coordination.setError(std::move(exception), /* throw_if_error = */ false);
+
+        /// Let other hosts know that the current host has finished its work.
+        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
+        if (coordination.isErrorSet())
+        {
+            if (!is_internal && coordination.isQuerySentToOtherHosts())
+                coordination.waitOtherHostsFinish(/* throw_if_error = */ false);
+            coordination.finish(/* throw_if_error = */ false);
+        }
+    }
+
+    /// Returns true if the backup or restore has failed and the current host is the last host which was working on it,
+    /// so it's fine to remove what it has left behind.
+    bool mayCleanupAfterError(const IBackupOrRestoreCoordination & coordination)
+    {
+        return coordination.isErrorSet()
+            && (coordination.isQuerySentToOtherHosts() ? coordination.allHostsFinished() : coordination.finished());
+    }
+
     /// A host fills the unqualified names from its address's `default_database`, or else from its own
     /// default database, so without an address default they are resolved here, as `executeDDLQueryOnCluster` does.
     void setCurrentDatabaseForOtherHosts(
@@ -199,6 +242,16 @@ namespace
             backup_info.copyS3CredentialsTo(effective_base_backup_info, context);
 
         BackupFactory::instance().checkSourceAccess(effective_base_backup_info, context, IBackup::OpenMode::READ);
+    }
+
+    /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
+    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
+    {
+        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        {
+            if (process_list_element)
+                process_list_element->checkTimeLimit();
+        }
     }
 
     /// We use slightly different read and write settings for backup/restore
@@ -456,6 +509,9 @@ struct BackupsWorker::BackupStarter
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
 
+        /// `BACKUP ... ASYNC` works after the request has ended.
+        backup_context->resetClientRequestCallbacks();
+
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
         /// so they reach the `used_privileges`/`missing_privileges` columns of `system.query_log`.
@@ -642,19 +698,7 @@ struct BackupsWorker::BackupStarter
         backups_worker.doBackup(backup, backup_query, backup_id, backup_settings, backup_coordination, backup_context,
                                 on_cluster, cluster);
 
-        if (!is_internal_backup)
-            backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
-
-        /// Let other hosts know that the current host has finished its work.
-        backup_coordination->finish(/* throw_if_error = */ true);
-
-        if (!is_internal_backup)
-        {
-            /// All the hosts working on this backup have finished their work, so we can remove the coordination info now.
-            if (!backup_coordination->allHostsFinished())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
-            backup_coordination->cleanup(/* throw_if_error = */ true);
-        }
+        finishCoordinationOnSuccess(*backup_coordination, is_internal_backup);
 
         backup.reset();
         backup_coordination.reset();
@@ -673,23 +717,12 @@ struct BackupsWorker::BackupStarter
 
         bool backup_is_corrupted = (backup && backup->setIsCorrupted());
 
-        /// Let other hosts know we got an error.
         if (backup_coordination)
-            backup_coordination->setError(std::current_exception(), /* throw_if_error = */ false);
-
-        /// Let other hosts know that the current host has finished its work.
-        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
-        if (backup_coordination && backup_coordination->isErrorSet())
-        {
-            if (!is_internal_backup && backup_coordination->isBackupQuerySentToOtherHosts())
-                backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ false);
-            backup_coordination->finish(/* throw_if_error = */ false);
-        }
+            reportErrorAndFinish(*backup_coordination, std::current_exception(), is_internal_backup);
 
         /// Remove files of the corrupted backup.
         bool can_remove_files_in_backup = backup && backup_is_corrupted
-            && backup_coordination && backup_coordination->isErrorSet() &&
-            (backup_coordination->isBackupQuerySentToOtherHosts() ? backup_coordination->allHostsFinished() : backup_coordination->finished());
+            && backup_coordination && mayCleanupAfterError(*backup_coordination);
 
         if (can_remove_files_in_backup && backups_worker.remove_backup_files_after_failure)
             backup->tryRemoveAllFiles();
@@ -700,8 +733,7 @@ struct BackupsWorker::BackupStarter
         backup.reset();
 
         /// It's fine to remove the coordination info if the current host is the last host which was working on this backup.
-        bool should_cleanup_coordination = backup_coordination && backup_coordination->isErrorSet() &&
-            (backup_coordination->isBackupQuerySentToOtherHosts() ? backup_coordination->allHostsFinished() : backup_coordination->finished());
+        bool should_cleanup_coordination = backup_coordination && mayCleanupAfterError(*backup_coordination);
 
         if (should_cleanup_coordination)
             backup_coordination->cleanup(/* throw_if_error = */ false);
@@ -887,7 +919,7 @@ void BackupsWorker::doBackup(
         sendQueryToOtherHosts(*backup_query, cluster, backup_settings.shard_num, backup_settings.replica_num,
                               context, required_access, backup_coordination->getOnClusterInitializationKeeperRetriesInfo());
         context->onQueryExecutionStarted();
-        backup_coordination->setBackupQueryIsSentToOtherHosts();
+        backup_coordination->setQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have written their backup entries.
         backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
@@ -1172,6 +1204,9 @@ struct BackupsWorker::RestoreStarter
         restore_settings = RestoreSettings::fromRestoreQuery(*restore_query);
         restore_context->makeQueryContext();
 
+        /// `RESTORE ... ASYNC` works after the request has ended.
+        restore_context->resetClientRequestCallbacks();
+
         /// `makeQueryContext` above reset `restore_context` to a fresh, empty `QueryPrivilegesInfo`. Account the
         /// privileges checked while restoring (in `RestorerFromBackup::checkAccessForObjectsFoundInBackup` and
         /// when creating databases/tables from the backup, all of which run on copies of `restore_context`) to the
@@ -1260,19 +1295,7 @@ struct BackupsWorker::RestoreStarter
         backups_worker.doRestore(restore_query, restore_id, backup_info, restore_settings, restore_coordination, restore_context,
                                  on_cluster, cluster);
 
-        if (!is_internal_restore)
-            restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
-
-        /// Let other hosts know that the current host has finished its work.
-        restore_coordination->finish(/* throw_if_error = */ true);
-
-        if (!is_internal_restore)
-        {
-            /// All the hosts working on this backup have finished their work, so we can remove the coordination info now.
-            if (!restore_coordination->allHostsFinished())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
-            restore_coordination->cleanup(/* throw_if_error = */ true);
-        }
+        finishCoordinationOnSuccess(*restore_coordination, is_internal_restore);
 
         restore_coordination.reset();
 
@@ -1285,22 +1308,11 @@ struct BackupsWorker::RestoreStarter
         /// Something bad happened, some data were not restored.
         tryLogCurrentException(backups_worker.log, fmt::format("Failed to restore from {} {}", (is_internal_restore ? "internal backup" : "backup"), backup_name_for_logging));
 
-        /// Let other hosts know we got an error.
         if (restore_coordination)
-            restore_coordination->setError(std::current_exception(), /* throw_if_error = */ false);
-
-        /// Let other hosts know that the current host has finished its work.
-        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
-        if (restore_coordination && restore_coordination->isErrorSet())
-        {
-            if (!is_internal_restore && restore_coordination->isRestoreQuerySentToOtherHosts())
-                restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ false);
-            restore_coordination->finish(/* throw_if_error = */ false);
-        }
+            reportErrorAndFinish(*restore_coordination, std::current_exception(), is_internal_restore);
 
         /// It's fine to remove the coordination info if the current host is the last host which was working on this restore.
-        bool should_cleanup_coordination = restore_coordination && restore_coordination->isErrorSet() &&
-            (restore_coordination->isRestoreQuerySentToOtherHosts() ? restore_coordination->allHostsFinished() : restore_coordination->finished());
+        bool should_cleanup_coordination = restore_coordination && mayCleanupAfterError(*restore_coordination);
 
         if (should_cleanup_coordination)
             restore_coordination->cleanup(/* throw_if_error = */ false);
@@ -1428,6 +1440,8 @@ void BackupsWorker::doRestore(
             RestorerFromBackup dummy_restorer{restore_elements, restore_settings, nullptr, backup, context, getThreadPool(ThreadPoolId::RESTORE), {}};
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
+
+        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.
@@ -1438,7 +1452,7 @@ void BackupsWorker::doRestore(
         sendQueryToOtherHosts(*restore_query, cluster, restore_settings.shard_num, restore_settings.replica_num,
                               context, {}, restore_coordination->getOnClusterInitializationKeeperRetriesInfo());
         context->onQueryExecutionStarted();
-        restore_coordination->setRestoreQueryIsSentToOtherHosts();
+        restore_coordination->setQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have done with their restoring work.
         restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
