@@ -888,13 +888,9 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
             || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER)
             return std::nullopt;
 
-        /// Statistics of these types are the exact extremes in `min` / `max` order; strings may be truncated, floats
-        /// omit `nan`, and `Bool` or physical `BOOLEAN` statistics can hold integers above 1.
-        const DataTypePtr type = removeNullable(sample_block->getByPosition(i).type);
-        const WhichDataType which(type);
-        if (isBool(type) || column_info.decoder.physical_type == parq::Type::BOOLEAN
-            || !(which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32()
-                || which.isDateTime() || which.isDateTime64() || which.isDecimal()))
+        /// Physical `BOOLEAN` statistics can hold integers above 1, like those of `Bool`.
+        if (!FormatFilterInfo::canTakeMinMaxFromStatistics(sample_block->getByPosition(i).type)
+            || column_info.decoder.physical_type == parq::Type::BOOLEAN)
             return std::nullopt;
 
         columns_info[i] = &column_info;

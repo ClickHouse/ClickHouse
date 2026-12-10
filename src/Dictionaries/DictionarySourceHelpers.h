@@ -64,6 +64,10 @@ void checkExternalDictionaryQueryConditionPlaceholder(const String & query, cons
 /// ASCII. It is called together with `checkExternalDictionaryQueryIsSelect` or `checkExternalDictionaryLoadQueryIsSelect`, after them.
 void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description);
 
+/// Throws `PATH_ACCESS_DENIED` unless `path` is inside `user_files_path`. A symlink inside `user_files_path`
+/// that leaves it is followed, but a `..` after such a symlink cannot be used to step out.
+void checkDictionarySourcePathIsInsideUserFiles(const String & path, const String & user_files_path);
+
 /** A stream, adds additional columns to each block that it will read from inner stream.
      *
      *  block_to_add rows size must be equal to final sum rows size of all inner stream blocks.
