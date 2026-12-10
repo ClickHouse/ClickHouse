@@ -1775,10 +1775,17 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     const auto truncate_over_long_source_ids
         = getSourceIdsOfTruncateOverLong(metadata_object, schema_processor.getIcebergTableSchemaById(table_state_snapshot->schema_id));
 
-    for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
+    /// Read ahead on the IO thread pool as in `totalRows`, parsed in order on this thread.
+    const auto query_status = context->getProcessListElement();
+    Iceberg::ManifestFilesPrefetcher manifests(object_storage, persistent_components, context, log, data_snapshot->manifest_list_entries);
+    while (auto fetch = manifests.take())
     {
+        /// The walk runs during planning, before any pipeline, so it checks `KILL QUERY` and the time limit itself.
+        if (query_status)
+            query_status->checkTimeLimit();
+
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
+            fetch->get(), persistent_components, context, fetch->key(), table_state_snapshot->schema_id,
             data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
@@ -1840,10 +1847,17 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
     /// read must be able to prune the deferred columns. Prove that for every file of the snapshot:
     /// all data files are Parquet or Vortex, none needs schema evolution, and there are no equality deletes.
     /// The manifest files are cached, and the read itself traverses them anyway.
-    for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
+    /// Read ahead on the IO thread pool as in `totalRows`, parsed in order on this thread.
+    const auto query_status = context->getProcessListElement();
+    Iceberg::ManifestFilesPrefetcher manifests(object_storage, persistent_components, context, log, data_snapshot->manifest_list_entries);
+    while (auto fetch = manifests.take())
     {
+        /// The walk runs during planning, before any pipeline, so it checks `KILL QUERY` and the time limit itself.
+        if (query_status)
+            query_status->checkTimeLimit();
+
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
+            fetch->get(), persistent_components, context, fetch->key(), table_state_snapshot->schema_id,
             data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesEligibleForLazyMaterialization(table_state_snapshot->schema_id))
@@ -2180,10 +2194,12 @@ std::optional<size_t> IcebergMetadata::totalBytes(ContextPtr local_context) cons
         return actual_data_snapshot->total_bytes;
 
     Int64 result = 0;
-    for (const auto & manifest_list_entry : actual_data_snapshot->manifest_list_entries)
+    Iceberg::ManifestFilesPrefetcher manifests(
+        object_storage, persistent_components, local_context, log, actual_data_snapshot->manifest_list_entries);
+    while (auto fetch = manifests.take())
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
-            object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id,
+            fetch->get(), persistent_components, local_context, fetch->key(), actual_table_state_snapshot.schema_id,
             actual_data_snapshot->legacy_schema_scope);
         auto count = manifest_file_ptr.getBytesCountInAllDataFilesExcludingDeleted();
         if (!count.has_value())
