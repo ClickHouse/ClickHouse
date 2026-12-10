@@ -71,7 +71,7 @@ The specialized codec depends on the column type:
 - `ALP` for `Float32` and `Float64`.
 - Other types, such as `String`, have no specialized codec, so only the default codec is tried. The fallback to `NONE` applies to them too.
 
-To keep merges fast, this is done on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks. The blocks in between reuse its winner.
+To keep merges fast, not every block is tried with every codec. In each run of [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks, 8 by default, one block is sampled and its winner is remembered for the others. A block on which the winner stops doing well is tried again with every codec.
 
 Selection runs during merges and mutations, where the data is rewritten anyway. Inserts always write with the default codec. A freshly inserted part therefore shows only the default codec. Its blocks get their own codecs when the part is merged. [`OPTIMIZE TABLE`](/reference/statements/optimize) starts a merge right away, as in the example above.
 
