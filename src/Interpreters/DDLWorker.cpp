@@ -1611,6 +1611,7 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
 {
     auto replicas = zookeeper->getChildren(replicas_dir);
     static constexpr Int64 REPLICA_MAX_INACTIVE_SECONDS = 86400;
+    const bool check_stat = zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT);
     UnorderedMapWithMemoryTracking<String, InactiveReplica> still_inactive_replicas;
     for (const auto & replica : replicas)
     {
@@ -1631,12 +1632,13 @@ void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeper
 
             /// Replica was not active for too long, let's cleanup to avoid polluting Keeper with
             /// removed replicas
-            if (first_seen_seconds + REPLICA_MAX_INACTIVE_SECONDS < current_time_seconds)
+            /// Without `CheckStat` a node never set since its creation (version 0) cannot be told from its re-creation.
+            if (first_seen_seconds + REPLICA_MAX_INACTIVE_SECONDS < current_time_seconds && (check_stat || stat.version != 0))
             {
                 LOG_INFO(log, "Replica {} is stale, removing it", replica);
                 Coordination::Requests ops;
                 /// Only the node that was read: not created again (czxid), not claimed since (version, cversion).
-                if (zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
+                if (check_stat)
                     ops.emplace_back(zkutil::makeCheckRequest(replica_path, stat.version, /*not_exists=*/ false, Coordination::Stat{
                         .czxid = stat.czxid, .mzxid = -1, .ctime = -1, .mtime = -1, .version = -1, .cversion = stat.cversion,
                         .aversion = -1, .ephemeralOwner = -1, .dataLength = -1, .numChildren = -1, .pzxid = -1}));
