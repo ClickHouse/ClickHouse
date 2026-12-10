@@ -1674,12 +1674,37 @@ SingleStatisticsDescription makeHistogramDescription(UInt64 mcv_values)
     return SingleStatisticsDescription(StatisticsType::Histogram, makeHistogramAST(mcv_values), false);
 }
 
-ColumnStatisticsPtr createHistogramStats(const DataTypePtr & data_type, UInt64 mcv_values)
+/// The description of `histogram(histogram_mcv_values)`, unless it is not set, and of the statistics of `other_types` over
+/// `data_type`.
+ColumnStatisticsDescription makeStatisticsDescription(
+    const DataTypePtr & data_type, std::optional<UInt64> histogram_mcv_values, const std::vector<StatisticsType> & other_types = {})
 {
     ColumnStatisticsDescription desc;
     desc.data_type = data_type;
-    desc.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(mcv_values));
-    return MergeTreeStatisticsFactory::instance().get(desc);
+    if (histogram_mcv_values)
+        desc.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(*histogram_mcv_values));
+    for (auto type : other_types)
+        desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, nullptr, false));
+    return desc;
+}
+
+/// Empty statistics of `histogram(mcv_values)` and of `other_types` over `data_type`.
+ColumnStatisticsPtr
+createHistogramStats(const DataTypePtr & data_type, UInt64 mcv_values, const std::vector<StatisticsType> & other_types = {})
+{
+    return MergeTreeStatisticsFactory::instance().get(makeStatisticsDescription(data_type, mcv_values, other_types));
+}
+
+/// Statistics of `histogram(mcv_values)` built over `rows` rows of `data_type`, the i-th of which is `value_of_row(i)`.
+ColumnStatisticsPtr
+buildHistogramStats(const DataTypePtr & data_type, UInt64 mcv_values, size_t rows, const std::function<Field(size_t)> & value_of_row)
+{
+    auto stats = createHistogramStats(data_type, mcv_values);
+    MutableColumnPtr column = data_type->createColumn();
+    for (size_t i = 0; i < rows; ++i)
+        column->insert(value_of_row(i));
+    stats->build(std::move(column));
+    return stats;
 }
 
 String serializeStatistics(const ColumnStatisticsPtr & stats)
@@ -2126,12 +2151,11 @@ TEST(Statistics, HistogramParametersAndTypes)
 
     /// `Decimal` values are projected to `Float64` with their scale, so a `Float64` value is compared with the value of the
     /// `Decimal`. In SQL, the estimator converts the literal to the column type first.
-    const auto decimal_type = DataTypeFactory::instance().get("Decimal(18, 2)");
-    MutableColumnPtr decimal_column = decimal_type->createColumn();
-    for (Int64 i = 0; i < 10; ++i)
-        decimal_column->insert(DecimalField<Decimal64>(Decimal64(i * 150), 2));
-    auto decimal_stats = createHistogramStats(decimal_type, 64);
-    decimal_stats->build(std::move(decimal_column));
+    const auto decimal_stats = buildHistogramStats(
+        DataTypeFactory::instance().get("Decimal(18, 2)"),
+        64,
+        10,
+        [](size_t i) { return Field(DecimalField<Decimal64>(Decimal64(static_cast<Int64>(i) * 150), 2)); });
     EXPECT_DOUBLE_EQ(*decimal_stats->estimateLess(Field(Float64(4.5))), 3.0);
     EXPECT_DOUBLE_EQ(*decimal_stats->estimateLessOrEqual(Field(Float64(4.5))), 4.0);
 }
@@ -2240,6 +2264,13 @@ std::map<Float64, UInt64> aggregateSpill(const HistogramFrequentValues::Spill & 
     return result;
 }
 
+/// Adds the counts of `other` to `counts`.
+void addCounts(std::map<Float64, UInt64> & counts, const std::map<Float64, UInt64> & other)
+{
+    for (const auto & [value, count] : other)
+        counts[value] += count;
+}
+
 void expectSameState(const HistogramFrequentValues & actual, const ReferenceFrequentValues & expected)
 {
     std::map<Float64, UInt64> actual_counters;
@@ -2259,28 +2290,39 @@ void expectSameState(const HistogramFrequentValues & actual, const ReferenceFreq
     ASSERT_EQ(actual.size(), expected.counters.size());
 }
 
-/// How many tracked values `checkPurgedRowsBounds` saw of each kind.
+/// How many tracked values `checkAgainstTrueCounts` saw of each kind.
 struct PurgedRowsCoverage
 {
     size_t tracked_from_first_row = 0;
     size_t entered_again = 0;
 };
 
-/// For every tracked value: counter + purged rows <= true count <= counter + maximum error, with equality on the left if
-/// the value was tracked from its first row. Untracked values occur at most maximum error times.
-void checkPurgedRowsBounds(
+/// Checks `actual` against the true counts of its rows and against `spilled`, the weight that the purges of the summary and
+/// of the summaries merged into it evicted. Every row is either counted or spilled. For every tracked value: counter +
+/// purged rows <= true count <= counter + maximum error, with equality on the left if the value was tracked from its first
+/// row, and its purged rows were spilled. Untracked values occur at most maximum error times. Every purge evicts at least
+/// its subtracted count from each of `capacity + 1` counters.
+void checkAgainstTrueCounts(
     const HistogramFrequentValues & actual,
     const ReferenceFrequentValues & expected,
     const std::map<Float64, UInt64> & truth,
+    const std::map<Float64, UInt64> & spilled,
     PurgedRowsCoverage & coverage)
 {
     const UInt64 maximum_error = actual.getMaximumError();
+    auto spilled_rows = [&](Float64 value)
+    {
+        const auto it = spilled.find(value);
+        return it == spilled.end() ? UInt64{0} : it->second;
+    };
     std::set<Float64> tracked;
     for (const auto & item : actual.getSortedItems())
     {
         SCOPED_TRACE(fmt::format("tracked value {}", item.value));
         tracked.insert(item.value);
         const UInt64 true_count = truth.at(item.value);
+        ASSERT_EQ(item.count + spilled_rows(item.value), true_count);
+        ASSERT_LE(item.purged_rows, spilled_rows(item.value));
         ASSERT_LE(item.purged_rows, maximum_error);
         ASSERT_LE(item.count + item.purged_rows, true_count);
         ASSERT_LE(true_count, item.count + maximum_error);
@@ -2294,9 +2336,21 @@ void checkPurgedRowsBounds(
             ++coverage.tracked_from_first_row;
         }
     }
+    UInt64 rows = 0;
     for (const auto & [value, count] : truth)
+    {
+        rows += count;
         if (!tracked.contains(value))
+        {
+            ASSERT_EQ(spilled_rows(value), count);
             ASSERT_LE(count, maximum_error);
+        }
+    }
+    UInt64 total_spilled = 0;
+    for (const auto & [_, weight] : spilled)
+        total_spilled += weight;
+    ASSERT_EQ(actual.getRetainedWeight() + total_spilled, rows);
+    ASSERT_LE(maximum_error * (actual.getCapacity() + 1), total_spilled);
 }
 
 HistogramFrequentValues roundTripFrequentValues(const HistogramFrequentValues & summary)
@@ -2401,63 +2455,6 @@ TEST(Statistics, HistogramFrequentValuesPurgeKeepsTheMostCommonValues)
     EXPECT_EQ(counting.getMaximumError(), 1u);
 }
 
-TEST(Statistics, HistogramFrequentValuesSpillAccounting)
-{
-    for (auto kind : {StreamKind::Zipf, StreamKind::ManyValues})
-    {
-        for (UInt64 requested : {UInt64(1), UInt64(10), UInt64(100), UInt64(768)})
-        {
-            SCOPED_TRACE(fmt::format("kind {}, requested {}", static_cast<int>(kind), requested));
-            const auto values = generateStream(kind, kind == StreamKind::ManyValues ? 60000 : 30000, requested);
-            HistogramFrequentValues summary(requested);
-            HistogramFrequentValues::Spill spill;
-            std::map<Float64, UInt64> truth;
-            for (Float64 value : values)
-            {
-                summary.update(value, spill);
-                ++truth[value];
-            }
-            /// Many values are purged while counting.
-            if (kind == StreamKind::ManyValues)
-                ASSERT_GT(summary.getMaximumError(), 0u);
-
-            for (bool finalized : {false, true})
-            {
-                SCOPED_TRACE(finalized);
-                if (finalized)
-                {
-                    summary.finalize(spill);
-                    ASSERT_TRUE(summary.isFinal());
-                    ASSERT_GT(summary.getMaximumError(), 0u);
-                }
-
-                /// Every row is either retained in a counter or spilled exactly once.
-                const auto spilled = aggregateSpill(spill);
-                UInt64 total_spilled = 0;
-                for (const auto & [_, weight] : spilled)
-                    total_spilled += weight;
-                EXPECT_EQ(summary.getRetainedWeight() + total_spilled, values.size());
-
-                std::map<Float64, UInt64> counters;
-                for (const auto & item : summary.getSortedItems())
-                {
-                    counters.emplace(item.value, item.count);
-                    /// The purged rows of a value were spilled.
-                    ASSERT_LE(item.purged_rows, spilled.contains(item.value) ? spilled.at(item.value) : 0);
-                }
-                for (const auto & [value, count] : truth)
-                {
-                    const UInt64 counter = counters.contains(value) ? counters.at(value) : 0;
-                    const UInt64 value_spilled = spilled.contains(value) ? spilled.at(value) : 0;
-                    ASSERT_EQ(counter + value_spilled, count);
-                    ASSERT_LE(value_spilled, summary.getMaximumError());
-                }
-                EXPECT_LE(summary.getMaximumError() * (summary.getCapacity() + 1), total_spilled);
-            }
-        }
-    }
-}
-
 TEST(Statistics, HistogramFrequentValuesPurgedRows)
 {
     /// Capacity 6. 0 is every other row and the other rows are distinct. `finalize` subtracts the counter of the 7th most
@@ -2520,6 +2517,7 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
 {
     PurgedRowsCoverage coverage;
     size_t purged_while_counting = 0;
+    size_t self_merges_with_purged_rows = 0;
     const std::vector<StreamKind> kinds
         = {StreamKind::Zipf, StreamKind::Uniform, StreamKind::ManyValues, StreamKind::Zipf, StreamKind::ManyValues, StreamKind::Uniform};
     for (UInt64 seed = 1; seed <= 6; ++seed)
@@ -2531,20 +2529,24 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
         const size_t rows = kind == StreamKind::ManyValues ? 60000 : 20000;
         const auto values = generateStream(kind, rows, seed);
 
-        /// Build final parts, then merge them in a random tree with random round trips, comparing every step.
+        /// Build final parts, then merge them in a random tree with random round trips and merges of a part into itself,
+        /// comparing every step with the reference and with the true counts.
         struct Node
         {
             HistogramFrequentValues actual;
             ReferenceFrequentValues expected;
             /// The true counts of the rows of the node.
             std::map<Float64, UInt64> truth;
+            /// The weight that the purges of the node and of the nodes merged into it evicted.
+            std::map<Float64, UInt64> spilled;
         };
         std::vector<Node> nodes;
         size_t begin = 0;
         while (begin < values.size())
         {
             const size_t end = std::min(values.size(), begin + 1 + random.below(rows * 3 / 10));
-            Node node{HistogramFrequentValues(requested), ReferenceFrequentValues(HistogramFrequentValues::getCapacityFor(requested)), {}};
+            Node node{
+                HistogramFrequentValues(requested), ReferenceFrequentValues(HistogramFrequentValues::getCapacityFor(requested)), {}, {}};
             HistogramFrequentValues::Spill spill;
             for (size_t i = begin; i < end; ++i)
             {
@@ -2552,19 +2554,42 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
                 node.expected.update(values[i]);
                 ++node.truth[values[i]];
             }
+            node.spilled = aggregateSpill(spill);
             expectSameState(node.actual, node.expected);
-            ASSERT_EQ(aggregateSpill(spill), node.expected.spilled);
-            checkPurgedRowsBounds(node.actual, node.expected, node.truth, coverage);
+            ASSERT_EQ(node.spilled, node.expected.spilled);
+            checkAgainstTrueCounts(node.actual, node.expected, node.truth, node.spilled, coverage);
             purged_while_counting += !spill.empty();
 
             node.actual.finalize(spill);
             node.expected.finalize();
+            node.spilled = aggregateSpill(spill);
             expectSameState(node.actual, node.expected);
-            ASSERT_EQ(aggregateSpill(spill), node.expected.spilled);
-            checkPurgedRowsBounds(node.actual, node.expected, node.truth, coverage);
+            ASSERT_EQ(node.spilled, node.expected.spilled);
+            checkAgainstTrueCounts(node.actual, node.expected, node.truth, node.spilled, coverage);
             nodes.push_back(std::move(node));
             begin = end;
         }
+
+        /// Merges the summary `other` into the one of `node`, and the reference, the true counts and the spilled weight of
+        /// `other` into those of `node`, and compares them.
+        auto merge = [&](Node & node,
+                         const HistogramFrequentValues & other,
+                         const ReferenceFrequentValues & other_expected,
+                         const std::map<Float64, UInt64> & other_truth,
+                         const std::map<Float64, UInt64> & other_spilled)
+        {
+            node.expected.spilled.clear();
+            HistogramFrequentValues::Spill spill;
+            node.actual.merge(other, spill);
+            node.expected.merge(other_expected);
+            const auto merge_spilled = aggregateSpill(spill);
+            addCounts(node.truth, other_truth);
+            addCounts(node.spilled, other_spilled);
+            addCounts(node.spilled, merge_spilled);
+            expectSameState(node.actual, node.expected);
+            ASSERT_EQ(merge_spilled, node.expected.spilled);
+            checkAgainstTrueCounts(node.actual, node.expected, node.truth, node.spilled, coverage);
+        };
 
         while (nodes.size() > 1)
         {
@@ -2580,25 +2605,30 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
             if (random.below(2))
                 right.actual = roundTripFrequentValues(right.actual);
 
-            left.expected.spilled.clear();
-            HistogramFrequentValues::Spill spill;
-            left.actual.merge(right.actual, spill);
-            left.expected.merge(right.expected);
-            for (const auto & [value, count] : right.truth)
-                left.truth[value] += count;
-            expectSameState(left.actual, left.expected);
-            ASSERT_EQ(aggregateSpill(spill), left.expected.spilled);
-            checkPurgedRowsBounds(left.actual, left.expected, left.truth, coverage);
+            ASSERT_NO_FATAL_FAILURE(merge(left, right.actual, right.expected, right.truth, right.spilled));
+
+            /// Merging a summary into itself gives the same as merging a copy of it.
+            if (random.below(4) == 0)
+            {
+                const auto items = left.actual.getSortedItems();
+                self_merges_with_purged_rows
+                    += std::any_of(items.begin(), items.end(), [](const auto & item) { return item.purged_rows > 0; });
+                const auto expected = left.expected;
+                const auto truth = left.truth;
+                const auto spilled = left.spilled;
+                ASSERT_NO_FATAL_FAILURE(merge(left, left.actual, expected, truth, spilled));
+            }
             nodes.push_back(std::move(left));
         }
         expectSameState(roundTripFrequentValues(nodes.front().actual), nodes.front().expected);
     }
 
     /// Values that were tracked from their first row, and values that a purge deleted and that entered again, also while
-    /// counting.
+    /// counting, and summaries with purged rows that were merged into themselves.
     EXPECT_GT(coverage.tracked_from_first_row, 0u);
     EXPECT_GT(coverage.entered_again, 0u);
     EXPECT_GT(purged_while_counting, 0u);
+    EXPECT_GT(self_merges_with_purged_rows, 0u);
 }
 
 TEST(Statistics, HistogramFrequentValuesMerge)
@@ -2686,27 +2716,6 @@ TEST(Statistics, HistogramFrequentValuesMerge)
     EXPECT_EQ(HistogramFrequentValues(768).allocatedBytes(), HistogramFrequentValues(1).allocatedBytes());
 }
 
-TEST(Statistics, HistogramFrequentValuesMergeIntoItself)
-{
-    const auto values = generateStream(StreamKind::Zipf, 5000, 3);
-    HistogramFrequentValues summary(16);
-    ReferenceFrequentValues reference(HistogramFrequentValues::getCapacityFor(16));
-    HistogramFrequentValues::Spill spill;
-    for (Float64 value : values)
-    {
-        summary.update(value, spill);
-        reference.update(value);
-    }
-    summary.finalize(spill);
-    reference.finalize();
-    const auto items = summary.getSortedItems();
-    ASSERT_TRUE(std::any_of(items.begin(), items.end(), [](const auto & item) { return item.purged_rows > 0; }));
-    const ReferenceFrequentValues copy = reference;
-    summary.merge(summary, spill);
-    reference.merge(copy);
-    expectSameState(summary, reference);
-}
-
 TEST(Statistics, HistogramExtremeValues)
 {
     /// Means of merged centroids overflow beyond +-8.9e307. They are clamped into the bounds of the residual, the same way
@@ -2767,17 +2776,8 @@ TEST(Statistics, HistogramExtremeValues)
 TEST(Statistics, HistogramMergeAndRoundTrip)
 {
     const auto data_type = std::make_shared<DataTypeInt32>();
-    auto left = createHistogramStats(data_type, 32);
-    auto right = createHistogramStats(data_type, 128);
-
-    MutableColumnPtr left_column = data_type->createColumn();
-    MutableColumnPtr right_column = data_type->createColumn();
-    for (Int64 i = 0; i < 5000; ++i)
-        left_column->insert(Field(i));
-    for (Int64 i = 5000; i < 10000; ++i)
-        right_column->insert(Field(i));
-    left->build(std::move(left_column));
-    right->build(std::move(right_column));
+    auto left = buildHistogramStats(data_type, 32, 5000, [](size_t i) { return Field(static_cast<Int64>(i)); });
+    auto right = buildHistogramStats(data_type, 128, 5000, [](size_t i) { return Field(static_cast<Int64>(i + 5000)); });
 
     /// Different parameters are compatible. The merged statistic keeps the parameter of the accumulating statistic, in
     /// both directions.
@@ -2830,16 +2830,8 @@ TEST(Statistics, HistogramCloneEmptyWithDeclaredParameters)
     tryRegisterAggregateFunctions();
     const auto data_type = std::make_shared<DataTypeInt32>();
 
-    ColumnStatisticsDescription part_desc;
-    part_desc.data_type = data_type;
-    part_desc.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(1));
-    part_desc.types_to_desc.emplace(StatisticsType::Basic, SingleStatisticsDescription(StatisticsType::Basic, nullptr, false));
-    const auto part = MergeTreeStatisticsFactory::instance().get(part_desc);
-
-    ColumnStatisticsDescription declared;
-    declared.data_type = data_type;
-    declared.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(768));
-    declared.types_to_desc.emplace(StatisticsType::TDigest, SingleStatisticsDescription(StatisticsType::TDigest, nullptr, false));
+    const auto part = createHistogramStats(data_type, 1, {StatisticsType::Basic});
+    const auto declared = makeStatisticsDescription(data_type, 768, {StatisticsType::TDigest});
 
     const auto own = part->cloneEmpty();
     EXPECT_EQ(getHistogram(own).getMcvValues(), 1u);
@@ -2853,10 +2845,7 @@ TEST(Statistics, HistogramCloneEmptyWithDeclaredParameters)
     EXPECT_TRUE(clone->structureEquals(*part));
 
     /// A definition without `histogram` keeps the parameter of the part.
-    ColumnStatisticsDescription declared_without_histogram;
-    declared_without_histogram.data_type = data_type;
-    declared_without_histogram.types_to_desc.emplace(
-        StatisticsType::Basic, SingleStatisticsDescription(StatisticsType::Basic, nullptr, false));
+    const auto declared_without_histogram = makeStatisticsDescription(data_type, std::nullopt, {StatisticsType::Basic});
     const auto clone_without_histogram = part->cloneEmpty(&declared_without_histogram);
     EXPECT_EQ(getHistogram(clone_without_histogram).getMcvValues(), 1u);
 }
@@ -2866,14 +2855,7 @@ TEST(Statistics, HistogramMergeLosesInformation)
 {
     const auto data_type = std::make_shared<DataTypeInt32>();
     auto build = [&](UInt64 mcv_values, size_t distinct_values)
-    {
-        auto stats = createHistogramStats(data_type, mcv_values);
-        MutableColumnPtr column = data_type->createColumn();
-        for (size_t i = 0; i < 1000; ++i)
-            column->insert(Field(static_cast<Int64>(i % distinct_values)));
-        stats->build(std::move(column));
-        return stats;
-    };
+    { return buildHistogramStats(data_type, mcv_values, 1000, [&](size_t i) { return Field(static_cast<Int64>(i % distinct_values)); }); };
 
     /// `M` = 1 and `M` = 6 have a summary of 6 values, `M` = 100 one of 192.
     const auto small_lossy = build(1, 100);
@@ -2897,23 +2879,13 @@ TEST(Statistics, HistogramEstimatorUsesDeclaredParameters)
 {
     tryRegisterFunctions();
     const auto data_type = std::make_shared<DataTypeInt32>();
-    auto build = [&](UInt64 mcv_values, size_t rows, auto value_of_row)
-    {
-        auto stats = createHistogramStats(data_type, mcv_values);
-        MutableColumnPtr column = data_type->createColumn();
-        for (size_t i = 0; i < rows; ++i)
-            column->insert(Field(static_cast<Int64>(value_of_row(i))));
-        stats->build(std::move(column));
-        return stats;
-    };
-    const auto stale = build(1, 3000, [](size_t i) { return i % 300; });
-    const auto exact = build(768, 100000, [](size_t i) { return i % 2 == 0 ? 7 : i % 300; });
+    const auto stale = buildHistogramStats(data_type, 1, 3000, [](size_t i) { return Field(static_cast<Int64>(i % 300)); });
+    const auto exact
+        = buildHistogramStats(data_type, 768, 100000, [](size_t i) { return Field(static_cast<Int64>(i % 2 == 0 ? 7 : i % 300)); });
     ASSERT_GT(getHistogram(stale).getMaximumError(), 0u);
     ASSERT_EQ(getHistogram(exact).getMaximumError(), 0u);
 
-    ColumnStatisticsDescription declared;
-    declared.data_type = data_type;
-    declared.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(768));
+    const auto declared = makeStatisticsDescription(data_type, 768);
 
     auto make_estimator = [&](const ColumnStatisticsDescription * declared_statistics)
     {
@@ -3263,39 +3235,41 @@ struct HistogramPayload
     }
 };
 
+/// The `Float64` histogram read from `payload`, which must be read completely. Throws if the payload is invalid.
+std::shared_ptr<StatisticsHistogram> deserializeHistogram(const HistogramPayload & payload)
+{
+    auto histogram = std::make_shared<StatisticsHistogram>(makeHistogramDescription(64), std::make_shared<DataTypeFloat64>());
+    const String bytes = payload.serialize();
+    ReadBufferFromString rb(bytes);
+    histogram->deserialize(rb, StatisticsFileVersion::V4);
+    if (!rb.eof())
+        throw std::logic_error("payload was not consumed completely");
+    return histogram;
+}
+
+/// The payload that `histogram` writes.
+String serializeHistogram(StatisticsHistogram & histogram)
+{
+    WriteBufferFromOwnString out;
+    histogram.serialize(out, StatisticsFileVersion::V4);
+    out.finalize();
+    return out.str();
+}
+
 }
 
 TEST(Statistics, HistogramRejectsCorruptPayload)
 {
-    const auto data_type = std::make_shared<DataTypeFloat64>();
-    auto deserialize = [&](const HistogramPayload & payload)
-    {
-        StatisticsHistogram histogram(makeHistogramDescription(64), data_type);
-        const String bytes = payload.serialize();
-        ReadBufferFromString rb(bytes);
-        histogram.deserialize(rb, StatisticsFileVersion::V4);
-        if (!rb.eof())
-            throw std::logic_error("payload was not consumed completely");
-        return histogram.getMcvValues();
-    };
-
     /// The base payload is valid, and it is canonical.
     {
         HistogramPayload payload;
-        EXPECT_EQ(deserialize(payload), 4u);
-        StatisticsHistogram histogram(makeHistogramDescription(64), data_type);
-        const String bytes = payload.serialize();
-        ReadBufferFromString rb(bytes);
-        histogram.deserialize(rb, StatisticsFileVersion::V4);
-        EXPECT_FALSE(histogram.isUnusable());
-        EXPECT_EQ(histogram.getMcvValues(), 4u);
-        EXPECT_EQ(histogram.getResidualCount(), 3u);
+        const auto histogram = deserializeHistogram(payload);
+        EXPECT_FALSE(histogram->isUnusable());
+        EXPECT_EQ(histogram->getMcvValues(), 4u);
+        EXPECT_EQ(histogram->getResidualCount(), 3u);
         /// 1.0 is certainly frequent: its counter plus its purged rows.
-        EXPECT_DOUBLE_EQ(*histogram.estimateEqual(Field(1.0)), 6.0);
-        WriteBufferFromOwnString out;
-        histogram.serialize(out, StatisticsFileVersion::V4);
-        out.finalize();
-        EXPECT_EQ(out.str(), bytes);
+        EXPECT_DOUBLE_EQ(*histogram->estimateEqual(Field(1.0)), 6.0);
+        EXPECT_EQ(serializeHistogram(*histogram), payload.serialize());
     }
 
     const Float64 inf = std::numeric_limits<Float64>::infinity();
@@ -3419,7 +3393,7 @@ TEST(Statistics, HistogramRejectsCorruptPayload)
         corrupt(payload);
         try
         {
-            deserialize(payload);
+            deserializeHistogram(payload);
             ADD_FAILURE() << "corrupt payload was accepted";
         }
         catch (const Exception & e)
@@ -3434,7 +3408,7 @@ TEST(Statistics, HistogramRejectsCorruptPayload)
         payload.centroids = {{0.0, 1}, {3.0, 1}, {3.0, 1}};
         payload.residual_max = 3.0;
         payload.items = {{1.0, 5, 1}, {4.0, 3, 0}};
-        EXPECT_EQ(deserialize(payload), 4u);
+        EXPECT_EQ(deserializeHistogram(payload)->getMcvValues(), 4u);
     }
 
     /// Purged rows at a bound of the residual are valid, and a value without purged rows can be outside of the bounds.
@@ -3442,11 +3416,11 @@ TEST(Statistics, HistogramRejectsCorruptPayload)
         HistogramPayload payload;
         payload.residual_min = 1.0;
         payload.centroids = {{1.0, 1}, {3.0, 1}, {4.0, 1}};
-        EXPECT_EQ(deserialize(payload), 4u);
+        EXPECT_EQ(deserializeHistogram(payload)->getMcvValues(), 4u);
         payload.residual_min = 2.0;
         payload.centroids = {{2.0, 1}, {3.0, 1}, {4.0, 1}};
         payload.items[0].purged_rows = 0;
-        EXPECT_EQ(deserialize(payload), 4u);
+        EXPECT_EQ(deserializeHistogram(payload)->getMcvValues(), 4u);
     }
 
     /// The stored summary size is used and kept, also if it is not `M` rounded up.
@@ -3456,23 +3430,16 @@ TEST(Statistics, HistogramRejectsCorruptPayload)
         HistogramPayload payload;
         payload.mcv_values = std::min<UInt64>(summary_size, 4);
         payload.summary_size = summary_size;
-        StatisticsHistogram histogram(makeHistogramDescription(64), data_type);
-        const String bytes = payload.serialize();
-        ReadBufferFromString rb(bytes);
-        histogram.deserialize(rb, StatisticsFileVersion::V4);
-        EXPECT_TRUE(rb.eof());
-        EXPECT_EQ(histogram.getMcvValues(), payload.mcv_values);
-        WriteBufferFromOwnString out;
-        histogram.serialize(out, StatisticsFileVersion::V4);
-        out.finalize();
-        EXPECT_EQ(out.str(), bytes);
+        const auto histogram = deserializeHistogram(payload);
+        EXPECT_EQ(histogram->getMcvValues(), payload.mcv_values);
+        EXPECT_EQ(serializeHistogram(*histogram), payload.serialize());
     }
 
     /// Truncated payloads are rejected at every length.
     const String bytes = HistogramPayload{}.serialize();
     for (size_t size = 1; size < bytes.size(); ++size)
     {
-        StatisticsHistogram histogram(makeHistogramDescription(64), data_type);
+        StatisticsHistogram histogram(makeHistogramDescription(64), std::make_shared<DataTypeFloat64>());
         ReadBufferFromString rb(std::string_view(bytes.data(), size));
         EXPECT_THROW(histogram.deserialize(rb, StatisticsFileVersion::V4), Exception) << size;
     }
@@ -3483,16 +3450,6 @@ TEST(Statistics, HistogramRejectsCorruptPayload)
 /// unless nothing else is left.
 TEST(Statistics, HistogramPurgedRowsPlacement)
 {
-    const auto data_type = std::make_shared<DataTypeFloat64>();
-    auto deserialize = [&](const HistogramPayload & payload)
-    {
-        auto histogram = std::make_shared<StatisticsHistogram>(makeHistogramDescription(64), data_type);
-        const String bytes = payload.serialize();
-        ReadBufferFromString rb(bytes);
-        histogram->deserialize(rb, StatisticsFileVersion::V4);
-        return histogram;
-    };
-
     HistogramPayload payload;
     payload.nan = 0;
     payload.negative_inf = 0;
@@ -3507,7 +3464,7 @@ TEST(Statistics, HistogramPurgedRowsPlacement)
         payload.maximum_error = 5;
         payload.items = {{2.0, 10, 4}, {3.0, 1, 0}};
         payload.centroids = {{0.5, 6}, {2.0, 2}, {3.0, 3}, {4.0, 6}};
-        const auto histogram = deserialize(payload);
+        const auto histogram = deserializeHistogram(payload);
         EXPECT_EQ(histogram->estimateEqual(Field(2.0)), 14.0);
         const auto three = histogram->estimateEqualWithBounds(Field(3.0));
         ASSERT_TRUE(three.bounds.has_value());
@@ -3527,7 +3484,7 @@ TEST(Statistics, HistogramPurgedRowsPlacement)
         payload.maximum_error = 2;
         payload.items = {{2.0, 5, 2}, {3.0, 1, 0}};
         payload.centroids = {{2.0, 1}, {3.0, 3}};
-        const auto histogram = deserialize(payload);
+        const auto histogram = deserializeHistogram(payload);
         EXPECT_EQ(histogram->estimateEqual(Field(2.0)), 7.0);
         const auto three = histogram->estimateEqualWithBounds(Field(3.0));
         ASSERT_TRUE(three.bounds.has_value());
@@ -3554,11 +3511,7 @@ TEST(Statistics, HistogramSkipsUnknownPayloadVersions)
     }
 
     /// `ColumnStatistics::deserialize` drops it and keeps the other statistics of the column.
-    ColumnStatisticsDescription desc;
-    desc.data_type = data_type;
-    desc.types_to_desc.emplace(StatisticsType::Basic, SingleStatisticsDescription(StatisticsType::Basic, nullptr, false));
-    desc.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(64));
-    auto stats = MergeTreeStatisticsFactory::instance().get(desc);
+    auto stats = createHistogramStats(data_type, 64, {StatisticsType::Basic});
     stats->build(makeFloat64Column({1, 2, 3, 3}));
     for (auto version : {StatisticsFileVersion::V4, StatisticsFileVersion::V5})
     {
@@ -3652,22 +3605,13 @@ TEST(Statistics, HistogramCumulativeCentroidsMatchesTDigest)
 /// interpolated. At a tracked value, `<=` and `<` differ by its counted rows.
 TEST(Statistics, HistogramRangesFromResidualCentroids)
 {
-    const auto data_type = std::make_shared<DataTypeFloat64>();
-    auto deserialize = [&](const HistogramPayload & payload)
-    {
-        auto histogram = std::make_shared<StatisticsHistogram>(makeHistogramDescription(64), data_type);
-        const String bytes = payload.serialize();
-        ReadBufferFromString rb(bytes);
-        histogram->deserialize(rb, StatisticsFileVersion::V4);
-        return histogram;
-    };
     auto less = [](const StatisticsHistogram & histogram, Float64 value) { return *histogram.estimateLess(Field(value)); };
     auto less_or_equal = [](const StatisticsHistogram & histogram, Float64 value) { return *histogram.estimateLessOrEqual(Field(value)); };
 
     {
         /// The residual rows are 0, 3 and 4. The purged row of the tracked value 1 is taken from the nearest centroid, the one
         /// at 0. 1 is counted with 6 rows, 2 with 3 rows, and one row is -Inf.
-        const auto histogram = deserialize(HistogramPayload{});
+        const auto histogram = deserializeHistogram(HistogramPayload{});
         EXPECT_DOUBLE_EQ(less(*histogram, -1.0), 1.0);
         EXPECT_DOUBLE_EQ(less(*histogram, 0.0), 1.0);
         EXPECT_DOUBLE_EQ(less_or_equal(*histogram, 0.0), 1.0);
@@ -3697,7 +3641,7 @@ TEST(Statistics, HistogramRangesFromResidualCentroids)
         payload.residual_min = 1;
         payload.residual_max = 5;
         payload.centroids = {{1.0, 1}, {3.0, 1}, {5.0, 1}};
-        const auto histogram = deserialize(payload);
+        const auto histogram = deserializeHistogram(payload);
         EXPECT_DOUBLE_EQ(less(*histogram, 2.0), 0.0);
         EXPECT_DOUBLE_EQ(less_or_equal(*histogram, 2.0), 6.0);
         EXPECT_DOUBLE_EQ(less(*histogram, 3.0), 6.0);
@@ -3716,7 +3660,7 @@ TEST(Statistics, HistogramRangesFromResidualCentroids)
         payload.finite_max = 10;
         payload.items = {{10.0, 20, 0}};
         payload.centroids = {{0.0, 1}, {1.0, 4}, {2.0, 3}, {2.0, 2}, {3.0, 6}, {4.0, 1}};
-        const auto histogram = deserialize(payload);
+        const auto histogram = deserializeHistogram(payload);
         EXPECT_DOUBLE_EQ(less(*histogram, 0.0), 0.0);
         EXPECT_DOUBLE_EQ(less_or_equal(*histogram, 0.0), 1.0);
         EXPECT_DOUBLE_EQ(less(*histogram, 0.5), 2.0);
@@ -3860,12 +3804,7 @@ TEST(Statistics, HistogramMCVEqualityFallback)
 
     auto make_stats = [&](std::vector<StatisticsType> other_types, UInt64 mcv_values = 16)
     {
-        ColumnStatisticsDescription desc;
-        desc.data_type = data_type;
-        desc.types_to_desc.emplace(StatisticsType::Histogram, makeHistogramDescription(mcv_values));
-        for (auto type : other_types)
-            desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, nullptr, false));
-        auto stats = MergeTreeStatisticsFactory::instance().get(desc);
+        auto stats = createHistogramStats(data_type, mcv_values, other_types);
         stats->build(makeFloat64Column(values));
         return stats;
     };
