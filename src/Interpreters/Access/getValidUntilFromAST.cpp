@@ -1,4 +1,5 @@
 #include <Interpreters/Access/getValidUntilFromAST.h>
+#include <Columns/ColumnTuple.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <IO/parseDateTimeBestEffort.h>
@@ -13,6 +14,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/ErrnoException.h>
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
@@ -70,18 +72,26 @@ namespace DB
             /// has no single type for a sum of intervals of different kinds, so `FunctionBinaryArithmetic`
             /// folds e.g. `INTERVAL 1 DAY + INTERVAL 2 HOUR` into `Tuple(IntervalDay, IntervalHour)`
             /// (a sum of intervals of the same kind stays a plain `Interval`).
-            const auto interval_type = evaluateConstantExpressionAsColumn(ast, context).getType();
+            const auto interval = evaluateConstantExpressionAsColumn(ast, context);
+            const auto & interval_type = interval.getType();
             DataTypes interval_types;
+            std::vector<Int64> interval_counts;
             if (WhichDataType(*interval_type).isInterval())
             {
                 interval_types.push_back(interval_type);
+                interval_counts.push_back(interval.getInt());
             }
             else if (WhichDataType(*interval_type).isTuple())
             {
                 const auto & elements = assert_cast<const DataTypeTuple &>(*interval_type).getElements();
                 if (!elements.empty()
                     && std::all_of(elements.begin(), elements.end(), [](const auto & element) { return WhichDataType(*element).isInterval(); }))
+                {
                     interval_types = elements;
+                    const auto & tuple_column = assert_cast<const ColumnTuple &>(interval.getColumn()->getDataColumn());
+                    for (size_t i = 0; i < elements.size(); ++i)
+                        interval_counts.push_back(tuple_column.getColumn(i).getInt(0));
+                }
             }
             if (interval_types.empty())
                 throw Exception(
@@ -105,6 +115,30 @@ namespace DB
                         "VALID FOR does not support sub-second intervals (got {}): the deadline is stored and enforced "
                         "with second precision. Use an interval of at least one second",
                         element->getName());
+            }
+
+            /// `addSeconds` throws and `addMinutes`/`addHours`/`addWeeks`/`addQuarters` wrap around for a term longer
+            /// than the whole `DateTime64` range, so an interval with such a term saturates by the sign of its length.
+            constexpr Int64 max_term_seconds = (DATE_LUT_MAX_REPRESENTABLE_YEAR - DATE_LUT_MIN_REPRESENTABLE_YEAR + 1) * 366LL * 86400;
+            Int128 total_seconds = 0;
+            bool has_huge_term = false;
+            for (size_t i = 0; i < interval_types.size(); ++i)
+            {
+                const Int128 term_seconds = static_cast<Int128>(interval_counts[i])
+                    * assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toAvgSeconds();
+                total_seconds += term_seconds;
+                has_huge_term |= term_seconds > max_term_seconds || term_seconds < -max_term_seconds;
+            }
+            if (has_huge_term)
+            {
+                if (total_seconds > max_term_seconds)
+                    return MAX_VALID_UNTIL_TIME;
+                if (total_seconds < -max_term_seconds)
+                    return 1;
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "VALID FOR interval {} has terms that are longer than the range of supported deadlines but cancel each other out",
+                    interval_type->getName());
             }
 
             /// Use the reference time supplied by the caller when available, so that all `VALID FOR`

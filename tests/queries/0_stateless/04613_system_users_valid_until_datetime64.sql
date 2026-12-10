@@ -24,4 +24,29 @@ SELECT toYear(valid_until[1]), toUnixTimestamp64Second(valid_until[1]) FROM syst
 ALTER USER user_04613_valid_until VALID UNTIL 'infinity';
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 
+-- An interval with a term longer than the whole `DateTime64` range saturates by the sign of its total length.
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 307445734561825861 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 4611686018427387904 WEEK;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 6148914691236517206 QUARTER;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 MINUTE + INTERVAL 1 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -9223372036854775807 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -307445734561825860 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -9223372036854775807 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -2562047788015215 HOUR; -- { serverError BAD_ARGUMENTS }
+
 DROP USER user_04613_valid_until;
