@@ -555,6 +555,11 @@ public:
                 values[row] = extracted && accurateEqualsCompoundFields((*left)[row], (*extracted)[0], left_type, active_type);
                 continue;
             }
+            if (active_type && isEnum(left_type) && isEnum(active_type))
+            {
+                values[row] = accurateEqualsCompoundFields((*left)[row], (*carrier)[row], left_type, active_type);
+                continue;
+            }
             if (active_type && (isDate(left_type) || isDate32(left_type))
                 && (isDateTime(active_type) || isDateTime64(active_type)))
             {
