@@ -566,8 +566,26 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         && create.dictionary && create.dictionary->source
                         && Poco::toLower(create.dictionary->source->name) != "clickhouse";
                     if (!source_replaced_to_null)
+                    {
                         if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
                             required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+
+                        /// On other hosts (`ON CLUSTER`, a `Replicated` database) the dictionary is created with full access,
+                        /// and their named collection can store other keys, so the overrides of its keys are authorized here.
+                        /// Whether the database is `Replicated`, whether it exists or the restore creates it from the backup.
+                        bool is_replicated_restore_target = false;
+                        if (auto database = DatabaseCatalog::instance().tryGetDatabase(table_name.database))
+                            is_replicated_restore_target = database->getEngineName() == "Replicated";
+                        else if (auto info_it = database_infos.find(table_name.database);
+                                 info_it != database_infos.end() && info_it->second.create_database_query)
+                        {
+                            const auto & create_database = info_it->second.create_database_query->as<const ASTCreateQuery &>();
+                            is_replicated_restore_target = create_database.storage && create_database.storage->engine
+                                && create_database.storage->engine->name == "Replicated";
+                        }
+                        if (mode == Mode::CHECK_ACCESS_ONLY || is_replicated_restore_target)
+                            required_access.append_range(InterpreterCreateQuery::getAccessToOverrideNamedCollectionOfDictionarySource(create, context));
+                    }
                 }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;

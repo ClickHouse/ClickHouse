@@ -36,6 +36,12 @@ public:
 
     BlockIO execute() override;
 
+    /// `SHOW NAMED COLLECTIONS SECRETS` on the named collection of the source of a dictionary, if the source replaces
+    /// any of its keys. Required for a definition that is created on other hosts: `checkNamedCollectionOverride`
+    /// runs there with full access, and the collection there can store other keys than here.
+    /// Nothing is required if the server setting `dictionaries_named_collection_overrides_on_other_hosts_require_secrets` is disabled.
+    static AccessRightsElements getAccessToOverrideNamedCollectionOfDictionarySource(const ASTCreateQuery & create, const ContextPtr & query_context);
+
     /// List of columns and their types in AST.
     static ASTPtr formatColumns(const NamesAndTypesList & columns);
     static ASTPtr formatColumns(const NamesAndTypesList & columns, const NamesAndAliases & alias_columns);

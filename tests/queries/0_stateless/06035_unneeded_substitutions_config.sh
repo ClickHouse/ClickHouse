@@ -10,6 +10,7 @@ nc="nc_substitutions_${CLICKHOUSE_DATABASE}"
 nc_secret="nc_substitutions_secret_${CLICKHOUSE_DATABASE}"
 user="user_substitutions_${CLICKHOUSE_DATABASE}"
 source_user="user_substitutions_source_${CLICKHOUSE_DATABASE}"
+db_atomic="${CLICKHOUSE_DATABASE}_atomic"
 
 function cleanup()
 {
@@ -18,7 +19,7 @@ function cleanup()
         DROP DICTIONARY IF EXISTS dict_definition;
         DROP DICTIONARY IF EXISTS dict_collection;
         DROP DICTIONARY IF EXISTS dict_collection_name;
-        DROP DICTIONARY IF EXISTS dict_override;
+        DROP DATABASE IF EXISTS ${db_atomic};
         DROP NAMED COLLECTION IF EXISTS ${nc};
         DROP NAMED COLLECTION IF EXISTS ${nc_secret};
         DROP USER IF EXISTS ${user};
@@ -71,14 +72,18 @@ $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
 
 echo '--- An argument that overrides a key of a named collection'
 # The user may use the collection but may not see its secrets, and a reference to them is not a way to read them.
+# The dictionary is in an `Atomic` database, because in a `Replicated` one any key besides `NAME` requires
+# `SHOW NAMED COLLECTIONS SECRETS` (`dictionaries_named_collection_overrides_on_other_hosts_require_secrets`).
 $CLICKHOUSE_CLIENT --multiquery --query "
     CREATE USER ${source_user} IDENTIFIED WITH plaintext_password BY 'The text of the password';
     CREATE NAMED COLLECTION ${nc_secret} AS
         host = 'localhost', port = ${CLICKHOUSE_PORT_TCP}, user = '${source_user}',
         password = 'The text of the password', db = 'system';
-    GRANT NAMED COLLECTION ON ${nc_secret} TO ${user};"
+    CREATE DATABASE ${db_atomic} ENGINE = Atomic;
+    GRANT NAMED COLLECTION ON ${nc_secret} TO ${user};
+    GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON ${db_atomic}.* TO ${user};"
 $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
-    CREATE DICTIONARY dict_override (k UInt64, v String) PRIMARY KEY k
+    CREATE DICTIONARY ${db_atomic}.dict_override (k UInt64, v String) PRIMARY KEY k
         SOURCE(CLICKHOUSE(NAME ${nc_secret} QUERY 'SELECT 1 AS k, ''\${password}'' AS v'))
         LAYOUT(FLAT()) LIFETIME(0);
-    SELECT dictGet(dict_override, 'v', 1);"
+    SELECT dictGet('${db_atomic}.dict_override', 'v', 1);"

@@ -2980,6 +2980,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (database && database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas create a dictionary with full access, and their named collection can store other keys
+        /// than the one here, so the overrides of its keys are authorized here, before the query is enqueued.
+        /// A replayed entry was authorized on the replica that enqueued it.
+        if (isFreshDefinition(mode) && !getContext()->isDDLOrOnClusterInternal())
+            getContext()->checkAccess(getAccessToOverrideNamedCollectionOfDictionarySource(create, getContext()));
+
         chassert(!ddl_guard);
         /// Release before the guard: this replica runs the entry in this thread, and a synchronous drop waits for every snapshot.
         releaseQueryStorageSnapshots(getContext());
@@ -4582,6 +4588,10 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 {
     prepareOnClusterQuery(create, getContext(), create.cluster);
+    /// The hosts create a dictionary with full access (also when the entry carries this user, if a host has
+    /// `distributed_ddl_use_initial_user_and_roles` off), and their named collection can store other keys than the one here,
+    /// so they cannot check the overrides of its keys: they are authorized here, before the entry is enqueued.
+    getContext()->checkAccess(getAccessToOverrideNamedCollectionOfDictionarySource(create, getContext()));
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
     params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
@@ -4658,6 +4668,30 @@ BlockIO InterpreterCreateQuery::execute()
     return createTable(create);
 }
 
+
+namespace ServerSetting
+{
+    extern const ServerSettingsBool dictionaries_named_collection_overrides_on_other_hosts_require_secrets;
+}
+
+AccessRightsElements InterpreterCreateQuery::getAccessToOverrideNamedCollectionOfDictionarySource(const ASTCreateQuery & create, const ContextPtr & query_context)
+{
+    if (!query_context->getServerSettings()[ServerSetting::dictionaries_named_collection_overrides_on_other_hosts_require_secrets])
+        return {};
+
+    const auto collection_name = getNamedCollectionOfDictionarySource(create);
+    if (!collection_name)
+        return {};
+
+    /// Whether a key replaces a stored key depends on the collection on each host, so any key other than `name` counts.
+    for (const auto & child : create.dictionary->source->elements->children)
+    {
+        const auto * pair = child->as<ASTPair>();
+        if (pair && Poco::toLower(pair->first) != "name")
+            return {AccessRightsElement(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, *collection_name)};
+    }
+    return {};
+}
 
 AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 {

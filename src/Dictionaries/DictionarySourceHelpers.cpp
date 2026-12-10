@@ -16,7 +16,13 @@
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
+
+#include <boost/algorithm/string/predicate.hpp>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -65,6 +71,58 @@ ASTPtr parseDictionaryQueryAsSelect(const String & query, const String & descrip
         throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
 
     return ast;
+}
+
+/// The number of times each name is an alias in the query.
+void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases)
+{
+    if (const String alias = ast.tryGetAlias(); !alias.empty())
+        ++aliases[alias];
+    for (const auto & child : ast.children)
+        countAliases(*child, aliases);
+}
+
+/// Standard SQL keywords that SQL Server reserves, so it never reads them as an alias. Keywords that SQL Server does not reserve,
+/// such as `LIMIT`, `OFFSET` or `PARTITION`, are not here: `FROM t LIMIT EXEC('...')` is a `SELECT` with a `LIMIT` for
+/// ClickHouse, and a table with the alias `LIMIT` and another statement for SQL Server.
+bool isKeywordReservedBySQLServer(std::string_view word)
+{
+    static constexpr std::string_view keywords[] = {
+        "ALL", "AND", "ANY", "AS", "ASC", "BETWEEN", "BY", "CASE", "CROSS", "DESC", "DISTINCT", "ELSE", "END", "ESCAPE",
+        "EXCEPT", "EXISTS", "FROM", "FULL", "GROUP", "HAVING", "IN", "INNER", "INTERSECT", "IS", "JOIN", "LEFT", "LIKE",
+        "NOT", "NULL", "ON", "OR", "ORDER", "OUTER", "OVER", "RIGHT", "SELECT", "SOME", "THEN", "TOP", "UNION", "WHEN",
+        "WHERE", "WITH"};
+    for (const auto keyword : keywords)
+        if (boost::iequals(word, keyword))
+            return true;
+    return false;
+}
+
+bool isWordAS(const Token & token)
+{
+    return token.type == TokenType::BareWord && boost::iequals(std::string_view(token.begin, token.size()), "AS");
+}
+
+/// Whether SQL Server can read a bare word after the token as an alias: the token ends an expression, a table or an item of
+/// `ORDER BY`. A bare word that SQL Server does not reserve is a name for it, so it ends an expression too.
+bool endsExpression(const Token & token)
+{
+    switch (token.type)
+    {
+        case TokenType::Number:
+        case TokenType::StringLiteral:
+        case TokenType::QuotedIdentifier:
+        case TokenType::ClosingRoundBracket:
+            return true;
+        case TokenType::BareWord:
+        {
+            const std::string_view word(token.begin, token.size());
+            return !isKeywordReservedBySQLServer(word) || boost::iequals(word, "NULL") || boost::iequals(word, "END")
+                || boost::iequals(word, "ASC") || boost::iequals(word, "DESC");
+        }
+        default:
+            return false;
+    }
 }
 
 bool hasSettings(const IAST & ast)
@@ -148,6 +206,99 @@ void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, con
 {
     checkExternalDictionaryQueryIsSelect(
         load_all_query, "Query for " + source_name + " dictionary", "Only SELECT query can be used as a dictionary source");
+}
+
+void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description)
+{
+    const String description = source_description
+        + " (checked as a ClickHouse SELECT query, see the server setting `dictionaries_external_source_queries_select_only`)";
+
+    /// The significant tokens.
+    VectorWithMemoryTracking<Token> tokens;
+    Lexer lexer(query.data(), query.data() + query.size());
+    for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
+    {
+        if (token.type == TokenType::OpeningSquareBracket || token.type == TokenType::ClosingSquareBracket)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain square brackets, because the database may read them as quoted identifiers: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        if (token.type == TokenType::OpeningCurlyBrace || token.type == TokenType::ClosingCurlyBrace)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain curly braces, because the ODBC driver may read them as an escape sequence: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        /// ClickHouse reads Unicode spaces, such as U+00A0, as whitespace, and the database may read them as a part of a word.
+        if (token.type == TokenType::Whitespace
+            && std::ranges::any_of(std::string_view(token.begin, token.size()), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain whitespace other than ASCII, because the database may read it differently: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        if (token.isSignificant())
+            tokens.push_back(token);
+    }
+
+    /// The names written after `AS`, how many times each. Both ClickHouse and the database read a word after `AS` as a name:
+    /// an alias, or a type in `CAST(x AS T)`.
+    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
+    for (size_t i = 1; i < tokens.size(); ++i)
+    {
+        if ((tokens[i].type == TokenType::BareWord || tokens[i].type == TokenType::QuotedIdentifier) && isWordAS(tokens[i - 1]))
+        {
+            std::string_view text(tokens[i].begin, tokens[i].size());
+            if (tokens[i].type == TokenType::QuotedIdentifier && text.size() >= 2)
+                text = text.substr(1, text.size() - 2);
+            ++names_written_after_as[String(text)];
+        }
+    }
+
+    const ASTPtr ast = parseDictionaryQueryAsSelect(query, description, "Only SELECT query can be used as a dictionary source");
+
+    /// ClickHouse reads a word after an expression as its alias, and SQL Server reads it as an alias and the rest as another
+    /// statement. So every alias must be written after `AS`. It is a best effort, counted on the tokens: `AS` in
+    /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
+    UnorderedMapWithMemoryTracking<String, size_t> aliases;
+    countAliases(*ast, aliases);
+    for (const auto & [alias, count] : aliases)
+    {
+        const auto it = names_written_after_as.find(alias);
+        if (it == names_written_after_as.end() || it->second < count)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} must write every alias with AS, because the database may read an alias without AS as another statement",
+                description);
+    }
+
+    /// SQL Server reads a bare word right after an expression or a table as its alias, and the rest as another statement,
+    /// unless it reserves the word: `FROM t QUALIFY EXEC('...')`, `SELECT 1 AS id, 2 DIV EXEC('...')`. ClickHouse can read
+    /// such a word as a keyword. So a bare word there must be a keyword that SQL Server reserves (`AS` is one of them).
+    /// It is decided on the tokens only, so the parser cannot hide a keyword behind a name it reads elsewhere.
+    /// The number in `TOP n` or `TOP (n)` is not an expression after which SQL Server reads an alias: `SELECT TOP 1 x`.
+    const auto is_word = [&](size_t i, std::string_view word)
+    { return tokens[i].type == TokenType::BareWord && boost::iequals(std::string_view(tokens[i].begin, tokens[i].size()), word); };
+    const auto ends_top = [&](size_t i)
+    {
+        return (i >= 1 && tokens[i].type == TokenType::Number && is_word(i - 1, "TOP"))
+            || (i >= 3 && tokens[i].type == TokenType::ClosingRoundBracket && tokens[i - 1].type == TokenType::Number
+                && tokens[i - 2].type == TokenType::OpeningRoundBracket && is_word(i - 3, "TOP"));
+    };
+    for (size_t i = 1; i < tokens.size(); ++i)
+    {
+        if (tokens[i].type == TokenType::BareWord && endsExpression(tokens[i - 1]) && !ends_top(i - 1)
+            && !isKeywordReservedBySQLServer(std::string_view(tokens[i].begin, tokens[i].size())))
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} can contain only standard SQL keywords that SQL Server reserves after an expression, because the database "
+                "may read another word there as an alias and the rest as another statement",
+                description);
+    }
 }
 
 /// For simple key

@@ -1087,3 +1087,69 @@ def test_odbc_long_text(started_cluster):
     assert result.strip() == long_text
     node1.query("DROP TABLE test_long_text")
     cursor.execute("drop table clickhouse.test_long_text")
+
+
+def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
+    # The dialect of an ODBC database is unknown, so a dictionary created by DDL rejects what SQL Server reads as several
+    # statements while ClickHouse reads one `SELECT`: an alias without `AS`, square brackets, and a keyword that SQL Server
+    # does not reserve, which it reads as an alias (`t1 QUALIFY`) and the rest as another statement. SQLite does not run
+    # several statements, so the test checks only that the queries are rejected.
+    sqlite_setup = node1.odbc_drivers["SQLite3"]
+
+    def create(query):
+        node1.query("DROP DICTIONARY IF EXISTS odbc_dict_select")
+        node1.query(
+            f"""
+            CREATE DICTIONARY odbc_dict_select (id UInt64, value String) PRIMARY KEY id
+            SOURCE(ODBC(CONNECTION_STRING 'DSN={sqlite_setup["DSN"]}' QUERY '{query}'))
+            LAYOUT(HASHED()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)
+            """
+        )
+
+    try:
+        for query, message in [
+            ("SELECT x AS id, y SHUTDOWN FROM t1", "must write every alias with AS"),
+            ("SELECT [''''] = 1 AS id, y AS value FROM t1", "cannot contain square brackets"),
+            ("SELECT x AS id, y AS value FROM t1", "cannot contain whitespace other than ASCII"),
+            ("SELECT x AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, y AS value FROM t1 PREWHERE EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, y DIV EXEC(''DROP TABLE t1'') AS value FROM t1", "can contain only standard SQL keywords"),
+            # A column named as the keyword does not hide it, and `ilike` after an expression is not reserved either.
+            ("SELECT QUALIFY AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT 1 AS id, y ilike (EXEC(''DROP TABLE t1'')) AS value FROM t1", "can contain only standard SQL keywords"),
+            # A keyword after an expression is checked also before `(`.
+            ("SELECT x AS id, y AS value FROM t1 QUALIFY(EXEC(''DROP TABLE t1''))", "can contain only standard SQL keywords"),
+            # A word in the place of a unit does not hide the keyword after an expression either.
+            ("SELECT extract(QUALIFY, ''a'') AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, DATEDIFF(QUALIFY, x, x) AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            # `BETWEEN` repeats its operand in the AST, which does not hide the keyword either.
+            ("SELECT 1 AS id, CASE WHEN QUALIFY BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT 1 AS id, CASE WHEN QUALIFY NOT BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+        ]:
+            create(query)
+            error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
+            assert "INCORRECT_QUERY" in error and message in error, error
+
+        for query in [
+            "SELECT x AS id, y AS value FROM t1",
+            "SELECT t1.x AS id, max(y) AS value FROM t1 WHERE x IS NOT NULL AND y LIKE ''%'' GROUP BY t1.x ORDER BY id DESC",
+            "SELECT x AS id, TRIM(y) AS value FROM t1",
+            # A word after an expression is checked, a word elsewhere is a name, even if ClickHouse has such a keyword.
+            "SELECT QUALIFY AS id, y AS value FROM (SELECT x AS QUALIFY, y FROM t1) AS s",
+            "SELECT a.x AS id, CASE WHEN b.y IS NULL THEN ''n'' ELSE b.y END AS value FROM t1 AS a LEFT JOIN t1 AS b ON a.x = b.x WHERE a.x IN (SELECT x FROM t1)",
+        ]:
+            create(query)
+            node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")
+
+        # Syntax of SQL Server passes the check. SQLite does not have it, so the load fails there.
+        for query in [
+            "SELECT x AS id, DATEADD(day, 1, y) AS value FROM t1",
+            "SELECT x AS id, EXTRACT(YEAR FROM y) AS value FROM t1",
+            "SELECT TOP 1 x AS id, y AS value FROM t1",
+            "SELECT TOP (1) x AS id, y AS value FROM t1",
+        ]:
+            create(query)
+            error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
+            assert "INCORRECT_QUERY" not in error, error
+    finally:
+        node1.query("DROP DICTIONARY IF EXISTS odbc_dict_select")
