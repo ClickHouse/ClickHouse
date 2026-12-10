@@ -711,6 +711,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/change-table-or-database-engine",
+      "title": "How to change the engine of a table or database",
+      "description": "ALTER TABLE and ALTER DATABASE cannot change an engine. How to move a table or a database to another engine, convert between MergeTree and ReplicatedMergeTree, and restore a backup into another engine.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/change-table-or-database-engine",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
       "title": "How to check the CPU and memory allocated to and used by a ClickHouse Cloud service with SQL",
       "description": "SQL queries on system tables that show the CPU and memory allocated to each replica of a ClickHouse Cloud service and how much of them the service uses over time.",

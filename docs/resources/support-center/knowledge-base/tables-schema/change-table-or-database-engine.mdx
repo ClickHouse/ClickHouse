@@ -1,0 +1,137 @@
+---
+title: 'How to change the engine of a table or database'
+sidebarTitle: 'Change the engine of a table or database'
+slug: /resources/support-center/knowledge-base/tables-schema/change-table-or-database-engine
+description: 'ALTER TABLE and ALTER DATABASE cannot change an engine. How to move a table or a database to another engine, convert between MergeTree and ReplicatedMergeTree, and restore a backup into another engine.'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Managing Data', 'Data Modelling', 'Server Admin']
+keywords: ['ALTER TABLE', 'ALTER DATABASE', 'MODIFY ENGINE', 'change engine', 'Merge', 'ReplicatedMergeTree', 'ATTACH TABLE AS REPLICATED', 'convert_to_replicated', 'convert_ordinary_to_atomic', 'CLONE AS', 'EXCHANGE TABLES', 'REPLACE TABLE', 'allow_different_table_def']
+---
+
+ClickHouse has no `ALTER TABLE ... MODIFY ENGINE` or `ALTER DATABASE ... MODIFY ENGINE` statement. To change an engine, create a new table or database with that engine and move the data into it. Some conversions have a dedicated statement or flag.
+
+## Change the engine of a table {#change-the-engine-of-a-table}
+
+Choose the method by the engines involved:
+
+- To any engine: [copy the rows](#copy-the-rows) into a new table.
+- To another engine of the `MergeTree` family, with the same keys: [clone the parts](#clone-the-parts). This doesn't rewrite the data.
+- From `MergeTree` to `ReplicatedMergeTree`, or back: [convert the table](#convert-between-mergetree-and-replicatedmergetree) in place.
+
+### Copy the rows {#copy-the-rows}
+
+Create a table with the new engine from the rows of the old table. Then swap the two names with [`EXCHANGE TABLES`](/reference/statements/exchange), and drop the old table.
+
+For example, to turn a [`Merge`](/reference/engines/table-engines/special/merge) table into a `MergeTree` table:
+
+```sql
+CREATE TABLE events_2025 (id UInt64, ts DateTime) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE events_2026 (id UInt64, ts DateTime) ENGINE = MergeTree ORDER BY id;
+INSERT INTO events_2025 VALUES (1, '2025-12-31 23:00:00');
+INSERT INTO events_2026 VALUES (2, '2026-01-01 01:00:00');
+CREATE TABLE all_events (id UInt64, ts DateTime) ENGINE = Merge(currentDatabase(), '^events_');
+
+CREATE TABLE all_events_new ENGINE = MergeTree ORDER BY id AS SELECT * FROM all_events;
+EXCHANGE TABLES all_events AND all_events_new;
+DROP TABLE all_events_new;
+```
+
+Choose a name for the new table that the regular expression of the `Merge` table doesn't match. After `EXCHANGE TABLES`, `all_events_new` is the old `Merge` table.
+
+Instead of the last three statements, [`CREATE OR REPLACE TABLE`](/reference/statements/create/table/replace-table) replaces the table in one statement:
+
+```sql
+CREATE OR REPLACE TABLE all_events ENGINE = MergeTree ORDER BY id AS SELECT * FROM all_events;
+```
+
+The copy reads and writes all the rows, which takes time and disk space for a large table. Rows inserted while the copy runs are not copied, so stop the inserts first.
+
+### Clone the parts {#clone-the-parts}
+
+To move to another engine of the `MergeTree` family, create the new table with [`CLONE AS`](/reference/statements/create/table#with-a-schema-and-data-cloned-from-another-table) (since version 24.10). It attaches all parts of the old table to the new one, without rewriting the data. The sorting key, primary key and partition key must stay the same.
+
+For example, to turn a `MergeTree` table into a [`ReplacingMergeTree`](/reference/engines/table-engines/mergetree-family/replacingmergetree) table:
+
+```sql
+CREATE TABLE visits (id UInt64, url String, version UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO visits VALUES (1, 'old', 1);
+INSERT INTO visits VALUES (1, 'new', 2);
+
+CREATE TABLE visits_new CLONE AS visits ENGINE = ReplacingMergeTree(version) ORDER BY id;
+EXCHANGE TABLES visits AND visits_new;
+DROP TABLE visits_new;
+
+SELECT * FROM visits FINAL;
+```
+
+```text
+   ┌─id─┬─url─┬─version─┐
+1. │  1 │ new │       2 │
+   └────┴─────┴─────────┘
+```
+
+<Note>
+Before versions 26.3.17, 26.4.5, 26.5.6 and 26.6, the parts cloned from a plain `MergeTree` table could keep duplicate rows. `SELECT ... FINAL` and `OPTIMIZE TABLE ... FINAL` did not merge them in a `ReplacingMergeTree`, `SummingMergeTree` or `AggregatingMergeTree` table.
+</Note>
+
+### Convert between `MergeTree` and `ReplicatedMergeTree` {#convert-between-mergetree-and-replicatedmergetree}
+
+These conversions are for self-managed ClickHouse. In ClickHouse Cloud, replication is managed for you.
+
+Since version 24.12, a detached `MergeTree` table can be attached as a `ReplicatedMergeTree` table:
+
+```sql
+DETACH TABLE events;
+ATTACH TABLE events AS REPLICATED;
+SYSTEM RESTORE REPLICA events;
+```
+
+`ATTACH TABLE ... AS NOT REPLICATED` converts a `ReplicatedMergeTree` table back to `MergeTree`. The Keeper steps for both directions are described in [`ATTACH TABLE ... AS [NOT] REPLICATED`](/reference/statements/attach#attach-mergetree-table-as-replicatedmergetree).
+
+Since version 24.2, the `convert_to_replicated` flag converts a table when the server starts. See [Converting from MergeTree to ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication#converting-from-mergetree-to-replicatedmergetree).
+
+### Restore a backup into another engine {#restore-a-backup-into-another-engine}
+
+By default, `RESTORE` creates each table with the engine stored in the backup. There is no setting that restores a replicated table as a non-replicated one.
+
+Instead, create the table with the engine you need. Then restore into it with the setting `allow_different_table_def`:
+
+```sql
+CREATE TABLE db.events_local (id UInt64, ts DateTime) ENGINE = MergeTree ORDER BY id;
+
+RESTORE TABLE db.events AS db.events_local FROM Disk('backups', 'events_backup')
+SETTINGS allow_different_table_def = 1;
+```
+
+In ClickHouse Cloud, the setting [`restore_replicated_merge_tree_to_shared_merge_tree`](/reference/settings/session-settings/other#restore_replicated_merge_tree_to_shared_merge_tree) is enabled by default. With it, `RESTORE` creates `Replicated*MergeTree` tables as `Shared*MergeTree`.
+
+## Change the engine of a database {#change-the-engine-of-a-database}
+
+`ALTER DATABASE` can only change the [settings](/reference/statements/alter/database-setting) and the [comment](/reference/statements/alter/database-comment) of a database. To change the engine, move the tables to a new database with that engine. For `Ordinary` databases, the server can also convert them to `Atomic` itself.
+
+### Convert an `Ordinary` database to `Atomic` {#convert-an-ordinary-database-to-atomic}
+
+Since version 22.8, the server converts every [`Ordinary`](/reference/engines/database-engines/ordinary) database to [`Atomic`](/reference/engines/database-engines/atomic) at startup when a flag file exists:
+
+1. Attach the permanently detached tables of these databases. While such a table remains, the server does not start with the flag.
+2. Create the empty file `convert_ordinary_to_atomic` in the `flags` directory of the server's data [`path`](/reference/settings/server-settings/settings/other#path). With the default path:
+
+   ```bash
+   sudo -u clickhouse touch /var/lib/clickhouse/flags/convert_ordinary_to_atomic
+   ```
+
+3. Restart the server. It removes the flag when the conversion has finished.
+
+To convert one database without a restart, move its tables to a new `Atomic` database. Then give the new database the old name:
+
+```sql
+CREATE DATABASE db_atomic ENGINE = Atomic;
+RENAME TABLE db.t1 TO db_atomic.t1, db.t2 TO db_atomic.t2;
+DROP DATABASE db;
+RENAME DATABASE db_atomic TO db;
+```
+
+### Other database engines {#other-database-engines}
+
+For other changes, for example from `Atomic` to [`Replicated`](/reference/engines/database-engines/replicated), create the new database and its tables. Then copy the rows with `INSERT INTO ... SELECT`. `RENAME TABLE` cannot move a table into or out of a `Replicated` database.
