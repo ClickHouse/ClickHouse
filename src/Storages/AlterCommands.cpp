@@ -3014,10 +3014,7 @@ Names getColumnNamesAffectedByDrop(const ColumnsDescription & columns, const Str
         return nested_column_names;
     }
 
-    if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-        return {column->getNameInStorage()};
-
-    return {column_name};
+    return {};
 }
 
 }

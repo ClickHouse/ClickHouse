@@ -394,3 +394,25 @@ SELECT `n.a.b`, n, x FROM nested_drop_shadowed_subcolumn_src;
 
 DROP VIEW nested_drop_shadowed_subcolumn_mv;
 DROP TABLE nested_drop_shadowed_subcolumn_src;
+
+-- DROP COLUMN IF EXISTS targeting a Tuple subcolumn name (not a physical column or Nested group) must be a no-op even when an MV depends on the parent Tuple
+DROP VIEW IF EXISTS nested_drop_if_exists_subcolumn_mv;
+DROP TABLE IF EXISTS nested_drop_if_exists_subcolumn_src;
+
+CREATE TABLE nested_drop_if_exists_subcolumn_src
+(
+    n Tuple(a UInt64),
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+CREATE MATERIALIZED VIEW nested_drop_if_exists_subcolumn_mv
+ENGINE = Null
+AS SELECT n FROM nested_drop_if_exists_subcolumn_src;
+
+ALTER TABLE nested_drop_if_exists_subcolumn_src DROP COLUMN IF EXISTS `n.a`;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'nested_drop_if_exists_subcolumn_src' ORDER BY name;
+
+DROP VIEW nested_drop_if_exists_subcolumn_mv;
+DROP TABLE nested_drop_if_exists_subcolumn_src;
