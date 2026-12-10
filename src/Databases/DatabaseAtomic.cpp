@@ -288,7 +288,7 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
     auto db_disk = getDisk();
     {
         std::lock_guard lock(mutex);
-        db_disk->createDirectories(fs::path(table_metadata_path_drop).parent_path());
+        db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
         db_disk->replaceFile(table_metadata_path, table_metadata_path_drop); /// Mark table as dropped
         eraseAsyncLoadState(table_name);
     }

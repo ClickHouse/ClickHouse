@@ -526,6 +526,7 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
     bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
     bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+    StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
     context_->onQueryExecutionStarted();
     DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
