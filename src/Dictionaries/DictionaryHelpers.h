@@ -417,7 +417,7 @@ public:
     [[nodiscard]] size_t capacity() const { return column->capacity(); }
     ColumnAttributeValue<Value> operator[](size_t index) const { return {*column, index}; }
     [[nodiscard]] const IColumn & getColumn() const { return *column; }
-    void filter(const IColumn::Filter & mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
+    void filter(IColumn::FilterView mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
     /// A `Null` still takes a row to keep row numbers aligned; nullability is tracked by the layout.
     void insert(const Field & value)
     {
@@ -605,7 +605,7 @@ private:
     bool is_constant = false;
     bool constant_is_null = false;
     Field constant;
-    char constant_bytes[32]{};
+    char constant_bytes[64]{};
     std::string_view constant_string;
 
     /// Otherwise the column with a default value for every key, without `Nullable`, and its null map.
@@ -766,6 +766,46 @@ public:
         }
     }
 
+    /// Like `forEachKey`, but if `prefetch_distance` is not zero, it also calls `prefetch(key)` for every simple key,
+    /// `prefetch_distance` keys before `callback` gets it. A lookup in a hash table that does not fit in the CPU caches
+    /// is a cache miss per key, and `prefetch` starts it in advance, so that the misses of several keys are in flight
+    /// at once whatever the callback does with a key. Complex keys are serialized one at a time, so they are not prefetched.
+    template <typename Callback, typename Prefetch>
+    ALWAYS_INLINE void forEachKeyWithPrefetch(size_t prefetch_distance, Callback && callback, Prefetch && prefetch)
+    {
+        if constexpr (key_type == DictionaryKeyType::Simple)
+        {
+            const UInt64 * __restrict keys = simple_keys;
+            size_t key_index = current_key_index;
+
+            /// A single key has nothing to overlap its cache miss with: the prefetch would be followed by the lookup at once.
+            if (keys_size - key_index < 2)
+                prefetch_distance = 0;
+
+            /// The first keys have no keys before them to be prefetched along with.
+            size_t prefetched_end = prefetch_distance ? std::min(key_index + prefetch_distance, keys_size) : key_index;
+            for (size_t i = key_index; i < prefetched_end; ++i)
+                prefetch(keys[i]);
+
+            /// The keys before this one have a key `prefetch_distance` keys after them. Without the prefetch it is zero.
+            /// It is one loop with a branch, which is predicted, and not a loop with the prefetch and a loop without it:
+            /// the callback is inlined, and two loops would be two copies of it for every hash table type.
+            size_t with_prefetch_end = prefetch_distance && keys_size > prefetch_distance ? keys_size - prefetch_distance : 0;
+            for (; key_index < keys_size; ++key_index)
+            {
+                if (key_index < with_prefetch_end)
+                    prefetch(keys[key_index + prefetch_distance]);
+                callback(key_index, keys[key_index]);
+            }
+
+            current_key_index = keys_size;
+        }
+        else
+        {
+            forEachKey(callback);
+        }
+    }
+
     PaddedPODArray<KeyType> extractAllKeys()
     {
         PaddedPODArray<KeyType> result;
@@ -799,14 +839,14 @@ private:
 /// Deserialize columns from keys array using dictionary structure
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
 /// Deserialize columns with type and name from keys array using dictionary structure
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 

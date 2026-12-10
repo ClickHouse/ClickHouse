@@ -158,6 +158,7 @@ struct ArrayCompactImpl
             case 8: executeNullableFixedWidth<8>(*check_nullable_column, array, res_ptr); return true;
             case 16: executeNullableFixedWidth<16>(*check_nullable_column, array, res_ptr); return true;
             case 32: executeNullableFixedWidth<32>(*check_nullable_column, array, res_ptr); return true;
+            case 64: executeNullableFixedWidth<64>(*check_nullable_column, array, res_ptr); return true;
             default: return false;
         }
     }
@@ -224,6 +225,7 @@ struct ArrayCompactImpl
             executeType<Decimal64>(mapped, array, res) ||
             executeType<Decimal128>(mapped, array, res) ||
             executeType<Decimal256>(mapped, array, res) ||
+            executeType<Decimal512>(mapped, array, res) ||
             executeNullableFixed(mapped, array, res)))
         {
             executeGeneric(mapped, array, res);

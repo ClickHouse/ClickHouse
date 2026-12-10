@@ -278,12 +278,6 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
-    /// A `STREAM` read cannot be serialized, and every distributed read ships as a
-    /// serialized fragment; reject it here instead of from `serialize` mid-execution.
-    if (read->getQueryInfo().isStream())
-        return std::make_optional(
-            PreformattedMessage::create("make_distributed_plan does not support a distributed read with the STREAM modifier"));
-
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(

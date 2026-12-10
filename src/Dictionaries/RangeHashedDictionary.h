@@ -62,6 +62,9 @@ namespace impl
       * The dictionary does not take more memory with it: an interval is stored along with an index of 8 bytes,
       * so its two bounds are padded to 8 bytes if they are shorter.
       *
+      * A range of a 512-bit type (`Int512`, `UInt512`, `Decimal512`) is not supported: these types are too rare
+      * to compile the dictionary for one more stored type. `DictionaryStructure` refuses such a range.
+      *
       * This is an array of the stored values of a column of the range.
       */
     using RangeStorageValues = std::variant<
@@ -200,16 +203,19 @@ private:
             AttributeContainerType<UInt64>,
             AttributeContainerType<UInt128>,
             AttributeContainerType<UInt256>,
+            AttributeContainerType<UInt512>,
             AttributeContainerType<Int8>,
             AttributeContainerType<Int16>,
             AttributeContainerType<Int32>,
             AttributeContainerType<Int64>,
             AttributeContainerType<Int128>,
             AttributeContainerType<Int256>,
+            AttributeContainerType<Int512>,
             AttributeContainerType<Decimal32>,
             AttributeContainerType<Decimal64>,
             AttributeContainerType<Decimal128>,
             AttributeContainerType<Decimal256>,
+            AttributeContainerType<Decimal512>,
             AttributeContainerType<DateTime64>,
             AttributeContainerType<Time64>,
             AttributeContainerType<Float32>,
@@ -280,7 +286,7 @@ private:
     NO_INLINE void getItemsImpl(
         const Attribute & attribute,
         const AttributeContainerType<ValueType> & attribute_container,
-        const PaddedPODArray<UInt64> & value_indexes,
+        PaddedSpan<const UInt64> value_indexes,
         size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         DefaultValueExtractor & default_value_extractor) const;
@@ -289,7 +295,7 @@ private:
     NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
         const AttributeContainerType<ValueType> & attribute_container,
-        const PaddedPODArray<UInt64> & value_indexes,
+        PaddedSpan<const UInt64> value_indexes,
         size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         IColumn::Filter & default_mask) const;
@@ -302,7 +308,7 @@ private:
     ColumnPtr getColumnInternal(
         const std::string & attribute_name,
         const DataTypePtr & result_type,
-        const PaddedPODArray<UInt64> & key_to_index) const;
+        PaddedSpan<const UInt64> key_to_index) const;
 
     /// Not in the loop of `getItemsInternalImpl`, because the message needs a temporary string, see above.
     [[noreturn]] NO_INLINE void throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const;
@@ -311,7 +317,7 @@ private:
     NO_INLINE void getItemsInternalImpl(
         const Attribute & attribute,
         const AttributeContainerType<AttributeType> & container,
-        const PaddedPODArray<UInt64> & key_to_index,
+        PaddedSpan<const UInt64> key_to_index,
         ValueSetter && set_value) const;
 
     void updateData();
@@ -364,7 +370,7 @@ template <DictionaryKeyType dictionary_key_type>
 ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
     const std::string & attribute_name,
     const DataTypePtr & result_type,
-    const PaddedPODArray<UInt64> & key_to_index) const
+    PaddedSpan<const UInt64> key_to_index) const
 {
     ColumnPtr result;
 
@@ -760,7 +766,7 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         const Attribute & attribute,
         const AttributeContainerType<AttributeType> & container,
-        const PaddedPODArray<UInt64> & key_to_index,
+        PaddedSpan<const UInt64> key_to_index,
         ValueSetter && set_value) const
 {
     size_t keys_size = key_to_index.size();
