@@ -994,7 +994,8 @@ def test_custom_headers_preserve_bearer_and_follow_alter(header_collection):
     )
     model = unique_model()
     query = (
-        f"SELECT aiGenerate('headers', map('credentials', '{collection}', 'model', '{model}'))"
+        "SELECT aiGenerate('headers', "
+        f"map('credentials', '{collection}', 'model', '{model}', 'temperature', '0'))"
     )
     assert instance.query(query, settings=CACHE_ON).strip() == "headers"
     assert last_request()["headers"]["x-tenant"] == "before"
