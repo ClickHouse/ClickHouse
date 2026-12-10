@@ -102,9 +102,12 @@ Fetch **one ref per command**: with several refs in one `git fetch`, `FETCH_HEAD
 git fetch <PRIV> master --no-recurse-submodules
 git fetch <PRIV> sync-upstream/pr/<PR_NUMBER> --no-recurse-submodules
 git fetch git@github.com:ClickHouse/ClickHouse.git <PUBLIC_PR_HEAD_SHA> --no-recurse-submodules
-git checkout -B sync-upstream/pr/<PR_NUMBER> <PRIV>/sync-upstream/pr/<PR_NUMBER>
-git log -1 --format=%H   # must equal the sync PR's headRefOid
+git checkout sync-upstream/pr/<PR_NUMBER> || git checkout -b sync-upstream/pr/<PR_NUMBER> <PRIV>/sync-upstream/pr/<PR_NUMBER>
+git merge --ff-only <PRIV>/sync-upstream/pr/<PR_NUMBER>
+git merge-base --is-ancestor <SYNC_PR_HEAD_SHA> HEAD && echo ok-sync-head   # the sync PR's headRefOid
 ```
+
+Never reset an existing local sync branch (`checkout -B`, `reset --hard`): it may hold committed repairs that are not pushed yet. If `--ff-only` fails because the local branch and `<PRIV>` diverged, stop and ask the user.
 
 #### Merge the PR head, then private master, and resolve conflicts
 
