@@ -380,6 +380,7 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
+        CastColumnToType cast_to_return_type(return_type);
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
@@ -445,7 +446,7 @@ public:
             else
             {
                 /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(castColumn(source_col, return_type));
+                converted_columns_holder.emplace_back(cast_to_return_type(source_col));
                 instruction.source = converted_columns_holder.back();
             }
 
@@ -524,12 +525,15 @@ public:
     M(Float64, Float64, INDEX) \
     M(UInt128, UInt128, INDEX) \
     M(UInt256, UInt256, INDEX) \
+    M(UInt512, UInt512, INDEX) \
     M(Int128, Int128, INDEX) \
     M(Int256, Int256, INDEX) \
+    M(Int512, Int512, INDEX) \
     M(Decimal32, Decimal32, INDEX) \
     M(Decimal64, Decimal64, INDEX) \
     M(Decimal128, Decimal128, INDEX) \
     M(Decimal256, Decimal256, INDEX) \
+    M(Decimal512, Decimal512, INDEX) \
     M(Date, UInt16, INDEX) \
     M(Date32, Int32, INDEX) \
     M(DateTime, UInt32, INDEX) \

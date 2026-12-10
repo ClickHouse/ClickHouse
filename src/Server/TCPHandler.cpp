@@ -108,6 +108,7 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
+    extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool discard_query_data;
     extern const SettingsUInt64 idle_connection_timeout;
     extern const SettingsBool input_format_defaults_for_omitted_fields;
@@ -675,10 +676,24 @@ void TCPHandler::runImpl()
 
             if (query_state->stage == QueryProcessingStage::QueryPlan)
             {
-                if (!session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                /// A plan from another server of a cluster, which has proven that it knows the cluster secret, is always
+                /// accepted. A plan from a client is accepted only with `process_query_plan_packet`.
+                if (!is_interserver_authenticated
+                    && !session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                {
+                    /// The cluster is the one the initiator used: a `Distributed` table or the `cluster` table function
+                    /// puts its own cluster into `cluster_for_parallel_replicas` of the query it sends.
+                    if (query_state->query_context->getClientInfo().collaborate_with_initiator)
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`. "
+                            "Configure the same `secret` for the cluster `{}` on all its servers, "
+                            "or enable process_query_plan_packet in server config.",
+                            query_state->query_context->getSettingsRef()[Setting::cluster_for_parallel_replicas].value);
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Reading of QueryPlan packet is disabled. "
-                        "Enable process_query_plan_packet in server config or disable serialize_query_plan setting.");
+                        "Reading of QueryPlan packet from a client is disabled. "
+                        "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
+                        "or disable serialize_query_plan setting.");
+                }
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {
@@ -1936,7 +1951,9 @@ void TCPHandler::processTablesStatusRequest()
 
         TableStatus status;
         /// The initiator asks about this table by name, so a lazily loaded replica is loaded to report its delay.
-        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+        /// A table function is not executed for that: it can take as long as its remote source answers,
+        /// and the initiator asks while it connects, before every query to the table.
+        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get())
         {
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
@@ -2249,6 +2266,12 @@ std::unique_ptr<Session> TCPHandler::makeSession()
     res->setClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setConnectionClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setClientInterface(interface);
+
+#if USE_SSL
+    /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
+    if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+        res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+#endif
 
     return res;
 }
@@ -2622,7 +2645,7 @@ ClusterFunctionReadTaskResponsePtr TCPHandler::receiveClusterFunctionReadTaskRes
         case Protocol::Client::ReadTaskResponse:
         {
             auto task = std::make_shared<ClusterFunctionReadTaskResponse>();
-            task->deserialize(*in);
+            task->deserialize(*in, state.query_context);
             state.at_packet_boundary = true;
             return task;
         }
@@ -2742,6 +2765,22 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+
+        /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
+        if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+        {
+            /// This server is the one that received the initial query, so it knows them itself,
+            /// and what the client reported is not used.
+            const auto & session_client_info = session->getClientInfo();
+            client_info.http_host = session_client_info.http_host;
+            client_info.tls_sni = session_client_info.tls_sni;
+        }
+        else if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+        {
+            /// The initiator is too old to forward them. The SNI of this connection is the one
+            /// of the initiator, not of the client of the initial query.
+            client_info.tls_sni.clear();
+        }
     }
 
     /// Per query settings are also passed via TCP.
