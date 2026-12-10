@@ -26,10 +26,20 @@ expect_after {
     -i $any_spawn_id timeout { exit 1 }
 }
 
-# Escape is followed by a pause much longer than the escape delay of the vim mode (10 ms), so that it is not read as Meta.
-proc escape {} {
+# Waits until the cursor is drawn in the column `col` at the end of a redraw.
+proc expect_cursor {col} {
+    expect -re "\x1b\\\[${col}G\x1b\\\[\\?25h"
+}
+
+# Escape leaves the insert mode and moves the cursor one column left, from `col` to `col - 1`. The next key is sent only
+# after that is drawn: Escape followed by a key within the escape delay of the vim mode (10 ms) is read as Meta with
+# that key, and a pause is not enough for that, because the client may not read the input for longer on a busy machine.
+# The redraw of the whole typed text is awaited first, so that the column after Escape is not taken from an earlier
+# redraw of a part of the text.
+proc escape {col} {
+    expect_cursor $col
     send -- "\033"
-    sleep 0.1
+    expect_cursor [expr {$col - 1}]
 }
 
 # Aborts the line. What is written between `^C` and the next prompt has nothing of the text of the line.
@@ -56,14 +66,14 @@ abort "first"
 # In the normal mode.
 send -- "SELECT 'second'"
 expect "second"
-escape
+escape 19
 send -- "0"
 abort "second"
 
 # In the insert mode again, after a command of the normal mode.
 send -- "SELECT 'third"
 expect "third"
-escape
+escape 17
 send -- "A'"
 # The quote is either drawn with the whole line, or, at the end of a line that is not highlighted, written by itself
 # after the sequences that place the cursor, if the previous redraw was long enough ago.
@@ -71,9 +81,10 @@ expect -re {third(\x1b\[[0-9;?]*[A-Za-z])*'}
 abort "third"
 
 # A text of two lines, with the cursor in the first one. Enter inserts a new line in the vim mode.
-send -- "SELECT 'fourth'\r"
+# The second line is not empty, so that Escape moves the cursor there.
+send -- "SELECT 'fourth'\r1"
 expect "fourth"
-escape
+escape 2
 send -- "k"
 abort "fourth"
 
