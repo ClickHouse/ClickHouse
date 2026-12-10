@@ -28,11 +28,10 @@ class FunctionAiFilter final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiFilter";
 
-    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiFilter) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiFilter);
         return std::make_shared<FunctionAiFilter>(context_);
     }
 
@@ -44,10 +43,10 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"condition", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+            {"condition", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 

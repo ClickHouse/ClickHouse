@@ -30,8 +30,6 @@
 #include <Common/MemoryTracker.h>
 #include <Common/typeid_cast.h>
 
-#include <Core/BlockNameMap.h>
-
 #include <base/FnTraits.h>
 #include <algorithm>
 #include <ranges>
@@ -906,27 +904,29 @@ bool hasNonJoinedBlocks(const TableJoin & table_join)
     return hasNonJoinedBlocks(table_join.kind(), table_join.strictness());
 }
 
-ColumnPtr filterWithBlanks(ColumnPtr src_column, const IColumn::Filter & filter, bool inverse_filter, const DataTypePtr & default_type)
+ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)
 {
     ColumnPtr column = src_column->convertToFullColumnIfConst();
     MutableColumnPtr mut_column = column->cloneEmpty();
     mut_column->reserve(column->size());
 
+    MutableColumnPtr default_row;
     if (default_type && !default_type->isDefaultInsertTrivial())
     {
         /// `mut_column` keeps the wrapper of `column` (e.g. `ColumnReplicated`), so the type default is built unwrapped.
-        auto default_row = default_type->createColumn();
+        default_row = default_type->createColumn();
         default_type->insertDefaultInto(*default_row);
-        for (size_t row = 0; row < filter.size(); ++row)
-        {
-            if (static_cast<bool>(filter[row]) != inverse_filter)
-                mut_column->insertFrom(*column, row);
-            else
-                mut_column->insertFrom(*default_row, 0);
-        }
     }
     else
-        mut_column->insertFromOrDefaults(*column, filter, inverse_filter);
+    {
+        default_row = column->cloneEmpty();
+        default_row->insertDefault();
+    }
+
+    if (inverse_filter)
+        mut_column->insertFromEither(*default_row, true, *column, false, filter);
+    else
+        mut_column->insertFromEither(*column, false, *default_row, true, filter);
 
     return mut_column;
 }
@@ -958,7 +958,7 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
 
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : getNamesToIndexesMap(saved_block_sample))
+    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
     {
         String column_name(right_name);
         if (table_join.getStorageJoin())

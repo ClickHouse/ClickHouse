@@ -196,16 +196,41 @@ ClickPipes for Postgres 致力于在 ClickHouse 端尽可能以原生方式映�
 
 目前，我们还不支持在管道中自定义数据类型映射。不过需要注意的是，ClickPipes 使用的默认数据类型映射与原生类型高度贴合。Postgres 中的大多数列类型都会尽可能复制为 ClickHouse 中对应的原生类型。例如，Postgres 中的整数数组类型会复制为 ClickHouse 中的整数数组类型。
 
-<div id="how-are-json-and-jsonb-columns-replicated-from-postgres">
-  ### 如何从 Postgres 复制 `json` 和 `jsonb` 列？ {#how-are-json-and-jsonb-columns-replicated-from-postgres}
-</div>
+### 如何从 Postgres 复制 `json` 和 `jsonb` 列？ {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-由于与[原生 JSON 类型](/zh/reference/data-types/newjson)不兼容，`json` 和 `jsonb` 列在 ClickHouse 中会以 String 类型复制。例如：
+默认情况下，`json` 和 `jsonb` 列在 ClickHouse 中会以 `String` 类型复制。要在下游处理这些列，可以直接对其使用 [JSON 函数](/zh/reference/functions/regular-functions/json-functions)。为了获得更好的查询性能，你也可以使用 materialized view 将特定字段提取到类型化列中。
 
-* PostgreSQL 允许顶层为任何有效的 JSON 值 (字符串、数字、数组) ，而 ClickHouse 的 JSON 类型仅支持对象。
-* 包含点号的键 (例如 `"app.kubernetes.io/name"`) 也会被 ClickHouse 的 JSON 类型解释为嵌套路径，这可能会改变数据结构。
+你也可以将它们复制为 ClickHouse 的[原生 JSON 类型](/zh/reference/data-types/newjson)，以便将字段作为子列进行查询。
 
-要在 Postgres CDC ClickPipe 的下游处理这些 JSON 字符串，可以直接对这些列使用 [JSON functions](/zh/reference/functions/regular-functions/json-functions) 来提取和处理数据。为了获得更好的查询性能，你也可以使用 materialized view 将特定字段提取到类型化列中，或者将该列转换为原生 JSON 类型 (请注意，如果遇到跨平台类型不兼容，转换可能会失败) 。
+#### 原生 JSON {#postgres-native-json}
+
+<Note>
+  原生 JSON 类型映射只能在创建 ClickPipe 时配置。如需更改现有 ClickPipe 的此项设置，必须重新创建该 ClickPipe。
+</Note>
+
+要启用原生 JSON 类型映射，请在为新 ClickPipe 配置表时开启 **Sync JSON values in native JSON format**。如果使用 [OpenAPI](/zh/integrations/clickpipes/programmatic-access/openapi)，请在 Postgres 数据源设置中将 `useJsonNativeFormat` 设为 `true`。如果使用 [Terraform](/zh/integrations/clickpipes/programmatic-access/terraform)，请在 `source.postgres.settings` 中将 `use_json_native_format` 设为 `true` (需要 provider 3.45.0 或更高版本) 。
+
+| Postgres 类型         | 原生 JSON 关闭 (默认)  | 原生 JSON 开启    | 原生 JSON 开启，且已启用可空列      |
+| ------------------- | ---------------- | ------------- | ----------------------- |
+| `json`, `jsonb`     | `String`         | `JSON`        | `Nullable(JSON)`        |
+| `json[]`, `jsonb[]` | `String`         | `Array(JSON)` | `Array(Nullable(JSON))` |
+
+ClickHouse 的 JSON 类型在顶层只接受对象，而 Postgres 允许任意 JSON 值。因此，ClickPipes 会将所有非对象值包装为 `{"_value": ...}`。`json[]` 或 `jsonb[]` 数组中的每个元素也遵循同样的规则：
+
+| 源值                           | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | 与 `JSON` 相同         |
+| JSON `null`                  | `{}`                                                             | `{}`                |
+| SQL `NULL`                   | `{}`                                                             | `NULL`              |
+
+值为 SQL `NULL` 的数组会被复制为 `[]`。在 `Array(JSON)` 列中，null 元素会被复制为 `{}`，因此 `[null, null]` 会变为 `[{}, {}]`。
+
+例如，对于 `jsonb` 列 `preferences` 和 `jsonb[]` 列 `tags`，对象字段会成为子列，被包装的值则位于 `_value` 下：
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### 当 mirror 暂停时，insert 会发生什么？ {#what-happens-to-inserts-when-a-mirror-is-paused}
