@@ -328,16 +328,6 @@ private:
             return total_bytes;
         }
 
-        size_t mysqlDayOfMonthSpacePadded(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfMonthImpl::execute(source, timezone);
-            if (day < 10)
-                dest[1] = '0' + day;
-            else
-                writeNumber2(dest, day);
-            return 2;
-        }
-
         size_t mysqlISO8601Date(char * dest, Time source, const DateLUTImpl & timezone)
         {
             writeNumber4(dest, ToYearImpl::execute(source, timezone));
@@ -355,7 +345,12 @@ private:
         {
             auto day = ToDayOfMonthImpl::execute(source, timezone);
             if (day < 10)
+            {
+                /// Write the padding explicitly: on the variable-width formatters path the output buffer
+                /// is not pre-filled with the template, so `dest[0]` would otherwise keep stale memory.
+                dest[0] = ' ';
                 dest[1] = '0' + day;
+            }
             else
                 writeNumber2(dest, day);
             return 2;
