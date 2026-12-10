@@ -1239,7 +1239,8 @@ namespace
     }
 
     /// Removes what this table can't keep from an inner engine copied from the old table: the engine if this table generates
-    /// another kind (then `normalizeInnerEngine` generates it), and the keys referring to columns this table doesn't have.
+    /// another kind (then `normalizeInnerEngine` generates it), the partition key replaced by the settings of this table,
+    /// and the keys referring to columns this table doesn't have.
     /// `old_settings` are the settings of the old table, `new_settings` are the settings of this table.
     void removeInnerEngineDisabledByNewSettings(
         ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & old_settings, const TimeSeriesSettings & new_settings)
@@ -1248,6 +1249,10 @@ namespace
         /// it's generated again with the same family, without the arguments of the old engine.
         if (getDefaultInnerEngineKind(old_settings, inner_table_kind) != getDefaultInnerEngineKind(new_settings, inner_table_kind))
             inner_engine.reset(inner_engine.engine);
+
+        if (((inner_table_kind == ViewTarget::Samples) && new_settings[TimeSeriesSetting::samples_partition_by].value)
+            || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
+            inner_engine.reset(inner_engine.partition_by);
 
         /// The names of the columns the keys of the old table can refer to which this table doesn't have.
         std::vector<std::string_view> missing_columns;
@@ -2560,7 +2565,8 @@ namespace
         ASTCreateQuery & create_query,
         const ResolvedTimeSeriesTypes & new_types,
         const ASTCreateQuery & old_create_query,
-        const ResolvedTimeSeriesTypes & old_types)
+        const ResolvedTimeSeriesTypes & old_types,
+        const std::function<void(const IAST &)> & check_copied_definition)
     {
         /// Copy settings from the old table. Settings are merged by name: a setting written in this query wins.
         if (old_create_query.storage && old_create_query.storage->settings)
@@ -2576,6 +2582,26 @@ namespace
 
             /// The `id_type` and `id_generator` of the old table are not copied if this table has another `id` type.
             removeOldSettingsDisabledByIdTypeChange(merged_settings->changes, old_types.id_type, new_types.id_type);
+
+            /// This table evaluates the inherited expressions too, but the keys generated from them are not copied below.
+            if (check_copied_definition)
+            {
+                SettingsChanges inherited_changes = merged_settings->changes;
+                if (create_query.storage->settings)
+                {
+                    inherited_changes.removeSettings(create_query.storage->settings->default_settings);
+                    for (const auto & change : create_query.storage->settings->changes)
+                        inherited_changes.removeSetting(change.name);
+                }
+                TimeSeriesSettings inherited_settings;
+                inherited_settings.applyChanges(inherited_changes);
+                for (const auto * setting :
+                     {&TimeSeriesSetting::id_generator,
+                      &TimeSeriesSetting::samples_partition_by,
+                      &TimeSeriesSetting::recent_samples_partition_by})
+                    if (const auto & expression = inherited_settings[*setting].value)
+                        check_copied_definition(*expression);
+            }
 
             if (create_query.storage->settings)
             {
@@ -2615,6 +2641,8 @@ namespace
                     removeInnerColumnsDisabledByNewSettings(*new_inner_columns, kind, old_settings, new_settings);
                     removeGeneratedInnerColumns(*new_inner_columns, kind, old_settings);
                     removeGeneratedInnerIndices(*new_inner_columns, kind);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_columns);
                     create_query.setTargetInnerColumns(kind, new_inner_columns);
                 }
             }
@@ -2631,6 +2659,8 @@ namespace
                     /// generated for.
                     removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings);
                     removeInnerEngineDisabledByNewSettings(*new_inner_engine, kind, old_settings, new_settings);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_engine);
                     create_query.setTargetInnerEngine(kind, new_inner_engine);
                 }
             }
@@ -2749,7 +2779,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// This must happen before pinning the version below: the AS clause merges the SETTINGS clause
     /// of the old table into the query, and the version is pinned in the merged settings.
     if (old_create_query)
-        applyASClause(create_query, resolved_types, *old_create_query, *old_types);
+        applyASClause(create_query, resolved_types, *old_create_query, *old_types, params.check_copied_definition);
 
     /// For new tables: per-kind, check external tables or normalize the inner table's columns and assign its engine.
     if (is_new_table)

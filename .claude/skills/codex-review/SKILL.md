@@ -119,8 +119,10 @@ Review the changes on the current branch. Get the diff with 'git diff ${BASE}...
 current code, not only the diff.
 ${BINARY_NOTE}
 Write the review to stdout using the REQUESTED OUTPUT FORMAT from .claude/skills/review/SKILL.md.
-Use gh only to read. Look for an existing issue about each pre-existing defect with \`gh search issues\`
-in ${REPO}, open and closed (for ClickHouse/ClickHouse-private, in ClickHouse/ClickHouse too); the search API allows 30 requests per minute. Do not post anything."
+Use gh only to read. Look for an existing issue about each pre-existing defect, open and closed, with
+\`python3 -m ci.praktika.gh search-issues --term <name> --repo ${REPO}\` (add \`--repo ClickHouse/ClickHouse\`
+for ClickHouse/ClickHouse-private), not with \`gh search issues\`; the search API allows 30 requests per minute.
+Do not post anything."
 
 MODEL_ARGS=(); [ "$MODEL" != default ] && MODEL_ARGS=(-m "$MODEL")
 codex exec "${MODEL_ARGS[@]}" -c "model_reasoning_effort=$EFFORT" \

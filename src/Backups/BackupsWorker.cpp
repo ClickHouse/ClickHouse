@@ -244,6 +244,16 @@ namespace
         BackupFactory::instance().checkSourceAccess(effective_base_backup_info, context, IBackup::OpenMode::READ);
     }
 
+    /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
+    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
+    {
+        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        {
+            if (process_list_element)
+                process_list_element->checkTimeLimit();
+        }
+    }
+
     /// We use slightly different read and write settings for backup/restore
     /// with a separate throttler and limited usage of filesystem cache.
     ReadSettings getReadSettingsForBackup(const ContextPtr & context, const BackupSettings & backup_settings)
@@ -1430,6 +1440,8 @@ void BackupsWorker::doRestore(
             RestorerFromBackup dummy_restorer{restore_elements, restore_settings, nullptr, backup, context, getThreadPool(ThreadPoolId::RESTORE), {}};
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
+
+        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.

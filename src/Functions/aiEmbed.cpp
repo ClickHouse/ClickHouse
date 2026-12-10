@@ -3,6 +3,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 
@@ -58,13 +59,19 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::aiEmbed);
         return std::make_shared<FunctionAiEmbed>(context);
     }
 
-    explicit FunctionAiEmbed(ContextPtr context_) : context(context_) { FunctionBaseAI::throwIfNotAllowed(context); }
+    explicit FunctionAiEmbed(ContextPtr context_) : context(context_), access_check(context_) {}
 
     [[nodiscard]] String getName() const override { return name; }
+
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::aiEmbed);
+        FunctionBaseAI::throwIfNotAllowed(context);
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
@@ -207,6 +214,7 @@ private:
     static constexpr size_t model_arg_index = 1;
 
     ContextPtr context;
+    FunctionAccessCheck access_check;
     [[nodiscard]] ContextPtr getContext() const { return context; }
 };
 

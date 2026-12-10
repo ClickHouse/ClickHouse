@@ -71,11 +71,20 @@ PYEOF
 rm -f "$FIFO" && mkfifo "$FIFO"
 python3 "$PY" > "$FIFO" 2>/dev/null &
 GCS_PID=$!
+# The tables are in a database of their own, and the cleanup drops the database, not the tables. Their
+# disks are the fake GCS, so a table that outlives the test could not be loaded once the fake GCS is
+# gone, and the server would not start again. The stress test makes such tables: it tells the server
+# to ignore a part of the `DROP TABLE` queries (never a `DROP DATABASE`), and its AST fuzzer runs
+# `CREATE` queries of its own under other table names. The database is not of the `Memory` engine,
+# which would keep no metadata at all, because UNIQUE KEY needs an Atomic database.
+GCS_DATABASE="${CLICKHOUSE_DATABASE}_gcs"
+$CLICKHOUSE_CLIENT --query "CREATE DATABASE ${GCS_DATABASE} ENGINE = Atomic"
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$GCS_DATABASE}
 # The fixture has to be gone, and every dead blob of it removed, while the fake GCS still answers: a
 # table left behind would send the background removal of its blobs to a dead endpoint over and over.
 cleanup() {
     $CLICKHOUSE_CLIENT --query "
-        DROP TABLE IF EXISTS uk_ok SYNC; DROP TABLE IF EXISTS uk_unavailable SYNC;
+        DROP DATABASE IF EXISTS ${GCS_DATABASE} SYNC;
         SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_ok';
         SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_unavailable';" > /dev/null 2>&1
     kill $GCS_PID 2>/dev/null; wait $GCS_PID 2>/dev/null; rm -f "$FIFO" "$PY"

@@ -1281,6 +1281,25 @@ If it is set true, end of line in TSV format will be \\r\\n instead of \\n.
 
 If true escape ' with '', otherwise quoted with \\'
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}]}]}/>
+
+The preset of the compressor that writes `Vortex` files. Possible values:
+
+- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
+- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "New setting to select the preset of the `Vortex` compressor for single columns."}]}]}/>
+
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -35,7 +35,8 @@ struct VortexScanPlan
     /// needed and only the row count matters.
     VectorWithMemoryTracking<std::string> column_names;
 
-    /// The translated part of the WHERE condition, or null. The scan drops the rows it rules out
+    /// The translated part of the WHERE condition and the threshold of `ORDER BY ... LIMIT`, or
+    /// null. The scan drops the rows it rules out
     /// and skips the statistics zones it excludes; ClickHouse reapplies the full condition to the
     /// result, so this may keep more rows than the condition - never fewer.
     VortexExpressionPtr filter;

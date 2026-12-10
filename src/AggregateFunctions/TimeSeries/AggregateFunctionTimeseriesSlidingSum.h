@@ -27,6 +27,8 @@ namespace DB
 ///       the right edge are pushed onto the back stack, values leaving at the left edge are popped from the front
 ///       stack. This path combines values in a different order than they arrive, so it additionally requires
 ///       `merge` to be commutative (the recompute and invertible paths combine in time order and do not).
+///       In every path the two sides of a `merge` are runs of buckets that are next to each other in time,
+///       so a summary can keep its first and last sample and add the interval between the two sides.
 ///     - if `stack_size == 0`: recompute - keep the in-window values in a deque and recalculate their sum per each grid point,
 ///       this algorithm is faster when the window holds only few buckets
 template <typename SummaryType>

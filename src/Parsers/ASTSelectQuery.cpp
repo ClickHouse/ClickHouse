@@ -21,6 +21,7 @@
 #include <span>
 
 #include <base/EnumReflection.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -722,7 +723,7 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
     ASTs new_children;
     new_children.reserve(children.size());
-    std::unordered_map<Expression, size_t> new_positions;
+    UnorderedMapWithMemoryTracking<Expression, size_t> new_positions;
 
     for (auto expr : canonical_order)
     {

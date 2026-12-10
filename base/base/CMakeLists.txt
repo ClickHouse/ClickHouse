@@ -30,6 +30,7 @@ set (SRCS
     sleep.cpp
     terminalColors.cpp
     errnoToString.cpp
+    find_symbols.cpp
     safeExit.cpp
     throwError.cpp
     Numa.cpp

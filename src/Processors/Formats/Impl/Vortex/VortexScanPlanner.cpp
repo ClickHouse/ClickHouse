@@ -27,6 +27,7 @@ namespace ProfileEvents
 {
 extern const Event VortexFilterPushdownConjunctsPushed;
 extern const Event VortexFilterPushdownConjunctsDropped;
+extern const Event VortexTopKFilterPushdown;
 }
 
 namespace DB
@@ -150,12 +151,24 @@ VortexScanPlan planVortexScan(
     if (filter_info)
         plan.rows_to_read = filter_info->rows_to_read.get();
 
-    if (!plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info && filter_info->hasFilter())
+    const bool push_down = !plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info;
+    if (push_down && filter_info->filter_actions_dag)
     {
         plan.filter = buildFilter(header, file_schema, *filter_info, format_settings, plan);
         ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
         ProfileEvents::increment(
             ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
+    }
+
+    if (push_down && filter_info->top_k_filter)
+    {
+        /// The threshold is a value of the sort column's type, no string is parsed.
+        VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
+        if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
+        {
+            ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
+            plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+        }
     }
 
     LOG_TEST(

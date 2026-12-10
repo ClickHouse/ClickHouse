@@ -5,7 +5,7 @@
     "version": "1.0",
     "contact": {
       "name": "ClickHouse Support",
-      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1561324",
+      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1575486",
       "email": "support@clickhouse.com"
     }
   },
@@ -37,6 +37,9 @@
     },
     {
       "name": "Service"
+    },
+    {
+      "name": "Warehouse"
     },
     {
       "name": "Backup"
@@ -2021,6 +2024,296 @@
         },
         "tags": [
           "Organization"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      }
+    },
+    "/v1/organizations/{organizationId}/warehouses": {
+      "get": {
+        "summary": "List of organization warehouses",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Returns the warehouses in the organization that contain at least one service the caller can view, ordered by creation date, oldest first. Archived warehouses are excluded. Results are capped at `limit` (default 250) per page; the server may return fewer and caps the value at its own maximum. Every response carries `limit`, `totalCount` and `nextCursor`; pass `nextCursor` as the `cursor` query parameter to fetch the next page, repeating until it is null.",
+        "operationId": "warehouseGetList",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the requested organization.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of results to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 250
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Opaque cursor from a previous response's `nextCursor`, marking where to resume the list.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "type": "array",
+                      "description": "List of results.",
+                      "items": {
+                        "$ref": "#/components/schemas/Warehouse"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Maximum number of results returned in this page."
+                    },
+                    "totalCount": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Total number of results across all pages. It has only informative value, thus is not guaranteed and it is provided on a best-effort basis. Null if the total count is unknown."
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Cursor for the next page, to be sent as the `cursor` query parameter. Null on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Warehouse"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      }
+    },
+    "/v1/organizations/{organizationId}/warehouses/{warehouseId}": {
+      "get": {
+        "summary": "Get warehouse details",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Returns a warehouse that belongs to the organization. The caller must be able to view at least one of its services.",
+        "operationId": "warehouseGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization that owns the warehouse.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "warehouseId",
+            "description": "ID of the requested warehouse.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/Warehouse"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The warehouse does not exist, belongs to another organization, or has no service the caller can view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 404
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Warehouse"
         ],
         "x-badges": [
           {
@@ -43154,6 +43447,81 @@
           "normalized"
         ]
       },
+      "WarehouseSettings": {
+        "properties": {
+          "releaseChannel": {
+            "description": "Release channel configured for the warehouse. One of 'slow', 'default', 'fast'.",
+            "type": "string",
+            "example": "default",
+            "readOnly": true
+          }
+        }
+      },
+      "WarehouseService": {
+        "properties": {
+          "id": {
+            "description": "Unique service ID.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "description": "Name of the service.",
+            "type": "string"
+          },
+          "isPrimary": {
+            "description": "True if this is the primary service of the warehouse.",
+            "type": "boolean"
+          },
+          "isReadonly": {
+            "description": "True if this service is read-only.",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "Current state of the service. One of 'starting', 'stopping', 'terminating', 'softdeleting', 'awaking', 'partially_running', 'provisioning', 'running', 'stopped', 'terminated', 'softdeleted', 'degraded', 'failed', 'idle'.",
+            "type": "string",
+            "example": "running"
+          }
+        }
+      },
+      "Warehouse": {
+        "properties": {
+          "id": {
+            "description": "Unique warehouse ID.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "description": "Name of the warehouse.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Cloud provider the warehouse runs on. One of 'aws', 'gcp', 'azure'.",
+            "type": "string",
+            "example": "aws"
+          },
+          "region": {
+            "description": "Region the warehouse and all of its services run in. One of 'ap-northeast-1', 'ap-northeast-2', 'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ca-central-1', 'eu-central-1', 'eu-west-1', 'eu-west-2', 'il-central-1', 'us-east-1', 'us-east-2', 'us-west-2', 'us-east1', 'us-central1', 'europe-west2', 'europe-west4', 'asia-southeast1', 'asia-northeast1', 'eastus', 'eastus2', 'westus3', 'germanywestcentral', 'centralus'.",
+            "type": "string",
+            "example": "us-east-1"
+          },
+          "createdAt": {
+            "description": "Creation timestamp of the warehouse in ISO 8601 format.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-14T09:21:00Z"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/WarehouseSettings"
+          },
+          "services": {
+            "type": "array",
+            "description": "All services in the warehouse that the caller can view: the primary service first, then by creation date, oldest first. Use the services endpoints for full service details.",
+            "items": {
+              "$ref": "#/components/schemas/WarehouseService"
+            }
+          }
+        }
+      },
       "AssignedRole": {
         "properties": {
           "roleId": {
@@ -49063,6 +49431,7 @@
       "name": "Service",
       "tags": [
         "Service",
+        "Warehouse",
         "Backup",
         "Snapshot",
         "Query API endpoints",

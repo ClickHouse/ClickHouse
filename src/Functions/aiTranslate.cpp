@@ -18,11 +18,10 @@ class FunctionAiTranslate final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiTranslate";
 
-    explicit FunctionAiTranslate(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiTranslate(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiTranslate) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiTranslate);
         return std::make_shared<FunctionAiTranslate>(context_);
     }
 

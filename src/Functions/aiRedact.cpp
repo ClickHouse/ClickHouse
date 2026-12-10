@@ -35,11 +35,10 @@ class FunctionAiRedact final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiRedact";
 
-    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiRedact) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiRedact);
         return std::make_shared<FunctionAiRedact>(context_);
     }
 

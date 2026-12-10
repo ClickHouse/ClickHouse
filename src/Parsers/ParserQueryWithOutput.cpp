@@ -35,6 +35,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -266,9 +267,9 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserQueryWithOutput::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserQueryWithOutput::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["FORMAT"] =
     {

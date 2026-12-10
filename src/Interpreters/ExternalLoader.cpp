@@ -37,6 +37,13 @@ namespace
 {
     thread_local StopToken current_loading_stop_token;
 
+    void throwIfLoadingStopped(const StopToken & stop_token)
+    {
+        if (stop_token.stop_requested())
+            throw Exception(ErrorCodes::ABORTED,
+                "The loading was stopped because it is no longer needed: the object was removed or reloaded again, or the server is shutting down");
+    }
+
     template <typename ReturnType>
     ReturnType convertTo(ExternalLoader::LoadResult result)
     {
@@ -1548,9 +1555,12 @@ void ExternalLoader::joinLoadingThreads()
 
 void ExternalLoader::checkLoadingCancelled()
 {
-    if (current_loading_stop_token.stop_requested())
-        throw Exception(ErrorCodes::ABORTED,
-            "The loading was stopped because it is no longer needed: the object was removed or reloaded again, or the server is shutting down");
+    throwIfLoadingStopped(current_loading_stop_token);
+}
+
+std::function<void()> ExternalLoader::getLoadingCancellationCheck()
+{
+    return [stop_token = current_loading_stop_token] { throwIfLoadingStopped(stop_token); };
 }
 
 bool ExternalLoader::hasLoadedObjects() const

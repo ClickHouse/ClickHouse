@@ -38,7 +38,7 @@ UInt64 fileFormatPruningSettingsSalt(const FormatSettings & format_settings);
 /// that cannot enter the query's top-K, and skip whole row groups / pages whose statistics prove
 /// the same, by comparing the sort column against the running threshold of the top-K heap
 /// (published by the sorting transforms into the shared tracker). The tracker carries the sort
-/// direction, NULLS FIRST/LAST and collation. Only supported by the Parquet format.
+/// direction, NULLS FIRST/LAST and collation. Supported by the Parquet and Vortex formats.
 struct FormatTopKFilterInfo
 {
     /// Name of the first ORDER BY column in the format's output block.

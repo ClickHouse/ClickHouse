@@ -4,6 +4,8 @@
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
 
+#include <absl/functional/function_ref.h>
+
 namespace DB
 {
 
@@ -86,7 +88,7 @@ public:
 
     const ElementSerializations & getElementsSerializations() const { return elems; }
 
-    static void readElementsSafe(IColumn & column, std::function<void()> && read_func);
+    static void readElementsSafe(IColumn & column, absl::FunctionRef<void()> read_func);
 
 private:
     ElementSerializations elems;

@@ -82,8 +82,12 @@ struct SQLQueryPiece
     ResultType type = ResultType::SCALAR;
     StoreMethod store_method = StoreMethod::EMPTY;
 
-    /// Operators and functions drop the metric name, i.e. the tag named '__name__.
+    /// Operators and functions drop the metric name, i.e. the tag named '__name__'.
     bool metric_name_dropped = false;
+
+    /// All series in this piece share the same metric name (`__name__`), so dropping `__name__` cannot create duplicate series.
+    /// Mutually exclusive with `metric_name_dropped`.
+    bool single_metric_name = false;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of
     /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID].

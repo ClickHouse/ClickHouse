@@ -983,6 +983,8 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
 /// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
 static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (isQueryOrUnionNode(node))
         return true;
     if (const auto * function = node->as<FunctionNode>())

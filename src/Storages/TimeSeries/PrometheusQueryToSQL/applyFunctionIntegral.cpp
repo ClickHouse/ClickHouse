@@ -65,7 +65,7 @@ SQLQueryPiece applyFunctionIntegral(
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
     }
 
-    /// timeSeriesIntegralToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <strategy>) AS values
+    /// `timeSeriesIntegralToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <strategy>) AS values`
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
     if (strategy_argument)
     {

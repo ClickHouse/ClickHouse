@@ -19,6 +19,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -106,23 +107,6 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
 }
 
-/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries.
-static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process)
-{
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
-    while (!nodes_to_process.empty())
-    {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-        if (!nodes.insert(node).second || isQueryOrUnionNode(node))
-            continue;
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.push_back(child.get());
-    }
-    return nodes;
-}
-
 /// ROLLUP, CUBE, GROUPING SETS, WITH TOTALS and WITH FILL fill in key values, and an expression equal to a key reads the
 /// filled-in value: for such a query, returns the nodes of the clauses other than FROM, PREWHERE and WHERE, and copies
 /// PREWHERE or WHERE when it shares a node with those clauses.
@@ -133,16 +117,7 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
         && !query_node.isGroupByWithTotals() && !std::ranges::any_of(query_node.getOrderBy().getNodes(), with_fill))
         return {};
 
-    VectorWithMemoryTracking<const IQueryTreeNode *> roots;
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-            roots.push_back(child.get());
-    auto nodes = collectNodes(std::move(roots));
-
-    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
-        if (*filter && std::ranges::any_of(collectNodes({filter->get()}), [&](const auto * node) { return nodes.contains(node); }))
-            *filter = (*filter)->clone();
-    return nodes;
+    return copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ false);
 }
 
 
@@ -158,6 +133,14 @@ static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
         }
     }
     return nullptr;
+}
+
+/// Whether the join's null-key map excludes every value of `type` that `isNotNull` reports as NULL.
+/// `extractNestedColumnsAndNullMap` reads a top-level `ColumnNullable` only, so a `Variant`/`Dynamic`
+/// NULL stays an ordinary key value and matches another such NULL, while `isNotNull` sees it as NULL.
+static bool joinExcludesNullKeysOf(const DataTypePtr & type)
+{
+    return !canContainNull(*type) || isNullableOrLowCardinalityNullable(type);
 }
 
 /// Checks if the node is combination of isNull and notEquals functions of two the same arguments:
@@ -1801,10 +1784,15 @@ private:
                 if (const auto & equals_function = findEqualsFunction(and_arguments))
                 {
                     const auto & equals_arguments = equals_function->as<FunctionNode>()->getArguments().getNodes();
-                    /// Expected isNotNull arguments
+                    /// Expected isNotNull arguments. Left empty when the join's null-key map does not
+                    /// exclude a key's NULLs, which keeps such a guard while still dropping true constants.
                     QueryTreeNodePtrWithLocalHashSet allowed_arguments;
-                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
-                    allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
+                    if (joinExcludesNullKeysOf(equals_arguments[0]->getResultType())
+                        && joinExcludesNullKeysOf(equals_arguments[1]->getResultType()))
+                    {
+                        allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[0]})));
+                        allowed_arguments.insert(QueryTreeNodePtrWithLocalHash(std::make_shared<ListNode>(QueryTreeNodes{equals_arguments[1]})));
+                    }
 
                     bool can_be_optimized = true;
                     for (const auto & and_argument : and_arguments)

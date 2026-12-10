@@ -27,6 +27,9 @@
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -305,6 +308,9 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
             "(always in the same database). Empty for other tables."
         },
         {"definer", std::make_shared<DataTypeString>(), "SQL security definer's name used for the table."},
+#if CLICKHOUSE_CLOUD
+        {"local_group_settings", std::make_shared<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
+#endif
     };
 
     description.setAliases({
@@ -1106,6 +1112,29 @@ protected:
                     else
                         res_columns[res_index++]->insertDefault();
                 }
+
+#if CLICKHOUSE_CLOUD
+                if (columns_mask[src_index++])
+                {
+                    /// Settings can name columns, so like `engine_full` the overrides need `SHOW COLUMNS`.
+                    SettingsChanges overrides;
+                    if (can_show_columns && table && table->supportsLocalGroupSettings() && SharedDatabaseCatalog::initialized())
+                        overrides = SharedDatabaseCatalog::instance().getLocalGroupSettings(tables_it.uuid());
+
+                    if (overrides.empty())
+                    {
+                        res_columns[res_index++]->insertDefault();
+                    }
+                    else
+                    {
+                        /// The stored string keeps secrets as is, so re-format it through the secret-hiding path.
+                        auto set_query = make_intrusive<ASTSetQuery>();
+                        set_query->is_standalone = false;
+                        set_query->changes = std::move(overrides);
+                        res_columns[res_index++]->insert(format({context, *set_query}));
+                    }
+                }
+#endif
             }
         }
         UInt64 num_rows = res_columns.at(0)->size();

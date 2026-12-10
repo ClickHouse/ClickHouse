@@ -13,6 +13,8 @@
 
 #include <functional>
 #include <map>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 
 
 namespace DB
@@ -121,11 +123,11 @@ ASTPtr caseInsensitivePosition(const ASTPtr & haystack, const ASTPtr & needle)
     return makeASTFunction("positionCaseInsensitiveUTF8", asString(haystack), asString(needle));
 }
 
-const std::map<String, Entry> & scalarFunctions()
+const MapWithMemoryTracking<String, Entry> & scalarFunctions()
 {
-    static const std::map<String, Entry> functions = []
+    static const MapWithMemoryTracking<String, Entry> functions = []
     {
-        std::map<String, Entry> result;
+        MapWithMemoryTracking<String, Entry> result;
 
         /// ---- Conditional ------------------------------------------------------------
         result.emplace("iif", rename("if", 3, 3));
@@ -678,7 +680,7 @@ const std::map<String, Entry> & scalarFunctions()
                 3,
                 [](const ASTs & arguments) -> ASTPtr
                 {
-                    static const std::map<String, String> periods{
+                    static const MapWithMemoryTracking<String, String> periods{
                         {"year", "addYears"},         {"quarter", "addQuarters"},
                         {"month", "addMonths"},       {"week", "addWeeks"},
                         {"day", "addDays"},           {"hour", "addHours"},
@@ -701,7 +703,7 @@ const std::map<String, Entry> & scalarFunctions()
                 2,
                 [](const ASTs & arguments) -> ASTPtr
                 {
-                    static const std::map<String, String> parts{
+                    static const MapWithMemoryTracking<String, String> parts{
                         {"year", "toYear"},           {"quarter", "toQuarter"},
                         {"month", "toMonth"},         {"week_of_year", "toISOWeek"},
                         {"weekofyear", "toISOWeek"},  {"day", "toDayOfMonth"},
@@ -710,7 +712,7 @@ const std::map<String, Entry> & scalarFunctions()
                     };
                     /// The sub-second parts are cumulative rather than disjoint: for
                     /// `.7654321` Kusto answers 765, 765432 and 765432100.
-                    static const std::map<String, Int64> fractions{
+                    static const MapWithMemoryTracking<String, Int64> fractions{
                         {"millisecond", 1000}, {"microsecond", 1000000}, {"nanosecond", 1000000000},
                     };
 
@@ -1299,11 +1301,11 @@ const std::map<String, Entry> & scalarFunctions()
     return functions;
 }
 
-const std::map<String, Entry> & aggregateFunctions()
+const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
 {
-    static const std::map<String, Entry> functions = []
+    static const MapWithMemoryTracking<String, Entry> functions = []
     {
-        std::map<String, Entry> result;
+        MapWithMemoryTracking<String, Entry> result;
 
         result.emplace("count", rename("count", 0, 0));
         result.emplace("sum", rename("sum", 1, 1));
@@ -1423,9 +1425,9 @@ ASTPtr kqlCaseInsensitiveEquals(const ASTPtr & left, const ASTPtr & right)
         makeASTFunction("equals", caseInsensitivePosition(left, right), litI(1)));
 }
 
-static const std::set<String> & unsupportedKQLFunctions()
+static const SetWithMemoryTracking<String> & unsupportedKQLFunctions()
 {
-    static const std::set<String> names{
+    static const SetWithMemoryTracking<String> names{
         "array_rotate_left", "array_rotate_right", "array_shift_left", "array_shift_right",
         "array_sort_asc", "array_sort_desc", "bag_has_key", "bag_keys", "bag_merge", "bag_pack",
         "bag_pack_columns", "bag_remove_keys", "bag_set_key", "bag_unpack",

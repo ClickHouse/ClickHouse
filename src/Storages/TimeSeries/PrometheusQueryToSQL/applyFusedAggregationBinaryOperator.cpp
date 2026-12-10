@@ -130,6 +130,8 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
 
         ASTPtr new_group = transformGroupASTForAggregationOperator(
             left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
+        if (res.metric_name_dropped)
+            res.single_metric_name = false;
 
         builder.select_list.push_back(std::move(new_group));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);

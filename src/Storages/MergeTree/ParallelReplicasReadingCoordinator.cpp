@@ -1507,6 +1507,9 @@ bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t
     if (replicas_used.contains(replica_number))
         return false;
 
+    if (!unavailable_replicas.contains(replica_number) && unavailable_replicas.size() + 1 == replicas_count)
+        return false;
+
     markReplicaAsUnavailableLocked(replica_number);
     return true;
 }
