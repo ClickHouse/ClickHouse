@@ -11,6 +11,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/NullWriteBuffer.h>
@@ -24,6 +25,7 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
+#include <Storages/MergeTree/MergeTreeDataPartWriterParquet.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -170,6 +172,60 @@ void appendRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes
                     bytes = std::max(bytes, rebuilt->byteSize() - before);
                 }
                 row_bytes[offset + i] += static_cast<UInt32>(bytes);
+            }
+            continue;
+        }
+        if (elem.column->valuesHaveFixedSize())
+            fixed += static_cast<UInt32>(elem.column->sizeOfValueIfFixed());
+        else
+        {
+            out.variable_width = true;
+            for (size_t i = 0; i < rows; ++i)
+                row_bytes[offset + i] += static_cast<UInt32>(elem.column->byteSizeAt(i));
+        }
+    }
+    for (size_t i = 0; i < rows; ++i)
+        row_bytes[offset + i] += fixed;
+}
+
+/// per-row version of `MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups`
+/// a column without a lossless parquet type, as the states of aggregate functions, is stored in the binary format, and the writer
+/// counts its serialized values, not the memory of the column
+void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes, const Block & block)
+{
+    const size_t rows = block.rows();
+    const size_t offset = row_bytes.size();
+    row_bytes.resize_fill(offset + rows, 0);
+
+    UInt32 fixed = 0;
+    for (const auto & elem : block)
+    {
+        if (!elem.column)
+            continue;
+        if (!MergeTreeDataPartWriterParquet::canStoreTypeInParquet(elem.type))
+        {
+            if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
+            {
+                const auto properties
+                    = AggregateFunctionFactory::instance().tryGetProperties(states->getAggregateFunction()->getName(), NullsAction::EMPTY);
+                /// the size of a serialized state can depend on the order of the rows it was built from
+                out.order_dependent_states |= !properties || properties->is_order_dependent;
+            }
+            /// a row is serialized as in `binaryColumnBytesForRowGroups`: without the special representations of columns
+            const auto column = removeSpecialRepresentations(elem.column->convertToFullColumnIfConst());
+            const auto serialization = elem.type->getDefaultSerialization();
+            const FormatSettings format_settings;
+            UInt32 first_row_bytes = 0;
+            for (size_t i = 0; i < rows; ++i)
+            {
+                NullWriteBuffer serialized;
+                serialization->serializeBinary(*column, i, serialized, format_settings);
+                serialized.finalize();
+                const auto bytes = static_cast<UInt32>(serialized.count());
+                if (i == 0)
+                    first_row_bytes = bytes;
+                out.variable_width |= bytes != first_row_bytes;
+                row_bytes[offset + i] += bytes;
             }
             continue;
         }
@@ -445,9 +501,11 @@ String buildProjectionPart(
         /// the writer chooses the part format before the key expression and sizes the granules after it
         target.format_bytes += projected.bytes();
         /// a parquet part sizes its row groups by the stored columns only, see `MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups`
-        target.stored_bytes += getBlockSizeForGranularity(projected);
+        for (const auto & elem : projected)
+            if (elem.column)
+                target.stored_bytes += MergeTreeDataPartWriterParquet::getColumnSizeForRowGroups(elem.column, elem.type);
         if (need_stored_row_bytes)
-            appendRowSizes(target, target.stored_row_bytes, projected, merged_states);
+            appendParquetRowSizes(target, target.stored_row_bytes, projected);
         /// `required_columns` can skip a subcolumn the key needs, add it back like the writer does
         for (const auto & required : proj_key.expression->getRequiredColumns())
             if (!projected.has(required))

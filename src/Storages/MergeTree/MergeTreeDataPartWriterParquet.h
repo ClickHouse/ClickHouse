@@ -45,6 +45,10 @@ public:
     /// Otherwise, the values are stored in the ClickHouse binary format in a `BYTE_ARRAY` column.
     static bool canStoreTypeInParquet(const DataTypePtr & type);
 
+    /// The estimate of the uncompressed size of the values of a column as they are written to the file, the part of
+    /// `getBlockSizeForRowGroups` for one column. It is public for `EXPLAIN WHATIF`, which predicts the row groups.
+    [[nodiscard]] static size_t getColumnSizeForRowGroups(const ColumnPtr & column, const DataTypePtr & type);
+
 private:
     /// The columns are written in Parquet format, not with the serializations of the columns,
     /// so there are no streams.

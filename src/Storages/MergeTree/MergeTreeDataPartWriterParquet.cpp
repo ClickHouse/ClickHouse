@@ -638,6 +638,11 @@ size_t MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups(const Block & bl
     return bytes;
 }
 
+size_t MergeTreeDataPartWriterParquet::getColumnSizeForRowGroups(const ColumnPtr & column, const DataTypePtr & type)
+{
+    return canStoreTypeInParquet(type) ? nativeColumnBytesForRowGroups(*column) : binaryColumnBytesForRowGroups(column, *type);
+}
+
 void MergeTreeDataPartWriterParquet::fillRowGroups(const Block & block)
 {
     const size_t rows_in_block = block.rows();
