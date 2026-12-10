@@ -4,21 +4,21 @@
 300000	300000	300000
 300001	300001	300001
 300002	300002	300002
-one_1	0	0
-one_2	1	15
-one_rows	1	15
+one_1	0	1
+one_2	1	1
+one_rows	1	1
 --- a condition on the first and the last bucket
 5
 999999
 5
 999999
-two_1	0	0
-two_2	1	14
+two_1	0	1
+two_2	1	1
 --- a condition that the scan does not take: every bucket returns rows, none is skipped
 1
 1
-modulo_1	0	0
-modulo_2	0	0
+modulo_1	0	1
+modulo_2	0	1
 --- ORDER BY ... LIMIT
 999999
 999998
@@ -36,21 +36,21 @@ modulo_2	0	0
 999998	999998
 999996	999996
 999994	999994
-top_k_1	0	0
-top_k_2	1	15
-top_k_asc	0	0
-top_k_plain	0	0
-top_k_where_1	0	0
-top_k_where_2	1	15
+top_k_1	0	1
+top_k_2	1	1
+top_k_asc	0	1
+top_k_plain	0	1
+top_k_where_1	0	1
+top_k_where_2	1	1
 --- the file is rewritten
 0
 0
 1
 1
-rewrite_1	0	0
-rewrite_2	1	0
-rewrite_3	0	0
-rewrite_4	1	15
+rewrite_1	0	1
+rewrite_2	1	1
+rewrite_3	0	1
+rewrite_4	1	1
 --- the file table function, in the order of the file
 6
 70000
@@ -58,5 +58,5 @@ rewrite_4	1	15
 6
 70000
 999999
-ordered_1	0	0
-ordered_2	1	13
+ordered_1	0	1
+ordered_2	1	1

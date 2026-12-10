@@ -318,8 +318,8 @@ struct TestBatch {
 struct TestConsumer {
     schema: Mutex<Option<SchemaRef>>,
     chunks: Mutex<Vec<(u64, TestBatch)>>,
-    /// The bucket of each delivered split, by split index.
-    buckets: Mutex<Vec<(u64, u64)>>,
+    /// The rows of the file of each delivered split, by split index.
+    split_rows: Mutex<Vec<(u64, std::ops::Range<u64>)>>,
     finished: Mutex<Option<Option<String>>>,
     condvar: Condvar,
     /// Rejects this one split.
@@ -344,7 +344,7 @@ impl TestConsumer {
         Arc::new(Self {
             schema: Mutex::new(None),
             chunks: Mutex::new(Vec::new()),
-            buckets: Mutex::new(Vec::new()),
+            split_rows: Mutex::new(Vec::new()),
             finished: Mutex::new(None),
             condvar: Condvar::new(),
             fail_on_split,
@@ -413,7 +413,8 @@ unsafe extern "C" fn test_on_chunk(
     context: *mut c_void,
     split: *mut FFI_VortexSplit,
     split_index: u64,
-    bucket: u64,
+    row_begin: u64,
+    row_end: u64,
 ) -> i32 {
     let split = unsafe { split.as_mut() };
     let consumer = unsafe { &*(context as *const TestConsumer) };
@@ -446,10 +447,10 @@ unsafe extern "C" fn test_on_chunk(
         .unwrap_or_else(|e| e.into_inner())
         .push((split_index, batch));
     consumer
-        .buckets
+        .split_rows
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((split_index, bucket));
+        .push((split_index, row_begin..row_end));
     0
 }
 
@@ -1262,23 +1263,27 @@ fn ffi_scan_on_host_threads() {
     }
 }
 
-/// The row indices of each delivered split are in the bucket it was delivered with.
-fn check_split_buckets(consumer: &TestConsumer, bucket_rows: u64) -> Vec<u64> {
-    let buckets: std::collections::HashMap<u64, u64> = consumer
-        .buckets
+/// The row indices of the delivered splits, sorted, after checking that each split has only rows
+/// of the range it was delivered with, and that the range is inside one of `buckets`.
+fn check_split_rows(consumer: &TestConsumer, bucket_rows: u64, buckets: &[u64]) -> Vec<u64> {
+    let split_rows: std::collections::HashMap<u64, std::ops::Range<u64>> = consumer
+        .split_rows
         .lock()
         .expect("lock")
         .iter()
-        .copied()
+        .cloned()
         .collect();
     let mut rows = Vec::new();
     for (split_index, batch) in consumer.chunks.lock().expect("lock").iter() {
-        let bucket = buckets[split_index];
+        let range = &split_rows[split_index];
+        assert!(range.start < range.end, "split {split_index}: {range:?}");
+        for bucket in range.start / bucket_rows..=(range.end - 1) / bucket_rows {
+            assert!(buckets.contains(&bucket), "split {split_index}: {range:?}");
+        }
         for row in batch.columns[0].integers() {
-            assert_eq!(
-                row as u64 / bucket_rows,
-                bucket,
-                "row {row} of split {split_index}"
+            assert!(
+                range.contains(&(row as u64)),
+                "row {row} of split {split_index}: {range:?}"
             );
             rows.push(row as u64);
         }
@@ -1288,7 +1293,7 @@ fn check_split_buckets(consumer: &TestConsumer, bucket_rows: u64) -> Vec<u64> {
 }
 
 /// A scan with buckets reads the buckets it is given, every row of them once, and delivers each
-/// split with the bucket of its rows - also when the buckets do not follow the chunks of the file.
+/// split with the rows it covers - also when the buckets do not follow the chunks of the file.
 #[test]
 fn ffi_scan_buckets() {
     let batches: Vec<RecordBatch> = (0..64)
@@ -1300,6 +1305,7 @@ fn ffi_scan_buckets() {
         .collect();
     let total_rows = 640_000u64;
     let bucket_rows = 50_000u64;
+    let all_buckets: Vec<u64> = (0..13).collect();
     let mut file = TestFile::new(unsafe { write_file(batches) });
 
     let host = TestHost::new(4);
@@ -1315,16 +1321,16 @@ fn ffi_scan_buckets() {
 
         let consumer = run_scan(reader, &options, None, true);
         assert_eq!(consumer.wait(), None);
-        let rows = check_split_buckets(&consumer, bucket_rows);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
         assert_eq!(rows, (0..total_rows).collect::<Vec<_>>());
-        assert!(consumer.split_indices().len() > 13);
 
+        // The runs of buckets cut the splits at their ends.
         let buckets = [1u64, 2, 5, 12];
         options.buckets = buckets.as_ptr();
         options.num_buckets = buckets.len() as u64;
         let consumer = run_scan(reader, &options, None, true);
         assert_eq!(consumer.wait(), None);
-        let rows = check_split_buckets(&consumer, bucket_rows);
+        let rows = check_split_rows(&consumer, bucket_rows, &buckets);
         let expected: Vec<u64> = buckets
             .iter()
             .flat_map(|bucket| {
@@ -1339,7 +1345,7 @@ fn ffi_scan_buckets() {
             .enumerate()
             .all(|(i, index)| *index == i as u64));
 
-        // Only the buckets with rows of the filter deliver rows.
+        // Only the splits with rows of the filter deliver rows.
         options.buckets = ptr::null();
         options.num_buckets = 0;
         let column = vortex_ffi_expr_column(id.as_ptr(), std::ptr::null_mut());
@@ -1358,18 +1364,16 @@ fn ffi_scan_buckets() {
         options.report_empty_splits = false;
         let consumer = run_scan(reader, &options, None, true);
         assert_eq!(consumer.wait(), None);
-        let rows = check_split_buckets(&consumer, bucket_rows);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
         assert_eq!(rows, (0..120_000).collect::<Vec<_>>());
-        let mut delivered: Vec<u64> = consumer
-            .buckets
+        let first_rows: Vec<u64> = consumer
+            .split_rows
             .lock()
             .expect("lock")
             .iter()
-            .map(|(_, bucket)| *bucket)
+            .map(|(_, range)| range.start)
             .collect();
-        delivered.sort_unstable();
-        delivered.dedup();
-        assert_eq!(delivered, [0, 1, 2]);
+        assert!(first_rows.iter().all(|&row| row < 120_000));
         vortex_ffi_expr_free(filter);
         vortex_ffi_expr_free(literal);
         vortex_ffi_expr_free(column);

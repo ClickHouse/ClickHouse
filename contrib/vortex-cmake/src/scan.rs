@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -404,17 +405,14 @@ pub struct FFI_VortexScanOptions {
     pub report_empty_splits: bool,
 
     /// Divides the file into buckets of `bucket_rows` rows (the last one can be shorter): bucket
-    /// `i` has the rows `[i * bucket_rows, (i + 1) * bucket_rows)`. No split then has rows of two
-    /// buckets, and `on_chunk` gets the bucket of each split. Zero means no buckets. Cannot be
-    /// combined with a row range or a row selection.
+    /// `i` has the rows `[i * bucket_rows, (i + 1) * bucket_rows)`. The scan reads only the rows of
+    /// `buckets`, and `on_chunk` gets the rows of each split, which can have rows of more than one
+    /// bucket. Zero means no buckets. Cannot be combined with a row range or a row selection.
     pub bucket_rows: u64,
     /// The buckets to read, sorted and unique. Null reads all buckets.
     pub buckets: *const u64,
     pub num_buckets: u64,
 }
-
-/// The bucket that `on_chunk` gets for a split of a scan without buckets.
-const NO_BUCKET: u64 = u64::MAX;
 
 /// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
 /// time. The chunk callback can read its column exporters. Neither callback may call scan or
@@ -427,15 +425,17 @@ const NO_BUCKET: u64 = u64::MAX;
 pub struct FFI_VortexScanCallbacks {
     pub context: *mut c_void,
     /// Delivers a decoded split, borrowed until the callback returns. The callback reads it in
-    /// blocks with `vortex_ffi_split_next`. `bucket` is the bucket the rows of the split are in
-    /// (see `FFI_VortexScanOptions::bucket_rows`), or `UINT64_MAX` without buckets.
+    /// blocks with `vortex_ffi_split_next`. With buckets (`FFI_VortexScanOptions::bucket_rows`),
+    /// the rows of the split are in the rows `[row_begin, row_end)` of the file; without them both
+    /// are zero.
     /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
     /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
     pub on_chunk: unsafe extern "C" fn(
         context: *mut c_void,
         split: *mut FFI_VortexSplit,
         split_index: u64,
-        bucket: u64,
+        row_begin: u64,
+        row_end: u64,
     ) -> i32,
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
@@ -452,7 +452,7 @@ pub struct FFI_VortexScanCallbacks {
 #[derive(Clone, Copy)]
 struct ScanCallbacks {
     context: usize,
-    on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64, u64) -> i32,
+    on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64, u64, u64) -> i32,
     on_finish: unsafe extern "C" fn(*mut c_void, *const c_char),
     report_empty_splits: bool,
 }
@@ -462,7 +462,7 @@ impl ScanCallbacks {
         &self,
         array: Option<FFI_VortexColumn>,
         split_index: u64,
-        bucket: u64,
+        rows: Range<u64>,
     ) -> VortexResult<()> {
         let empty = array.is_none();
         if empty && !self.report_empty_splits {
@@ -476,7 +476,8 @@ impl ScanCallbacks {
                     .as_mut()
                     .map_or(std::ptr::null_mut(), std::ptr::from_mut),
                 split_index,
-                bucket,
+                rows.start,
+                rows.end,
             )
         };
         if result != 0 {
@@ -546,38 +547,27 @@ struct BucketPlan {
     buckets: Vec<u64>,
 }
 
-/// A split task of a scan and the bucket its rows are in.
-type BucketTask = (
+/// A split task of a scan and the rows of the file it reads, empty without buckets.
+type SplitTask = (
     BoxFuture<'static, VortexResult<Option<FFI_VortexColumn>>>,
-    u64,
+    Range<u64>,
 );
 
-/// The sorted, unique `natural` split boundaries of a file of `row_count` rows with every bucket
-/// boundary added.
-fn add_bucket_boundaries(natural: Vec<u64>, bucket_rows: u64, row_count: u64) -> Vec<u64> {
-    let mut boundaries = natural;
-    boundaries.extend((0..row_count).step_by(bucket_rows as usize));
-    boundaries.push(row_count);
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    boundaries
-}
-
-/// The tasks of `scan` for the buckets of `plan`, each with its bucket. `boundaries` are the split
-/// boundaries of the scan, which include every bucket boundary.
+/// The tasks of `scan` for the buckets of `plan`, each with the rows it reads. `boundaries` are
+/// the split boundaries of the scan.
 ///
 /// Each run of consecutive buckets is one execution over the rows of the run: an execution reads
-/// only the rows of its range, so the attribution to buckets holds whatever the scan does inside.
-/// An execution has one task for each split in the range, in the order of the splits, or none if
-/// the filter rules out the whole file. Another count would mean that the splits are not the ones
-/// computed here, so it fails the scan instead of attributing rows to the wrong buckets. All buckets
-/// make one run, so the whole file is one execution, as without buckets.
+/// only the rows of its range, so no task has rows outside the range given to it. An execution
+/// has one task for each split in the range, in the order of the splits, or none if the filter
+/// rules out the whole file. Another count would mean that the splits are not the ones computed
+/// here, so it fails the scan instead of telling wrong rows. All buckets make one run, so the
+/// whole file is one execution with the splits it has without buckets.
 fn bucket_tasks(
     scan: &RepeatedScan<FFI_VortexColumn>,
     plan: &BucketPlan,
     boundaries: &[u64],
     row_count: u64,
-) -> VortexResult<Vec<BucketTask>> {
+) -> VortexResult<Vec<SplitTask>> {
     let mut result = Vec::new();
     let mut next = 0;
     while next < plan.buckets.len() {
@@ -597,20 +587,21 @@ fn bucket_tasks(
 
         let inner_begin = boundaries.partition_point(|&boundary| boundary <= range.start);
         let inner_end = boundaries.partition_point(|&boundary| boundary < range.end);
-        let split_starts =
-            std::iter::once(range.start).chain(boundaries[inner_begin..inner_end].iter().copied());
-        let num_splits = inner_end - inner_begin + 1;
-        if tasks.len() != num_splits {
+        let split_boundaries: Vec<u64> = std::iter::once(range.start)
+            .chain(boundaries[inner_begin..inner_end].iter().copied())
+            .chain(std::iter::once(range.end))
+            .collect();
+        if tasks.len() + 1 != split_boundaries.len() {
             vortex_bail!(
                 "the Vortex scan made {} tasks for the {} splits of the rows [{}, {})",
                 tasks.len(),
-                num_splits,
+                split_boundaries.len() - 1,
                 range.start,
                 range.end
             );
         }
-        for (task, split_start) in tasks.into_iter().zip(split_starts) {
-            result.push((task, split_start / plan.bucket_rows));
+        for (task, rows) in tasks.into_iter().zip(split_boundaries.windows(2)) {
+            result.push((task, rows[0]..rows[1]));
         }
     }
     Ok(result)
@@ -789,14 +780,17 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 FFI_VortexColumn::batch(chunk, &dtype, &mut session.create_execution_ctx())
             });
 
-            // The splits of a scan with buckets end at the natural boundaries of its columns and at
-            // every bucket boundary, so that no split has rows of two buckets.
+            // A scan with buckets is given the natural splits of its columns, so that it knows the
+            // rows of each task. Splits are not cut at the bucket boundaries: a split decodes the
+            // whole chunk of every column it overlaps, and more splits cost more than the precision of
+            // the buckets gains.
             let row_count = reader.file.row_count();
             let mut split_boundaries: Arc<[u64]> = Arc::from([]);
-            if let Some(plan) = &bucket_plan {
-                let natural = builder.full_file_splits().map_err(|e| e.to_string())?;
-                split_boundaries =
-                    add_bucket_boundaries(natural, plan.bucket_rows, row_count).into();
+            if bucket_plan.is_some() {
+                split_boundaries = builder
+                    .full_file_splits()
+                    .map_err(|e| e.to_string())?
+                    .into();
                 builder = builder.with_natural_splits(split_boundaries.clone());
             }
 
@@ -823,7 +817,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                     .execute(None)
                     .map_err(|e| e.to_string())?
                     .into_iter()
-                    .map(|task| (task, NO_BUCKET))
+                    .map(|task| (task, 0..0))
                     .collect::<Vec<_>>(),
                 Some(plan) => bucket_tasks(&scan, plan, &split_boundaries, row_count)
                     .map_err(|e| e.to_string())?,
@@ -845,7 +839,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                     finished: false,
                 };
 
-                for (split_index, (task, bucket)) in tasks.into_iter().enumerate() {
+                for (split_index, (task, rows)) in tasks.into_iter().enumerate() {
                     // Joining while waiting for a permit is what lets a failed split stop the
                     // scan when the caller is holding all of them.
                     let mut send = pin!(permit_sender.send(()).fuse());
@@ -875,10 +869,10 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                     let permits = permits_for_tasks.clone();
                     let task = spawner.spawn(async move {
                         match task.await {
-                            Ok(Some(array)) => callbacks.deliver(Some(array), split_index, bucket),
+                            Ok(Some(array)) => callbacks.deliver(Some(array), split_index, rows),
                             Ok(None) => {
                                 // Nothing was delivered, so the permit is returned here.
-                                let result = callbacks.deliver(None, split_index, bucket);
+                                let result = callbacks.deliver(None, split_index, rows);
                                 let _ = permits.try_recv();
                                 result
                             }

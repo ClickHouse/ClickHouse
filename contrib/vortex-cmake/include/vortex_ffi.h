@@ -211,9 +211,9 @@ struct FFI_VortexScanOptions
     /// reporting them costs far more than the rows do.
     bool report_empty_splits;
     /// Divides the file into buckets of `bucket_rows` rows (the last one can be shorter): bucket
-    /// `i` has the rows `[i * bucket_rows, (i + 1) * bucket_rows)`. No split then has rows of two
-    /// buckets, and `on_chunk` gets the bucket of each split. Zero means no buckets. Cannot be
-    /// combined with a row range or a row selection.
+    /// `i` has the rows `[i * bucket_rows, (i + 1) * bucket_rows)`. The scan reads only the rows of
+    /// `buckets`, and `on_chunk` gets the rows of each split, which can have rows of more than one
+    /// bucket. Zero means no buckets. Cannot be combined with a row range or a row selection.
     uint64_t bucket_rows;
     /// The buckets to read, sorted and unique. Null reads all buckets.
     const uint64_t *buckets;
@@ -230,11 +230,12 @@ struct FFI_VortexScanCallbacks
 {
     void *context;
     /// Delivers a decoded split, borrowed until the callback returns. The callback reads it in
-    /// blocks with `vortex_ffi_split_next`. `bucket` is the bucket the rows of the split are in
-    /// (see `FFI_VortexScanOptions::bucket_rows`), or `UINT64_MAX` without buckets.
+    /// blocks with `vortex_ffi_split_next`. With buckets (`FFI_VortexScanOptions::bucket_rows`),
+    /// the rows of the split are in the rows `[row_begin, row_end)` of the file; without them both
+    /// are zero.
     /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
     /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
-    int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index, uint64_t bucket);
+    int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one

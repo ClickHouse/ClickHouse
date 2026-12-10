@@ -119,10 +119,10 @@ extern "C" void vortexFFINotifyCallback(void * context, FFI_VortexTaskQueue queu
     static_cast<VortexBlockInputFormat *>(context)->onNotify(queue);
 }
 
-extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t bucket);
-extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t bucket)
+extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
+extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end)
 {
-    return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, bucket);
+    return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, row_begin, row_end);
 }
 
 extern "C" void vortexFFIFinishCallback(void * context, const char * error);
@@ -329,10 +329,11 @@ void VortexBlockInputFormat::exportBlock(const FFI_VortexColumnView & view, Deli
     }
 }
 
-void VortexBlockInputFormat::recordRowsOfBucket(UInt64 bucket, const DeliveredSplit & split)
+void VortexBlockInputFormat::recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split)
 {
-    if (bucket >= num_buckets)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex scan delivered a split of bucket {} of a file with {} buckets", bucket, num_buckets);
+    if (row_begin >= row_end || row_end > num_buckets * VortexFileBucketInfo::rows_per_bucket)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex scan delivered a split of the rows [{}, {}) of a file with {} buckets",
+            row_begin, row_end, num_buckets);
 
     /// Found before the lock, so that the threads that convert the splits do not wait for each other.
     ColumnPtr best_value;
@@ -347,17 +348,22 @@ void VortexBlockInputFormat::recordRowsOfBucket(UInt64 bucket, const DeliveredSp
             best_value = column->cut(row, 1);
     }
 
+    /// The rows of a split can be in more than one bucket: each of them gets the split, which only makes it look closer to
+    /// the condition and to the threshold than it is.
     std::lock_guard lock(buckets_mutex);
-    matched_buckets[bucket] = 1;
-    if (best_value)
+    for (UInt64 bucket = row_begin / VortexFileBucketInfo::rows_per_bucket; bucket * VortexFileBucketInfo::rows_per_bucket < row_end; ++bucket)
     {
-        auto & current = top_k_best_values[bucket];
-        if (!current || tracker->compareRows(*best_value, 0, *current, 0) < 0)
-            current = std::move(best_value);
+        matched_buckets[bucket] = 1;
+        if (best_value)
+        {
+            auto & current = top_k_best_values[bucket];
+            if (!current || tracker->compareRows(*best_value, 0, *current, 0) < 0)
+                current = best_value;
+        }
     }
 }
 
-int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_index, UInt64 bucket) noexcept
+int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_index, UInt64 row_begin, UInt64 row_end) noexcept
 {
     try
     {
@@ -377,7 +383,7 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
                 exportBlock(vortex_ffi_split_next(source, max_rows, &last), split);
 
             if (scan_has_buckets && std::ranges::any_of(split.pieces, [](const auto & piece) { return piece.chunk.getNumRows() > 0; }))
-                recordRowsOfBucket(bucket, split);
+                recordRowsOfBuckets(row_begin, row_end, split);
         }
         else
         {

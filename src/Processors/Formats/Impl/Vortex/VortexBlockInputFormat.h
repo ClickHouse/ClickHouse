@@ -52,8 +52,9 @@ class ShutdownHelper;
 /// columns of the query.
 struct VortexFileBucketInfo : public FileBucketInfo
 {
-    /// Eight zones of the writer, whose blocks are of 8192 rows, so that the bucket boundaries are
-    /// often chunk boundaries of the columns too.
+    /// Eight zones of the writer, whose blocks are of 8192 rows. The scan does not cut its splits at the
+    /// bucket boundaries, so a split can count for two buckets, but the splits of the columns of 8-byte
+    /// values mostly end at the bucket boundaries.
     static constexpr UInt64 rows_per_bucket = 65536;
 
     /// Sorted and unique.
@@ -118,10 +119,10 @@ public:
 
     /// Converts all blocks of a decoded split, which is borrowed for the call, and queues them
     /// for `read`.
-    /// A null `split` records an empty split for ordered delivery. `bucket` is the bucket of its rows,
-    /// if the scan has buckets.
+    /// A null `split` records an empty split for ordered delivery. If the scan has buckets, the rows
+    /// of the split are in the rows `[row_begin, row_end)` of the file.
     /// Returns 0, or non-zero to make the library stop the scan.
-    int32_t onChunk(FFI_VortexSplit * split, UInt64 split_index, UInt64 bucket) noexcept;
+    int32_t onChunk(FFI_VortexSplit * split, UInt64 split_index, UInt64 row_begin, UInt64 row_end) noexcept;
 
     /// Records the outcome of the scan and wakes `read` so that it stops waiting for more chunks.
     /// `error` is null when the scan read the file to the end.
@@ -150,8 +151,8 @@ private:
     /// Converts one block of a split into pieces and appends them to `split`.
     void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
 
-    /// Records that `bucket` returned the rows of `split`, see `getMatchedBuckets`.
-    void recordRowsOfBucket(UInt64 bucket, const DeliveredSplit & split);
+    /// Records that the buckets of the rows `[row_begin, row_end)` returned the rows of `split`, see `getMatchedBuckets`.
+    void recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split);
 
     /// The rows of `vortex_ffi_reader_min_max` for `columns`, the columns of the header in the file, converted like the rows of
     /// a scan (see `FormatFilterInfo::min_max_from_statistics`). Nullopt if they may not give the `min` and `max` of reading the
@@ -264,7 +265,7 @@ private:
     /// Whether the reader records which buckets returned rows, see `getMatchedBuckets`. Set before the
     /// scan starts.
     bool tracks_buckets = false;
-    /// The scan tells the bucket of each split (`FFI_VortexScanOptions::bucket_rows`).
+    /// The scan tells the rows of each split (`FFI_VortexScanOptions::bucket_rows`).
     bool scan_has_buckets = false;
     size_t num_buckets = 0;
     /// The position in the header of the sort column of `FormatTopKFilterInfo::track_row_group_best_values`.
