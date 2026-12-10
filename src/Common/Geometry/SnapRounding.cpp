@@ -16,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <tuple>
+#include <type_traits>
 
 namespace DB
 {
@@ -110,15 +111,25 @@ void charge(CancellationBudget * cancellation, size_t units)
         cancellation->chargeUnits(units);
 }
 
-/// Sorts in parts that cancellation can stop between, then merges them.
+/// Sorts in parts, then merges them, with cancellation checks in between.
 template <typename T>
 void sortCancellable(Vector<T> & values, CancellationBudget * cancellation)
 {
     constexpr size_t part = CancellationBudget::units_per_check;
     for (size_t begin = 0; begin < values.size(); begin += part)
     {
-        charge(cancellation, part);
-        std::sort(values.begin() + begin, values.begin() + std::min(begin + part, values.size()));
+        const size_t size = std::min(part, values.size() - begin);
+        charge(cancellation, size);
+        /// Radix sort clears its histograms on each call, which costs more than sorting a few values.
+        if constexpr (std::is_same_v<T, UInt64>)
+        {
+            if (size >= 512)
+            {
+                radixSortLSD(values.data() + begin, size);
+                continue;
+            }
+        }
+        std::sort(values.begin() + begin, values.begin() + begin + size);
     }
     if (values.size() <= part)
         return;
@@ -127,14 +138,35 @@ void sortCancellable(Vector<T> & values, CancellationBudget * cancellation)
     {
         for (size_t begin = 0; begin < values.size(); begin += 2 * width)
         {
-            const auto first = values.begin() + begin;
+            auto left = values.begin() + begin;
             const auto middle = values.begin() + std::min(begin + width, values.size());
+            auto right = middle;
             const auto last = values.begin() + std::min(begin + 2 * width, values.size());
-            charge(cancellation, last - first);
-            std::merge(first, middle, middle, last, merged.begin() + begin);
+            auto out = merged.begin() + begin;
+            while (left != middle && right != last)
+            {
+                charge(cancellation, 1);
+                *out++ = *right < *left ? *right++ : *left++;
+            }
+            out = std::copy(left, middle, out);
+            std::copy(right, last, out);
         }
         values.swap(merged);
     }
+}
+
+/// Removes the repetitions of sorted values.
+template <typename T>
+void uniqueCancellable(Vector<T> & values, CancellationBudget * cancellation)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        charge(cancellation, 1);
+        if (kept == 0 || values[i] != values[kept - 1])
+            values[kept++] = values[i];
+    }
+    values.resize(kept);
 }
 
 IntPoint toIntPoint(const Point & point)
@@ -333,7 +365,7 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
     segments.insert(segments.end(), parts.begin(), parts.end());
 }
 
-/// 0. The segments, in the order of the rings.
+/// 0. The segments, in the order of the rings, without the ones of zero length.
 Vector<Segment> collectSegments(const Vector<Ring> & rings, CancellationBudget * cancellation)
 {
     Vector<Segment> segments;
@@ -356,7 +388,6 @@ Vector<Segment> collectSegments(const Vector<Ring> & rings, CancellationBudget *
         }
     }
     checkSize(segments.size(), "segments");
-    reduceCollinearSegments(segments, cancellation);
     return segments;
 }
 
@@ -492,7 +523,7 @@ bool findHotPixels(
             return false;
     }
     sortCancellable(hot_pixels, cancellation);
-    hot_pixels.erase(std::unique(hot_pixels.begin(), hot_pixels.end()), hot_pixels.end());
+    uniqueCancellable(hot_pixels, cancellation);
     checkSize(hot_pixels.size(), "vertices");
     return true;
 }
@@ -630,14 +661,10 @@ struct Graph
 Graph::Graph(Vector<IntPoint> points_, Vector<UInt64> pieces, CancellationBudget * cancellation)
     : points(std::move(points_))
 {
-    charge(cancellation, pieces.size());
-    /// Radix sort clears its histograms on each call, which costs more than sorting a few pieces.
-    if (pieces.size() < 512)
-        std::sort(pieces.begin(), pieces.end());
-    else
-        radixSortLSD(pieces.data(), pieces.size());
+    sortCancellable(pieces, cancellation);
     for (auto same_piece : pieces | std::views::chunk_by(std::equal_to<>()))
     {
+        charge(cancellation, same_piece.size());
         if (same_piece.size() % 2 == 1)
         {
             edge_from.push_back(static_cast<UInt32>(same_piece.front() >> 32));
@@ -899,8 +926,9 @@ void appendRing(const Vector<IntPoint> & path, Ring & ring)
 }
 
 /// Whether the segments are one closed path that snap rounding keeps as it is: no segment meets a vertex other than
-/// its ends, and no two segments cross. Then the region is the polygon of this ring.
-bool isKeptRing(const Vector<Segment> & segments)
+/// its ends, and no two segments cross. Then the region is the polygon of this ring. Overlapping segments meet the
+/// vertices of each other, so the segments need not be reduced first.
+bool isKeptRing(const Vector<Segment> & segments, CancellationBudget * cancellation)
 {
     const size_t n = segments.size();
     if (n < 3)
@@ -910,20 +938,51 @@ bool isKeptRing(const Vector<Segment> & segments)
         if (segments[i].b != segments[(i + 1) % n].a)
             return false;
     }
-    for (size_t i = 0; i < n; ++i)
+    /// Vertex `i` is `segments[i].a`, the end of the segments `i - 1` and `i`.
+    auto meet = [&](size_t i, size_t j)
     {
-        for (size_t j = 0; j < n; ++j)
+        const Segment & s = segments[i];
+        const Segment & t = segments[j];
+        if (!boxesIntersect(s, t))
+            return false;
+        const bool t_follows = j == (i + 1) % n;
+        const bool s_follows = i == (j + 1) % n;
+        if (!t_follows && inBox(s, t.a) && contact(s, t.a) != Contact::None)
+            return true;
+        if (!s_follows && inBox(t, s.a) && contact(t, s.a) != Contact::None)
+            return true;
+        IntPoint crossing;
+        return !t_follows && !s_follows && roundedCrossing(s, t, crossing);
+    };
+    auto meet_any = [&](size_t begin, size_t end, size_t others_begin, size_t others_end)
+    {
+        charge(cancellation, (end - begin) * (others_end - others_begin));
+        for (size_t i = begin; i < end; ++i)
         {
-            const IntPoint & vertex = segments[j].a;
-            if (i != j && i != (j + n - 1) % n && inBox(segments[i], vertex) && contact(segments[i], vertex) != Contact::None)
-                return false;
+            for (size_t j = std::max(others_begin, i + 1); j < others_end; ++j)
+            {
+                if (meet(i, j))
+                    return true;
+            }
         }
-        for (size_t k = i + 2; k < (i == 0 ? n - 1 : n); ++k)
-        {
-            IntPoint crossing;
-            if (boxesIntersect(segments[i], segments[k]) && roundedCrossing(segments[i], segments[k], crossing))
-                return false;
-        }
+        return false;
+    };
+    if (n <= 32)
+        return !meet_any(0, n, 0, n);
+    /// The boxes of the chains have a margin of half a pixel: if a pixel of a vertex touches a segment, or two segments
+    /// cross, their chains have intersecting boxes.
+    const Chains chains(segments);
+    for (UInt32 chain = 0; chain < chains.size(); ++chain)
+    {
+        const UInt32 begin = chains.begin[chain];
+        const UInt32 end = chains.begin[chain + 1];
+        if (meet_any(begin, end, begin, end))
+            return false;
+        if (chains.index.anyOfBoxesIntersecting(chains.boxes[chain], [&](size_t other)
+            {
+                return other > chain && meet_any(begin, end, chains.begin[other], chains.begin[other + 1]);
+            }))
+            return false;
     }
     return true;
 }
@@ -1078,11 +1137,9 @@ struct Walks
 void snapRoundRings(const Vector<Ring> & rings, MultiPolygon & result, CancellationBudget * cancellation)
 {
     result.clear();
-    const Vector<Segment> segments = collectSegments(rings, cancellation);
-    if (segments.empty())
-        return;
-    /// Most polygons in a tile are a few segments that keep away from each other.
-    if (segments.size() <= 32 && isKeptRing(segments))
+    Vector<Segment> segments = collectSegments(rings, cancellation);
+    /// Most polygons in a tile are one ring that keeps away from itself.
+    if (isKeptRing(segments, cancellation))
     {
         Vector<IntPoint> path;
         path.reserve(segments.size());
@@ -1098,6 +1155,9 @@ void snapRoundRings(const Vector<Ring> & rings, MultiPolygon & result, Cancellat
         appendRing(path, result.back().outer);
         return;
     }
+    reduceCollinearSegments(segments, cancellation);
+    if (segments.empty())
+        return;
     Chains chains(segments);
     Vector<IntPoint> hot_pixels;
     /// Long parallel segments have boxes that overlap even if the segments are far apart. In a frame along their
