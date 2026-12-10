@@ -493,6 +493,15 @@ MultipartUploadMemory AzureObjectStorage::getWriteBufferMemory(const WriteSettin
     /// cannot hold the configured number of detached buffers at once (see getEffectiveMaxInflightParts).
     /// That flag comes from the write settings of the writer's caller, not from the disk configuration.
     const auto settings_ptr = settings.get();
+
+    /// With invalid upload settings the writer throws before it allocates any upload buffer (see
+    /// getUploadBufferAllocationSettings), so it holds none. Do not throw here: the merge memory estimate
+    /// prices every candidate disk before the destination is chosen, and an invalid setting on a Blob disk
+    /// the merge does not write to must not fail a merge onto another disk. A write to this disk still
+    /// reports the error.
+    if (settings_ptr->checkUploadSettings())
+        return {};
+
     auto memory = getMultipartUploadMemory(
         getUploadBufferAllocationSettings(*settings_ptr),
         getEffectiveMaxInflightParts(
