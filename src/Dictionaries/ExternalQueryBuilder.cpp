@@ -521,7 +521,19 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
                 case TypeIndex::Float64: writeString("reinterpretAsUInt64(", out); break;
                 default: break;
             }
-            writeQuoted(key.name, out);
+            if (isFloat(type))
+            {
+                /// Source columns can have a different floating width from the
+                /// dictionary key. Compare the bits after the same conversion
+                /// that the dictionary applies to values read from the source.
+                writeString("CAST(", out);
+                writeQuoted(key.name, out);
+                writeString(" AS ", out);
+                writeString(key.type->getName(), out);
+                writeChar(')', out);
+            }
+            else
+                writeQuoted(key.name, out);
             if (isFloat(type))
                 writeChar(')', out);
         }
