@@ -3,9 +3,10 @@
 # Tag no-fasttest: needs the S3 table engine and the S3 server
 
 # A positional credential of an `S3` table (`access_key_id`, `secret_access_key`, `session_token`) and an `extra_credentials(...)`
-# value stay in the stored definition as written when they read the server configuration (`getMacro`, `getServerSetting`):
+# value stay in the stored definition as written when they are a `getMacro` or `getServerSetting` call:
 # the metadata file and a backup do not hold the secret, and a new value of a macro reaches the table after a restart.
-# A credential written as another expression is stored as the value it had at CREATE.
+# A credential written as another expression, also one that reads the session (`getSetting`), is stored as the value it had
+# at CREATE, and the table loads after a restart.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -31,6 +32,7 @@ function write_config()
     <backups>
         <allowed_path>${DATA}/backups/</allowed_path>
     </backups>
+    <custom_settings_prefixes>custom_</custom_settings_prefixes>
 </clickhouse>
 EOF
 }
@@ -53,7 +55,7 @@ function check_select()
     fi
 }
 
-TABLES="t_pos t_inferred t_token t_extra t_server_setting t_gcs t_eval"
+TABLES="t_pos t_inferred t_token t_extra t_server_setting t_gcs t_eval t_session t_session_extra"
 
 write_config clickhouse clickhouse
 run_local -n -q "
@@ -67,18 +69,23 @@ run_local -n -q "
     CREATE TABLE t_token (x UInt8) ENGINE = S3('${URL}_token.csv', 'k', 's', getMacro('s3_marker'), 'CSV');
 
     CREATE TABLE t_extra (x UInt8) ENGINE = S3('${URL}_extra.csv', 'CSV', extra_credentials(role_arn = 'arn:aws:iam::123456789012:role/r',
-        external_id = getMacro('s3_marker'), role_session_name = concat('rsn_', getMacro('s3_marker'))));
+        external_id = getMacro('s3_marker'), role_session_name = getMacro('s3_marker')));
 
-    CREATE TABLE t_server_setting (x UInt8) ENGINE = S3('${URL}_server_setting.csv', 'k', toString(getServerSetting('max_thread_pool_size')), 'CSV');
+    CREATE TABLE t_server_setting (x UInt8) ENGINE = S3('${URL}_server_setting.csv', 'k', getServerSetting('default_database'), 'CSV');
 
     CREATE TABLE t_gcs (x UInt8) ENGINE = GCS('${URL}_gcs.csv', 'k', getMacro('s3_marker'), 'CSV');
 
     CREATE TABLE t_eval (x UInt8) ENGINE = S3('${URL}_eval.csv', concat('k', 'ey'), concat('pl', 'ain'), concat('CS', 'V'));
 
+    SET custom_suffix = '_suffix', custom_macro = 's3_key_id';
+    CREATE TABLE t_session (x UInt8) ENGINE = S3('${URL}_session.csv', 'k', concat(getMacro('s3_key_id'), getSetting('custom_suffix')), 'CSV');
+    CREATE TABLE t_session_extra (x UInt8) ENGINE = S3('${URL}_session_extra.csv', 'CSV', extra_credentials(
+        role_arn = 'arn:aws:iam::123456789012:role/r', external_id = getMacro(getSetting('custom_macro'))));
+
     SELECT name, engine_full FROM system.tables WHERE database = currentDatabase() AND name IN ('t_pos', 't_extra') ORDER BY name FORMAT TSVRaw;
 
-    BACKUP TABLE t_pos, TABLE t_inferred, TABLE t_token, TABLE t_extra, TABLE t_server_setting, TABLE t_gcs, TABLE t_eval
-    TO File('${BACKUP}') FORMAT Null;" | sed "s/${CLICKHOUSE_TEST_UNIQUE_NAME}/<name>/"
+    BACKUP TABLE t_pos, TABLE t_inferred, TABLE t_token, TABLE t_extra, TABLE t_server_setting, TABLE t_gcs, TABLE t_eval,
+    TABLE t_session, TABLE t_session_extra TO File('${BACKUP}') FORMAT Null;" | sed "s/${CLICKHOUSE_TEST_UNIQUE_NAME}/<name>/"
 
 for table in ${TABLES}; do
     echo "${table}"
@@ -89,8 +96,9 @@ done
 
 echo "files with a secret: $(grep -l TOPSECRET42 "${DATA}"/db/metadata/default/*.sql "${BACKUP}"/metadata/default/*.sql | wc -l)"
 
-# Only `t_pos` reads data, the other tables are not loaded again.
-run_local -n -q "DROP TABLE t_inferred; DROP TABLE t_token; DROP TABLE t_extra; DROP TABLE t_server_setting; DROP TABLE t_gcs; DROP TABLE t_eval;"
+# Only `t_pos` reads data. A DROP in a new process waits for the table to load, so this also checks that the tables load.
+run_local -n -q "DROP TABLE t_inferred; DROP TABLE t_token; DROP TABLE t_extra; DROP TABLE t_server_setting; DROP TABLE t_gcs; DROP TABLE t_eval;
+    DROP TABLE t_session; DROP TABLE t_session_extra;"
 
 write_config rotated_id clickhouse
 check_select "rotated key id"

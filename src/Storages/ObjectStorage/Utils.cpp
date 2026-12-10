@@ -18,6 +18,7 @@
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
@@ -259,11 +260,11 @@ ASTs::iterator getFirstKeyValueArgument(ASTs & args)
     return first_key_value_arg_it;
 }
 
-bool readsServerConfiguration(const ASTPtr & ast)
+bool isServerConfigurationLookup(const ASTPtr & ast)
 {
-    if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
-        return true;
-    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsServerConfiguration(child); });
+    const auto * function = ast->as<ASTFunction>();
+    return function && (function->name == "getMacro" || function->name == "getServerSetting") && function->arguments
+        && std::ranges::all_of(function->arguments->children, [](const ASTPtr & arg) { return arg->as<ASTLiteral>() != nullptr; });
 }
 
 std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context)

@@ -103,8 +103,9 @@ std::string formatObjectPath(
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path);
 
 ASTs::iterator getFirstKeyValueArgument(ASTs & args);
-/// Whether the expression calls `getMacro` or `getServerSetting`, which read the configuration of the server.
-bool readsServerConfiguration(const ASTPtr & ast);
+/// Whether the expression is a `getMacro` or `getServerSetting` call with literal arguments: its value comes from the
+/// configuration of the server that loads the table.
+bool isServerConfigurationLookup(const ASTPtr & ast);
 std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & function_args, ContextPtr context);
 
 template <typename T>

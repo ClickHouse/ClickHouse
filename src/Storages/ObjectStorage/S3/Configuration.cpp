@@ -493,7 +493,7 @@ bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::
         auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(credential_args[1], local_context);
         auto arg_value = value_literal->as<ASTLiteral>()->value;
         /// A value that reads the server configuration stays as written, so the stored definition does not hold it.
-        if (!readsServerConfiguration(credential_args[1]))
+        if (!isServerConfigurationLookup(credential_args[1]))
             credential_args[1] = value_literal;
         if (arg_value.getType() != Field::Types::Which::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as credential value");
@@ -1033,7 +1033,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     for (const auto & [name, idx] : engine_args_to_idx)
     {
         chassert(idx < positional_as_written.size());
-        if ((name == "access_key_id" || isS3SecretKey(name)) && readsServerConfiguration(positional_as_written[idx]))
+        if ((name == "access_key_id" || isS3SecretKey(name)) && isServerConfigurationLookup(positional_as_written[idx]))
         {
             args[idx] = positional_as_written[idx];
             positional_arguments_kept_as_written.push_back(idx);
