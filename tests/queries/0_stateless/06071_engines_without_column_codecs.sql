@@ -16,7 +16,6 @@ CREATE TABLE t_iceberg (s String CODEC(AES_128_GCM_SIV)) ENGINE = IcebergLocal('
 CREATE TABLE t_s3 (s String CODEC(ZSTD)) ENGINE = S3('http://localhost:11111/test/06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url (s String CODEC(ZSTD)) ENGINE = URL('http://localhost:11111/06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_keepermap (k UInt64, s String CODEC(ZSTD)) ENGINE = KeeperMap('/06071') PRIMARY KEY k; -- { serverError ILLEGAL_COLUMN }
-CREATE TABLE t_as AS t_mt ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function (k UInt64, s String CODEC(LZ4)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function (k UInt64, s String CODEC(LZ4)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
@@ -25,6 +24,26 @@ CREATE TABLE t_file_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (
 CREATE TABLE t_url_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TEMPORARY TABLE t_tmp (s String CODEC(ZSTD)) ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE MATERIALIZED VIEW t_mv (k UInt64, s String CODEC(ZSTD)) ENGINE = StripeLog AS SELECT k, s FROM t_mt; -- { serverError ILLEGAL_COLUMN }
+
+-- `CREATE TABLE ... AS` another table drops the copied codecs, but refuses a copied encryption codec.
+CREATE TABLE t_mt_zstd (k UInt64 CODEC(Delta, ZSTD(1)), s String CODEC(ZSTD(3)), f UInt64 CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_mt_sub (k UInt64, p Tuple(a String, b String), CODEC p.a (ZSTD)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_as_stripelog AS t_mt_zstd ENGINE = StripeLog;
+CREATE TABLE t_as_copied_engine AS t_as_stripelog;
+CREATE TABLE t_as_s3 AS t_mt_zstd ENGINE = S3('http://localhost:11111/test/06071_as.tsv', NOSIGN, 'TSV');
+CREATE TABLE t_as_kafka AS t_mt_zstd ENGINE = Kafka SETTINGS kafka_broker_list = 'localhost:10000', kafka_topic_list = 'test', kafka_group_name = 'test', kafka_format = 'JSONEachRow';
+CREATE TABLE t_as_sub AS t_mt_sub ENGINE = StripeLog;
+INSERT INTO t_as_stripelog VALUES (1, 'a', 2);
+SELECT * FROM t_as_stripelog;
+SELECT name, create_table_query LIKE '%CODEC%' FROM system.tables
+WHERE database = currentDatabase() AND name IN ('t_as_stripelog', 't_as_copied_engine', 't_as_s3', 't_as_kafka', 't_as_sub')
+ORDER BY name;
+CREATE TABLE t_mt_first_aes (s String CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_mt_sub_aes (k UInt64, p Tuple(a String, b String), CODEC p.a (AES_128_GCM_SIV)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_as AS t_mt ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt ENGINE = S3('http://localhost:11111/test/06071_as.tsv', NOSIGN, 'TSV'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_first_aes ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_sub_aes ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 
 -- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
 SET allow_experimental_time_series_table = 1;
@@ -62,7 +81,17 @@ SELECT * FROM t_tinylog;
 SELECT * FROM t_memory;
 SELECT count() FROM t_distributed;
 SELECT count() FROM t_merge;
+SELECT create_table_query LIKE '%CODEC(AES_128_GCM_SIV)%' FROM system.tables WHERE database = currentDatabase() AND name = 't_memory';
 
+DROP TABLE t_mt_sub_aes;
+DROP TABLE t_mt_first_aes;
+DROP TABLE t_as_sub;
+DROP TABLE t_as_kafka;
+DROP TABLE t_as_s3;
+DROP TABLE t_as_copied_engine;
+DROP TABLE t_as_stripelog;
+DROP TABLE t_mt_sub;
+DROP TABLE t_mt_zstd;
 DROP TABLE t_ts_url;
 DROP TABLE t_ts;
 DROP TABLE t_generate;

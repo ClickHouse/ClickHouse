@@ -234,4 +234,27 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     return nullptr;
 }
 
+bool hasEncryptingCodec(const ColumnDescription & column)
+{
+    if (!column.codec && column.subcolumn_codecs.empty())
+        return false;
+
+    bool result = false;
+    ISerialization::StreamCallback callback = [&](const ISerialization::SubstreamPath & substream_path)
+    {
+        if (result)
+            return;
+        auto codec = getSubstreamCodecDescription(substream_path, column);
+        if (!codec)
+            return;
+        /// A structural stream keeps only the generic and encryption codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
+        const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
+        result = CompressionCodecFactory::instance().get(
+            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, /*current_default=*/ nullptr,
+            /*only_generic=*/ !is_data_substream)->isEncryption();
+    };
+    column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
+    return result;
+}
+
 }

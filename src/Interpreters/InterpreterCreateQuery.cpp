@@ -1482,6 +1482,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             properties.columns.resetColumnTTLs();
         }
 
+        /// An engine that refuses column codecs gets the columns without the copied codecs. An encrypting one is kept, so it
+        /// is refused rather than the column stored in plaintext.
+        if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
+        {
+            for (const auto & column : as_storage_metadata->getColumns())
+            {
+                if ((column.codec || !column.subcolumn_codecs.empty()) && !hasEncryptingCodec(column))
+                    properties.columns.modify(column.name, [](ColumnDescription & copied)
+                    {
+                        copied.codec.reset();
+                        copied.subcolumn_codecs.clear();
+                    });
+            }
+        }
+
         properties.constraints = as_storage_metadata->getConstraints();
 
         /// The copied constraints become fresh metadata of the new table, so they are validated
