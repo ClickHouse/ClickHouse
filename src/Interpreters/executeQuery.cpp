@@ -5354,9 +5354,18 @@ void executeQuery(
             output_format_for_progress->set(output_format);
             pipeline.setProgressCallback(context->getProgressCallback());
 
-            result_details.content_type = output_format->getFraming()
-                ? output_format->getFraming()->getContentType()
-                : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+            String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+            if (output_format->getFraming())
+            {
+                /// The response has the content type of the framing format,
+                /// and the content type of the payload is told separately.
+                result_details.content_type = output_format->getFraming()->getContentType();
+                result_details.format_content_type = std::move(format_content_type);
+            }
+            else
+            {
+                result_details.content_type = std::move(format_content_type);
+            }
             result_details.framed = output_format->getFraming() != nullptr;
             result_details.format = format_name;
 

@@ -338,6 +338,9 @@ The representation is set by `chart_output`:
   or over the HTTP interface gives an image. Over HTTP, the `Content-Type` is `image/svg+xml`.
   The format is also chosen by the `.svg` extension of the output file, so the `FORMAT` clause can be omitted.
 
+The Web UI (`/play`) shows the image of a query with `FORMAT Chart` in the whole width of the result,
+and the image is resized along with the window. With `chart_output = 'unicode'` it shows the text.
+
 The size of the text is set by `chart_text_width` and `chart_text_height`, in characters and lines,
 and the size of the image by `chart_image_width` and `chart_image_height`, in pixels.
 The two pairs are independent: both can be set at once, for example in a profile, and each representation takes its own.
