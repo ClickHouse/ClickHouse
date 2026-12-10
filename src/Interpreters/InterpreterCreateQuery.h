@@ -77,6 +77,11 @@ public:
         is_restore_from_backup = is_restore_from_backup_;
     }
 
+    void setIsSystemLogTable(bool is_system_log_table_)
+    {
+        is_system_log_table = is_system_log_table_;
+    }
+
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, LoadingStrictnessLevel mode, bool make_columns_nullable);
 
     /// Obtain information about columns, their types, default values and column comments,
@@ -107,6 +112,9 @@ private:
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
+    /// Writes `enable_block_number_column` and `enable_block_offset_column` to the definition of a new `MergeTree` table
+    /// if the server configuration enables them.
+    void materializeBlockColumnSettings(ASTCreateQuery & create) const;
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
@@ -157,6 +165,7 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool is_metadata_replay = false;
+    bool is_system_log_table = false;
 
     String as_database_saved;
     String as_table_saved;
