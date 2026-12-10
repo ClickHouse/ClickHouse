@@ -11060,10 +11060,12 @@ When creating a `Merge` table without an explicit schema or when using the `merg
 If there is a larger number of tables, the schema will be inferred from the first specified number of tables.
 )", 0, \
         {"25.1", 1, 1000, "A new setting"}) \
-    DECLARE(Bool, merge_table_assume_conversions_preserve_order, false, R"(
-Assume that converting a column of a table under a `Merge` table to the type the `Merge` table declares preserves the order and the distinctness of its values, even when the two types do not guarantee it, for example `DateTime64(9)` declared as `DateTime64(3)` when every value is a whole millisecond. The underlying tables then process the query, as before version 26.9, instead of only returning their columns.
+    DECLARE(Bool, merge_table_cast_columns_in_children, false, R"(
+When a column of a table under a `Merge` table converts to the type the `Merge` table declares without preserving the order of its values, for example `DateTime64(9)` declared as `DateTime64(3)`, the `Merge` table reads only the columns of its underlying tables, and filters, sorts and aggregates the rows itself. With this setting, the underlying tables process the query instead, reading every such column as `_CAST(column, 'declared type')`, so expressions are evaluated in the declared types and the results are the same.
 
-Enable it only when every value survives the conversion unchanged: otherwise `ORDER BY`, `DISTINCT`, `LIMIT BY` and `GROUP BY` over such a column can return wrong results.
+Filters, sorting and aggregation then run where the data is, which matters for underlying `Distributed` tables: their shards use their primary key and skip indexes, and send only the result to the initiator. A filter on a cast column can still use the primary key when the cast is monotonic, but may not be able to use a skip index on that column.
+
+Applies to queries analyzed by the analyzer, and to columns that are physical both in the underlying table and in the `Merge` table.
 )", 0, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, validate_enum_literals_in_operators, false, R"(
