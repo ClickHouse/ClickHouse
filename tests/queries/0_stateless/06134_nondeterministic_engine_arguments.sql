@@ -7,6 +7,11 @@ CREATE TABLE t_kv (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_part
 CREATE TABLE t_pos (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'key_id', getMacro('replica'), 'CSV'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_extra (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'NOSIGN', 'CSV', extra_credentials(external_id = toString(getServerSetting('max_thread_pool_size')))); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_headers (x UInt8) ENGINE = URL('http://127.0.0.1:1/a.csv', CSV, headers('X-Time' = toString(now()))); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_comparison (x UInt8) ENGINE = URL(if(today = toDate('2000-01-01'), 'http://127.0.0.1:1/a.csv', 'http://127.0.0.1:1/b.csv'), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_array (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString([today][1])), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_after_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1])), toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(today AS today)), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_remote_table (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
@@ -30,6 +35,12 @@ CREATE TABLE t_remote (x UInt8) ENGINE = Remote('127.0.0.1', currentDatabase(), 
 CREATE TABLE t_remote_nc_key (x UInt8) ENGINE = Remote(remote2, sharding_key = rand());
 CREATE TABLE t_executable (x UInt8) ENGINE = Executable('no_such_script.py', TabSeparated, (SELECT now()));
 CREATE TABLE t_mysql (x UInt8) ENGINE = MySQL('127.0.0.1:1', 'db', (SELECT x FROM t WHERE d < now()), 'user', 'password');
+
+-- Allowed: a name that is also a niladic function, as a whole argument, a key, a column of a tuple or a lambda argument.
+CREATE TABLE t_join (user String, x UInt64) ENGINE = Join(ANY, LEFT, user);
+CREATE TABLE t_summing (k UInt8, user UInt64, x UInt64) ENGINE = SummingMergeTree((user, x)) ORDER BY k;
+CREATE TABLE t_remote_nc_user (x UInt8) ENGINE = Remote(remote2, user = 'default');
+CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1]))), CSV);
 
 -- `compatibility` with an earlier version and the setting allow it, as before. `compatibility` does not change a setting that was set.
 SET compatibility = '26.11';

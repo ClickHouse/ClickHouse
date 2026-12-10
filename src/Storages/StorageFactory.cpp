@@ -1,6 +1,7 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/FunctionProperties.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -17,6 +18,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -129,6 +131,53 @@ struct NonDeterministicArgumentMatcher
     }
 };
 
+/// Finds a bare name that is a call of a non-deterministic niladic function such as `today`: a name in an argument of a
+/// function, or in a comparison there, that no enclosing lambda binds (an alias is not resolved, so it does not bind).
+/// A whole engine argument, a side of `key = value` and an element of a tuple that is a whole argument are names.
+std::optional<String> findNiladicFunction(const ASTPtr & node, bool is_whole_argument, const NameSet & bound, const ContextPtr & context)
+{
+    const auto * function = node->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return {};
+
+    const ASTs & arguments = function->arguments->children;
+    if (function->name == "lambda" && arguments.size() == 2)
+    {
+        NameSet lambda_bound = bound;
+        if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
+            for (const auto & parameter : parameters->arguments->children)
+                if (const auto * identifier = parameter->as<ASTIdentifier>())
+                    lambda_bound.insert(identifier->name());
+        return findNiladicFunction(arguments[1], false, lambda_bound, context);
+    }
+
+    const auto properties = tryGetFunctionProperties(function->name, context);
+    const bool reads_names = !properties || properties->name == "equals"
+        || (is_whole_argument && (properties->name == "tuple" || properties->name == "array"));
+
+    for (const auto & argument : arguments)
+    {
+        ASTs operands{argument};
+        if (const auto * comparison = argument->as<ASTFunction>(); comparison && comparison->name == "equals" && comparison->arguments)
+            operands = comparison->arguments->children;
+
+        for (const auto & operand : operands)
+        {
+            const auto * identifier = operand->as<ASTIdentifier>();
+            if (reads_names || !identifier || bound.contains(identifier->name()))
+                continue;
+            const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
+            if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic()
+                && resolver->getName() != "currentDatabase")
+                return resolver->getName();
+        }
+
+        if (auto found = findNiladicFunction(argument, false, bound, context))
+            return found;
+    }
+    return {};
+}
+
 }
 
 void checkEngineArgumentsAreDeterministic(
@@ -153,6 +202,11 @@ void checkEngineArgumentsAreDeterministic(
 
         NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
         ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
+        if (!data.reason)
+        {
+            if (const auto niladic = findNiladicFunction(argument, /*is_whole_argument=*/ true, /*bound=*/ {}, context))
+                data.reason = "calls the non-deterministic function " + *niladic;
+        }
         /// The argument itself is not in the message: it can hold a secret.
         if (data.reason)
             throw Exception(
