@@ -121,11 +121,8 @@ namespace DB
             /// clauses of one statement resolve against a single `now`; otherwise sample it here.
             const time_t now_seconds = now.has_value() ? *now : getCurrentTime();
 
-            /// `plus` below adds the terms one after another, and an intermediate deadline outside the `DateTime64` range
-            /// throws, wraps around or saturates, losing the terms that follow. Such an interval is decided by its exact
-            /// length: by the bound of the clamp below that it reaches, or rejected when it comes back within the bounds.
-            /// A calendar term lands up to a few days away from its average length (leap days, month ends, time zone
-            /// changes), so an intermediate within a month per term of the range counts as leaving it.
+            /// `plus` adds the terms one by one, and an intermediate outside the `DateTime64` range throws, wraps or saturates.
+            /// A calendar term lands up to a few days away from its average length, hence a margin of a month per term.
             constexpr Int64 min_date_time64_seconds = -62167219200; /// 0000-01-01 00:00:00 UTC
             constexpr Int64 max_date_time64_seconds = 253402300799; /// 9999-12-31 23:59:59 UTC
             const Int128 margin = static_cast<Int128>(interval_types.size()) * 31 * 86400;
