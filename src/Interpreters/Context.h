@@ -115,6 +115,8 @@ class Cluster;
 class IStatelessWorkersProvider;
 using StatelessWorkersProviderPtr = std::shared_ptr<IStatelessWorkersProvider>;
 class StatelessWorkersProviderRegistry;
+class IObjectStorage;
+using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class Compiler;
 class MarkCache;
 class UniqueKeyIndexCache;
@@ -1776,6 +1778,14 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+
+    /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
+    /// on the first call and on the first call after a reset.
+    /// The context owns the storage, so it is destroyed together with the context and not by the destructor of
+    /// a global variable at exit: the storage can be S3, and its client must not outlive the AWS SDK.
+    ObjectStoragePtr getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const;
+    /// Makes the next `getOrCreateDistributedQueryTemporaryFilesStorage` create the storage again, from the current config.
+    void resetDistributedQueryTemporaryFilesStorage() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
