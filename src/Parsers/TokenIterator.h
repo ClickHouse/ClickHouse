@@ -6,8 +6,8 @@
 
 #include <functional>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -29,7 +29,7 @@ private:
     Lexer lexer;
     bool skip_insignificant;
     /// See `markUniquePredicateParseFailed`.
-    std::unordered_set<size_t> failed_unique_predicate_positions;
+    UnorderedSetWithMemoryTracking<size_t> failed_unique_predicate_positions;
     std::function<void(const Token &)> on_token_lexed;
 
 public:
