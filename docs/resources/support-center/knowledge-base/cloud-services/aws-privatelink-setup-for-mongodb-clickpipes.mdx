@@ -99,9 +99,23 @@ Follow the [VPC resource setup guide](/integrations/clickpipes/networking/aws-pr
 - For a **replica set**, create one `GROUP` resource configuration attached to your resource gateway plus one `CHILD` resource configuration per node:
   - Target each `CHILD` by publicly resolvable domain name (such as a DocumentDB instance endpoint) or by its private IP in your VPC on the MongoDB port (typically `27017`).
   - Share the `GROUP` resource configuration ARN in the AWS RAM resource share, and pass the `GROUP` resource configuration ID when creating the ClickPipes reverse private endpoint.
-  - If ClickPipes must resolve each node's advertised hostname (for replica set discovery and TLS hostname verification), configure [Custom private DNS](/integrations/clickpipes/networking/aws-privatelink#custom-private-dns) so each node's hostname maps to its corresponding `CHILD` resource configuration.
+  - To route each node's advertised hostname to its own `CHILD` resource configuration (for replica set discovery and TLS hostname verification), create or update the reverse private endpoint with [OpenAPI](/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) and set `targetId` to each node's `CHILD` resource configuration ID in `customPrivateDnsMappings`. Omitting `targetId` (including via the console form) routes all hostnames to the default target instead of the individual `CHILD` resources:
 
-For more information on creating `GROUP` and `CHILD` resource configurations, see the [AWS VPC Lattice documentation](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-configuration.html).
+    ```json
+    {
+      "description": "MongoDB replica set",
+      "type": "VPC_RESOURCE",
+      "vpcResourceConfigurationId": "rcfg-<group-id>",
+      "vpcResourceShareArn": "arn:aws:ram:<region>:<account-id>:resource-share/<share-id>",
+      "customPrivateDnsMappings": [
+        { "privateDnsName": "node-0.example.com", "targetId": "rcfg-<child-0-id>" },
+        { "privateDnsName": "node-1.example.com", "targetId": "rcfg-<child-1-id>" },
+        { "privateDnsName": "node-2.example.com", "targetId": "rcfg-<child-2-id>" }
+      ]
+    }
+    ```
+
+    For custom private DNS naming rules, see [Custom private DNS](/integrations/clickpipes/networking/aws-privatelink#custom-private-dns).
 
 ### Set up a VPC endpoint service {#documentdb-vpc-endpoint-service}
 
