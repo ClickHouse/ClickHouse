@@ -29,6 +29,9 @@ struct SelectivityEstimate
     double reported_value = 1.0;
     bool reliable = false;
     bool has_equi = false;
+
+    /// An equi join without reliable NDV is estimated by assuming that the key of one side is unique.
+    bool assumesUniqueKey() const { return has_equi && !reliable; }
 };
 
 using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
@@ -163,7 +166,7 @@ inline double estimateJoinedRows(
         return selectivity.reported_value * lhs * rhs;
     if (selectivity.reliable)
         return selectivity.value * lhs * rhs;
-    if (selectivity.has_equi)
+    if (selectivity.assumesUniqueKey())
         return std::max(lhs, rhs);
     return lhs * rhs;
 }
@@ -216,6 +219,10 @@ inline std::optional<UInt64> estimateJoinCardinality(
 
     double joined_rows = std::max(estimateJoinedRows(selectivity, left_rows, right_rows), 1.0);
 
+    /// The null-supplying side of an outer join is the one assumed to have the unique key, so the join keeps the preserved side.
+    if (selectivity.assumesUniqueKey() && (join_kind == JoinKind::Left || join_kind == JoinKind::Right))
+        joined_rows = std::max(join_kind == JoinKind::Left ? lhs : rhs, 1.0);
+
     if (join_kind == JoinKind::Left)
         joined_rows = std::max(joined_rows, lhs);
     if (join_kind == JoinKind::Right)
@@ -240,6 +247,23 @@ inline std::optional<UInt64> estimateJoinCardinality(
     JoinKind join_kind = JoinKind::Inner)
 {
     return estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, join_kind);
+}
+
+/// Whether the estimate of a join rests on a key assumed unique for lack of NDV, by this join or below it.
+/// `assumes_unique_key`: `SelectivityEstimate::assumesUniqueKey` of the join; `left` / `right`: the same answer for its inputs.
+inline bool joinEstimateAssumesUniqueKey(bool assumes_unique_key, JoinKind kind, JoinStrictness strictness, bool left, bool right)
+{
+    if (assumes_unique_key && (kind == JoinKind::Left || kind == JoinKind::Right))
+    {
+        /// The estimate is the preserved side's rows: exact for `ANY` and `ASOF`, assumed for `ALL`.
+        const bool exact = strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Asof;
+        return !exact || (kind == JoinKind::Left ? left : right);
+    }
+    /// An inner equi join (FK->PK) or a semi/anti match fraction rests on it; a `FULL` join's `lhs + rhs` floor, a
+    /// cross product and an NDV-backed estimate rest only on their inputs.
+    if (assumes_unique_key && kind != JoinKind::Full)
+        return true;
+    return left || right;
 }
 
 inline double computeJoinCost(const DPJoinEntryPtr & left, const DPJoinEntryPtr & right, const SelectivityEstimate & selectivity)

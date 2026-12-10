@@ -68,6 +68,7 @@ RelationStats
 estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool is_grouping_sets, const RelationStats & input_stats)
 {
     std::optional<Float64> total_number_of_distinct_values = 1;
+    bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
@@ -88,6 +89,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
             continue;
         }
 
+        multiplies_clamped_ndv |= key_stats->second.ndv_provenance.has(EstimatedRowCountClamp);
         ColumnStats grouping_key_stats = makeGroupingKeyStats(key_stats->second, input_stats);
         const UInt64 key_number_of_distinct_values = grouping_key_stats.num_distinct_values;
         aggregation_stats.column_stats.emplace(key, std::move(grouping_key_stats));
@@ -104,6 +106,10 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
 
     if (total_number_of_distinct_values)
         aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+
+    /// The groups keep the input's assumed key when they are its rows, or a product of NDVs clamped to an estimate.
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+        && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
@@ -156,12 +162,14 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         if (!with_ties)
         {
             stats.estimated_rows = std::min(*input_rows - std::min(*input_rows, offset), limit);
+            stats.estimate_assumes_unique_key = false;
             return true;
         }
     }
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
     {
         stats.estimated_rows = limit;
+        stats.estimate_assumes_unique_key = false;
         if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
             stats.source = RowEstimateSource::NoStatistics;
     }
@@ -789,7 +797,8 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
-            .composite = true};
+            .composite = true,
+            .estimate_assumes_unique_key = !has_plan_time_filter && join_step->estimateAssumesUniqueKey()};
         /// How a join transforms the column statistics of its inputs is not modeled.
         stats.addTransformation(Unmodeled);
         return stats;

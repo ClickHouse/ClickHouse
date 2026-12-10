@@ -1239,7 +1239,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     /// the side the enumeration reached first. The right side builds the hash table, so give that
     /// role to the smaller estimate.
     ///
-    /// Leave the sides alone when the query pins `query_plan_join_swap_table`, and in a graph whose
+    /// Leave the sides alone when the query or `chooseJoinOrder` pins `query_plan_join_swap_table`, and in a graph whose
     /// entries do not carry the real strictness: the swap in `optimizeJoin` decides those later.
     /// A merge join keeps its sides: its result is sorted by the key of the left input, which `orderColumn` relies on.
     const bool can_swap = entriesCarryStrictness(query_graph) && canSwap(entry.kind, entry.strictness) && entry.method != JoinMethod::Merge;
@@ -1265,6 +1265,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
 
     auto result = std::make_shared<DPJoinEntry>(
         left, right, entry.rows_cost, entry.sel, entry.estimated_rows, std::move(join_operator), entry.method);
+    result->selectivity_assumes_unique_key = entry.assumes_unique_key;
     if (entry.method == JoinMethod::Merge)
     {
         result->merge_order_column = orderColumn(dptable, S, plan_index, entry.merge_class).getColumnName();
@@ -1306,6 +1307,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
         /// of the join methods when merge joins compete.
         double rows_cost{.0};
         double sel{.0};
+        bool assumes_unique_key{false}; /// `SelectivityEstimate::assumesUniqueKey` of `sel`
         JoinKind kind{JoinKind::Inner};
         JoinStrictness strictness{JoinStrictness::All};
         JoinMethod method{JoinMethod::Hash};

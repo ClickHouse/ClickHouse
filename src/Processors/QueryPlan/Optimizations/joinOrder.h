@@ -45,6 +45,8 @@ struct DPJoinEntry
     double selectivity = 0.0;
     std::optional<UInt64> estimated_rows = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
+    /// `SelectivityEstimate::assumesUniqueKey` of the selectivity `estimated_rows` was computed from.
+    bool selectivity_assumes_unique_key = false;
 
     /// For join nodes
     JoinOperator join_operator;
@@ -119,7 +121,7 @@ struct QueryGraph
     bool semi_anti_flattened = false;
 
     /// `query_plan_join_swap_table`: empty when the planner may pick the build side itself, set when
-    /// the query pinned it. Only when it is empty may a join's inputs be put round the cheaper way.
+    /// the query or `chooseJoinOrder` pins it. Only when it is empty may a join's inputs be put round the cheaper way.
     std::optional<bool> join_swap_table;
 
     /// The strictness `chooseJoinOrder` stamps onto every join of this graph (unless a conflict

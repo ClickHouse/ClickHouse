@@ -98,6 +98,7 @@ The output cardinality then adjusts for the JOIN kind:
 
 - `INNER` JOIN uses the joined row estimate, with a floor of 1.
 - `LEFT`, `RIGHT`, and `FULL` JOINs floor the estimate at the left input size, the right input size, or the sum of both input sizes, respectively.
+- Since version 26.12, a `LEFT` or `RIGHT` equi-JOIN without reliable distinct-value statistics is estimated at the row count of its preserved input: each of its rows is assumed to match at most one row of the other input.
 - `SEMI` and `ANTI` JOINs do not floor at the preserved side. They estimate a match fraction from the equi-JOIN selectivity and the non-preserved input size, scaling the preserved input by that match fraction for `SEMI` JOIN and by its complement for `ANTI` JOIN.
 
 Since version 26.10, when joined tables can be read in the order of the JOIN key and [`query_plan_join_order_use_interesting_orders`](/reference/settings/session-settings/query-plan#query_plan_join_order_use_interesting_orders) is enabled, `dpsub` models `hash` build and probe work against `full_sorting_merge` sort and merge work to choose between them by cost, and prefers plans whose sorted output can be reused by a later JOIN.
@@ -343,6 +344,8 @@ When the inputs are swapped, a `LEFT` JOIN is executed as a `RIGHT` JOIN, and th
 Because the `dpsub` cost model assigns the same cost to a JOIN regardless of which input is on the left or right, build-side orientation is assigned after JOIN reordering selects the tree structure. For hash JOINs over `INNER`, `CROSS`, and `ALL` outer JOINs, `dpsub` places the input with the smaller estimated row count on the right side as the build table and mirrors `LEFT` and `RIGHT` JOINs accordingly. When row estimates are equal or unavailable, it places the input that spans more tables on the left side.
 
 For `ANY`, `SEMI`, and `ANTI` JOINs, the post-search orientation step inside `dpsub` does not flip the inputs and restores the written direction of `SEMI` and `ANTI` JOINs. Immediately afterward, when the planner builds the logical JOIN steps from the chosen tree, the build-side selection pass can still swap `ANY`, `SEMI`, and `ANTI` JOIN inputs to place the smaller input on the right, reversing `LEFT` to `RIGHT` and `RIGHT` to `LEFT`. That swap is skipped when [`join_any_take_last_row`](/reference/settings/session-settings/join#join_any_take_last_row) is enabled for an `ANY` JOIN, when [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) includes a merge algorithm such as `partial_merge` that does not support both the original and reversed direction, when the optimizer chose `full_sorting_merge`, or when `query_plan_join_swap_table` is set to `false`.
+
+Since version 26.12, a JOIN of exactly two inputs also keeps its written sides when the row estimate of an input assumes a unique JOIN key for lack of distinct-value statistics (see [Cost model and cardinality estimates](#cost-model-and-cardinality-estimates)). For example, this applies to a JOIN that was optimized on its own with `query_plan_optimize_join_order_limit = 1`, over tables without column statistics.
 
 ## Cardinality estimation and statistics {#use-of-column-statistics}
 

@@ -34,6 +34,9 @@ struct RelationStats
     /// `NoSource` means the producer of the estimate did not track it; set it wherever it is known.
     RowEstimateSource source = RowEstimateSource::NoSource;
 
+    /// `estimated_rows` rests on a join key assumed unique for lack of NDV, see `joinEstimateAssumesUniqueKey`.
+    bool estimate_assumes_unique_key = false;
+
     /// The number of rows produced by this node, if it is known exactly.
     [[nodiscard]] std::optional<UInt64> exactRows() const { return rows_exact ? estimated_rows : std::nullopt; }
 
