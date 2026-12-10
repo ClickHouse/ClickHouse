@@ -1,7 +1,8 @@
 -- Tags: shard
 
 -- A GLOBAL IN or GLOBAL JOIN subquery that reads a recursive CTE must see the CTE's rows of the
--- current step. Its result used to be reused from the first step, and the recursion never ended.
+-- current step. Its result used to be reused from the first step, and the recursion ran until
+-- max_recursive_cte_evaluation_depth.
 
 SET enable_analyzer = 1;
 
