@@ -6,6 +6,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Common/StringUtils.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <array>
@@ -68,8 +69,31 @@ Alphabet arrangeAlphabet(size_t offset)
     return alphabet;
 }
 
-/// Blocklist of the Sqids spec, ROT13-encoded to keep the words out of the source code.
-/// The IDs are ROT13-encoded before the lookup instead of decoding the words.
+/// Blocklist of the Sqids spec, from https://github.com/sqids/sqids-blocklist, ROT13-encoded to keep the words out of
+/// the source code. The IDs are ROT13-encoded before the lookup instead of decoding the words.
+/*
+MIT License
+
+Copyright (c) 2023 Sqids
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
 constexpr std::string_view BLOCKLIST_ROT13 = R"(
 0etnfz 1q10g 1q1bg 1qv0g 1qvbg 1rppnph10 1rppnph1b 1rppnphy0 1rppnphyb 1zorp11r 1zorp1yr 1zorpv1r 1zorpvyr
 a1ttre arepu1n arepuvn arte0 arteb arter artre avttre betnfz c00c c011n c01yn c0bc c0ea c0een c0epn c0hss1nffr
@@ -278,9 +302,10 @@ void decode(std::string_view id, PaddedPODArray<UInt64> & numbers)
         for (size_t i = 1; i < ALPHABET_SIZE; ++i)
             digit_values[static_cast<UInt8>(alphabet[i])] = static_cast<UInt8>(i - 1);
 
+        /// Values above the UInt64 maximum wrap around, as in the Go implementation of Sqids.
         UInt64 number = 0;
         for (char c : chunk)
-            number = number * (ALPHABET_SIZE - 1) + digit_values[static_cast<UInt8>(c)];
+            number = common::addIgnoreOverflow(common::mulIgnoreOverflow(number, ALPHABET_SIZE - 1), digit_values[static_cast<UInt8>(c)]);
         numbers.push_back(number);
 
         if (separator_pos == std::string_view::npos)
