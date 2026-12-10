@@ -1,0 +1,232 @@
+---
+sidebarTitle: 'dlt OSS'
+keywords: ['clickhouse', 'dlt', 'dltHub', 'connect', 'integrate', 'etl', 'data integration']
+description: 'Charger des données dans ClickHouse à l’aide de l’intégration dlt'
+title: 'Connecter dlt à ClickHouse'
+slug: /integrations/dlt/dlt-oss
+doc_type: 'guide'
+---
+
+import { PartnerBadge } from "/snippets/fr/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> est une bibliothèque open-source que vous pouvez intégrer à vos scripts Python pour charger des données issues de sources variées et souvent désordonnées dans des jeux de données actualisés en continu et bien structurés.
+
+## Installer dlt avec ClickHouse {#install-dlt-with-clickhouse}
+
+### Installer la bibliothèque `dlt` avec les dépendances ClickHouse {#to-install-the-dlt-library-with-clickhouse-dependencies}
+
+```bash
+pip install "dlt[clickhouse]"
+```
+
+## Guide de configuration {#setup-guide}
+
+<Steps>
+  <Step title="Initialiser le projet dlt" id="1-initialize-the-dlt-project">
+    Commencez par initialiser un nouveau projet `dlt` comme suit :
+
+    ```bash
+    dlt init chess clickhouse
+    ```
+
+    <Note>
+      Cette commande initialise votre pipeline avec chess comme source et ClickHouse comme destination.
+    </Note>
+
+    La commande ci-dessus génère plusieurs fichiers et répertoires, notamment `.dlt/secrets.toml` et un fichier de dépendances pour ClickHouse. Vous pouvez installer les dépendances répertoriées dans ce fichier comme suit :
+
+    ```bash
+    pip install -r requirements.txt
+    ```
+
+    ou avec `pip install "dlt[clickhouse]"`, qui installe la bibliothèque `dlt` ainsi que les dépendances nécessaires pour utiliser ClickHouse comme destination.
+  </Step>
+
+  <Step title="Configurer la base de données ClickHouse" id="2-setup-clickhouse-database">
+    Pour charger des données dans ClickHouse, vous devez créer une base de données ClickHouse. Voici les grandes lignes de la marche à suivre :
+
+    1. Vous pouvez utiliser une base de données ClickHouse existante ou en créer une nouvelle.
+
+    2. Pour créer une nouvelle base de données, connectez-vous à votre serveur ClickHouse à l’aide de l’outil en ligne de commande `clickhouse-client` ou du client SQL de votre choix.
+
+    3. Exécutez les commandes SQL suivantes pour créer une nouvelle base de données et un utilisateur, puis accorder les autorisations nécessaires :
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED WITH sha256_password BY 'Dlt*12345789234567';
+    GRANT CREATE, ALTER, SELECT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW, INSERT, dictGet ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE, S3 ON *.* TO dlt;
+    ```
+  </Step>
+
+  <Step title="Ajouter les identifiants" id="3-add-credentials">
+    Configurez ensuite les identifiants ClickHouse dans le fichier `.dlt/secrets.toml` comme indiqué ci-dessous :
+
+    ```toml
+    [destination.clickhouse.credentials]
+    database = "dlt"                         # Le nom de la base de données que vous avez créée
+    username = "dlt"                         # Nom d’utilisateur ClickHouse, généralement "default" par défaut
+    password = "Dlt*12345789234567"          # Mot de passe ClickHouse, le cas échéant
+    host = "localhost"                       # Hôte du serveur ClickHouse
+    port = 9000                              # Port TCP natif de ClickHouse, 9000 par défaut
+    http_port = 8443                         # Port HTTP pour se connecter à l’interface HTTP du serveur ClickHouse. 8443 par défaut.
+    secure = 1                               # Définir à 1 si vous utilisez HTTPS, sinon 0.
+
+    [destination.clickhouse]
+    dataset_table_separator = "___"          # Séparateur entre le nom du jeu de données et le nom des tables.
+    ```
+
+    <Info>
+      **HTTP&#95;PORT**
+
+      Le paramètre `http_port` indique le numéro de port à utiliser pour se connecter à l’interface HTTP du serveur ClickHouse. Il est distinct du port par défaut 9000, utilisé pour le protocole TCP natif.
+
+      Vous devez définir `http_port` si vous n’utilisez pas de stockage intermédiaire externe (c’est-à-dire si vous ne définissez pas le paramètre staging dans votre pipeline). En effet, le stockage intermédiaire local intégré de ClickHouse utilise la bibliothèque <a href="https://github.com/ClickHouse/clickhouse-connect">`clickhouse-connect`</a>, qui communique avec ClickHouse via HTTP.
+
+      Assurez-vous que votre serveur ClickHouse est configuré pour accepter les connexions HTTP sur le port spécifié par `http_port`. Par exemple, si vous définissez `http_port = 8443`, ClickHouse doit écouter les requêtes HTTP sur le port 8443. Si vous utilisez un stockage intermédiaire externe, vous pouvez omettre le paramètre `http_port`, puisque clickhouse-connect n’est pas utilisé dans ce cas.
+    </Info>
+
+    Vous pouvez aussi fournir une chaîne de connexion à la base de données semblable à celle utilisée par la bibliothèque `clickhouse-driver`. Les identifiants ci-dessus se présentent alors ainsi :
+
+    ```toml
+    # placez-la en haut de votre fichier toml, avant le début de toute section.
+    destination.clickhouse.credentials="clickhouse://dlt:Dlt*12345789234567@localhost:9000/dlt?secure=1"
+    ```
+  </Step>
+</Steps>
+
+## Mode d&#39;écriture {#write-disposition}
+
+Tous les [modes d&#39;écriture](https://dlthub.com/docs/general-usage/incremental-loading#choosing-a-write-disposition) sont pris en charge.
+
+Dans la bibliothèque dlt, les modes d&#39;écriture (write dispositions) définissent la manière dont les données sont écrites dans la destination. Il existe trois modes d&#39;écriture :
+
+**Replace** : ce mode remplace les données de la destination par celles de la ressource. Il supprime toutes les tables existantes et recrée le schéma avant de charger les données. Pour en savoir plus, consultez <a href="https://dlthub.com/docs/general-usage/full-loading">cette page</a>.
+
+**Merge** : ce mode fusionne les données de la ressource avec celles de la destination. Le mode `merge` nécessite de spécifier une `primary_key` pour la ressource. Pour en savoir plus, consultez <a href="https://dlthub.com/docs/general-usage/incremental-loading">cette page</a>.
+
+**Append** : il s&#39;agit du mode par défaut. Il ajoute les données à la suite des données existantes dans la destination, sans tenir compte du champ `primary_key`.
+
+## Chargement des données {#data-loading}
+
+Les données sont chargées dans ClickHouse selon la méthode la plus efficace pour chaque source de données :
+
+* Pour les fichiers locaux, la bibliothèque `clickhouse-connect` charge directement les fichiers dans les tables ClickHouse au moyen de la commande `INSERT`.
+* Pour les fichiers situés sur un stockage distant comme `S3`, `Google Cloud Storage` ou `Azure Blob Storage`, ce sont des fonctions de table ClickHouse telles que s3, gcs et azureBlobStorage qui lisent les fichiers et insèrent les données dans les tables.
+
+## Jeux de données {#datasets}
+
+`ClickHouse` ne prend pas en charge plusieurs jeux de données au sein d&#39;une même base de données, alors que `dlt` s&#39;appuie sur les jeux de données pour plusieurs raisons. Pour que `ClickHouse` fonctionne avec `dlt`, les noms des tables générées par `dlt` dans votre base de données `ClickHouse` sont préfixés par le nom du jeu de données, suivi du séparateur configurable `dataset_table_separator`. En outre, une table sentinelle spéciale, qui ne contient aucune donnée, est créée afin de permettre à `dlt` d&#39;identifier les jeux de données virtuels déjà présents dans une destination `ClickHouse`.
+
+## Formats de fichiers pris en charge {#supported-file-formats}
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/jsonl">jsonl</a> est le format recommandé, aussi bien pour le chargement direct que pour le stockage intermédiaire.
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/parquet">parquet</a> est pris en charge, aussi bien pour le chargement direct que pour le stockage intermédiaire.
+
+La destination `clickhouse` présente quelques différences spécifiques par rapport aux destinations SQL par défaut :
+
+1. `ClickHouse` dispose d&#39;un type de données `object` expérimental, mais nous l&#39;avons trouvé quelque peu imprévisible ; la destination clickhouse de dlt charge donc les types de données complexes dans une colonne de type texte. Si vous avez besoin de cette fonctionnalité, contactez la communauté Slack de dlt : l&#39;équipe dlt envisagera de l&#39;ajouter.
+2. `ClickHouse` ne prend pas en charge le type de données `time`. Les valeurs horaires sont chargées dans une colonne `text`.
+3. `ClickHouse` ne prend pas en charge le type de données `binary`. Les données binaires sont donc chargées dans une colonne `text`. Lors d&#39;un chargement à partir de `jsonl`, les données binaires sont représentées par une chaîne base64 ; lors d&#39;un chargement à partir de parquet, elles sont converties en `text`.
+4. `ClickHouse` accepte l&#39;ajout de colonnes non nullables à une table déjà remplie.
+5. `ClickHouse` peut produire des erreurs d&#39;arrondi dans certaines conditions avec les types de données float ou double. Si vous ne pouvez pas vous permettre d&#39;erreurs d&#39;arrondi, utilisez le type de données decimal. Par exemple, le chargement de la valeur 12.7001 dans une colonne double avec le format de fichier du chargeur défini sur `jsonl` produira systématiquement une erreur d&#39;arrondi.
+
+## Indications de colonne prises en charge {#supported-column-hints}
+
+ClickHouse prend en charge les <a href="https://dlthub.com/docs/general-usage/schema#tables-and-columns">indications de colonne</a> suivantes :
+
+* `primary_key` - indique que la colonne fait partie de la clé primaire. Cette indication peut être appliquée à plusieurs colonnes pour créer une clé primaire composite.
+
+## Table engine {#table-engine}
+
+Par défaut, les tables sont créées dans ClickHouse avec la table engine `ReplicatedMergeTree`. Vous pouvez indiquer une autre table engine à l&#39;aide du paramètre `table_engine_type` de l&#39;adaptateur ClickHouse :
+
+```python
+from dlt.destinations.adapters import clickhouse_adapter
+
+@dlt.resource()
+def my_resource():
+  ...
+
+clickhouse_adapter(my_resource, table_engine_type="merge_tree")
+```
+
+Les valeurs prises en charge sont les suivantes :
+
+* `merge_tree` - crée des tables avec le moteur `MergeTree`
+* `replicated_merge_tree` (par défaut) - crée des tables avec le moteur `ReplicatedMergeTree`
+
+## Prise en charge du stockage intermédiaire {#staging-support}
+
+ClickHouse prend en charge Amazon S3, Google Cloud Storage et Azure Blob Storage comme destinations de stockage intermédiaire de fichiers.
+
+`dlt` téléverse des fichiers Parquet ou jsonl vers l’emplacement de stockage intermédiaire, puis utilise les fonctions de table ClickHouse pour charger les données directement depuis ces fichiers.
+
+Consultez la documentation de la destination système de fichiers pour savoir comment configurer les identifiants des destinations de stockage intermédiaire :
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#aws-s3">Amazon S3</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#google-storage">Google Cloud Storage</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#azure-blob-storage">Azure Blob Storage</a>
+
+Pour exécuter un pipeline avec le stockage intermédiaire activé :
+
+```python
+pipeline = dlt.pipeline(
+  pipeline_name='chess_pipeline',
+  destination='clickhouse',
+  staging='filesystem',  # add this to activate staging
+  dataset_name='chess_data'
+)
+```
+
+### Utiliser Google Cloud Storage comme zone de stockage intermédiaire {#using-google-cloud-storage-as-a-staging-area}
+
+dlt prend en charge l&#39;utilisation de Google Cloud Storage (GCS) comme zone de stockage intermédiaire lors du chargement de données dans ClickHouse. Cette opération est gérée automatiquement par la <a href="/fr/reference/functions/table-functions/gcs">fonction de table GCS</a> de ClickHouse, que dlt utilise en arrière-plan.
+
+La fonction de table GCS de ClickHouse ne prend en charge que l&#39;authentification par clés HMAC (Hash-based Message Authentication Code). Pour rendre cela possible, GCS propose un mode de compatibilité S3 qui émule l&#39;API Amazon S3. ClickHouse s&#39;appuie sur ce mode pour accéder aux buckets GCS via son intégration S3.
+
+Pour configurer le stockage intermédiaire GCS avec l&#39;authentification HMAC dans dlt :
+
+1. Créez des clés HMAC pour votre compte de service GCS en suivant le <a href="https://cloud.google.com/storage/docs/authentication/managing-hmackeys#create">guide Google Cloud</a>.
+
+2. Dans le fichier `secrets.toml` de votre projet dlt, configurez les clés HMAC ainsi que les champs `client_email`, `project_id` et `private_key` de votre compte de service dans les paramètres de la destination ClickHouse :
+
+```toml
+[destination.filesystem]
+bucket_url = "gs://dlt-ci"
+
+[destination.filesystem.credentials]
+project_id = "a-cool-project"
+client_email = "my-service-account@a-cool-project.iam.gserviceaccount.com"
+private_key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkaslkdjflasjnkdcopauihj...wEiEx7y+mx\nNffxQBqVVej2n/D93xY99pM=\n-----END PRIVATE KEY-----\n"
+
+[destination.clickhouse.credentials]
+database = "dlt"
+username = "dlt"
+password = "Dlt*12345789234567"
+host = "localhost"
+port = 9440
+secure = 1
+gcp_access_key_id = "JFJ$$*f2058024835jFffsadf"
+gcp_secret_access_key = "DFJdwslf2hf57)%$02jaflsedjfasoi"
+```
+
+Remarque : en plus des clés HMAC `gcp_access_key_id` et `gcp_secret_access_key`, vous devez fournir le `client_email`, le `project_id` et la `private_key` de votre compte de service dans `[destination.filesystem.credentials]`. En effet, la prise en charge du stockage intermédiaire GCS est implémentée comme une solution de contournement temporaire et n’est pas encore optimisée.
+
+dlt transmettra ces identifiants à ClickHouse, qui se chargera de l’authentification et de l’accès à GCS.
+
+Des travaux sont activement menés pour simplifier et améliorer la configuration du stockage intermédiaire GCS pour la destination ClickHouse de dlt. La prise en charge complète du stockage intermédiaire GCS est suivie dans ces tickets GitHub :
+
+* <a href="https://github.com/dlt-hub/dlt/issues/1272">Faire fonctionner la destination système de fichiers avec GCS en mode de compatibilité S3</a>
+* <a href="https://github.com/dlt-hub/dlt/issues/1181">Prise en charge de Google Cloud Storage comme zone de stockage intermédiaire</a>
+
+## Prise en charge de dbt {#dbt-support}
+
+L&#39;intégration avec <a href="https://dlthub.com/docs/dlt-ecosystem/transformations/dbt/">dbt</a> est généralement prise en charge via dbt-clickhouse.
+
+## Synchronisation de l&#39;état `dlt` {#syncing-of-dlt-state}
+
+Cette destination prend pleinement en charge la <a href="https://dlthub.com/docs/general-usage/state#syncing-state-with-destination">synchronisation de l&#39;état dlt</a>.
