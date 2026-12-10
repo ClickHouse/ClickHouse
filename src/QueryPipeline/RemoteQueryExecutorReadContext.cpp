@@ -139,7 +139,7 @@ bool RemoteQueryExecutorReadContext::checkTimeout(bool blocking)
     /// the observation must not be remembered as connection state.
     if (is_timer_ready && !is_socket_ready)
     {
-        /// A timeout is declared for this connection; cancelBefore() relies on this to skip
+        /// A timeout is declared for this connection; cancelBefore relies on this to skip
         /// waiting for a pending packet that can no longer arrive within the timeout.
         is_timeout_declared = true;
         /// Socket timeout. Drain it in case of error, or it may be hide by timeout exception.

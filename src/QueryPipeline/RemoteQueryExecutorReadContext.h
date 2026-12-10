@@ -16,7 +16,7 @@ namespace Poco::Net
 class Socket;
 }
 
-/// Grants the unit test access to checkTimeout()/cancelBefore() and to the receive-timeout state,
+/// Grants the unit test access to checkTimeout/cancelBefore and to the receive-timeout state,
 /// which are otherwise internal. Keep in sync with the struct name in
 /// src/QueryPipeline/tests/gtest_remote_read_context_timeout_latch.cpp.
 struct RemoteReadContextTestAccess;
