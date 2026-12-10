@@ -106,7 +106,7 @@ struct ConnectedPair
         server = listener.acceptConnection();
     }
 
-    int clientFd() const { return const_cast<Poco::Net::StreamSocket &>(client).impl()->sockfd(); }
+    [[nodiscard]] int clientFd() const { return const_cast<Poco::Net::StreamSocket &>(client).impl()->sockfd(); }
 
     /// Make the client end readable and wait until the kernel reports it as such, so a
     /// subsequent epoll wake deterministically sees the socket ready.
