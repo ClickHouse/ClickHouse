@@ -108,6 +108,82 @@ struct ImplIsSimilarTo<T, std::void_t<decltype(T::is_similar_to)>> : std::bool_c
 template <typename T>
 struct ImplSupportsEscape : std::bool_constant<ImplIsLike<T>::value || ImplIsSimilarTo<T>::value> {};
 
+/// Maps the results of a search over the distinct names of an `Enum` back to the rows of the column
+/// (see `buildEnumHaystackDictionary`): row `i` gets the result for the name of `enum_data[i]`, and the flag of that
+/// result too, if there are null maps. The stored codes are valid, they are checked when the dictionary is built.
+///
+/// It is a function of its own that is not inlined, and what it reads is passed by value. As a part of `executeImpl`,
+/// which is large, the loop had its counter of rows in a stack slot, with a load and a store for every row, each
+/// waiting for the previous one: `iLIKE` over an `Enum8` was one and a half times slower on AArch64.
+template <typename EnumValue, typename Result>
+NO_INLINE void expandResultsOfEnumHaystack(
+    const EnumValue * enum_data,
+    size_t rows,
+    const UInt32 * value_to_index,
+    Int64 min_value,
+    const Result * distinct_res,
+    Result * res,
+    const UInt8 * distinct_null_map,
+    UInt8 * null_map)
+{
+    if (null_map)
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const UInt32 idx = value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value)];
+            res[i] = distinct_res[idx];
+            null_map[i] = distinct_null_map[idx];
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < rows; ++i)
+            res[i] = distinct_res[value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value)]];
+    }
+}
+
+/// Returns the number of the first row whose stored code of an `Enum` has no name: the code is outside of
+/// `value_to_index` or its slot holds `undefined_index` (see `buildEnumHaystackDictionary`; its last slot must
+/// hold `undefined_index`). Returns `rows` if every code has a name.
+///
+/// It is a function of its own that is not inlined, and what it reads is passed by value, for the same reason as
+/// `expandResultsOfEnumHaystack`. As a part of `executeImpl`, next to the call that reports the code, the loop had
+/// the pointer to the codes and the number of rows in stack slots, with two loads for every row: `NOT LIKE` over
+/// an `Enum8` was 15% slower on x86-64.
+template <typename EnumValue>
+NO_INLINE size_t findEnumCodeWithoutName(
+    const EnumValue * enum_data,
+    size_t rows,
+    const UInt32 * value_to_index,
+    size_t value_to_index_size,
+    Int64 min_value,
+    UInt32 undefined_index)
+{
+    const size_t last_slot = value_to_index_size - 1;
+    const auto index_of = [&](EnumValue value)
+    {
+        /// A code below `min_value` wraps around to a value above `last_slot`.
+        const size_t shifted = static_cast<size_t>(static_cast<Int64>(value) - min_value);
+        return value_to_index[std::min(shifted, last_slot)];
+    };
+
+    /// The indices of the names are below 65536, so the bitwise OR of all of them is
+    /// `undefined_index` only if one of them is. This loop has no branches.
+    UInt32 all_indices = 0;
+    for (size_t i = 0; i < rows; ++i)
+        all_indices |= index_of(enum_data[i]);
+
+    if (all_indices == undefined_index)
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (index_of(enum_data[i]) == undefined_index)
+                return i;
+        }
+    }
+    return rows;
+}
+
 template <typename Impl,
          ExecutionErrorPolicy execution_error_policy = ExecutionErrorPolicy::Throw,
          HaystackNeedleOrderIsConfigurable haystack_needle_order_is_configurable = HaystackNeedleOrderIsConfigurable::No>
@@ -307,31 +383,13 @@ public:
                     /// Validate the stored codes eagerly, exactly where `castColumn(..., String)` would
                     /// have validated them (undefined codes can arrive through binary deserialization,
                     /// see `enum_undefined_index`).
-                    const UInt32 * value_to_index = enum_value_to_index.data();
-                    const UInt64 last_slot = enum_value_to_index.size() - 1;
-                    const auto index_of = [&](auto value)
+                    const size_t first_without_name = findEnumCodeWithoutName(
+                        enum_data.data(), enum_data.size(), enum_value_to_index.data(), enum_value_to_index.size(),
+                        enum_min_value, enum_undefined_index);
+                    if (first_without_name != enum_data.size())
                     {
-                        /// A code below `min_value` wraps around to a value above `last_slot`.
-                        const UInt64 shifted = static_cast<UInt64>(static_cast<Int64>(value) - min_value);
-                        return value_to_index[std::min(shifted, last_slot)];
-                    };
-
-                    /// The indices of the names are below 65536, so the bitwise OR of all of them is
-                    /// `enum_undefined_index` only if one of them is.
-                    UInt32 all_indices = 0;
-                    for (size_t i = 0; i < enum_data.size(); ++i)
-                        all_indices |= index_of(enum_data[i]);
-
-                    if (all_indices == enum_undefined_index)
-                    {
-                        for (size_t i = 0; i < enum_data.size(); ++i)
-                        {
-                            if (index_of(enum_data[i]) == enum_undefined_index)
-                            {
-                                /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
-                                (void)enum_type.getNameForValue(enum_data[i]);
-                            }
-                        }
+                        /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
+                        (void)enum_type.getNameForValue(enum_data[first_without_name]);
                     }
 
                     enum_source_column = column_haystack;
@@ -545,15 +603,19 @@ public:
 
             /// All stored codes were validated eagerly when the dictionary was built,
             /// so plain indexing is safe here.
-            const auto expand = [&](const auto & enum_data)
+            const auto expand = [&](auto enum_data)
             {
-                for (size_t i = 0; i < origin_input_rows_count; ++i)
+                const UInt8 * distinct_null_map_data = nullptr;
+                UInt8 * final_null_map_data = nullptr;
+                if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
                 {
-                    const UInt32 idx = enum_value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - enum_min_value)];
-                    final_vec_res[i] = vec_res[idx];
-                    if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
-                        final_null_map->getData()[i] = null_map->getData()[idx];
+                    distinct_null_map_data = null_map->getData().data();
+                    final_null_map_data = final_null_map->getData().data();
                 }
+
+                expandResultsOfEnumHaystack(
+                    enum_data.data(), origin_input_rows_count, enum_value_to_index.data(), enum_min_value,
+                    vec_res.data(), final_vec_res.data(), distinct_null_map_data, final_null_map_data);
             };
 
             if (const auto * col_enum8 = typeid_cast<const ColumnVector<Int8> *>(enum_source_column.get()))
