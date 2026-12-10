@@ -16,5 +16,9 @@ CREATE TABLE t (id Int64) ENGINE = IcebergLocal((SELECT path FROM iceberg_path),
 ALTER TABLE t ADD COLUMN s Nullable(String) CODEC(AES_128_GCM_SIV); -- { serverError ILLEGAL_COLUMN }
 ALTER TABLE t ADD COLUMN s Nullable(String);
 ALTER TABLE t MODIFY COLUMN id Int64 CODEC(ZSTD); -- { serverError ILLEGAL_COLUMN }
+-- An `Alias` forwards the ALTER to its target.
+CREATE TABLE t_alias ENGINE = Alias('t');
+ALTER TABLE t_alias ADD COLUMN s2 Nullable(String) CODEC(AES_128_GCM_SIV); -- { serverError ILLEGAL_COLUMN }
 DESCRIBE TABLE t;
+DROP TABLE t_alias;
 DROP TABLE t;

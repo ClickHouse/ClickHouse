@@ -31,7 +31,9 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageDummy.h>
@@ -2396,12 +2398,20 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
-    const bool refuses_codecs = !isSecondaryDDLReplay(context) && StorageFactory::instance().refusesColumnCodecs(table->getName());
     auto check_codec_is_applied = [&](const AlterCommand & command)
     {
-        if (refuses_codecs)
+        if (isSecondaryDDLReplay(context))
+            return;
+        /// An `Alias` forwards the ALTER to the last table of its chain.
+        StoragePtr storage = table;
+        if (const auto * alias = table->as<StorageAlias>())
+        {
+            const auto [target_database, target_table] = alias->getTargetChain().back();
+            storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
+        }
+        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
-                table->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
     };
     for (size_t i = 0; i < size(); ++i)
     {
