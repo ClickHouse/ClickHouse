@@ -141,12 +141,17 @@ TEST(Sanitizer, GuardDecisions)
     CHECK(!sanitizerSlabExtentDecideGuard(nullptr, &extent_hooks));
 
     /// Every 2nd large extent; a refused one (alignment > PAGE) keeps the counter at 1.
-    CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, PAGE, PAGE));
+    constexpr size_t large = SIZE_CLASS_LARGE_MIN_CLASS;
+    CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, large, PAGE));
     CHECK_EQ(thread_state.sanitizer_extents_until_guard_large, uint64_t(1));
-    CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, PAGE, 2 * PAGE));
+    CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, large, 2 * PAGE));
     CHECK_EQ(thread_state.sanitizer_extents_until_guard_large, uint64_t(1));
     CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, SIZE_CLASS_LARGE_MAX_CLASS, PAGE));
-    CHECK(sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, PAGE, PAGE));
+    /// A sampled small allocation promoted to a page-aligned extent does not consume the large guard budget.
+    static_assert(PAGE < large);
+    CHECK(!sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, PAGE, PAGE));
+    CHECK_EQ(thread_state.sanitizer_extents_until_guard_large, uint64_t(1));
+    CHECK(sanitizerLargeExtentDecideGuard(&thread_state, &extent_hooks, large, PAGE));
     CHECK_EQ(thread_state.sanitizer_extents_until_guard_large, uint64_t(2));
 
     options.sanitizer_guard_small = 0;

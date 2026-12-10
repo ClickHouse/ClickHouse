@@ -136,7 +136,9 @@ sanitizerLargeExtentDecideGuard(ThreadState * thread_state_ptr, const ExtentHook
         thread_state.sanitizer_extents_until_guard_large = n - 1;
     }
 
-    if (n == 1 && (alignment <= PAGE) && (sanitizerTwoSideGuardedSize(size) <= SIZE_CLASS_LARGE_MAX_CLASS))
+    /// A sampled small allocation promoted to a page-aligned extent must not consume the large guard budget.
+    if (n == 1 && (size >= SIZE_CLASS_LARGE_MIN_CLASS) && (alignment <= PAGE)
+        && (sanitizerTwoSideGuardedSize(size) <= SIZE_CLASS_LARGE_MAX_CLASS))
     {
         thread_state.sanitizer_extents_until_guard_large = options.sanitizer_guard_large;
         return true;
