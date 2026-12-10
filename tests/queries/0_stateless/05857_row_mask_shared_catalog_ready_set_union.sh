@@ -21,8 +21,10 @@ CREATE TABLE test_05857_off
     s AggregateFunction(sum, Int64)
 )
 ENGINE = SharedAggregatingMergeTree() ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+SETTINGS storage_policy = 's3_with_keeper', shared_merge_tree_use_blobs_list_for_parts = 1,
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+    min_level_for_full_part_storage = 0,
     number_of_free_entries_in_pool_to_execute_mutation = 0,
     enable_block_number_column = 0, enable_block_offset_column = 0,
     enable_row_mask_update_coalescing = 0,
@@ -34,8 +36,10 @@ CREATE TABLE test_05857_on
     s AggregateFunction(sum, Int64)
 )
 ENGINE = SharedAggregatingMergeTree() ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+SETTINGS storage_policy = 's3_with_keeper', shared_merge_tree_use_blobs_list_for_parts = 1,
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+    min_level_for_full_part_storage = 0,
     number_of_free_entries_in_pool_to_execute_mutation = 0,
     enable_block_number_column = 0, enable_block_offset_column = 0,
     enable_row_mask_update_coalescing = 0,
@@ -46,6 +50,25 @@ SELECT k, sumState(v)
 FROM values('k UInt64, v Int64', (1, 10), (2, 20), (3, 30), (4, 40))
 GROUP BY k;
 INSERT INTO test_05857_on SELECT * FROM test_05857_off;
+SQL
+
+# Record the source format if a Shared Catalog profile does not dispatch the union.
+$CLICKHOUSE_CLIENT --query "
+    SELECT table, part_type, part_storage_type
+    FROM system.parts
+    WHERE database = currentDatabase() AND active
+        AND table IN ('test_05857_off', 'test_05857_on')
+    ORDER BY table
+" >&2
+
+$CLICKHOUSE_CLIENT --multiquery <<'SQL'
+
+SELECT 'source_parts',
+    count() = 2,
+    countIf(part_type = 'Wide' AND part_storage_type = 'BlobsList') = 2
+FROM system.parts
+WHERE database = currentDatabase() AND active
+    AND table IN ('test_05857_off', 'test_05857_on');
 
 -- Overlapping ready subquery `Set`s must agree with and without `enable_row_mask_typed_set_union`.
 ALTER TABLE test_05857_off
@@ -96,11 +119,12 @@ then
 fi
 
 $CLICKHOUSE_CLIENT --multiquery <<'SQL'
--- The ready `Set` union may fall back in a background mutation; the row results must still agree.
+-- Both mutations must complete, and only the enabled table must dispatch the ready `Set` union.
 SELECT 'dispatch',
     countIf(table = 'test_05857_off') > 0,
     sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 'test_05857_off') = 0,
-    countIf(table = 'test_05857_on') > 0
+    countIf(table = 'test_05857_on') > 0,
+    sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 'test_05857_on') > 0
 FROM clusterAllReplicas('test_cluster_shared_catalog', system.part_log)
 WHERE event_date >= yesterday()
     AND database = currentDatabase()

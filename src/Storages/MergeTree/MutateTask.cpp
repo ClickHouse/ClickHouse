@@ -5532,7 +5532,7 @@ bool MutateTask::prepare()
         && max_coalescing_commands > 1 && max_coalescing_ast_bytes
         && !ctx->txn && !alter_conversions->hasPatches()
         && isWidePart(ctx->source_part)
-        && isFullPartStorage(ctx->source_part->getDataPartStorage())
+        && isPerFilePartStorage(ctx->source_part->getDataPartStorage())
         && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
         && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part)
         && has_compatible_row_mask_commands(ctx->commands_for_part)
