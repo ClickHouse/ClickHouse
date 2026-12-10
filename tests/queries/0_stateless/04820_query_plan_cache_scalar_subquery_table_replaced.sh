@@ -37,15 +37,13 @@ $CLICKHOUSE_CLIENT --allow_experimental_query_plan_cache=1 --enable_query_plan_c
     --query "SELECT 'after the table was replaced:', (SELECT max(a) FROM t)" > "${CLICKHOUSE_TMP}/04820_result.txt" 2>&1 &
 select_pid=$!
 
-# Wait until the query is actually paused inside the plan cache miss path. The pattern anchors at the
-# start of the query so that this polling query does not match itself.
-for _ in {1..600}
-do
-    [[ $($CLICKHOUSE_CLIENT --query "
-        SELECT count() FROM system.processes
-        WHERE current_database = currentDatabase() AND query LIKE 'SELECT \'after the table was replaced%'") -gt 0 ]] && break
-    sleep 0.1
-done
+# Wait until the query is actually paused in the failpoint. A query is listed in `system.processes`
+# before it reaches the plan cache path, so its presence there does not prove that it is paused.
+if ! timeout 60 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT query_plan_cache_pause_after_logical_plan PAUSE"
+then
+    echo "the query did not reach the failpoint query_plan_cache_pause_after_logical_plan"
+    exit 1
+fi
 
 # The paused query still holds the old table, so the drop must not wait for the table to be removed
 # for real (see 04655). The new table holds a different value, so a stale baked scalar is observable.
@@ -57,10 +55,17 @@ $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously 0 --
 
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_plan_cache_pause_after_logical_plan"
 
-wait $select_pid
-# The result of the raced query itself is not asserted: the query context caches evaluated scalars,
-# so even the normal-interpreter fallback legitimately reuses the value computed during its own
-# analysis. What must not happen is the stale value being *stored*.
+# The value returned by the raced query itself is not asserted: the query context caches evaluated
+# scalars, so even the normal-interpreter fallback legitimately reuses the value computed during its
+# own analysis. What must not happen is the stale value being *stored*. The raced query must still
+# succeed: an exception instead of the fallback is a failure, and its output is printed then.
+if ! wait $select_pid
+then
+    echo "the raced query failed:"
+    cat "${CLICKHOUSE_TMP}/04820_result.txt"
+    rm -f "${CLICKHOUSE_TMP}/04820_result.txt"
+    exit 1
+fi
 rm -f "${CLICKHOUSE_TMP}/04820_result.txt"
 
 # Nothing may be stored for the raced query: the entry would fingerprint the new table while

@@ -30,15 +30,13 @@ $CLICKHOUSE_CLIENT --allow_experimental_query_plan_cache=1 --enable_query_plan_c
     --query "SELECT 'view body:', sum(a) FROM v" > "${CLICKHOUSE_TMP}/05367_result.txt" 2>&1 &
 select_pid=$!
 
-# Wait until the query is paused inside the plan cache miss path. The pattern anchors at the start
-# of the query so that this polling query does not match itself.
-for _ in {1..600}
-do
-    [[ $($CLICKHOUSE_CLIENT --query "
-        SELECT count() FROM system.processes
-        WHERE current_database = currentDatabase() AND query LIKE 'SELECT \'view body:%'") -gt 0 ]] && break
-    sleep 0.1
-done
+# Wait until the query is actually paused in the failpoint. A query is listed in `system.processes`
+# before it reaches the plan cache path, so its presence there does not prove that it is paused.
+if ! timeout 60 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT query_plan_cache_pause_after_logical_plan PAUSE"
+then
+    echo "the query did not reach the failpoint query_plan_cache_pause_after_logical_plan"
+    exit 1
+fi
 
 $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously 0 --query "DROP VIEW v"
 

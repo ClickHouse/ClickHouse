@@ -32,13 +32,13 @@ $CLICKHOUSE_CLIENT --allow_experimental_query_plan_cache=1 --enable_query_plan_c
     --query "$QUERY" > "${CLICKHOUSE_TMP}/04905_result.txt" 2>&1 &
 select_pid=$!
 
-for _ in {1..600}
-do
-    [[ $($CLICKHOUSE_CLIENT --query "
-        SELECT count() FROM system.processes
-        WHERE current_database = currentDatabase() AND query LIKE 'SELECT \'value from view:%'") -gt 0 ]] && break
-    sleep 0.1
-done
+# Wait until the query is actually paused in the failpoint. A query is listed in `system.processes`
+# before it reaches the plan cache path, so its presence there does not prove that it is paused.
+if ! timeout 60 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT query_plan_cache_pause_after_validation PAUSE"
+then
+    echo "the query did not reach the failpoint query_plan_cache_pause_after_validation"
+    exit 1
+fi
 
 # Resolving `t` still succeeds, but `v` has no leaf to pin. The post-resolution validation must
 # notice the changed view metadata and fall back to normal planning with this new definition.
