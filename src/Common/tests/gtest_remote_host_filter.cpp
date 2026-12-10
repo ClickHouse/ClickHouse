@@ -183,6 +183,9 @@ TEST(RemoteHostFilter, CheckHostName)
     EXPECT_FALSE(filter.checkHostName("my-bucket.s3.port.com"));
     EXPECT_FALSE(filter.checkHostName("another-bucket.s3.example.com"));
     EXPECT_FALSE(filter.checkHostName("xmy-bucket.s3.example.com"));
+
+    /// A resolver stops at a NUL byte, so it would resolve `internal`, not the name that the regexp matched.
+    EXPECT_FALSE(filter.checkHostName(std::string("internal\0.regexp.org", 20)));
 }
 
 TEST(RemoteHostFilter, CheckHostAndPortOrBucketEndpoint)
