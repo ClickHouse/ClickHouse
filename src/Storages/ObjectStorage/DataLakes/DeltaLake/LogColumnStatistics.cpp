@@ -117,7 +117,10 @@ LogColumnStatistics::LogColumnStatistics(
         if (!canBeTarget(*nested_type))
             continue;
 
-        auto physical_name = tryGetPhysicalName(appendToLogicalPath({}, name), physical_names_map);
+        /// Without column mapping the statistics are keyed by the column name as it is; the key of the map escapes it.
+        auto physical_name = physical_names_map.empty()
+            ? std::optional<String>(name)
+            : tryGetPhysicalName(appendToLogicalPath({}, name), physical_names_map);
         if (!physical_name)
             continue;
 

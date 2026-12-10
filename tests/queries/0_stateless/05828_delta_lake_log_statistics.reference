@@ -62,3 +62,8 @@ live rows: 10
 --- T8: the change data feed gets no estimate from the snapshot, which has 10 rows
 Join: m[1000] ⋈ t
 live rows: 18
+--- T9: a column name with a dot finds its statistics as a plain one does
+Join: m[1000] ⋈ t[no_stats~100]
+live rows: 100
+Join: m[1000] ⋈ t[no_stats~100]
+live rows: 100

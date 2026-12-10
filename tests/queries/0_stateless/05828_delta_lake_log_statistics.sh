@@ -76,6 +76,18 @@ cat > "${LAKE}/wide_decimal/_delta_log/00000000000000000000.json" <<EOF
 {"add":{"path":"part-0.parquet","partitionValues":{},"size":${WIDE_SIZE},"modificationTime":0,"dataChange":true,"stats":"{\\"numRecords\\":10,\\"minValues\\":{\\"id\\":0,\\"d\\":123456789012345678901234567890},\\"maxValues\\":{\\"id\\":9,\\"d\\":123456789012345678901234567890},\\"nullCount\\":{\\"id\\":0,\\"d\\":0}}"}}
 EOF
 
+# dotted: 1 data file of 100 rows with a column whose name has a dot, with a hand-written log; both columns hold only 5.
+mkdir -p "${LAKE}/dotted/_delta_log"
+${CLICKHOUSE_CLIENT} --query "
+    INSERT INTO FUNCTION file('${LAKE}/dotted/part-0.parquet', Parquet, 'id Nullable(Int64), plain Nullable(Int32), \`price.usd\` Nullable(Int32)')
+    SELECT number, 5, 5 FROM numbers(100)"
+DOTTED_SIZE=$(wc -c < "${LAKE}/dotted/part-0.parquet" | tr -d ' ')
+cat > "${LAKE}/dotted/_delta_log/00000000000000000000.json" <<EOF
+{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"metaData":{"id":"0b6ff1ae-5d35-4f4c-9c53-2b8a4f1c7d11","format":{"provider":"parquet","options":{}},"schemaString":"{\\"type\\":\\"struct\\",\\"fields\\":[{\\"name\\":\\"id\\",\\"type\\":\\"long\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"plain\\",\\"type\\":\\"integer\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"price.usd\\",\\"type\\":\\"integer\\",\\"nullable\\":true,\\"metadata\\":{}}]}","partitionColumns":[],"configuration":{},"createdTime":0}}
+{"add":{"path":"part-0.parquet","partitionValues":{},"size":${DOTTED_SIZE},"modificationTime":0,"dataChange":true,"stats":"{\\"numRecords\\":100,\\"minValues\\":{\\"id\\":0,\\"plain\\":5,\\"price.usd\\":5},\\"maxValues\\":{\\"id\\":99,\\"plain\\":5,\\"price.usd\\":5},\\"nullCount\\":{\\"id\\":0,\\"plain\\":0,\\"price.usd\\":0}}"}}
+EOF
+
 echo '--- T1: the setting is off'
 labels "" "deltaLakeLocal('${LAKE}/deletion_vectors')"
 echo '--- T2: 3 data files of 100, 50 and 12 rows, deletion vectors of 39 and 11 rows'
@@ -119,5 +131,8 @@ labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')"
 labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')" "t.d IS NOT NULL"
 echo '--- T8: the change data feed gets no estimate from the snapshot, which has 10 rows'
 labels "${ON} --delta_lake_snapshot_start_version=0" "deltaLakeLocal('${LAKE}/delta332_change_data_feed_deletion_vectors')"
+echo '--- T9: a column name with a dot finds its statistics as a plain one does'
+labels "${ON} --delta_lake_enable_engine_predicate=0" "deltaLakeLocal('${LAKE}/dotted')" "t.plain < 6"
+labels "${ON} --delta_lake_enable_engine_predicate=0" "deltaLakeLocal('${LAKE}/dotted')" 't.`price.usd` < 6'
 
 rm -rf "${LAKE}"
