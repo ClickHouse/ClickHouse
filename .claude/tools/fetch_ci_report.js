@@ -976,6 +976,13 @@ async function fetchReport(inputUrl, options = {}) {
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
       targetData = jsonData;
+      // A rerun updates the workflow row when it starts, but the job report only when it ends.
+      const inWorkflowDir = inputUrl.match(/^(.*\/[0-9a-f]{40}\/([^/?]+))\/result_[^/?]+\.json$/i);
+      if (inWorkflowDir) {
+        const workflowJson = JSON.parse(await fetchUrl(`${inWorkflowDir[1]}/result_${inWorkflowDir[2]}.json`, options.credentials));
+        const row = (workflowJson.results || []).find(r => r.name === jsonData.name);
+        if (row && isUnfinishedStatus(row.status)) targetData = row;
+      }
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
