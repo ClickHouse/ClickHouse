@@ -27,6 +27,7 @@ namespace Setting
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
     extern const SettingsBool compile_regular_expressions;
     extern const SettingsUInt64 min_count_to_compile_regular_expression;
+    extern const SettingsBool compile_regular_expressions_to_bitstreams;
 }
 
 /** Search and replace functions in strings:
@@ -123,6 +124,8 @@ private:
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether `match` may use the bit stream matcher, see `getRegexpBitstreamMatcher`.
+    bool regexp_jit_bitstream = false;
 
 public:
     static constexpr auto name = Impl::name;
@@ -140,7 +143,10 @@ public:
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
         if (context && context->getSettingsRef()[Setting::compile_regular_expressions])
+        {
             regexp_jit_min_count = context->getSettingsRef()[Setting::min_count_to_compile_regular_expression];
+            regexp_jit_bitstream = context->getSettingsRef()[Setting::compile_regular_expressions_to_bitstreams];
+        }
     }
 
     [[nodiscard]] String getName() const override { return name; }
@@ -461,7 +467,11 @@ public:
             const auto & haystack_offsets = col_haystack_vector->getOffsets();
             /// Only impls that opt in (currently `MatchImpl`) take the JIT compile-count threshold;
             /// all others keep their original signature.
-            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
+            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream); })
+                Impl::vectorConstant(
+                    haystack_chars, haystack_offsets, needle, column_start_pos,
+                    vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream);
+            else if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
                 Impl::vectorConstant(
                     haystack_chars, haystack_offsets, needle, column_start_pos,
                     vec_res, null_map.get(), input_rows_count, regexp_jit_min_count);
