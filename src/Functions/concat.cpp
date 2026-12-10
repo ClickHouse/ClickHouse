@@ -120,8 +120,8 @@ private:
         chassert(num_arguments >= 2);
 
         auto col_res = ColumnString::create();
-        VectorWithMemoryTracking<const ColumnString::Chars *> data(num_arguments);
-        VectorWithMemoryTracking<const ColumnString::Offsets *> offsets(num_arguments);
+        VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> data(num_arguments);
+        VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> offsets(num_arguments);
         VectorWithMemoryTracking<size_t> fixed_string_sizes(num_arguments);
         VectorWithMemoryTracking<std::optional<String>> constant_strings(num_arguments);
         VectorWithMemoryTracking<ColumnString::MutablePtr> converted_col_ptrs(num_arguments);
@@ -133,13 +133,13 @@ private:
             if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))
             {
                 has_column_string = true;
-                data[i] = &col->getChars();
-                offsets[i] = &col->getOffsets();
+                data[i] = col->getChars();
+                offsets[i] = col->getOffsets();
             }
             else if (const ColumnFixedString * fixed_col = checkAndGetColumn<ColumnFixedString>(column.get()))
             {
                 has_column_fixed_string = true;
-                data[i] = &fixed_col->getChars();
+                data[i] = fixed_col->getChars();
                 fixed_string_sizes[i] = fixed_col->getN();
             }
             else if (const ColumnConst * const_col = checkAndGetColumnConstStringOrFixedString(column.get()))
@@ -167,8 +167,8 @@ private:
 
                 /// Same as the normal `ColumnString` branch
                 has_column_string = true;
-                data[i] = &converted_col_ptrs[i]->getChars();
-                offsets[i] = &converted_col_ptrs[i]->getOffsets();
+                data[i] = converted_col_ptrs[i]->getChars();
+                offsets[i] = converted_col_ptrs[i]->getOffsets();
             }
         }
 

@@ -25,6 +25,8 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NullableUtils.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace Setting
@@ -178,12 +180,12 @@ public:
         auto cast_result = cast_func->execute(cast_args, probe_type, non_const_column_to_cast->size(), false);
         auto cast_null_map_column = getOuterNullMap(*cast_result);
         auto source_null_map_column = getOuterNullMap(*non_const_column_to_cast);
-        const auto * cast_null_map_data = cast_null_map_column
-            ? &assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData()
-            : nullptr;
-        const auto * source_null_map_data = source_null_map_column
-            ? &assert_cast<const ColumnUInt8 &>(*source_null_map_column).getData()
-            : nullptr;
+        std::optional<NullMapView> cast_null_map_data;
+        if (cast_null_map_column)
+            cast_null_map_data = assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData();
+        std::optional<NullMapView> source_null_map_data;
+        if (source_null_map_column)
+            source_null_map_data = assert_cast<const ColumnUInt8 &>(*source_null_map_column).getData();
         if (!cast_null_map_data)
             return cast_result;
 

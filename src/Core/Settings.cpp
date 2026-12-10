@@ -1318,6 +1318,7 @@ Move more conditions from WHERE to PREWHERE and do reads from disk and filtering
 )", 0) \
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
+Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
@@ -1628,6 +1629,10 @@ Compile simple regular expressions used in functions like `match` and `extract` 
 Minimum count of executing same regular expression before it is get compiled.
 )", 0, \
         {"26.7", 3, 3, "New setting controlling how many times a regular expression must be used before it is JIT-compiled."}) \
+    DECLARE(Bool, compile_regular_expressions_to_bitstreams, false, R"(
+Compile the regular expressions of `match` to bitwise operations that match all rows of a column in one pass, as Parabix does. Such a matcher also supports alternation and repeated groups, and its speed does not depend on the data. Works only together with `compile_regular_expressions`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to match regular expressions with bit streams."}) \
     DECLARE(Bool, compile_aggregate_expressions, true, R"(
 Enables or disables JIT-compilation of aggregate functions to native code. Enabling this setting can improve the performance.
 
@@ -4581,6 +4586,8 @@ At this time, it isn't checked during parsing, but only after parsing the query.
 This means that a syntactic tree that is too deep can be created during parsing,
 but the query will fail.
 </Note>
+
+The same limit applies after the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The replacement can make an expression much deeper than it is in the text of the query.
 )", 0) \
     DECLARE(UInt64, max_ast_elements, 50000, R"(
 The maximum number of elements in a query syntactic tree. If exceeded, an exception is thrown.
@@ -4595,6 +4602,8 @@ but the query will fail.
 Maximum size of query syntax tree in number of nodes after expansion of aliases and the asterisk.
 
 The same limit also bounds the number of nodes created by substituting `WITH` elements (common table expressions and aliased expressions) into the query. This applies wherever `WITH` elements are substituted, including `SELECT` queries, `CREATE VIEW` and `CREATE MATERIALIZED VIEW`, `ATTACH` with a full definition, `ALTER TABLE ... MODIFY QUERY`, mutation expressions in `ALTER TABLE ... UPDATE/DELETE` and lightweight `UPDATE`, distributed `INSERT ... SELECT`, and the propagation of `WITH` elements to all parts of a `UNION`. If the limit is exceeded, the query fails with the `TOO_BIG_AST` error.
+
+The same limit also bounds the number of nodes copied when the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The nodes of the query and every copy of a body or of an argument are counted, including the copies that a later replacement drops.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -5912,21 +5921,6 @@ By default this is disallowed: `REPLACE PARTITION` from a source that has no dat
 Enable this setting to restore the previous behavior, for example when you intentionally use an empty source partition to clear data in the destination. For an unconditional drop, prefer `ALTER TABLE ... DROP PARTITION ...` instead.
 )", 0, \
         {"26.6", true, false, "New safety check: `ALTER TABLE ... REPLACE PARTITION ... FROM ...` now throws when the source table has no parts in the requested partition (fixes the silent data loss in [#23727](https://github.com/ClickHouse/ClickHouse/issues/23727)). The previous behavior, silently dropping the destination partition, is preserved by setting `allow_replace_partition_from_empty_source = 1`."}) \
-    DECLARE(Bool, dynamic_disk_allow_from_env, false, R"(
-Allow using `from_env` substitutions in the dynamic disk configuration (i.e. in the `disk()` function arguments).
-Disabled by default to prevent users from reading arbitrary environment variables when defining table storage.
-)", 0, \
-        {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \
-    DECLARE(Bool, dynamic_disk_allow_include, false, R"(
-Allow using `include` in the dynamic disk configuration (i.e. in the `disk()` function arguments).
-Disabled by default.
-)", 0, \
-        {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
-    DECLARE(Bool, dynamic_disk_allow_from_zk, false, R"(
-Allow using `from_zk` substitutions in the dynamic disk configuration (i.e. in the `disk()` function arguments).
-Disabled by default.
-)", 0, \
-        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     DECLARE_WITH_ALIAS(Bool, s3_allow_server_credentials_in_user_queries, false, R"(
 Allow S3, native GCS, Azure Blob Storage and MongoDB access that originates from user SQL to use server-managed credentials.
 
@@ -7713,6 +7707,8 @@ Possible values:
     DECLARE(UInt64, query_cache_max_size_in_bytes, 0, R"(
 The maximum amount of memory (in bytes) the current user may allocate in the in-memory [query cache](/concepts/features/performance/caches/query-cache). 0 means unlimited.
 
+If a new query result would exceed the limit, the stale and then the least recently used query results of the user are evicted from the query cache. A query result which is bigger than the limit is not cached.
+
 This limit does not apply to the query cache on disk (setting `query_cache_on_disk_cache_name`), whose entries are bounded by the size of the underlying filesystem cache instead.
 
 Possible values:
@@ -7721,6 +7717,8 @@ Possible values:
 )", 0) \
     DECLARE(UInt64, query_cache_max_entries, 0, R"(
 The maximum number of query results the current user may store in the in-memory [query cache](/concepts/features/performance/caches/query-cache). 0 means unlimited.
+
+If a new query result would exceed the limit, the stale and then the least recently used query results of the user are evicted from the query cache.
 
 This limit does not apply to the query cache on disk (setting `query_cache_on_disk_cache_name`), whose entries are bounded by the size of the underlying filesystem cache instead.
 
@@ -10399,6 +10397,8 @@ Replace external dictionary sources to Null on restore. Useful for testing purpo
         /* Parallel replicas */ \
     DECLARE_WITH_ALIAS(UInt64, allow_experimental_parallel_reading_from_replicas, 0, R"(
 Use up to `max_parallel_replicas` the number of replicas from each shard for SELECT query execution. Reading is parallelized and coordinated dynamically. 0 - disabled, 1 - enabled, silently disable them in case of failure, 2 - enabled, throw an exception in case of failure
+
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the replicas accept the plan fragments of the initiator only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if the replicas enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, the replicas are those of that cluster, and it is that cluster that needs the `secret`.
 )", 0, enable_parallel_replicas, \
         {"24.10", false, false, "Parallel replicas with read tasks became the Beta tier feature. The setting is also known by its alias `enable_parallel_replicas`."}) \
     DECLARE(UInt64, automatic_parallel_replicas_mode, 0, R"(
@@ -10453,16 +10453,21 @@ example by their own query condition caches) is not seen. A lower ratio recollec
 changes. Should be greater than 1.
 )", 0, \
         {"26.11", 2.0, 1.5, "New setting. The ratio was 2 and could not be changed; statistics are now recollected sooner as the data changes."}) \
-    DECLARE(UInt64, automatic_parallel_replicas_min_bytes_per_replica, 1_MiB, R"(
-Threshold of bytes to read per replica to enable parallel replicas automatically (applies only when `automatic_parallel_replicas_mode`=1). 0 means no threshold.
+    DECLARE(UInt64Auto, automatic_parallel_replicas_min_bytes_per_replica, Field("auto"), R"(
+Threshold of bytes to read per replica to apply automatic parallel replicas optimization (applies only when `automatic_parallel_replicas_mode`=1). `auto` means that the threshold is `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB by default) for each of `max_threads` threads, so that it grows with the size of the replicas. 0 means no threshold.
 The total number of bytes to read is estimated based on the collected statistics.
 )", 0, \
+        {"26.12", 1_MiB, "auto", "The threshold is chosen automatically by default, in proportion to `max_threads`"}, \
         {"26.1", 0, 1_MiB, "Better default value derived from testing results"}, \
         {"25.12", 0, 0, "New setting"}) \
+    DECLARE(UInt64, automatic_parallel_replicas_min_bytes_per_replica_thread, 16_MiB, R"(
+The automatic threshold of bytes to read per replica (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) is this many bytes for each of `max_threads` threads: below about this much for each thread of a replica, distributing a read might cost more than it saves. 0 means no automatic threshold. Has no effect when `automatic_parallel_replicas_min_bytes_per_replica` is set to a numeric value.
+)", 0, \
+        {"26.12", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
-For testing of the automatic parallel replicas cost model - ignore the cap on how many threads a read can usefully occupy (derived from `merge_tree_min_bytes_per_task_for_remote_reading`), which otherwise clamps both sides of the comparison to the same value for a read too small to occupy `max_threads`, so that the comparison collapses to `0 > output_bytes / replicas` and the query is decided before the cost model is consulted.
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the cap on how many threads a read can usefully occupy (derived from `merge_tree_min_bytes_per_task_for_remote_reading`), which clamps both sides of the comparison to the same value for a read too small to occupy `max_threads`. The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
-It deliberately does NOT touch `automatic_parallel_replicas_min_bytes_per_replica`: set that to 0 to disable that gate, which is what it is for. Nor does it change read task sizing, or suppress the recollection of statistics that have drifted - a decision made on stale statistics is not a decision made by the cost model.
+It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \
         {"26.11", false, false, "New setting: for testing, ignore the reading-thread cap of the automatic parallel replicas cost model so that small reads are decided by the comparison rather than short-circuited by the cap."}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
@@ -10536,6 +10541,8 @@ Note: This setting will not cause any additional data to be filtered during quer
     DECLARE(String, cluster_for_parallel_replicas, "", R"(
 Cluster for a shard in which current server is located
 
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the cluster needs a `secret`, the same on all its servers: the replicas accept the plan fragments of the initiator only over a connection authenticated with it, unless they enable the server setting `process_query_plan_packet`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, parallel replicas use the replicas of that cluster instead, and it is that cluster that needs the `secret`.
+
 Cloud default value: `default`.
 )", 0) \
     DECLARE(Bool, parallel_replicas_allow_in_with_subquery, true, R"(
@@ -10569,6 +10576,8 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
         {"24.9", false, false, "Use local plan for local replica in a query with parallel replicas"}) \
     DECLARE(Bool, parallel_replicas_plan_based, false, R"(
 Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
+
+The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
 )", EXPERIMENTAL, \
@@ -12768,7 +12777,16 @@ Enable table function `eval`.
         {"26.9", 100, 100, "New setting for the previously hardcoded capacity of the queue between the Iceberg data manifest decode tasks and the query."}) \
     MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
         {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
-        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."})
+        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
+    MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
+        {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
+        {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \
+    MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_include, false, \
+        {"26.12", false, false, "Obsolete setting: `include` in the dynamic disk configuration (the `disk` function) has been removed."}, \
+        {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
+    MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_zk, false, \
+        {"26.12", false, false, "Obsolete setting: `from_zk` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
+        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 

@@ -786,7 +786,7 @@ void FilterTransform::doTransform(Chunk & chunk)
     if (update_row_numbers_info && chunk.getChunkInfos().get<ChunkInfoRowNumbers>())
     {
         auto mask_column = FilterDescription::preprocessFilterColumn(filter_column);
-        const IColumn::Filter & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+        IColumn::FilterView mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
         updateRowNumbersInfo(chunk, mask);
     }
 

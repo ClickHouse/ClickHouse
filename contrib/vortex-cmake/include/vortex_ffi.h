@@ -116,6 +116,16 @@ enum class FFI_VortexTaskQueue
     IO = 1,
 };
 
+/// The preset of the BtrBlocks compressor.
+enum class FFI_VortexCompression : int32_t
+{
+    /// The default schemes, which are fast to write and to decode.
+    Default = 0,
+    /// Also Zstd for strings and binary and Pco for numbers. The files are smaller, and slower to
+    /// write and to decode.
+    Compact = 1,
+};
+
 struct FFI_VortexExpression;
 
 struct FFI_VortexReader;
@@ -228,6 +238,24 @@ struct FFI_VortexScanCallbacks
 
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
+
+/// The preset of one column.
+struct FFI_VortexColumnCompression
+{
+    /// The index of the column in the schema.
+    uint64_t column;
+    FFI_VortexCompression compression;
+};
+
+/// Zero-initialize for the defaults.
+struct FFI_VortexWriterOptions
+{
+    /// The preset of the columns that `column_compressions` does not name.
+    FFI_VortexCompression compression;
+    /// Borrowed during the creation of the writer.
+    const FFI_VortexColumnCompression *column_compressions;
+    uint64_t num_column_compressions;
+};
 
 extern "C" {
 
@@ -425,9 +453,13 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`. It drives a runtime of its own on the calling thread, so
-/// writing needs no threads from the caller. Returns null on failure.
-FFI_VortexWriter *vortex_ffi_writer_create(void *context, FFI_VortexWriteCallback write, ArrowSchema *schema, char **error);
+/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
+/// calling thread, so writing needs no threads from the caller. Returns null on failure.
+FFI_VortexWriter *vortex_ffi_writer_create(void *context,
+                                           FFI_VortexWriteCallback write,
+                                           ArrowSchema *schema,
+                                           const FFI_VortexWriterOptions *options,
+                                           char **error);
 
 /// Appends one record batch, which it consumes, in the schema the writer was created with.
 /// Returns zero on success.

@@ -455,7 +455,7 @@ namespace
         }
 
         template <typename T>
-        bool executeNumToString(const PaddedPODArray<T> & pod, IColumn & column_result, const ColumnPtr default_non_const, size_t input_rows_count) const
+        bool executeNumToString(PaddedSpan<const T> pod, IColumn & column_result, const ColumnPtr default_non_const, size_t input_rows_count) const
         {
             auto * out = typeid_cast<ColumnString *>(&column_result);
             if (!out)
@@ -491,7 +491,7 @@ namespace
         template <typename Table, typename In, typename DefData, typename DefOffs>
         void executeNumToStringHelper(
             const Table & table,
-            const PaddedPODArray<In> & pod,
+            PaddedSpan<const In> pod,
             ColumnString::Chars & out_data,
             ColumnString::Offsets & out_offsets,
             ColumnString::CharsView to_data,
@@ -513,7 +513,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
@@ -533,7 +533,7 @@ namespace
 
         template <typename T, typename U>
         bool executeNumToNum(
-            const PaddedPODArray<U> & pod, IColumn & column_result, ColumnPtr default_non_const, UInt32 in_scale, size_t input_rows_count) const
+            PaddedSpan<const U> pod, IColumn & column_result, ColumnPtr default_non_const, UInt32 in_scale, size_t input_rows_count) const
         {
             auto * out = typeid_cast<T *>(&column_result);
             if (!out)
@@ -564,9 +564,9 @@ namespace
         template <typename Table, typename In, typename Out, typename Def>
         void executeNumToNumHelper(
             const Table & table,
-            const PaddedPODArray<In> & pod,
+            PaddedSpan<const In> pod,
             PaddedPODArray<Out> & out_pod,
-            const PaddedPODArray<Out> & to_pod,
+            PaddedSpan<const Out> to_pod,
             const Def & def,
             size_t input_rows_count,
             UInt32 out_scale,
@@ -644,8 +644,8 @@ namespace
         }
 
         bool executeStringToString(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             IColumn & column_result,
             const ColumnPtr default_non_const,
             size_t input_rows_count) const
@@ -714,7 +714,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
@@ -767,7 +767,7 @@ namespace
             ColumnString::CharsView data,
             ColumnString::OffsetsView offsets,
             PaddedPODArray<Out> & out_pod,
-            const PaddedPODArray<Out> & to_pod,
+            PaddedSpan<const Out> to_pod,
             const Def & def,
             size_t input_rows_count) const
         {

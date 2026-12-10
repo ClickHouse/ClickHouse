@@ -242,8 +242,9 @@ public:
         {
             const ColumnPtr & other_null_map = left_is_null_constant ? right_null_map : left_null_map;
             const bool other_is_null_constant = left_is_null_constant ? right_is_null_constant : left_is_null_constant;
-            const ColumnUInt8::Container * other_nulls
-                = other_null_map ? &assert_cast<const ColumnUInt8 &>(*other_null_map).getData() : nullptr;
+            std::optional<NullMapView> other_nulls;
+            if (other_null_map)
+                other_nulls = assert_cast<const ColumnUInt8 &>(*other_null_map).getData();
 
             auto res = ColumnUInt8::create(input_rows_count);
             auto & res_data = res->getData();
@@ -265,10 +266,12 @@ public:
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
-        const ColumnUInt8::Container * left_nulls
-            = left_null_map ? &assert_cast<const ColumnUInt8 &>(*left_null_map).getData() : nullptr;
-        const ColumnUInt8::Container * right_nulls
-            = right_null_map ? &assert_cast<const ColumnUInt8 &>(*right_null_map).getData() : nullptr;
+        std::optional<NullMapView> left_nulls;
+        if (left_null_map)
+            left_nulls = assert_cast<const ColumnUInt8 &>(*left_null_map).getData();
+        std::optional<NullMapView> right_nulls;
+        if (right_null_map)
+            right_nulls = assert_cast<const ColumnUInt8 &>(*right_null_map).getData();
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();
@@ -356,7 +359,7 @@ public:
         {
             ColumnPtr column;
             const ColumnTuple * tuple = nullptr;
-            const NullMap * null_map = nullptr;
+            std::optional<NullMapView> null_map;
             bool is_const = false;
         };
 
@@ -368,7 +371,7 @@ public:
             const IColumn * column = operand.column.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column))
             {
-                operand.null_map = &nullable->getNullMapData();
+                operand.null_map = nullable->getNullMapData();
                 column = &nullable->getNestedColumn();
             }
             operand.tuple = &assert_cast<const ColumnTuple &>(*column);
