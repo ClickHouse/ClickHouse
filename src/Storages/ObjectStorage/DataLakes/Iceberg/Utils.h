@@ -308,6 +308,12 @@ Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr &
 /// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform.
 bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
 
+/// Source ids of the default sort order's `truncate` fields over a `long` column of `schema`.
+VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
+
+/// Whether `file` has bounds of the width of a `long` for every column of `source_ids`, i.e. was written with them as `long`.
+bool hasLongBounds(const ParsedManifestFileEntry & file, const VectorWithMemoryTracking<Int32> & source_ids);
+
 /// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
     Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description = nullptr);

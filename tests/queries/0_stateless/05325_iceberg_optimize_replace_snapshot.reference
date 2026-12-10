@@ -45,6 +45,10 @@ data files: 1, delete files: 0
 --- after DROP PARTITION
 1	0
 [2]
+--- sort order
+0	1
+1	\N
+[-2147483650,-2147483650,0]
 --- equality deletes are refused
 NOT_IMPLEMENTED
 does not support equality deletes

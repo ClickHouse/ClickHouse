@@ -165,6 +165,37 @@ ${OPTIMIZE} --query "OPTIMIZE TABLE t7" 2>&1
 live_files t7
 ${CH} --query "SELECT arraySort(groupArray(id)) FROM t7"
 
+echo '--- sort order'
+READ_IN_ORDER="max_threads = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0"
+sort_order() { ${CH} --query "SELECT schema_id, sort_order_id FROM system.iceberg_files WHERE database = currentDatabase() AND table = '$1' AND content = 'DATA'"; }
+T8="${BASE}/t8"
+${CH} --query "CREATE TABLE t8 (k Int64) ENGINE = IcebergLocal('${T8}/', 'Parquet') ORDER BY k"
+${CH} --query "INSERT INTO t8 SETTINGS max_threads = 1, max_insert_threads = 1 VALUES (2), (1), (3)"
+${CH} --query "ALTER TABLE t8 DELETE WHERE k = 2"
+${OPTIMIZE} --query "OPTIMIZE TABLE t8" 2>&1
+sort_order t8
+# Sorted by `k` while `x` was an `int`, then sort order 1 set to `truncate[10](x)`: the rows are in Iceberg's 32-bit order of the
+# `truncate`, which reading in order does not take for the order over `long` (see 05978), also after the file is rewritten.
+T9="${BASE}/t9"
+${CH} --query "CREATE TABLE t9 (k Int64, x Int32) ENGINE = IcebergLocal('${T9}/', 'Parquet') ORDER BY k"
+${CH} --query "INSERT INTO t9 SETTINGS max_threads = 1, max_insert_threads = 1 VALUES (1, 0), (2, 5), (3, -2147483648), (4, -2147483647)"
+${CH} --query "ALTER TABLE t9 MODIFY COLUMN x Nullable(Int64)"
+python3 - "$(latest_metadata "${T9}")" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    metadata = json.load(f)
+for order in metadata["sort-orders"]:
+    if order["order-id"] == metadata["default-sort-order-id"]:
+        order["fields"][0].update({"source-id": 2, "transform": "truncate[10]"})
+with open(path, "w") as f:
+    json.dump(metadata, f)
+PY
+${CH} --query "ALTER TABLE t9 DELETE WHERE k = 2"
+${OPTIMIZE} --query "OPTIMIZE TABLE t9" 2>&1
+sort_order t9
+${CH} --query "SELECT groupArray(icebergTruncate(10, x)) FROM (SELECT x FROM t9 ORDER BY icebergTruncate(10, x)) SETTINGS ${READ_IN_ORDER}"
+
 echo '--- equality deletes are refused'
 # The shared read-only fixture of 04613 (position and equality deletes; ClickHouse cannot write the latter).
 # Parallel replicas cannot read deletes, so they are off for this table.
@@ -181,5 +212,5 @@ ${EQ} --query "DROP TABLE t_eq"
 
 ${CH} --query "DROP TABLE t1_by_uuid"
 ${CH} --query "DROP TABLE t3_hinted"
-for t in t1 t2 t3 t4 t5 t6 t7; do ${CH} --query "DROP TABLE ${t}"; done
+for t in t1 t2 t3 t4 t5 t6 t7 t8 t9; do ${CH} --query "DROP TABLE ${t}"; done
 rm -rf "${BASE}"

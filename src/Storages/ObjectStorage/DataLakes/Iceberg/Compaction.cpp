@@ -843,7 +843,7 @@ RewrittenDataFile rewriteDataFile(
     auto read_buffer = createReadBuffer(relative_path, object_storage, context, log, read_settings);
 
     FormatSettings read_format_settings = iceberg_format_settings;
-    /// The output keeps the source's row order, so its `sort_order_id` stays true.
+    /// The output keeps the source's row order, so it can keep its `sort_order_id`.
     read_format_settings.parquet.preserve_order = true;
     auto input_format_filter_info
         = std::make_shared<FormatFilterInfo>(nullptr, context, schema_processor.getColumnMapperById(source_schema_id), nullptr, nullptr);
@@ -1309,6 +1309,10 @@ void compactIcebergTable(
                 addExistingFile(deleted_delete_file_groups, manifest_file, *delete_file, /*deleted=*/true);
             for (auto & [_, group] : deleted_delete_file_groups)
                 group.content_type = Iceberg::FileContentType::POSITION_DELETE;
+            /// Reading in order trusts the sort order of a file by its schema, bounds and field ids, which a rewritten file gets anew.
+            /// A type promotion keeps the order of every transform but `truncate` of an `int`.
+            const Int32 default_sort_order_id = metadata_object->getValue<Int32>(Iceberg::f_default_sort_order_id);
+            const auto truncate_over_long_source_ids = Iceberg::getSourceIdsOfTruncateOverLong(metadata_object, current_schema);
             for (const auto & [manifest_file, data_files] : data_manifests)
             {
                 const bool affected = std::any_of(data_files.begin(), data_files.end(),
@@ -1333,12 +1337,15 @@ void compactIcebergTable(
                     auto & group = getManifestFilesGroup(added_groups, manifest_file.partition_spec_id, current_schema_id, data_file->normalized_partition_key_value);
                     if (!group.seen_file_paths.insert(rewritten.path).second)
                         continue;
+                    const bool keeps_sort_order = data_file->parsed_entry->sort_order_id == default_sort_order_id
+                        && !data_file->matched_by_unconfirmed_names
+                        && Iceberg::hasLongBounds(*data_file->parsed_entry, truncate_over_long_source_ids);
                     group.entries.push_back(Iceberg::ManifestEntry{
                         .path = rewritten.path,
                         .record_count = rewritten.rows,
                         .file_size_in_bytes = rewritten.bytes,
                         .partition_value = data_file->normalized_partition_key_value,
-                        .sort_order_id = data_file->parsed_entry->sort_order_id,
+                        .sort_order_id = keeps_sort_order ? data_file->parsed_entry->sort_order_id : std::nullopt,
                         .statistics = rewritten.statistics.get()});
                 }
             }

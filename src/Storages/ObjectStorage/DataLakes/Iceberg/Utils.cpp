@@ -2831,6 +2831,35 @@ bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metada
     return true;
 }
 
+VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
+    auto sort_fields = getDefaultSortOrderFields(metadata_object);
+    VectorWithMemoryTracking<Int32> result;
+    for (UInt32 i = 0; sort_fields && i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = parseTransformAndArgument(field->getValue<String>(f_transform));
+        auto type = types.find(field->getValue<Int64>(f_source_id));
+        if (transform && transform->transform_name == "icebergTruncate" && type != types.end()
+            && (type->second == f_long || type->second == f_bigint))
+            result.push_back(field->getValue<Int32>(f_source_id));
+    }
+    return result;
+}
+
+bool hasLongBounds(const ParsedManifestFileEntry & file, const VectorWithMemoryTracking<Int32> & source_ids)
+{
+    for (Int32 source_id : source_ids)
+    {
+        auto bounds = file.value_bounds.find(source_id);
+        String lower_bound;
+        if (bounds == file.value_bounds.end() || !bounds->second.first.tryGet(lower_bound) || lower_bound.size() != sizeof(Int64))
+            return false;
+    }
+    return true;
+}
+
 KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
 {
     auto fields = getDefaultSortOrderFields(metadata_object);
