@@ -44,6 +44,10 @@ void checkNamedCollectionOverrideLock(const NamedCollection & collection, const 
 void checkNamedCollectionOverride(
     const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition = false);
 
+/// Marks the normalized `key` and its root as assigned by the query: `key[0]` and `key.child`
+/// both change the value read as `key`. Call it before the value is written.
+void markNamedCollectionQueryOverride(NamedCollection & collection, const std::string & key);
+
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
 /// Every key that replaces a stored key is checked with `checkNamedCollectionOverride` in `context`.
