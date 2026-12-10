@@ -2369,9 +2369,9 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 || !database_settings[DatabaseDataLakeSetting::catalog_credential].value.empty()
                 || !database_settings[DatabaseDataLakeSetting::oauth_server_uri].value.empty()
                 || !database_settings[DatabaseDataLakeSetting::google_project_id].value.empty()
-                || !database_settings[DatabaseDataLakeSetting::google_service_account].value.empty()
+                || database_settings[DatabaseDataLakeSetting::google_service_account].changed
                 || !database_settings[DatabaseDataLakeSetting::google_service_account_key].value.empty()
-                || !database_settings[DatabaseDataLakeSetting::google_metadata_service].value.empty()
+                || database_settings[DatabaseDataLakeSetting::google_metadata_service].changed
                 || !database_settings[DatabaseDataLakeSetting::google_adc_client_id].value.empty()
                 || !database_settings[DatabaseDataLakeSetting::google_adc_client_secret].value.empty()
                 || !database_settings[DatabaseDataLakeSetting::google_adc_refresh_token].value.empty()
