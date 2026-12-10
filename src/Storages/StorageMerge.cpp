@@ -319,8 +319,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const Con
     auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, this, source_metadata);
     if (res.empty())
         throw Exception{DB::ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "There are no tables satisfied provided regexp, you must specify table structure manually"};
-    /// Merge does not support TTL.
-    res.clearColumnTTLs();
     return res;
 }
 
@@ -3867,8 +3865,20 @@ void registerStorageMerge(StorageFactory & factory)
         engine_args[1] = evaluateConstantExpressionAsLiteral(engine_args[1], args.getLocalContext());
         String table_name_regexp = checkAndGetLiteralArgument<String>(engine_args[1], "table_name_regexp");
 
+        ColumnsDescription columns = args.columns;
+        if (columns.empty())
+        {
+            columns = StorageMerge::getColumnsDescriptionFromSourceTables(
+                args.getLocalContext(), source_database_name_or_regexp, is_regexp, table_name_regexp,
+                args.getLocalContext()->getSettingsRef()[Setting::merge_table_max_tables_to_look_for_schema_inference]);
+            if (columns.empty())
+                throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                    "There are no tables satisfied provided regexp, you must specify table structure manually");
+            columns = columns.cloneNamesTypesAndDefaults();
+        }
+
         return std::make_shared<StorageMerge>(
-            args.table_id, args.columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
+            args.table_id, columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
     },
     SecretArgumentsSpec{},
     {

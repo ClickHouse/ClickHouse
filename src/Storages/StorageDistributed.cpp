@@ -2687,8 +2687,7 @@ void registerStorageDistributed(StorageFactory & factory)
                 *structure_context->getCluster(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
-                /* table_func_ptr = */ nullptr);
-            columns.clearColumnTTLs();
+                /* table_func_ptr = */ nullptr).cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageDistributed>(
@@ -3111,10 +3110,7 @@ void registerStorageRemote(StorageFactory & factory)
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
                 if (columns.empty())
-                {
-                    columns = std::move(inferred);
-                    columns.clearColumnTTLs();
-                }
+                    columns = inferred.cloneNamesTypesAndDefaults();
             }
             catch (const Exception & e)
             {

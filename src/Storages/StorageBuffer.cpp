@@ -1693,8 +1693,7 @@ void registerStorageBuffer(StorageFactory & factory)
                     destination_id.getNameForLogs());
 
             auto destination_metadata = destination->getInMemoryMetadataPtr(structure_context, false);
-            columns = destination_metadata->getColumns();
-            columns.clearColumnTTLs();
+            columns = destination_metadata->getColumns().cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageBuffer>(
