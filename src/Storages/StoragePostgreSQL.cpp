@@ -222,8 +222,8 @@ void checkRemoteColumnEquivalenceForDelete(
     /// fields are all NULL as `IS NULL`, while ClickHouse reads that value as the non-null string `'(,)'`,
     /// so a pushed-down `isNull` / `isNotNull` would match different rows than ClickHouse's own predicate.
     /// Restrict the test to the supported scalar OIDs and fail-close on everything else (composite/row
-    /// types, arrays, json, …), rather than accepting every remote type as the operand being a plain
-    /// identifier used to allow.
+    /// types, arrays, json, …), rather than accepting every remote type as the early return here
+    /// previously did whenever the operand was a plain identifier.
     if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
     {
         switch (remote.type_oid)
