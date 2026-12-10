@@ -61,6 +61,30 @@ value
     └┬────────────────┬────────────────┬
      0                1                2
                       x
--- the sum of the largest values is not infinite
+-- the sum does not depend on the order of the rows: it is not limited on the way
 value
 a │██████████████████████████████ 1e+300
+value
+a │██████████████████████████████ 1e+300
+-- a sum that is too large to be drawn is skipped, as a row with such a value is
+value
+a │
+b │███████████████████████████████████ 1
+-- zero and negative zero are the same X
+value
+2 ┤     ████████
+  │     ████████
+  │     ████████          ████████
+  │     ████████          ████████
+0 └─────────┬────────┬────────┬────────
+            0       0.5       1
+                     x
+-- two different integers with the same coordinate are not added up: the bars of 1 and of 10 are at the same place
+value
+10 ┤████████
+   │████████
+   │████████
+   │████████
+ 0 └┬───────────────────────────────────
+9.0072e+15
+                      x

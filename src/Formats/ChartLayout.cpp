@@ -1011,6 +1011,10 @@ private:
             Float64 share = sums[i] / largest[i % num_series];
             /// Also for NaN, if the series has only zeros.
             tiles.shares[i] = share > 0 ? static_cast<Float32>(std::min(share, 1.0)) : 0;
+            /// A tile that has something is not shown as an empty one, however small its share is:
+            /// the share can be less than the smallest number of its type, if another tile has so much more.
+            if (sums[i] > 0 && !(tiles.shares[i] > 0))
+                tiles.shares[i] = std::numeric_limits<Float32>::min();
         }
 
         if (m.tooltips && num_filled_tiles <= MAX_TILE_TOOLTIPS)

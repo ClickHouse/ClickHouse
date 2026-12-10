@@ -125,6 +125,7 @@ struct NumericColumn
     ColumnPtr holder;
     const IColumn * nested = nullptr;
     const NullMap * null_map = nullptr;
+    bool is_float = false;
 
     explicit NumericColumn(const ColumnPtr & column)
         : holder(column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality())
@@ -135,6 +136,9 @@ struct NumericColumn
             null_map = &nullable->getNullMapData();
             nested = &nullable->getNestedColumn();
         }
+
+        TypeIndex type = nested->getDataType();
+        is_float = type == TypeIndex::Float64 || type == TypeIndex::Float32 || type == TypeIndex::BFloat16;
     }
 
     /// NaN for NULL.
@@ -143,6 +147,19 @@ struct NumericColumn
         if (null_map && (*null_map)[row])
             return std::numeric_limits<Float64>::quiet_NaN();
         return nested->getFloat64(row);
+    }
+
+    /// What tells the values that are not NULL apart: the value itself, in its bytes. It is not the number
+    /// that `get` returns: two different integers above 2^53 are the same `Float64` number.
+    [[nodiscard]] String key(size_t row) const
+    {
+        if (is_float)
+        {
+            /// The number itself: zero and negative zero are the same value in different bytes.
+            Float64 value = nested->getFloat64(row) + 0.0;
+            return String(reinterpret_cast<const char *>(&value), sizeof(value));
+        }
+        return String(nested->getDataAt(row));
     }
 };
 
@@ -474,25 +491,17 @@ void sortByX(ChartSeries & series)
     series.y = std::move(y);
 }
 
-/// Leaves one point for every value of X, with the sum of the values of its points, at the place of the first of them.
-void addUpPointsOfSameX(ChartSeries & series)
+/// Removes the points whose value cannot be drawn.
+void removePointsThatCannotBeDrawn(ChartSeries & series)
 {
-    UnorderedMapWithMemoryTracking<Float64, size_t> positions;
     size_t size = 0;
     for (size_t i = 0; i < series.x.size(); ++i)
     {
-        auto [it, inserted] = positions.try_emplace(series.x[i], size);
-        if (inserted)
-        {
-            series.x[size] = series.x[i];
-            series.y[size] = series.y[i];
-            ++size;
-        }
-        else
-        {
-            /// A sum of finite numbers can be infinite, and a value of a point cannot.
-            series.y[it->second] = std::clamp(series.y[it->second] + series.y[i], -MAX_MAGNITUDE, MAX_MAGNITUDE);
-        }
+        if (!canBeDrawn(series.y[i]))
+            continue;
+        series.x[size] = series.x[i];
+        series.y[size] = series.y[i];
+        ++size;
     }
     series.x.resize(size);
     series.y.resize(size);
@@ -716,6 +725,15 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
     UnorderedMapWithMemoryTracking<String, size_t> category_indices;
     size_t row_number = 0;
 
+    /// In a bar chart, the rows of a series with the same X are one bar of the sum of their values, as if their bars
+    /// stood on each other: a bar shows an amount, and otherwise the bars would be drawn over each other.
+    /// Whether the chart has bars is known before the data: `auto` chooses them only for categories.
+    const bool has_bars = settings.chart.type == FormatSettings::ChartType::Bar
+        || (settings.chart.type == FormatSettings::ChartType::Auto && data.x_kind == ChartAxisKind::Category);
+    /// For every series: the place of the bar of every value of X. The value is told by its bytes,
+    /// not by the number of its coordinate: two different integers above 2^53 have the same coordinate.
+    VectorWithMemoryTracking<UnorderedMapWithMemoryTracking<String, size_t>> bars_of_series;
+
     for (const auto & chunk : chunks)
     {
         const auto & chunk_columns = chunk.getColumns();
@@ -763,6 +781,16 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
                 x = static_cast<Float64>(row_number);
             }
 
+            String x_key;
+            if (has_bars)
+            {
+                /// The number of a category or of a row is exact.
+                if (x_values)
+                    x_key = x_values->key(row);
+                else
+                    x_key.assign(reinterpret_cast<const char *>(&x), sizeof(x));
+            }
+
             size_t first_series = 0;
             if (series_texts)
             {
@@ -789,6 +817,19 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
                     continue;
 
                 auto & series = data.series[first_series + i];
+                if (has_bars)
+                {
+                    if (bars_of_series.size() < data.series.size())
+                        bars_of_series.resize(data.series.size());
+
+                    auto [it, inserted] = bars_of_series[first_series + i].try_emplace(x_key, series.x.size());
+                    if (!inserted)
+                    {
+                        /// The sum is not limited on the way: it would depend on the order of the rows.
+                        series.y[it->second] += y;
+                        continue;
+                    }
+                }
                 series.x.push_back(x);
                 series.y.push_back(y);
             }
@@ -815,10 +856,10 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
     }
     else if (data.type == FormatSettings::ChartType::Bar)
     {
-        /// A bar shows an amount, so the rows of a series with the same X are one bar of their sum,
-        /// as if their bars stood on each other. Otherwise the bars would be drawn over each other.
+        /// The sum of the values of a bar can be out of the range of what is drawn, or not a number,
+        /// if it was infinite on the way. Such a bar is skipped, as a row with such a value is.
         for (auto & series : data.series)
-            addUpPointsOfSameX(series);
+            removePointsThatCannotBeDrawn(series);
 
         size_t num_bars = 0;
         for (const auto & series : data.series)

@@ -77,6 +77,14 @@ echo '-- the same times as the series of lines'
 text --chart_series time --chart_text_width 50 --chart_text_height 8 --query "
     SELECT intDiv(number, 2) AS x, toDateTime(1792888200 + number % 2 * 3600, 'Europe/Berlin') AS time, number AS y FROM numbers(4)"
 
+echo '-- different values of X with the same coordinate: two integers above 2^53 are two bars, their values are not added up'
+image --chart_type bar --query "SELECT 9007199254740992 + number AS x, number * 9 + 1 AS y FROM numbers(2)"
+
+echo '-- a tile of a heatmap whose value is tiny relative to another tile is still a tile'
+TINY_SHARE="SELECT * FROM values('x UInt8, v Float64', (0, 1e-50), (1, 1), (2, 0))"
+image --chart_type heatmap --chart_value v --query "$TINY_SHARE"
+text --chart_type heatmap --chart_value v --chart_text_width 30 --query "$TINY_SHARE"
+
 echo '-- characters that are not text: the last two code points of a plane, U+FDD0, and a surrogate'
 NOT_TEXT="SELECT arrayJoin(['\xEF\xBF\xBF', '\xEF\xBF\xBE', 'a\xEF\xB7\x90b', '\xF0\x9F\xBF\xBF', '\xF4\x8F\xBF\xBE', 'c\xED\xA0\x80d']) AS category, 1 AS value"
 image --query "$NOT_TEXT"

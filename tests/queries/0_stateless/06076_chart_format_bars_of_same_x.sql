@@ -28,5 +28,15 @@ SELECT '-- a line and a scatter plot keep every row';
 SELECT * FROM values('x UInt8, value Int32', (0, 1), (1, 5), (1, 100), (2, 50)) FORMAT Chart SETTINGS chart_type = 'line';
 SELECT * FROM values('x UInt8, value Int32', (0, 1), (1, 5), (1, 100), (2, 50)) FORMAT Chart SETTINGS chart_type = 'scatter';
 
-SELECT '-- the sum of the largest values is not infinite';
-SELECT 'a' AS category, arrayJoin([1e300, 1e300, 1e300]) AS value FORMAT Chart;
+SELECT '-- the sum does not depend on the order of the rows: it is not limited on the way';
+SELECT 'a' AS category, arrayJoin([1e300, 1e300, -1e300]) AS value FORMAT Chart;
+SELECT 'a' AS category, arrayJoin([1e300, -1e300, 1e300]) AS value FORMAT Chart;
+
+SELECT '-- a sum that is too large to be drawn is skipped, as a row with such a value is';
+SELECT if(number < 3, 'a', 'b') AS category, if(number < 3, 1e300, 1) AS value FROM numbers(4) FORMAT Chart;
+
+SELECT '-- zero and negative zero are the same X';
+SELECT arrayJoin([0., -0., 1.]) AS x, 1 AS value FORMAT Chart SETTINGS chart_type = 'bar';
+
+SELECT '-- two different integers with the same coordinate are not added up: the bars of 1 and of 10 are at the same place';
+SELECT 9007199254740992 + number AS x, number * 9 + 1 AS value FROM numbers(2) FORMAT Chart SETTINGS chart_type = 'bar';

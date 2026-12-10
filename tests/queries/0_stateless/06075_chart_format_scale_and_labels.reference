@@ -85,6 +85,18 @@ category
   └┬──────────────────────┬──────────────────────┬
    0                     0.5                     1
                           x
+-- different values of X with the same coordinate: two integers above 2^53 are two bars, their values are not added up
+text: y | 0 | 2 | 4 | 6 | 8 | 10 | 9.0072e+15 | x
+title: 9.0072e+15: 1 | 9.0072e+15: 10
+-- a tile of a heatmap whose value is tiny relative to another tile is still a tile
+text: v | 0 | 1 | 0 | 1 | 2 | x
+title: x: 0\nv: 1e-50 | x: 1\nv: 1
+v 0 ░▒▓█ 1
+░░░░░░░░░░██████████
+░░░░░░░░░░██████████
+─────┬─────────┬─────────┬────
+     0         1         2
+               x
 -- characters that are not text: the last two code points of a plane, U+FDD0, and a surrogate
 text: value | \ufffd | \ufffd | a\ufffdb | \ufffd | \ufffd | c\ufffd\ufffd\ufffdd | 1 | 1 | 1 | 1 | 1 | 1
 title: \ufffd: 1 | \ufffd: 1 | a\ufffdb: 1 | \ufffd: 1 | \ufffd: 1 | c\ufffd\ufffd\ufffdd: 1
