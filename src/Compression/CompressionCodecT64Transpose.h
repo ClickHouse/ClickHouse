@@ -191,7 +191,7 @@ reverseTransposeMatrixBytes(const UInt64 * matrix, char * dst, UInt32 tail, T co
 namespace simd
 {
 
-using ByteVec [[gnu::vector_size(64)]] = UInt8;
+using ByteVec = UInt8 __attribute__((vector_size(64)));
 
 /// Move the byte at position 8 * j + b to 8 * b + j, i.e. transpose the 8x8 tile of bytes formed by
 /// eight consecutive 64-bit lanes. Self-inverse, so one helper serves both directions. The vector is
@@ -244,8 +244,8 @@ inline ALWAYS_INLINE void reverseTranspose64x8(UInt64 * src_dst)
 template <size_t... i>
 ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
 {
-    using Bytes8 [[gnu::vector_size(8)]] = UInt8;
-    using Bytes16 [[gnu::vector_size(16)]] = UInt8;
+    using Bytes8 = UInt8 __attribute__((vector_size(8)));
+    using Bytes16 = UInt8 __attribute__((vector_size(16)));
 
     const ByteVec pattern_vec = std::bit_cast<ByteVec>(pattern);
 
