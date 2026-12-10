@@ -1919,7 +1919,7 @@ public:
             response.set("x-amz-bucket-region", "us-west-2");
             /// A listing is an empty `ListBucketResult`; `HeadBucket` has no body.
             if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
-                body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult></ListBucketResult>";
+                body = R"(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult></ListBucketResult>)";
         }
         else
         {
