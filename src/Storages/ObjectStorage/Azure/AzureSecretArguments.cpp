@@ -36,9 +36,12 @@ AzureConnectionValue classifyAzureConnectionValue(const String & value)
     if (authority_begin == String::npos)
         return value.starts_with("http") ? AzureConnectionValue::Unmaskable : AzureConnectionValue::ConnectionString;
 
+    /// Azure reads a value not starting with `http` (case-sensitive) as a connection string, whose pairs end at ';'.
+    /// Without one, its only key is the location itself.
     const std::string_view scheme = std::string_view(value).substr(0, authority_begin - std::string_view("://").size());
-    if (!equalsCaseInsensitive(scheme, "http") && !equalsCaseInsensitive(scheme, "https") && !equalsCaseInsensitive(scheme, "abfs")
-        && !equalsCaseInsensitive(scheme, "abfss"))
+    const bool is_http = scheme == "http" || scheme == "https";
+    const bool is_abfs = equalsCaseInsensitive(scheme, "abfs") || equalsCaseInsensitive(scheme, "abfss");
+    if (!is_http && !(is_abfs && !value.contains(';')))
         return AzureConnectionValue::Unmaskable;
 
     if (value.find_first_of("?#") != String::npos || authority_begin == value.length() || value[authority_begin] == '/'
