@@ -2,6 +2,7 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -174,6 +175,12 @@ public:
         auto if_arguments_nodes = if_node->getArguments().getNodes();
         auto * first_const_node = if_arguments_nodes[1]->as<ConstantNode>();
         auto * second_const_node = if_arguments_nodes[2]->as<ConstantNode>();
+        const auto & lifted_branch = second_const_node ? if_arguments_nodes[1] : if_arguments_nodes[2];
+
+        /// `if` keeps the trailing zero bytes of a `FixedString` branch it returns as `String`, but `_CAST` trims them.
+        if (isFixedString(removeLowCardinalityAndNullable(lifted_branch->getResultType()))
+            && isString(removeLowCardinalityAndNullable(if_result_type)))
+            return;
 
         const auto short_circuit = getSettings()[Setting::short_circuit_function_evaluation];
         if (short_circuit != ShortCircuitFunctionEvaluation::DISABLE && (second_const_node || first_const_node))
@@ -181,7 +188,6 @@ public:
             /// The -If combinator evaluates its argument for every row, so lifting a branch that lazy
             /// execution would have skipped makes a throwing expression run on the rows the condition
             /// excluded.
-            const auto & lifted_branch = second_const_node ? if_arguments_nodes[1] : if_arguments_nodes[2];
             if (branchCanBeSkippedByShortCircuit(lifted_branch, short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE))
                 return;
         }
