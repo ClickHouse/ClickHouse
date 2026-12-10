@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
+#include <algorithm>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -74,7 +75,9 @@ public:
     {
         if (!form)
             return std::nullopt;
-        ProfileEvents::increment(ProfileEvents::SetsBuiltInParallel);
+        /// The streams that read keys filled their bitmaps at the same time.
+        if (std::ranges::count_if(stream_values, [](const BitmapSet<Key> * values) { return values->size() != 0; }) > 1)
+            ProfileEvents::increment(ProfileEvents::SetsBuiltInParallel);
         return KeysInMemory(std::move(form));
     }
 

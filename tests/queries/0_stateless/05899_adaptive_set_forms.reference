@@ -7,6 +7,7 @@ small within the byte limit	8192
 small empty	0
 dense	150000	1000	300998
 largest key first	0
+routed by one thread	0
 bitmap slices	[1000,4195300,4195330,8389600,8389630,9000970]
 bitmap slices of uint32	300000
 hashes	199999	999996	999984	1

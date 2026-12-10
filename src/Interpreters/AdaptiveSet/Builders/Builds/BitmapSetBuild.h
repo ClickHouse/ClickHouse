@@ -67,7 +67,8 @@ public:
 
     std::optional<AdaptiveSetKeys> finish() override
     {
-        ProfileEvents::increment(ProfileEvents::SetsBuiltInParallel);
+        if (streams.size() > 1) /// The streams that buffered keys routed them at the same time
+            ProfileEvents::increment(ProfileEvents::SetsBuiltInParallel);
         decltype(sorted_buckets){}.swap(sorted_buckets);
         return KeysInMemory(std::move(bitmap));
     }

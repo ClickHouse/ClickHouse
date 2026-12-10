@@ -2046,7 +2046,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(SetsBuiltFromSubquery, "Number of `IN`/`JOIN` sets filled by running their subquery. A set taken from the prepared sets cache, or already built and reused, is not counted.", ValueType::Number) \
     M(SetsSpilledToDisk, "Number of `IN` sets that spilled to disk, while they were built from their subquery or while the query used them.", ValueType::Number) \
-    M(SetsBuiltInParallel, "Number of `IN` sets that the threads reading their subquery built together, instead of one thread (see `enable_adaptive_set`). Small sets, which one thread fills, and sets that spill to disk while they are built are not counted.", ValueType::Number) \
+    M(SetsBuiltInParallel, "Number of `IN` sets that the threads reading their subquery built together, instead of one thread (see `enable_adaptive_set`). Small sets, which one thread fills, sets whose subquery one thread read, and sets that spill to disk while they are built are not counted.", ValueType::Number) \
     \
     M(LoadedStatisticsMicroseconds, "Elapsed time of loading statistics from parts", ValueType::Microseconds) \
     M(LoadedStatistics, "Number of data parts whose column statistics were collected for the selectivity estimator, either from the statistics cache or from the part itself", ValueType::Number) \
